@@ -65,7 +65,7 @@ func startOpenAPILive(t *testing.T, settings map[string]string, hooks bool) (*di
 	database := storetest.Open(t)
 	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
 	if !hooks {
-		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
+		without = append(hookSettingNames(), "DISPATCH_TEST_HOOKS", "DISPATCH_IDENTITY_HEADER_TRUSTED")
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		Binary: binary, Env: settings, Without: without,

@@ -88,6 +88,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 				{"status": "done", "folded_into": carrier, "fold_reason": reason, "parent": previous, "expected_sequence": originalSeq},
 				{"status": "done", "folded_into": carrier, "fold_reason": reason, "labels": []string{"legion"}, "expected_sequence": originalSeq},
 				{"status": "done", "folded_into": carrier, "fold_reason": reason},
+				{"status": "done", "fold_reason": reason, "expected_sequence": originalSeq},
 			} {
 				response := owner.Send(t, http.MethodPatch, path, invalid)
 				if response.Code != http.StatusBadRequest {

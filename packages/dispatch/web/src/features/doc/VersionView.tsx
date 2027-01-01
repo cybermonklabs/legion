@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { api, isReadRefusal } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -21,6 +21,7 @@ import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { defineKey, useDocumentDefine } from "./document-define";
+import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-paragraphs";
 import { DocumentReferences } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
@@ -38,6 +39,7 @@ export interface VersionViewProps {
   definePlace: DefinitionPlace | undefined;
   highlight: Highlight | undefined;
   issueKey: string | null;
+  keepsDrawnOnRefusal?: boolean;
   keyScope: "document" | "inbox";
   owner: DocumentOwner | undefined;
   servedAsk?: (blockId: string) => ServedAsk | undefined;
@@ -52,6 +54,7 @@ export function VersionView({
   definePlace,
   highlight,
   issueKey,
+  keepsDrawnOnRefusal = false,
   keyScope,
   owner,
   servedAsk,
@@ -199,7 +202,10 @@ export function VersionView({
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
   }
-  if (markdown === undefined) {
+  if (
+    markdown === undefined ||
+    (!keepsDrawnOnRefusal && versionQuery.isError && isReadRefusal(versionQuery.error))
+  ) {
     return <p>Could not load this document version.</p>;
   }
 
@@ -224,6 +230,12 @@ export function VersionView({
         {}
         <ReadTogether waiting={renderError === undefined}>
           <DocumentReferences editor={editorHandle} source={textSource} />
+          <DocumentParagraphs
+            classifier={classifyIssueQueryParagraph}
+            editor={editorHandle}
+            highlight={highlighted}
+            replacesSource={baseline === undefined}
+          />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
             return (

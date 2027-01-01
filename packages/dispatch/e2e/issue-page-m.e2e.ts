@@ -4750,26 +4750,30 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
       await expect(drawn.locator("table"), "the turn's table is not drawn").toHaveCount(1);
       await expect(drawn.locator("pre"), "the turn's code is not drawn").toHaveCount(1);
       await nextFrames(page);
-      const widths = await drawn.evaluate((item) => {
-        let box = item.parentElement;
-        while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) {
-          box = box.parentElement;
-        }
-        const table = item.querySelector("table");
-        return {
-          client: box?.clientWidth ?? 0,
-          scroll: box?.scrollWidth ?? 0,
-          table: table?.scrollWidth ?? 0,
-        };
-      });
+      const readWidths = () =>
+        drawn.evaluate((item) => {
+          let box = item.parentElement;
+          while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) {
+            box = box.parentElement;
+          }
+          const table = item.querySelector("table");
+          return {
+            client: box?.clientWidth ?? 0,
+            scroll: box?.scrollWidth ?? 0,
+            table: table?.scrollWidth ?? 0,
+          };
+        });
+      await expect
+        .poll(async () => {
+          const { client, table } = await readWidths();
+          return table - client;
+        }, `at ${size.width} px the table is no wider than Details, so the row proves nothing`)
+        .toBeGreaterThan(0);
+      const widths = await readWidths();
       expect(
         widths.client,
         `at ${size.width} px the history has no box it scrolls in`
       ).toBeGreaterThan(0);
-      expect(
-        widths.table,
-        `at ${size.width} px the table is no wider than Details, so the row proves nothing`
-      ).toBeGreaterThan(widths.client);
       readings.push({ client: widths.client, scroll: widths.scroll, width: size.width });
     } finally {
       await context.close();

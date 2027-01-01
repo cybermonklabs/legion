@@ -1,8 +1,8 @@
 package apicode
 
 var (
-	AskMissing        = Condition{"ask missing"}
-	EventIDMalformed  = Condition{"event id is not a positive integer"}
+	AskMissing         = Condition{"ask missing"}
+	EventIDMalformed   = Condition{"event id is not a positive integer"}
 	AskEventOutOfScope = Condition{"ask event missing or outside the requested scope"}
 )
 
@@ -75,7 +75,6 @@ var (
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
-	FollowerSessionTooLong  = Condition{"new follower's session ID over the longest one the server stores"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 

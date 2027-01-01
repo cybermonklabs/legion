@@ -65,7 +65,17 @@ const documentShutdownTimeout = docs.ShutdownDrainBudget + documentShutdownReser
 
 const documentShutdownReserve = 5 * time.Second
 
-const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutdownTimeout
+const shutdownAfterDrain = documentShutdownTimeout + shutdownExitReserve
+
+const httpDrainBeforeDocuments = stopGrace - shutdownAfterDrain
+
+func shutdownGrace(boot bootConfig) time.Duration {
+	return cmp.Or(boot.StopGrace, stopGrace)
+}
+
+func httpDrainWithin(grace time.Duration) time.Duration {
+	return grace - shutdownAfterDrain
+}
 
 const silentProbes = 3
 
@@ -221,6 +231,7 @@ type shutdownPlan struct {
 	running       func() map[string]int
 	deregister    func()
 	outboxStopped <-chan struct{}
+	grace         time.Duration
 	httpDrain     time.Duration
 	probes        silenceBounds
 	lines         *accesslog.Lines
@@ -234,12 +245,14 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr,
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
+	grace := cmp.Or(plan.grace, stopGrace)
+	exitDeadline := plan.progress.clock.Now().Add(grace - shutdownExitReserve)
 	beginStop(exitDeadline)
 	plan.pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
+	plan.httpDrain = cmp.Or(plan.httpDrain, httpDrainWithin(grace))
 	shutdown(plan, exitDeadline)
-	closeAccessLines(plan.lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
+	closeAccessLines(plan.lines, max(0, min(accessDrainBound, exitDeadline.Sub(plan.progress.clock.Now()))))
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err

@@ -118,7 +118,6 @@ go_library(
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/launcherwire",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
@@ -526,6 +525,31 @@ go_test_part(
     tools = [
         "git",
         "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "composed_blocker_delivery_cutover_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestComposedBlockerDeliveryCutover"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = ["postgres_dispatch"],
+    shared = True,
+    tools = [
+        "bun",
+        "git",
+        "jj",
+        "tmux",
     ],
 )
 

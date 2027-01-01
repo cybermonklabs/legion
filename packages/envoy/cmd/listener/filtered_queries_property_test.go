@@ -93,7 +93,7 @@ func checkFilteredQueryWalk(t *testing.T, walkNumber uint64) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
 	d, sessionClock := stalledSessionsRigOn(t, uri)
-	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil)
 	sessions := sessionsHandler(d)
 	const seed = 8474
 	stream := 11 + walkNumber
@@ -337,7 +337,7 @@ func (w *filteredQueryWalk) remove(sessionID string) {
 func (w *filteredQueryWalk) register(sessionID string) {
 	w.t.Helper()
 	entry := session.SessionEntry{MachineID: "test-machine", Dir: "/fq/" + sessionID, Title: w.pick([]string{"writer", "reviewer"})}
-	if _, _, err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry, nil); err != nil {
+	if _, err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry, nil); err != nil {
 		w.t.Fatalf("register %s: %v", sessionID, err)
 	}
 	w.lastSeen[sessionID] = w.clock.Now().UnixMilli()

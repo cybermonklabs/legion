@@ -2,14 +2,20 @@ import { issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { infiniteQueryOptions, queryOptions, skipToken } from "@tanstack/react-query";
 
 import { ApiError, api, type IssueReferencePresentation, type IssueReferenceShape } from "./client";
+import { sameRead } from "./read-purpose";
 
 export type ReferenceDirection = "out" | "in";
 
 const PAGE_SIZE = 50;
 
-async function readReferenceShape(issueKey: string, shape: IssueReferenceShape) {
+async function readReferenceShape(
+  issueKey: string,
+  shape: IssueReferenceShape,
+  ...signal: [AbortSignal?]
+) {
+  const same = sameRead();
   try {
-    return await api.getIssueReferences(issueKey, shape);
+    return await api.getIssueReferences(issueKey, shape, ...signal);
   } catch (error) {
     if (
       !(error instanceof ApiError) ||
@@ -21,7 +27,7 @@ async function readReferenceShape(issueKey: string, shape: IssueReferenceShape) 
     ) {
       throw error;
     }
-    return api.getIssueReferences(issueKey);
+    return same(() => api.getIssueReferences(issueKey, undefined, ...signal));
   }
 }
 
@@ -46,12 +52,12 @@ export const issueReferencesPageQuery = (issueKey: string, direction: ReferenceD
   infiniteQueryOptions({
     queryKey: ["issue", issueKey, "references", direction],
     initialPageParam: 0,
-    queryFn: async ({ pageParam }): Promise<ReferenceDisclosurePage> => {
-      const answer = await readReferenceShape(issueKey, {
-        direction,
-        limit: PAGE_SIZE,
-        offset: pageParam,
-      });
+    queryFn: async ({ pageParam, signal }): Promise<ReferenceDisclosurePage> => {
+      const answer = await readReferenceShape(
+        issueKey,
+        { direction, limit: PAGE_SIZE, offset: pageParam },
+        signal
+      );
       if ("items" in answer) return answer;
       if ("references_count" in answer) throw new Error("Expected reference rows, not counts.");
       const sections = issueReferenceSections(answer);

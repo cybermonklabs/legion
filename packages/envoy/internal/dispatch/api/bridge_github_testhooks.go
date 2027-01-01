@@ -7,9 +7,11 @@ import (
 	apicontext "context"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	apireviewer "github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -24,4 +26,8 @@ func ServerGithubSnippetsForTest(v *server) *core.GitHubSnippetFiles { return &v
 
 var ServerRunGitHubSnippetEvictionsForTest = func(apiMoveServer *server, arg0 context.Context, arg1 <-chan struct{}) {
 	(&github.Server{Server: apiMoveServer.Server}).RunGitHubSnippetEvictions(arg0, arg1)
+}
+
+func ServerGitHubSnippetEvictionsForTest(v *server, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
+	return github.GitHubSnippetEvictionsForTest(&github.Server{Server: v.Server}, v.Deps.Store.Pool, wake, c)
 }

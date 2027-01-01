@@ -62,48 +62,64 @@ func (s *Server) QueueApprovalReviews(
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
+	reviews, err := s.QueueApprovalReviewReceipts(ctx, tx, ledger, artifact, request, document, state, actor, reason, askID)
+	return reviews.Primary, reviews.Events, err
+}
+
+// ApprovalReviews holds the review of the named document, every review, and their events.
+type ApprovalReviews struct {
+	Primary *model.ArtifactReview
+	All     []*model.ArtifactReview
+	Events  []*model.Event
+}
+
+// QueueApprovalReviewReceipts queues reviews for each approval document and returns their receipts.
+func (s *Server) QueueApprovalReviewReceipts(
+	ctx context.Context,
+	tx pgx.Tx,
+	ledger *docs.Ledger,
+	artifact model.Artifact,
+	request *model.AskApproval,
+	document model.AskApprovalDocument,
+	state string,
+	actor model.Actor,
+	reason *string,
+	askID *string,
+) (ApprovalReviews, error) {
 	documents, err := docs.UnderWriteSchema(ctx, func() ([]model.AskApprovalDocument, error) {
 		return s.Deps.SpecForm.ApprovalDocuments(ctx, tx, core.HoldTerms(tx), request, document, state)
 	})
 	if err != nil {
-		return nil, nil, err
+		return ApprovalReviews{}, err
 	}
-	named := new(model.ArtifactReview)
-	appended := make([]*model.Event, 0, len(documents))
+	reviews := ApprovalReviews{
+		Primary: new(model.ArtifactReview),
+		All:     make([]*model.ArtifactReview, 0, len(documents)),
+		Events:  make([]*model.Event, 0, len(documents)),
+	}
 	for _, document := range documents {
-		reviewed, review := artifact, named
+		reviewed, review := artifact, reviews.Primary
 		if document.ArtifactID != artifact.ID {
 			var err error
 			if reviewed, err = core.ArtifactMetadata(ctx, tx, document.ArtifactID); err != nil {
-				return nil, nil, err
+				return ApprovalReviews{}, err
 			}
 			review = new(model.ArtifactReview)
 		}
-		reviewEvent, err := s.QueueApprovalReview(ctx, tx, ledger, reviewed, document, state, actor, reason, askID, review)
-		if err != nil {
-			return nil, nil, err
+		if err := core.TaskApprovalReviewChanged(ctx, tx, reviewed.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
+			return ApprovalReviews{}, err
 		}
-		appended = append(appended, reviewEvent)
+		reviewEvent := new(model.Event)
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			return ledger.QueueReview(b, s.Deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
+				actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
+					*review, *reviewEvent = written, event
+				})
+		}); err != nil {
+			return ApprovalReviews{}, err
+		}
+		reviews.All = append(reviews.All, review)
+		reviews.Events = append(reviews.Events, reviewEvent)
 	}
-	return named, appended, nil
-}
-
-// QueueApprovalReview records one review of the document version and its event in the ledger.
-func (s *Server) QueueApprovalReview(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact,
-	document model.AskApprovalDocument, state string, actor model.Actor, reason, askID *string, review *model.ArtifactReview,
-) (*model.Event, error) {
-	if err := core.TaskApprovalReviewChanged(ctx, tx, artifact.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
-		return nil, err
-	}
-	reviewEvent := new(model.Event)
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return ledger.QueueReview(b, s.Deps.Events, artifact, document.Version, state, docs.ReviewKindPerson,
-			actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
-				*review, *reviewEvent = written, event
-			})
-	}); err != nil {
-		return nil, err
-	}
-	return reviewEvent, nil
+	return reviews, nil
 }

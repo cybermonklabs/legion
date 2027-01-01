@@ -677,7 +677,8 @@
         "{\"reason\":\"copy_missing\",\"last_lost_log_seq\":\"10\",\"log_seq\":\"10\",\"log_time\":\"1798499999000000001\",\"since\":1798499999000}",
         "{\"reason\":\"stood_still\",\"log_seq\":\"10\",\"log_time\":\"1798499999000000001\",\"since\":1798499999000}",
         "{\"reason\":\"future\",\"log_seq\":\"10\",\"since\":1}",
-        "{\"reason\":\"stood_still\",\"since\":1,\"since\":2}"
+        "{\"reason\":\"stood_still\",\"since\":1,\"since\":2}",
+        "{\"reason\":\"stood_still\",\"since\":1,\"sinc\\u0065\":2}"
       ]
     }
   },

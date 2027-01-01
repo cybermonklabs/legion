@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+
 	"net/http"
+
 	"reflect"
 
 	"sync"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -178,7 +181,7 @@ func (s *Server) recordBrokerSession(r *http.Request, verified ciphertoken.Verif
 	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, err
 	}
-	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
+	if err := s.recordSessionToken(r, verified.Caller); err != nil {
 		return model.Actor{}, err
 	}
 	caller, keptUntil, err := s.Deps.BrokerTokens.Recheck(r.Context(), r, verified)
@@ -365,12 +368,6 @@ type sessionRecord struct {
 	use     store.SessionUse
 }
 
-// sessionRecords is the sessions this process tied (recordSessionToken), each with the person it
-// tied it to, so that a session's later requests write nothing. Another process can tie the
-// session to another person since (the newest tie decides, access.SessionOfAnotherPerson), so a
-// tie any process announces on events.SessionAccessChannel, and a reconnect of the notice hub,
-// which may have missed one, forget them all (forget). forgotten counts those, so that a tie
-// written before a forget and remembered after it is not remembered.
 type sessionRecords struct {
 	mu        sync.Mutex
 	order     list.List
@@ -379,7 +376,7 @@ type sessionRecords struct {
 	missed    map[missedRecord]int
 }
 
-func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
+func (s *Server) recordSessionToken(r *http.Request, caller ciphertoken.Caller) error {
 	if s.Deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
 		return nil
 	}
@@ -396,8 +393,9 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	if err := s.tieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
-		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	newest, err := s.tieSessionToken(r, caller)
+	if err != nil || !newest {
+		return err
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()
@@ -405,6 +403,28 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 		records.remember(session).person = person
 	}
 	return nil
+}
+
+func (s *Server) tieSessionToken(r *http.Request, caller ciphertoken.Caller) (bool, error) {
+	tie := func(proof access.SessionProof) (bool, error) {
+		return s.tieSession(r.Context(), s.Deps.Store.Pool, caller.Session, caller.Person, proof)
+	}
+	newest, err := tie(access.ProofUnasked)
+	if errors.Is(err, access.ErrSessionHolderUnasked) {
+		current, asked := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, caller.KeyThumbprint)
+		if asked != nil {
+			return false, s.VerifyRefusal(r, asked)
+		}
+		proof := access.ProofHeld
+		if current.SessionHeldByAnother {
+			proof = access.ProofHeldByAnother
+		}
+		newest, err = tie(proof)
+	}
+	if err != nil {
+		return false, fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	}
+	return newest, nil
 }
 
 func (records *sessionRecords) remember(session string) *sessionRecord {
@@ -434,7 +454,7 @@ func (records *sessionRecords) Forget() {
 }
 
 func proofStoreFault(ctx context.Context, err error) string {
-	var refused *pgconn.PgError
+	refused := store.ReadSQLState(err).PgError()
 	var unconnected *pgconn.ConnectError
 	switch {
 	case store.ClientLeft(ctx, err):
@@ -443,7 +463,7 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "timeout"
 	case errors.As(err, &unconnected):
 		return "unreachable"
-	case errors.As(err, &refused):
+	case refused != nil:
 		return "sqlstate " + refused.Code
 	}
 	return "failed"

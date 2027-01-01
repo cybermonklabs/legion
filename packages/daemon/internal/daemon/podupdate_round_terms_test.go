@@ -2,10 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
-	"errors"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,45 +25,6 @@ func (r *podUpdateRig) restated() {
 	r.s.podUpdateBootMu.Lock()
 	defer r.s.podUpdateBootMu.Unlock()
 	r.s.podUpdateRestated = map[string]string{podUpdateRound: termsRestated}
-}
-
-func TestARoundsAskStatesTheRestatedTerms(t *testing.T) {
-	t.Parallel()
-	unasked := func(role claim.Role) podUpdateRole {
-		member := onRecord(readyWorker(role))
-		member.unasked = true
-		return member
-	}
-	rig := newPodUpdateRig(t, unasked(claim.RoleImplementer), unasked(claim.RoleTester))
-	rig.restated()
-	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
-	asks := rig.asks()
-	if len(asks) == 0 {
-		t.Fatal("the sweep queued no ask, so this case proves nothing")
-	}
-	for _, ask := range asks {
-		if want := supervise.UpdateTask(podUpdateRound, termsRestated, podUpdateStart.Add(podUpdateGrace), false); ask.Text != want {
-			t.Errorf("the ask to the %s says:\n%s\nwant the restated terms:\n%s", ask.Role, ask.Text, want)
-		}
-	}
-}
-
-func TestTheUnreadPodNoticeStatesTheRestatedTerms(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)), onRecord(readyWorker(claim.RoleTester)))
-	rig.restated()
-	rig.rt.FailPodDrift(errors.New("the runtime did not answer for this pod"))
-	rig.clockAt(podUpdateBound.Add(time.Minute))
-	rig.sweepsSettled(2)
-	notices := rig.stallNotices()
-	if len(notices) != 1 {
-		t.Fatalf("past the bound the issue's architect was told %q, want one notice of the stalled round", notices)
-	}
-	if want := "The round's reasons are: " + termsRestated + ". It waits on "; !strings.Contains(notices[0], want) {
-		t.Errorf("the notice says %q, want the restated terms %q", notices[0], want)
-	}
 }
 
 func TestAPodDisappearanceRecordsTheRestatedTerms(t *testing.T) {

@@ -278,8 +278,6 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "boolean", hub.InputProperties["streamsOperatorMade"].Type)
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
 	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
-	require.Equal(t, "string", hub.InputProperties["waitingItemsMetricsImage"].Type)
-	require.True(t, hub.InputProperties["waitingItemsMetricsImage"].Plain)
 	staticPublishDeny := hub.InputProperties["staticPublishDeny"]
 	require.Equal(t, "array", staticPublishDeny.Type)
 	require.Equal(t, "string", staticPublishDeny.Items.Type)
@@ -452,6 +450,8 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		{"azureChatEndpoint", "string"}, {"azureChatDeployment", "string"},
 		{"azureChatApiVersion", "string"}, {"azureChatScope", "string"},
 		{"azureChatTokensPerMinute", "integer"},
+		{"azureRerankEndpoint", "string"}, {"azureRerankDeployment", "string"}, {"rerankTimeout", "string"},
+		{"rerankEverySearch", "boolean"},
 		{"chatEndpoint", "string"}, {"chatModel", "string"}, {"chatTokenSecret", "string"},
 	} {
 		require.Equal(t, input.typ, dispatch.InputProperties[input.name].Type, input.name)

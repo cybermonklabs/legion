@@ -49,6 +49,16 @@ cleanup() {
   for pid in "${replay_pids[@]}"; do
     wait "$pid" || true
   done
+  # On a push to main the runner is thrown away after this job, so the trees stay: removing them took up to 108 s
+  # of this step's time. Only their Bazel servers are asked to shut down, since each holds memory.
+  if [[ $main_push == true ]]; then
+    local stop_started=$SECONDS failed=0
+    for tree in "${own_trees[@]}"; do
+      (cd "$tree" && timeout --kill-after=1s 10s "$bazel" shutdown) > /dev/null 2>&1 || failed=$((failed + 1))
+    done
+    ((${#own_trees[@]} == 0)) || printf 'test inventory: ran bazel shutdown in %s trees in %s s; failed or cut after 10 s: %s\n' "${#own_trees[@]}" "$((SECONDS - stop_started))" "$failed"
+    return
+  fi
   for tree in "${own_trees[@]}"; do
     (cd "$tree" && "$bazel" clean --expunge) > /dev/null 2>&1 || true
     git worktree remove --force "$tree" > /dev/null 2>&1 || true

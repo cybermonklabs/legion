@@ -44,8 +44,6 @@ func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.B
 
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
 	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	served := tree.Deps.SpecForm
 	const scale = 4
 	sizes := []int{301, scale * 301}
 	for _, test := range []struct {
@@ -56,6 +54,9 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 		{name: "clean", body: "Dispatch shows the person each question."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree := newRootedFormTree(t)
+			served := tree.Deps.SpecForm
 			issues := map[int]apitest.FormIssue{}
 			for _, count := range sizes {
 				var spec strings.Builder

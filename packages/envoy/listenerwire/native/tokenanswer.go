@@ -22,10 +22,9 @@ const notCanonical = "not the one text of what it holds"
 // Member says whether the person behind the token sees every public project (TokenMemberFull) or only
 // the projects that name them (TokenMemberLimited). It is "" where the token's request did not ask for
 // it or where nobody can tell, and a reader then takes the person for limited; the text then has no
-// member. The word is no proof, since a person can become limited while the token lives. Where the token
-// names a person, nobody acts on TokenMemberFull before a sign-in at the hub has compared it with what the
-// auth service finds about the person then, and whoever takes it straight from the check of a token
-// compares it himself. A token that names no person keeps its word until it expires.
+// member. The word is what the auth service found about the person when it gave the token, and it stands
+// until the token ends: when it expires, or as soon as Dispatch tells the auth service that the person
+// became limited.
 //
 // Its text is one JSON object with no white space, with the members scope, read_only, approve_only,
 // projects, owner, binding_generation, on_behalf_of and member in this order. One authority has one

@@ -13,6 +13,8 @@ const OtherControllerProject = "OTH"
 
 func ControllerAPIPath(project string) string { return "/api/v1/projects/" + project + "/controller" }
 
+func ControllerReadPath(project string) string { return "/api/v2/projects/" + project + "/controller" }
+
 type ControllerAPIRecord struct {
 	Session       *string    `json:"session"`
 	StatusSession *string    `json:"status_session"`

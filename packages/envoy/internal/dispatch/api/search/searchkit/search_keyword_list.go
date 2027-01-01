@@ -428,17 +428,13 @@ select titled.*, false as open, null as matched` + sure + ` from (` + strings.Jo
 func (p SearchParameters) keywordListPath(ctx context.Context, tx pgx.Tx, projects []string, deadline time.Time) (searchBM25Path, error) {
 	limit := cmp.Or(p.wideRows, core.SearchKeywordListWideRows)
 	var wide, recounted bool
-	if err := tx.QueryRow(ctx, core.SearchKeywordListRowsKept, projects, limit).Scan(&wide, &recounted); err != nil {
-		return 0, fmt.Errorf("read the number of search_items rows of the search's projects: %w", err)
-	}
-	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
+	kept := tx.QueryRow(ctx, core.SearchKeywordListRowsKept, projects, limit)
+	if err := p.scanThenSetBound(ctx, tx, kept, deadline, "read the number of search_items rows of the search's projects", &wide, &recounted); err != nil {
 		return 0, err
 	}
 	if recounted {
-		if err := tx.QueryRow(ctx, core.SearchKeywordListRowsReached, projects, limit).Scan(&wide); err != nil {
-			return 0, fmt.Errorf("count the search_items rows of the search's projects: %w", err)
-		}
-		if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
+		reached := tx.QueryRow(ctx, core.SearchKeywordListRowsReached, projects, limit)
+		if err := p.scanThenSetBound(ctx, tx, reached, deadline, "count the search_items rows of the search's projects", &wide); err != nil {
 			return 0, err
 		}
 	}

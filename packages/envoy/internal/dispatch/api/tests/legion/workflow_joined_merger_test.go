@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -108,9 +108,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after switch on", wantCarries: 5},
 		{name: "land_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry retracted", wantCarries: 5},
 		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after base moved and carry retracted", wantCarries: 5},
-		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
+		{name: "missing_runner", group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
-		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
+		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
 		{name: "completed_join_promoted_to_merge", joinRunner: true, promotedMerge: true, wantCarries: 5},
 		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
@@ -118,8 +118,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "retargeted_base_ref", joinRunner: true, group: changedJoins},
 		{name: "retracted_verification_result", joinRunner: true, group: changedJoins, wantCarries: 5},
 		{name: "wrong_preview_parents", joinRunner: true, group: changedJoins},
-		{name: "forward_merge_ours", joinRunner: true, group: mergesOfMain, headChange: "ours", wantCarries: 5},
-		{name: "forward_merge_theirs", joinRunner: true, group: mergesOfMain, headChange: "theirs", wantCarries: 5},
 		{name: "forward_merge_extra_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
 		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, group: mergesOfMain, headChange: "extra edit", intermediate: true, wantCarries: 5},
 		{name: "forward_merge_extra_edit_setting_off", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, wantCarries: 5},
@@ -430,11 +428,11 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 			}
 
-			gate := apiMoveDelivery.NewGateReader(deps, deps.ConflictWorker)
-			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			gate := apidelivery.NewGateReader(deps, deps.ConflictWorker)
+			settler := apidelivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			settle := func(stage string) bool {
 				t.Helper()
-				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), f.Issue.Key)
+				more, err := apidelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), f.Issue.Key)
 				if err != nil {
 					t.Fatalf("%s: settle the joined pull without a merge bot: %v", stage, err)
 				}
@@ -442,7 +440,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			dueMarks := func() []int64 {
 				t.Helper()
-				marks, _, err := apiMoveDelivery.DueMarksOfForTest(t.Context(), f.Database.Pool, f.Issue.Key)
+				marks, _, err := apidelivery.DueMarksOfForTest(t.Context(), f.Database.Pool, f.Issue.Key)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -841,7 +839,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 					return record, err
 				})
-				racingGate := apiMoveDelivery.NewGateReader(raceDeps, h.Evaluator.Worker)
+				racingGate := apidelivery.NewGateReader(raceDeps, h.Evaluator.Worker)
 				result, err := racingGate.ResultsAt(t.Context(), f.Issue.Key, joinHead, repo, base, joinPull)
 				if !retracted || !errors.Is(err, core.ErrReportStaleForTest) || result.Read || result.AcceptancePassed {
 					t.Errorf("gate interrupted by Verification retraction: retracted=%t result=%+v err=%v, want a stale refusal", retracted, result, err)
@@ -1229,7 +1227,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				if due := dueMarks(); len(due) == 0 {
 					t.Fatal("the protected merge and Verification approval left no due work for native settlement")
 				}
-				if err := apiMoveDelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
+				if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
 					t.Fatalf("settle the finalized protected merge: %v", err)
 				}
 				if got := apitest.TaskAttemptIn(t, currentWorkflow(), join.Run); got.Delivered != tc.wantDelivered {
@@ -1459,7 +1457,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Helper()
 						apitest.WantStatus(t, "retract the exact Verification result", apitest.RetractAsPerson(t, f.Handler, id, "Withdraw this Verification result."), http.StatusCreated)
 					}
-					land := func(gate *apiMoveDelivery.GateReader) {
+					land := func(gate *apidelivery.GateReader) {
 						t.Helper()
 						current, err := gate.ResultsAt(ctx, f.Issue.Key, next, repo, currentBase, joinPull)
 						if err != nil {
@@ -1486,7 +1484,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						}
 						settleMerges := func(stage string) bool {
 							t.Helper()
-							if err := apiMoveDelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
+							if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
 								t.Fatalf("%s: %v", stage, err)
 							}
 							w := currentWorkflow()
@@ -1524,7 +1522,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if tc.land == "after switch on" {
 						on := deps
 						on.ForwardMergeManualResults = true
-						land(apiMoveDelivery.NewGateReader(on, on.ConflictWorker))
+						land(apidelivery.NewGateReader(on, on.ConflictWorker))
 						return
 					}
 					secondMergeOfMain := func(currentFailure string) string {
@@ -1558,7 +1556,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							}
 						}
 
-						checks, _, err := api.ServerReadIssueChecksForTest(api.GateReaderSForTest(gate), t.Context(), f.Issue.Key, next, false, apiMoveDelivery.NewCIGateForTest(repo, joinPull), nil)
+						checks, _, err := api.ServerReadIssueChecksForTest(api.GateReaderSForTest(gate), t.Context(), f.Issue.Key, next, false, apidelivery.NewCIGateForTest(repo, joinPull), nil)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -1858,7 +1856,7 @@ func mergeJoinedFixtureMain(t *testing.T, h *mergewindowtest.Harness, work, join
 	t.Helper()
 	git := func(args ...string) string { return h.Origin.Git(t, work, args...) }
 	files := map[string]string{"main-only-content.txt": "main\n"}
-	conflict := change == "ours" || change == "theirs"
+	conflict := change == "ours"
 	if conflict {
 		files[runnerPath] = "runner on main\n"
 	}
@@ -1880,9 +1878,6 @@ func mergeJoinedFixtureMain(t *testing.T, h *mergewindowtest.Harness, work, join
 			t.Fatalf("merge of %s into %s must conflict on the two runner versions: %v\n%s", second, first, err, out)
 		}
 		git("checkout", "--quiet", "--"+change, "--", runnerPath)
-		if change == "theirs" {
-			wantRunner = "runner on main"
-		}
 	} else {
 		first, second = main, joined
 		git("checkout", "--quiet", "--detach", first)

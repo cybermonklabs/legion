@@ -192,6 +192,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(askroutes.DeclineAskStateInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:             rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "assignee"}:                rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(apiissues.IssueDesignGatesInput{}), "open"}:              rawField{Fragment: map[string]any{"type": []any{"null", "boolean"}}},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "components"}:              rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
@@ -227,7 +228,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "the JSON body the single read named by read answers, as its own route " +
 			"answers it: that route's success body, or its refusal at status",
 	}},
-	{reflect.TypeOf(documents.ApprovalReviewCorrectionInput{}), "expected_edited_at"}: rawField{
+	{reflect.TypeOf(approvalReviewCorrectionInput{}), "expected_edited_at"}: rawField{
 		Fragment: openAPITimestamp, Nullable: true,
 	},
 }
@@ -239,11 +240,6 @@ type itemUnion struct {
 
 var itemUnions = map[reflect.Type]itemUnion{
 	reflect.TypeOf(apiinbox.MarkItemV2{}): {Key: "kind", Arms: apiinbox.MarkArms},
-}
-
-func multipartFieldDeclared(name string) bool {
-	_, declared := MultipartSchema(false)["properties"].(map[string]any)[name]
-	return declared
 }
 
 var (

@@ -4466,6 +4466,7 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     await openIssuesTab(page, key, "Board");
     await showDoneInFull(page);
     const card = page.locator(`[data-board-card="${parent.key}"]`);
+    await page.locator('[data-board-column="retro"]').scrollIntoViewIfNeeded();
     await card.focus();
     await expect(card).toBeFocused();
     holding = true;
@@ -4763,6 +4764,7 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
         await showDoneInFull(page);
         const moved = parent.key;
         const card = page.locator(`[data-board-card="${moved}"]`);
+        await page.locator('[data-board-column="retro"]').scrollIntoViewIfNeeded();
         await card.focus();
         await expect(card).toBeFocused();
         holding = true;

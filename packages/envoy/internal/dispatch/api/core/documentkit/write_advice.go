@@ -92,21 +92,22 @@ func (s *Server) computeWriteAdvice(
 	row *AdviceIssueRow,
 ) (*displaymodel.WriteAdvice, error) {
 	advice := &displaymodel.WriteAdvice{YourOpenAsks: []displaymodel.AdviceAsk{}, IssueStatus: status}
-	if err := s.Hooks.BeforeAdviceQuery(ctx, tx, "session_writes_since_human"); err != nil {
-		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
-	}
 	count := 0
-	if err := tx.QueryRow(ctx, sessionWritesSinceHumanQuery, issueKey, actor.ID).Scan(&count); err != nil {
+	err := s.Hooks.BeforeAdviceQuery(ctx, tx, "session_writes_since_human")
+	if err == nil {
+		err = tx.QueryRow(ctx, sessionWritesSinceHumanQuery, issueKey, actor.ID).Scan(&count)
+	}
+	if err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
 	if slices.Contains(sessionWriteTypes, appending) {
 		count = min(count+1, contracts.SessionWritesSinceHumanMax)
 	}
 	advice.SessionWritesSinceHuman = &count
-	if err := s.Hooks.BeforeAdviceQuery(ctx, tx, "your_open_asks"); err != nil {
-		return nil, &adviceQueryError{query: "your_open_asks", err: err}
-	}
-	rows, err := tx.Query(ctx, `
+	var rows pgx.Rows
+	err = s.Hooks.BeforeAdviceQuery(ctx, tx, "your_open_asks")
+	if err == nil {
+		rows, err = tx.Query(ctx, `
 		select a.id::text, a.question from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Author, askrows.Question, askrows.CreatedAt, askrows.NodeOpen)+` a
 		where a.issue_key = $1
 		  and a.author->>'kind' = 'session' and a.author->>'id' = $2
@@ -115,6 +116,7 @@ func (s *Server) computeWriteAdvice(
 		order by a.created_at, a.id
 		limit $4
 	`, issueKey, actor.ID, moved.Excluded, adviceOpenAskLimit, moved.Opened)
+	}
 	if err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
@@ -145,13 +147,10 @@ func (s *Server) computeWriteAdvice(
 func (s *Server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string, row *AdviceIssueRow) (*bool, error) {
 	var managed bool
 	readErr, lostErr := ReadOnSavepoint(ctx, tx, func(walk pgx.Tx) error {
-		if err := s.Hooks.BeforeAdviceQuery(ctx, walk, "legion_managed_status"); err != nil {
-			return err
-		}
-		var err error
-		if row != nil {
+		err := s.Hooks.BeforeAdviceQuery(ctx, walk, "legion_managed_status")
+		if err == nil && row != nil {
 			managed, err = legionManagedStatusOfRow(ctx, walk, issueKey, row.Project, row.Parent, row.Labels)
-		} else {
+		} else if err == nil {
 			managed, err = core.LegionManagedStatus(ctx, walk, issueKey)
 		}
 		return err
@@ -196,15 +195,16 @@ func declinedAskHead(body string) string {
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 func (s *Server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]displaymodel.AdviceDeclinedAsk, error) {
-	if err := s.Hooks.BeforeAdviceQuery(ctx, tx, "declined_asks"); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `
+	var rows pgx.Rows
+	err := s.Hooks.BeforeAdviceQuery(ctx, tx, "declined_asks")
+	if err == nil {
+		rows, err = tx.Query(ctx, `
 		select a.id::text, a.question, coalesce(a.resolution->>'reason', '')
 		from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Question, askrows.CreatedAt, askrows.Resolution)+` a
 		where a.issue_key = $1 and a.`+declinedResolution+`
 		order by a.created_at, a.id
 	`, issueKey)
+	}
 	if err != nil {
 		return nil, err
 	}

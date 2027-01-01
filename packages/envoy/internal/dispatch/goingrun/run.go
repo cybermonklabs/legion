@@ -181,14 +181,15 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 	var queued int
 	var followed bool
+	var at time.Time
 	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
 	// this also holds if two start transactions began in a different order than they locked.
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
-			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid),
+			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid), now(),
 			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end
-		`, login, run.Continues, about, credential).Scan(&queued, &followed, &sees)
+		`, login, run.Continues, about, credential).Scan(&queued, &followed, &at, &sees)
 	}); err != nil {
 		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
@@ -232,19 +233,19 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		}
 		chip = encoded
 	}
+	if err := writeGoingRunInteraction(ctx, tx, run.ID, login, project, conversation, at); err != nil {
+		return Run{}, err
+	}
 	written, err := scanRun(tx.QueryRow(ctx, `
-		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode,
+		insert into going_runs as r (id, author_login, created_at, conversation_id, words, context, continues, kind, level, mode,
 		  line, state, shape, client, caller_kind, caller_id, asked_by)
-		values ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6::uuid, nullif($7, ''), $8, $9, nullif($10, ''),
-		  'queued', $11, $12, $13, $14, nullif($15, ''))
+		values ($1::uuid, null, null, null, $2, $3::jsonb, $4::uuid, nullif($5, ''), $6, $7, nullif($8, ''),
+		  'queued', $9, $10, $11, $12, nullif($13, ''))
 		returning `+runColumns,
-		run.ID, login, run.Words, chip, conversation, run.Continues, run.Kind, run.Level, run.Mode, run.Line, Shape,
+		run.ID, run.Words, chip, run.Continues, run.Kind, run.Level, run.Mode, run.Line, Shape,
 		run.Origin.Client(), run.Origin.CallerKind(), run.Origin.CallerID(), access.WriterMark(run.Asker)))
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)
-	}
-	if err := writeGoingRunInteraction(ctx, tx, written.ID, login, project, written.Conversation, written.CreatedAt); err != nil {
-		return Run{}, err
 	}
 	if err := store.AsOwner(ctx, tx, store.OwnerRecordsGoingRunGrant, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `

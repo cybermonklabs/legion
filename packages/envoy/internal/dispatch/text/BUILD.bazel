@@ -11,6 +11,7 @@ go_library(
         "digit_byte.go",
         "directive.go",
         "doc.go",
+        "drop_fences.go",
         "head_runes.go",
         "html_block.go",
         "origins.go",
@@ -26,9 +27,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/weborigin",
         "@com_github_pmezard_go_difflib//difflib",
+        "@org_golang_x_text//encoding/unicode",
     ],
 )
 
@@ -39,6 +42,7 @@ go_test(
         "code_test.go",
         "dashboard_pages_test.go",
         "diff_test.go",
+        "drop_fences_test.go",
         "fence_cases_test.go",
         "head_runes_test.go",
         "key_cases_test.go",

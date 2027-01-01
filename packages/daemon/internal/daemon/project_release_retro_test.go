@@ -349,7 +349,7 @@ func TestTheBootStartsAReleaseStoppedClaimPastAQueuedStartItsStopFences(t *testi
 	}); err != nil {
 		t.Fatalf("queue the start the stop fences and the start that ran after the stop: %v", err)
 	}
-	machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: closed.Tree, TreeEpoch: 1,
+	machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: closed.Tree,
 		Issue: closed.Key, Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
 		Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession), StoppedStartRow: fenced, LastStartRow: ran})
 	if err != nil {
@@ -540,7 +540,7 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 func releaseStoppedClaimOf(r *retroOutboxRig, issue record.Issue, role claim.Role) (*supervise.Machine, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue.Key, role)
-	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
 		Issue: issue.Key, Role: role, Generation: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
 		Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)})
 	if err != nil {

@@ -76,6 +76,10 @@ type Config struct {
 	// entries name.
 	BoxRequesterRoles map[identity.Account]string
 	PodRequesterRoles map[[2]string]string
+	// BROKER_ORDINARY_GRADE_CONFIG_FILE: path to the private JSON file for ordinary Linux grade
+	// admission and reads. Unset, the routes are unavailable. See Ordinary Linux grades in the
+	// broker operator guide for the file schema and provider permissions.
+	OrdinaryGrades *OrdinaryGrades
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -1193,7 +1197,8 @@ type Config struct {
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;
 	// stepdown is the leader step-down service, whose grant only publishes the leader
-	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
+	// step-downs of ENVOY_NOTIFICATIONS and of fan-out's two stores, with those of the readers of
+	// ENVOY_NOTIFICATIONS and of envoy_fanout, and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser), so its account may also hold an entry for the default
@@ -1223,6 +1228,12 @@ type Config struct {
 	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
 	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
 	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
+	// fanout and fanout-answer, the two logins of fan-out, whose one account has an entry of each: the
+	// first reads the stores and writes the copies (natsgrant.Fanout) and the second tells Dispatch who
+	// follows a topic (natsgrant.FanoutAnswer), each asked for by the CONNECT user of its kind's name
+	// (natscred.FanoutUser, natscred.FanoutAnswerUser). They take no machine id, no second entry of
+	// their kind and no other account than each other's, and require * and a Kubernetes ServiceAccount,
+	// and a release from before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
@@ -3670,6 +3681,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
+	}
+	if cfg.OrdinaryGrades, err = loadOrdinaryGrades(getenv(ordinaryGradeSetting), cfg.ServicesByAccount); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }

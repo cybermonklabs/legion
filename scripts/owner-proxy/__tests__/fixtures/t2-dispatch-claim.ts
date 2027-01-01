@@ -425,6 +425,7 @@ async function runBoundJudge() {
       hookCalls++;
       assert.partialDeepStrictEqual(job.work, workBinding);
       assert.deepEqual(await readJudgeFacts(job), facts);
+      return undefined;
     }
   );
   assert("completion" in running);

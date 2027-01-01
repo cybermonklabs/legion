@@ -19,6 +19,7 @@ import {
   PROJECT_KEY_PATTERN,
   uploadTypeFrom,
 } from "../dispatch-tools-constants";
+import { hasVisibleCharacter } from "../dispatch-verified-close";
 import { goBlankPattern, goTrimSpace } from "../go-blank";
 import { lazyList } from "../lazy-schema";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "../tool-schema";
@@ -556,12 +557,17 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event";
+  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
-  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
+  "A fold or an ended close requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If a fold's reply is lost, repeat the same command with the original value. If an ended close's reply is lost, read the issue and run the command again only if it is not closed: each run sends a new request_id, so Dispatch answers a repeat of a close that took effect with CLOSE_REVISION_STALE.";
+const ISSUE_UPDATE_ENDED_RULE =
+  "ended goes with status done, reason and expected_sequence alone, and without folded_into";
+const ISSUE_UPDATE_ENDED_REFUSAL = `${ISSUE_UPDATE_ENDED_RULE}: an ended close sends one close request to Dispatch for work that was abandoned or superseded, and names no carrier. Use folded_into alone for a fold, and send other fields in a call of their own.`;
+const ISSUE_UPDATE_ENDED_REASON_REFUSAL =
+  "an ended close's reason needs a visible character, a letter, digit, punctuation mark or symbol: Dispatch records it on the cancelled close for the person who reads why the work ended.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -584,6 +590,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "assignee",
   "external_links",
   "folded_into",
+  "ended",
   "remove_external_link",
   "route",
   "parent",
@@ -598,7 +605,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 
 const ISSUE_UPDATE_OPTIONS_RULE =
   "Use include_children or unlink_children with status. Give reason for done. For other statuses you can give expected_sequence. Omit all other update fields.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold, ${ISSUE_UPDATE_FENCE_RULE}. A fold requires expected_sequence. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold or an ended close, ${ISSUE_UPDATE_FENCE_RULE}. A fold or an ended close requires expected_sequence. ${ISSUE_UPDATE_ENDED_RULE}. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
@@ -646,6 +653,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly status?: unknown;
     readonly reason?: unknown;
     readonly folded_into?: unknown;
+    readonly ended?: unknown;
     readonly expected_sequence?: unknown;
     readonly title?: unknown;
     readonly labels?: unknown;
@@ -665,19 +673,30 @@ function issueUpdateProblem(value: unknown): string | undefined {
   };
   const reasonProblem = issueReasonProblem(input);
   const optionsProblem = issueStatusOptionsProblem(value as Readonly<Record<string, unknown>>);
+  const ended = input.ended === true;
+  const fields = value as Readonly<Record<string, unknown>>;
+  const endedAlone =
+    ISSUE_UPDATE_PATCH_FIELDS.every((field) => field === "ended" || fields[field] === undefined) &&
+    issueStatusOptionsOf(fields).length === 0;
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
       input.folded_into === undefined || input.status === "done",
       "folded_into goes only with status done.",
     ],
+    [!ended || (input.status === "done" && endedAlone), ISSUE_UPDATE_ENDED_REFUSAL],
     [
-      input.folded_into === undefined || input.expected_sequence !== undefined,
+      !ended || typeof input.reason !== "string" || hasVisibleCharacter(input.reason),
+      ISSUE_UPDATE_ENDED_REASON_REFUSAL,
+    ],
+    [
+      (input.folded_into === undefined && !ended) || input.expected_sequence !== undefined,
       ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL,
     ],
     [
       input.expected_sequence === undefined ||
         input.folded_into !== undefined ||
+        ended ||
         (input.reason === undefined && input.status !== "done"),
       ISSUE_UPDATE_FENCE_REFUSAL,
     ],
@@ -1287,10 +1306,11 @@ const DELIVERY_RANK_INPUT_RULE =
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
 export const API_ROUTE_PATTERN = /^\/api\/v[12](?=[/?]|$)/;
-
-const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
+const API_V1_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
 const API_APPROVAL_CORRECTION_PATH =
   /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/approval-review-corrections(?=\?|$)/;
+
+const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
 
 export function isSessionMoveAPIPath(path: string): boolean {
   return path === SESSION_MOVE_API_PATH;
@@ -1317,7 +1337,7 @@ export type DispatchKeyedCreateOutcome =
   | { readonly status: "refused"; readonly code: string };
 
 const API_PATH_RULE =
-  'path begins /api/v1 or /api/v2, or is exactly /auth/whoami for a GET. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2, or is /auth/whoami for a GET. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1333,23 +1353,20 @@ function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
   if (typeof path !== "string") return undefined;
   const named = JSON.stringify(path);
-  if (path === "/auth/whoami") {
-    return method === undefined ? undefined : `path ${named} requires a GET.`;
-  }
   if (isSessionMoveAPIPath(path)) {
     return method === "POST" ? undefined : `path ${named} requires method POST.`;
   }
   const route = path.split("?", 1)[0] ?? "";
-  if (API_APPROVAL_CORRECTION_PATH.test(path) && method !== "POST") {
+  if (API_APPROVAL_CORRECTION_PATH.test(path) && method !== "POST")
     return `path ${named} requires method POST.`;
-  }
   const readOnly =
+    path === "/auth/whoami" ||
     route === "/api/v2/me/answers" ||
     /^\/api\/v2\/events\/[1-9]\d*$/.test(route) ||
     /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/my-answers$/.test(route);
   if (readOnly && method !== undefined) return `path ${named} requires a GET.`;
-  if (!API_ROUTE_PATTERN.test(path)) {
-    return `path ${named} is no route under /api/v1 or /api/v2 and is not /auth/whoami: give the route alone, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
+  if (path !== "/auth/whoami" && !API_ROUTE_PATTERN.test(path)) {
+    return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
   }
   if (!/^[!-~]*$/.test(path) || /[\\#]/.test(path)) {
     return `path ${named} holds a space, a backslash, a # or a character outside printable ASCII: percent-encode it.`;
@@ -1383,9 +1400,12 @@ export function dispatchApiCallProblem(value: unknown): string | undefined {
     return API_CORRECTION_RULE;
   if (keyed_outcome === true && idempotency_key === undefined) return API_KEYED_OUTCOME_RULE;
   if (idempotency_key !== undefined) {
-    const v1 =
-      typeof path === "string" && path.startsWith("/api/v1") && API_ROUTE_PATTERN.test(path);
-    if (method !== "POST" || !(correction || v1)) return API_KEY_RULE;
+    if (
+      method !== "POST" ||
+      typeof path !== "string" ||
+      !(correction || API_V1_ROUTE_PATTERN.test(path))
+    )
+      return API_KEY_RULE;
     if (typeof idempotency_key !== "string" || !IDEMPOTENCY_KEY_PATTERN.test(idempotency_key))
       return `idempotency_key needs 1 to ${IDEMPOTENCY_KEY_MAX} letters, digits, dots, underscores, colons or hyphens.`;
   }

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -140,6 +140,7 @@ func (w *depthWorld) postCrowd(t *testing.T, project, name string) []string {
 
 func seedDepthCrowd(t *testing.T, database *store.Store, host, name string) []string {
 	t.Helper()
+	withoutListsAndThreads(t, database)
 	count := depthsOfLists[oneList].crowd
 	rows, err := database.Pool.Query(t.Context(), `
 		insert into comments (issue_key, author, body)
@@ -215,7 +216,7 @@ func (w *depthWorld) search(t *testing.T, target depthTarget) depthAnswer {
 	var answer depthAnswer
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target.target, "/api/v2/") {
-		page := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 		results, answer.total, answer.reachable, answer.capped, answer.degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -238,7 +239,7 @@ type depthTarget struct{ target, path string }
 func depthTargets(query, suffix string) []depthTarget {
 	var targets []depthTarget
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		every := fmt.Sprintf("%s?q=%s%s&limit=%d", route, query, suffix, apiMoveSearch.SearchMaxLimitForTest)
+		every := fmt.Sprintf("%s?q=%s%s&limit=%d", route, query, suffix, search.SearchMaxLimitForTest)
 		targets = append(targets, depthTarget{every, hiddenRowsWide}, depthTarget{every + hiddenRowsSince(route), hiddenRowsNarrow})
 	}
 	return targets

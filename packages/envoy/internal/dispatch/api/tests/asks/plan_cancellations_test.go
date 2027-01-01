@@ -229,6 +229,11 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 	rig := testserver.NewTaskWorkflowRig(t)
 	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
 		":::plan_task{#work}\nImplement the obsolete guard.\n:::\n", "No task is left.\n")
+	plan := uuid.NewString()
+	work := map[string]any{"id": "work", "role": "implementer"}
+	initial := map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": 1, "tasks": []any{work}}
+	apitest.WantStatus(t, "the daemon records the one authored task before the plan is taken",
+		rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, initial), http.StatusOK)
 	testserver.ActivateTaskTeam(t, rig)
 	read := func(label string) legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
@@ -240,8 +245,6 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 		t.Fatalf("fixture must hold a plan attempt: %+v", custody)
 	}
 	const holder, reason = "session-architect", "The guard is no longer needed."
-	plan := uuid.NewString()
-	work := map[string]any{"id": "work", "role": "implementer"}
 	relay := func(session string, version int, tasks []any, cancellations any) map[string]any {
 		body := map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": version,
 			"plan_attempt": custody.Attempt, "architect_session": session, "tasks": tasks}
@@ -250,7 +253,7 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 		}
 		return body
 	}
-	apitest.WantStatus(t, "the holder selects the one authored task", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon,
+	apitest.WantStatus(t, "the holder replays the selected single-task plan", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon,
 		relay(holder, 1, []any{work}, nil)), http.StatusOK)
 	selected := read("read the selected task")
 	cancellation := []map[string]string{{"task": "work", "reason": reason}}

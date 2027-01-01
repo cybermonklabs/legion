@@ -196,7 +196,15 @@ export async function readFirstJudgement(
   logPath: string,
   prompt: () => Promise<unknown>,
   alwaysAsk: readonly string[],
-  { kind, unreadableFact }: { kind: JudgeActionKind; unreadableFact?: string }
+  {
+    kind,
+    unreadableFact,
+    decode,
+  }: {
+    kind: JudgeActionKind;
+    unreadableFact?: string;
+    decode?: (output: unknown) => JudgeVerdict;
+  }
 ) {
   if (unreadableFact) {
     const verdict = parseVerdict(
@@ -226,7 +234,7 @@ export async function readFirstJudgement(
     prior = index;
   }
   try {
-    return { verdict: parseVerdict(output, alwaysAsk, { kind }), reads };
+    return { verdict: decode ? decode(output) : parseVerdict(output, alwaysAsk, { kind }), reads };
   } catch (error) {
     if (error instanceof InvalidJudgement) throw error;
     throw new InvalidJudgement(error instanceof Error ? error.message : String(error), {

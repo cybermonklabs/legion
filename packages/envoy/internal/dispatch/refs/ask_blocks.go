@@ -234,13 +234,18 @@ func (t AskText) Before(previous string) string {
 // pairs the links of the answer's written words. The part rows, their ids, texts and hashes are
 // the same either way (AskParts).
 func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, answered *Reader) []blockPair {
+	texts := make([]string, len(parts))
+	for index, part := range parts {
+		texts[index] = indexed.PartLinks(part)
+	}
+	r.readIssuesAhead(texts)
 	var pairs []blockPair
 	for index, part := range parts {
 		reader := r
 		if part.Type == AskAnswerPart {
 			reader = answered
 		}
-		located := reader.Mentions(indexed.PartLinks(part))
+		located := reader.Mentions(texts[index])
 		if len(located) == 0 {
 			continue
 		}
@@ -397,6 +402,19 @@ func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRe
 		return askRead{}, false, fmt.Errorf("read the parts of ask %s: %w", askID, err)
 	}
 	return read, true, nil
+}
+
+func askLinkTexts(ctx context.Context, q store.Queryer, askID string) ([]string, error) {
+	read, found, err := askForParts(ctx, q, askID)
+	if err != nil || !found {
+		return nil, err
+	}
+	indexed := AskIndexedText(read.ask, read.held)
+	var texts []string
+	for _, part := range AskParts(read.ask) {
+		texts = append(texts, indexed.PartLinks(part))
+	}
+	return texts, nil
 }
 
 // planAskIfOwed is PlanItemIfOwed for an ask: it plans the index of the ask's parts when they

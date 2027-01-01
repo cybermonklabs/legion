@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -159,7 +160,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
 	}
-	consumers := &Consumers{spec: spec, pool: pool, js: js, remade: remade, warned: &issueWarnings{}, sweepEvery: failureSweepEvery}
+	consumers := &Consumers{spec: spec, pool: pool, js: countingReads{js}, remade: remade, warned: &issueWarnings{}, sweepEvery: failureSweepEvery}
 	opened := false
 	defer func() {
 		if !opened {
@@ -300,6 +301,35 @@ func readConsumerInfo(ctx context.Context, clk Clock, js jetstream.JetStream, na
 		return nil, err
 	}
 	return consumer.CachedInfo(), nil
+}
+
+type countingKey struct{}
+
+func watchCounting(ctx context.Context) (context.Context, *atomic.Bool) {
+	counting := new(atomic.Bool)
+	return context.WithValue(ctx, countingKey{}, counting), counting
+}
+
+type countingReads struct{ jetstream.JetStream }
+
+func (r countingReads) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	counting, watched := ctx.Value(countingKey{}).(*atomic.Bool)
+	if !watched {
+		return r.JetStream.Consumer(ctx, stream, name)
+	}
+	prefix := cmp.Or(r.Options().APIPrefix, jetstream.DefaultAPIPrefix)
+	js, err := jetstream.NewWithAPIPrefix(r.Conn(), prefix, jetstream.WithClientTrace(&jetstream.ClientTrace{
+		ResponseReceived: func(_ string, payload []byte, _ nats.Header) {
+			var answer struct {
+				Counting bool `json:"counting"`
+			}
+			counting.Store(json.Unmarshal(payload, &answer) == nil && answer.Counting)
+		},
+	}))
+	if err != nil {
+		return nil, err
+	}
+	return js.Consumer(ctx, stream, name)
 }
 
 const previousConsumerDeleteBound = 2 * time.Second
@@ -592,7 +622,8 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (RecoveryBarrier, 
 }
 
 func (c *Consumers) lastStoredFor(ctx context.Context, name string, fence dispatchFence) (RecoveryBarrier, error) {
-	info, err := c.consumerInfo(ctx, name)
+	watched, counting := watchCounting(ctx)
+	info, err := c.consumerInfo(watched, name)
 	if err != nil {
 		return RecoveryBarrier{}, fmt.Errorf("read consumer info: %w", err)
 	}
@@ -601,7 +632,7 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string, fence dispat
 	if err != nil {
 		return RecoveryBarrier{}, err
 	}
-	if info.NumPending > 0 && last <= info.Delivered.Stream || info.NumAckPending > 0 && last <= info.AckFloor.Stream {
+	if !counting.Load() && info.NumPending > 0 && last <= info.Delivered.Stream || info.NumAckPending > 0 && last <= info.AckFloor.Stream {
 		return RecoveryBarrier{}, fmt.Errorf("the last message read is %d, although %d wait for delivery after %d and %d for their acknowledgement after %d",
 			last, info.NumPending, info.Delivered.Stream, info.NumAckPending, info.AckFloor.Stream)
 	}
@@ -920,9 +951,14 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	defer cancel()
 	handled := progress.lastHandled()
 	lag := ConsumerLag{Name: progress.name, LastHandledAt: handled}
-	info, err := c.consumerInfo(ctx, progress.name)
+	watched, counting := watchCounting(ctx)
+	info, err := c.consumerInfo(watched, progress.name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's info: " + err.Error()
+		return lag
+	}
+	if counting.Load() && info.NumPending > 0 {
+		lag.Unavailable = "the number of waiting messages is not known yet: NATS is still counting them"
 		return lag
 	}
 	lag.Waiting = info.NumPending + uint64(info.NumAckPending)

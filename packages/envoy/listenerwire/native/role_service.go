@@ -565,6 +565,28 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 
 // EncodeRoleSendRequest encodes a role send that DecodeRoleSendRequest takes back.
 func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
+	wire, err := roleSendWire(request)
+	if err != nil {
+		return nil, err
+	}
+	return checkedRoleRecord(wire, DecodeRoleSendRequest, request.PublicationID, request.Role, request.Project, string(request.Envelope))
+}
+
+// RoleSendRequestBytes is the size of request as EncodeRoleSendRequest encodes it, also where that is more
+// than RoleServiceRequestMaxBytes, and 0 for one that has no encoding at any size.
+func RoleSendRequestBytes(request RoleSendRequest) int {
+	wire, err := roleSendWire(request)
+	if err != nil {
+		return 0
+	}
+	body, err := encodeRecord(wire, request.PublicationID, request.Role, request.Project, string(request.Envelope))
+	if err != nil {
+		return 0
+	}
+	return len(body)
+}
+
+func roleSendWire(request RoleSendRequest) (map[string]any, error) {
 	authority, err := encodeRoleAuthority(request.Authority, decodeRoleAuthority)
 	if err != nil {
 		return nil, err
@@ -573,7 +595,7 @@ func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
 	if projects == nil {
 		projects = []string{}
 	}
-	return checkedRoleRecord(map[string]any{
+	return map[string]any{
 		"publication_id": request.PublicationID,
 		"role":           request.Role,
 		"project":        request.Project,
@@ -581,7 +603,7 @@ func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
 		"envelope":       string(request.Envelope),
 		"delivery_mode":  request.DeliveryMode,
 		"authority":      json.RawMessage(authority),
-	}, DecodeRoleSendRequest, request.PublicationID, request.Role, request.Project, string(request.Envelope))
+	}, nil
 }
 
 func wordsOf[T ~string](values []T) []string {

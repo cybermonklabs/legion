@@ -11,7 +11,9 @@ import (
 // MailAnswerWait is the most that LiveMailAccess waits for Dispatch's answer.
 const MailAnswerWait = 500 * time.Millisecond
 
-// LiveMailAccess answers from Dispatch or its current cache without reading kept standing.
+// LiveMailAccess answers from Dispatch or its current cache without reading kept standing. Neither it nor
+// KeptMailAccess compares the cache with the counts of losses: their caller asks for a token that the
+// database has just called active, and a loss of its person's access ends the token.
 // checked is true only when Dispatch was asked.
 func LiveMailAccess(ctx context.Context, access Access, project, person string) (answer Answer, checked bool, err error) {
 	if client, ok := access.(*Client); ok {

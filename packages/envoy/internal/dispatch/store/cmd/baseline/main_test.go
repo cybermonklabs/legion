@@ -10,6 +10,7 @@ var logins = []string{
 	"postgres://user:canary-word@127.0.0.1:1/none?sslmode=require",
 	"host=127.0.0.1 port=1 user=reader password=canary-word",
 	"Password = canary-word host=127.0.0.1",
+	"user:canary-word@127.0.0.1/none",
 }
 
 const formOfALogin = " has a value in the form of a login"

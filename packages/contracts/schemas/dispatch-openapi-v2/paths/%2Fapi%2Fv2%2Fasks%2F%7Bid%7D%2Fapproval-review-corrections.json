@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Correct an answered approval request as the person who gave its current answer. Token callers must name their worker session in actor. Browser callers may omit actor. Give its expected_answer_at and expected_edited_at, using null for a request that was never edited. Name every document exactly once with its artifact_id, settled version and the ID of its current review in expected_review_id. Every current review must belong to this approval request. Send state approved or changes_requested. A request for changes needs a reason. A moved answer, edited request, changed document set, superseding review, newer version or stored edit after settlement returns 409. Approval applies The Spec's form checks. Returns 201 with the replacement answer and every new review, written in one transaction.",
+    "description": "Correct an answered approval request as the person who gave its current answer. Token callers must name their worker session in actor. Browser callers may omit actor. Give its expected_answer_at and expected_edited_at, using null for a request that was never edited. Name every document exactly once with its artifact_id, settled version and the ID of its current review in expected_review_id. Every current review must belong to this approval request. Send state approved or changes_requested. A request for changes needs a reason. A moved answer, edited request, changed document set, superseding review, newer version or stored edit after settlement returns 409. A full write queue returns 429 EDIT_QUEUE_FULL and Retry-After. It saves nothing. Approval applies The Spec's form checks. Returns 201 with the replacement answer and every new review, written in one transaction.",
     "operationId": "postApiV2AsksByIdApprovalReviewCorrections",
     "parameters": [
       {
@@ -184,6 +184,25 @@
             }
           }
         }
+      },
+      "429": {
+        "description": "Too Many Requests",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+            }
+          }
+        }
       }
     },
     "x-auth": "any",
@@ -215,6 +234,7 @@
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,

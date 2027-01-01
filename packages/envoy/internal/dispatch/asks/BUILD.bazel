@@ -31,7 +31,6 @@ go_library(
         "suggestions.go",
         "thread_page.go",
         "unsent.go",
-        "waiting_inbox.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks",
     visibility = ["//packages/envoy:__subpackages__"],

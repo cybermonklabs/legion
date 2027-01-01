@@ -85,6 +85,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The older role goes on the list of roles to give back (`leftRolesFile`) before the record names the new one, and leaves the list once the listener has freed it, so each heartbeat and the next process try again.
   A role is given back in the name of the process that held it when it moved.
   Where another process may hold it, as with two terminals on one session, this process first claims it softly and gives it back once that is granted: the listener grants it only when no process has renewed the claim in its live window.
+  Each give-back names the number that the listener gave this process with the claim, and a give-back without an answer goes once more before the session asks for that role again (`createRoleHandBacks` in `packages/envoy-client/ARCHITECTURE.md`).
+  The numbers are in memory, one for each role and session id, so a role that a `/clear` moves along leaves nothing owed to the next session id.
 
 - A role whose request got no answer goes on the same list with a time, `until`, since the listener may have granted it, or may still get the request (`roleClaimMayLand`).
   Each heartbeat and the next process give it back until that time, whatever the listener answered before, and it leaves the list earlier only where the session gets the role by another request, or where the listener leaves the role under the older session id to the process that has that id now.
@@ -475,6 +477,13 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
   A follow is saved before its registration as well as after it, since a session that changes during the registration skips the later save.
+  Each unsubscribe names exact topics, and what the listener has not confirmed is owed in the session's records or its replay file: the agent's as `unfollowed`, a person's in its own `removal` record where the session has records.
+  A person's is asked for again until the listener answers, and the next start asks for one that is still open or was refused.
+  The agent's is asked for again by the next heartbeat and the next start, but only while the row still names the topic.
+  A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat compares the two and takes it out.
+  Only the first start whose saved list has no mark `rowTaken` follows such a topic instead (`packages/envoy-client/ARCHITECTURE.md`).
+  The fallback server saves nothing: a new process begins with an empty list.
+  It changes that list one tool call at a time (`inOrder` in `src/fallback-server.ts`), since each subscribe sends the whole list and a refused one takes its topics back.
   The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
   It also saves them, since a topic that only the row still named would be gone once the listener drops the row.
   The opening does not wait for that save: until it lands, the next start finds the topic in the row again.
