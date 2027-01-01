@@ -33,7 +33,7 @@ const UNNAMED = "a session without a name";
 
 export interface Word {
   kind: "want" | "take" | RoleReleaseMode;
-  readonly seen: bigint | undefined;
+  seen: bigint | undefined;
   readonly at: number;
   mustWin: boolean;
   isEnded: boolean;
@@ -524,6 +524,24 @@ export class RoleJudge {
     if (isDefinite) this.lookedAt = Math.max(this.lookedAt, flight.sentAt);
     if (isDefinite && flight.id > (this.askedAfter ?? flight.id)) this.askedAfter = undefined;
     this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
+  }
+
+  putOffWith(flight: Flight, epoch: bigint, now: number): () => void {
+    const { word, words, newest } = this;
+    const isOpen = this.isBlind && word?.isEnded === false && flight.word === words;
+    if (!isOpen || word.isLeftToKnown || word.isHeldOpen || epoch < newest.epoch) return () => {};
+    const isOut = (claim: Flight) => claim.word === words && (claim.isPutOff || !claim.isSettled);
+    const isOwn = newest.who === OURS && newest.epoch === epoch;
+    const { claims } = word;
+    word.mustLook = false;
+    word.isByForce = false;
+    if (isOwn || this.#calls.of("claim").some(isOut)) word.kind = "want";
+    else word.seen = epoch;
+    return () => {
+      const isResting = this.restsUntil !== undefined && now < this.restsUntil;
+      if (word.claims === claims && this.#canClaim(now) && !isResting)
+        this.fail("a look names the epoch of a holder in doubt, and no claim goes at once");
+    };
   }
 
   answered(flight: Flight, answer: RoleAnswer, now: number): Answered {

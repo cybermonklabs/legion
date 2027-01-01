@@ -6,12 +6,17 @@ import {
 } from "@legion/contracts/envoy-native";
 import { MINUTE, OTHER_SESSION, REVIEWER } from "../../test/native/role-bench";
 import {
+  forced,
   free,
+  HELD,
   held,
   heldWithOpen,
   idle,
   isKept,
+  LOST,
   newBench,
+  SOFT,
+  THIRD_SESSION,
   takeOver,
   told,
 } from "../../test/native/role-cases";
@@ -94,6 +99,60 @@ for (const isForced of [false, true]) {
     expect(bench.hears()).toContain("reviewer held");
   });
 }
+
+for (const names of ["host", "look"] as const) {
+  test(`K25, first run: nobody can say whether the holder runs, and the claim by force goes at once with the epoch that the ${names} names`, async () => {
+    const bench = await idle();
+    const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
+    bench.service.plan("read", told(120, epoch));
+    const answer = names === "host" ? bench.program.mail.holder(REVIEWER) : undefined;
+    if (answer === undefined) bench.program.mail.take(REVIEWER);
+    await bench.run(1);
+    if (answer !== undefined) {
+      expect(await answer).toEqual({
+        result: "unavailable",
+        retry_after_ms: 120_000,
+        holder_epoch: epoch,
+      });
+      bench.program.mail.take(REVIEWER, epoch);
+      await bench.run(1);
+    }
+    expect(bench.asked("claim", "read").slice(0, 2)).toEqual(["read reviewer", forced(epoch)]);
+    expect([bench.hears(), isKept(bench)]).toEqual([[HELD], true]);
+  });
+}
+
+test("K25, second run: another session takes the role before that claim arrives, and keeps it", async () => {
+  const bench = await idle();
+  const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
+  bench.service.plan("read", told(120, epoch));
+  const answer = bench.program.mail.holder(REVIEWER);
+  await bench.run(1);
+  expect(await answer).toMatchObject({ holder_epoch: epoch });
+  bench.service.give("reviewer", THIRD_SESSION);
+  bench.program.mail.take(REVIEWER, epoch);
+  await bench.run(10 * MINUTE);
+  expect(bench.asked("claim")).toEqual([forced(epoch)]);
+  expect(bench.hears()).toEqual([`${LOST}${THIRD_SESSION}`]);
+  expect(bench.service.role("reviewer").hold?.session).toBe(THIRD_SESSION);
+});
+
+test("K25, third run: a soft claim waits three minutes, and a look that names only an epoch ends no wish", async () => {
+  const bench = await idle();
+  const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
+  bench.service.plan("claim", told(180));
+  bench.service.plan("read", told(120, epoch));
+  bench.program.mail.want(REVIEWER);
+  await bench.run(1);
+  void bench.program.mail.holder(REVIEWER);
+  await bench.run(100);
+  expect([bench.asked("claim"), bench.hears()]).toEqual([[SOFT], []]);
+  free(bench);
+  await bench.run(2 * MINUTE);
+  expect(bench.asked("claim")).toEqual([SOFT, SOFT]);
+  expect(bench.hears()).toEqual(["reviewer silent", HELD, "reviewer answers"]);
+  expect(isKept(bench)).toBe(true);
+});
 
 test("K25, fourth run: the look for a claim by force is told to wait two minutes and gives no epoch, and no claim goes before a look has named the holder", async () => {
   const bench = await idle();

@@ -139,7 +139,7 @@ export interface SessionTransport
 }
 
 const epochOf = (holder: RoleHolder): bigint | undefined =>
-  holder !== "not-known" && holder.result === "lease" ? holder.holder_epoch : undefined;
+  holder !== "not-known" && "holder_epoch" in holder ? holder.holder_epoch : undefined;
 
 function reporting(signIn: SignIn, report: (isUp: boolean) => void): SignIn {
   let current: NatsConnection | undefined;
