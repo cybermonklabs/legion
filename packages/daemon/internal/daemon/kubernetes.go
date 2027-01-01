@@ -156,6 +156,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.PodFailed = p.podFailures.failed
 	opts.Paused = p.pauseFlag.paused
+	opts.PauseHoldsSandboxes = p.pauseFlag.holdsSandboxes
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		opts.AgentRuns = nil
 		if runs != nil {

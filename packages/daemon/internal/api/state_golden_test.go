@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -203,6 +204,10 @@ type stubPauses struct {
 
 func (s stubPauses) Pause(context.Context, store.PauseActor, string) (store.Pause, error) {
 	return s.pause, s.pauseErr
+}
+
+func (s stubPauses) PauseSuspendingRunning(context.Context, store.PauseActor, string) (store.Pause, error) {
+	return store.Pause{}, errors.New("the stub takes no pause that suspends the running Sandboxes")
 }
 
 func (s stubPauses) Resume(context.Context, store.PauseActor) (store.Pause, []record.PauseHeldRow, error) {

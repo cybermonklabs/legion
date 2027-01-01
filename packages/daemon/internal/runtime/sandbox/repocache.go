@@ -262,7 +262,7 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 	for {
 		u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
-			if err := r.releaseHolds("create sandbox " + name + ", the repository cache of " + repo.String()); err != nil {
+			if err := r.startHeld("create sandbox " + name + ", the repository cache of " + repo.String()); err != nil {
 				return nil, err
 			}
 			manifest, err := encodeSandbox(r.cacheManifest(repo))
@@ -404,7 +404,7 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 			return nil
 		}
 	}
-	if err := r.releaseHolds("start sandbox " + s.Name + "'s repository cache pod"); err != nil {
+	if err := r.startHeld("start sandbox " + s.Name + "'s repository cache pod"); err != nil {
 		return err
 	}
 	if s.mode() != modeSuspended {
@@ -417,14 +417,17 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	if _, err := r.awaitPodGone(ctx, s, true); err != nil {
 		return fmt.Errorf("wait out sandbox %s's pod: %w", s.Name, err)
 	}
-	if err := r.releaseHolds("set sandbox " + s.Name + " running"); err != nil {
+	act := "set sandbox " + s.Name + " running"
+	if err := r.startPod(func() error { return r.startHeld(act) }, func() error {
+		if _, err := r.patch(ctx, s,
+			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: r.cachePodTemplate(s.Name, repo)},
+			jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeRunning},
+		); err != nil {
+			return fmt.Errorf("set sandbox %s running: %w", s.Name, err)
+		}
+		return nil
+	}); err != nil {
 		return err
-	}
-	if _, err := r.patch(ctx, s,
-		jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: r.cachePodTemplate(s.Name, repo)},
-		jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeRunning},
-	); err != nil {
-		return fmt.Errorf("set sandbox %s running: %w", s.Name, err)
 	}
 	r.log.Info("sandbox runtime: repository cache pod started", "sandbox", s.Name, "repo", repo.String(), "image", r.image,
 		"serviceAccount", serviceAccountOr(account), "bucket", r.cacheConfig.Bucket)

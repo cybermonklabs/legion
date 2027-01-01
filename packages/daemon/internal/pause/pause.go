@@ -21,14 +21,42 @@ import (
 )
 
 const (
-	CodeReasonRequired = "PAUSE_REASON_REQUIRED"
-	CodeUnavailable    = "PAUSE_UNAVAILABLE"
-	CodeAlreadyPaused  = "PROJECT_ALREADY_PAUSED"
-	CodeNotPaused      = "PROJECT_NOT_PAUSED"
-	CodeReleasing      = "PROJECT_RELEASING"
+	CodeReasonRequired        = "PAUSE_REASON_REQUIRED"
+	CodeUnavailable           = "PAUSE_UNAVAILABLE"
+	CodeAlreadyPaused         = "PROJECT_ALREADY_PAUSED"
+	CodeNotPaused             = "PROJECT_NOT_PAUSED"
+	CodeReleasing             = "PROJECT_RELEASING"
+	CodeSandboxesNotSuspended = "SANDBOXES_NOT_SUSPENDED"
+	CodeSandboxesNotRestored  = "SANDBOXES_NOT_RESTORED"
 )
 
 var ErrReasonRequired = errors.New("a pause needs a reason")
+
+// ErrNoSandboxes is the failure of a suspension on a daemon whose runtime runs no Sandboxes.
+var ErrNoSandboxes = errors.New("this daemon's runtime runs no Kubernetes Sandboxes, so it suspended none")
+
+// Sandboxes suspends the Sandboxes of the project for a pause, and restores the ones it suspended.
+type Sandboxes interface {
+	SuspendProject(ctx context.Context, pause int64) ([]string, error)
+	RestoreProject(ctx context.Context, pause int64) ([]string, error)
+}
+
+// SandboxesError is the failure of a pause's suspension of the project's Sandboxes, or of its
+// resume's restore of them. Either way the pause stands.
+type SandboxesError struct {
+	Pause   store.Pause
+	Restore bool
+	Err     error
+}
+
+func (e *SandboxesError) Error() string {
+	if e.Restore {
+		return fmt.Sprintf("pause %d stands, and no Sandbox it suspended runs: not every one could be set running again: %v", e.Pause.ID, e.Err)
+	}
+	return fmt.Sprintf("pause %d stands, but not every running Sandbox of the project was suspended: %v", e.Pause.ID, e.Err)
+}
+
+func (e *SandboxesError) Unwrap() error { return e.Err }
 
 const HeldRowReleasedMessage = "pause: a held row released"
 
@@ -57,7 +85,12 @@ type Service struct {
 	mu         sync.Mutex
 	paused     atomic.Int64
 	controller atomic.Int64
-	owed       owedEffects
+	holdsPods  atomic.Bool
+	sandboxes  Sandboxes
+	// suspendOwed is the id of the open pause whose suspension of the project's Sandboxes failed
+	// last; each Refresh tries it again.
+	suspendOwed int64
+	owed        owedEffects
 }
 
 type owedEffects struct {
@@ -143,12 +176,27 @@ func (s *Service) ControllerPaused() (int64, bool) {
 	return id, id != 0 && s.controller.Load() == id
 }
 
+// HoldsSandboxes is whether the open pause suspended the project's running Sandboxes, so the
+// daemon starts no pod of the project until its resume.
+func (s *Service) HoldsSandboxes() bool {
+	return s.holdsPods.Load()
+}
+
+// SetSandboxes gives the service the runtime's Sandboxes, which a pause with suspendRunning
+// suspends and its resume restores.
+func (s *Service) SetSandboxes(sandboxes Sandboxes) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sandboxes = sandboxes
+}
+
 func (s *Service) hold(pause store.Pause) {
 	if pause.HoldsController() {
 		s.controller.Store(pause.ID)
 	} else {
 		s.controller.Store(0)
 	}
+	s.holdsPods.Store(pause.SuspendRunning)
 	s.paused.Store(pause.ID)
 }
 
@@ -159,7 +207,69 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now()}
+	return s.pause(ctx, store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now()})
+}
+
+// PauseSuspendingRunning pauses the project as Pause does, and also sets Suspended each Sandbox of
+// the project that is not, one whose pod runs a turn included. The pause then holds the
+// controller and every pod of the project until its resume, which sets back exactly the Sandboxes
+// it suspended. When the suspension fails the pause stands, and the error is a *SandboxesError.
+func (s *Service) PauseSuspendingRunning(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error) {
+	if strings.TrimSpace(reason) == "" {
+		return store.Pause{}, ErrReasonRequired
+	}
+	ctx = context.WithoutCancel(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pause, err := s.pause(ctx, store.PauseRequest{Project: s.project, By: by, Reason: reason, SuspendRunning: true, At: s.now()})
+	if err != nil {
+		return store.Pause{}, err
+	}
+	if err := s.suspend(ctx, pause); err != nil {
+		return store.Pause{}, err
+	}
+	return pause, nil
+}
+
+// suspend sets Suspended, for pause, each Sandbox of the project that is not. When that fails the
+// pause stands, the error is a *SandboxesError, and each Refresh tries the suspension again until
+// it succeeds or the pause ends; a daemon with no Sandboxes is not tried again.
+func (s *Service) suspend(ctx context.Context, pause store.Pause) error {
+	var suspended []string
+	var err error
+	if s.sandboxes == nil {
+		err = ErrNoSandboxes
+	} else {
+		suspended, err = s.sandboxes.SuspendProject(ctx, pause.ID)
+	}
+	s.log.Info("pause: suspended the project's running Sandboxes", "pause", pause.ID, "sandboxes", suspended)
+	if err != nil {
+		if !errors.Is(err, ErrNoSandboxes) {
+			s.suspendOwed = pause.ID
+		}
+		s.log.Warn("pause: the pause stands, but not every running Sandbox of the project was suspended", "pause", pause.ID, "error", err)
+		return &SandboxesError{Pause: pause, Err: err}
+	}
+	s.suspendOwed = 0
+	return nil
+}
+
+// FinishSuspension sets Suspended each running Sandbox of the project when the open pause
+// suspends them. A daemon that stopped after the pause was written and before each Sandbox was
+// suspended, or after a resume set them Running and before it ended the pause, left some
+// running; the boot calls it once the runtime is built. A failure is a *SandboxesError, and each
+// Refresh tries again.
+func (s *Service) FinishSuspension(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	open, found, err := s.store.OpenPause(ctx, s.project)
+	if err != nil || !found || !open.SuspendRunning {
+		return err
+	}
+	return s.suspend(ctx, open)
+}
+
+func (s *Service) pause(ctx context.Context, req store.PauseRequest) (store.Pause, error) {
 	var (
 		pause store.Pause
 		asked []store.PauseStopClaim
@@ -196,13 +306,17 @@ func (s *Service) logPaused(pause store.Pause, asked []store.PauseStopClaim) {
 		claims[i] = string(stop.Claim)
 	}
 	s.log.Info("pause: the project is paused", "pause", pause.ID, "by", string(pause.By.Kind), "by_session", pause.By.Session,
-		"reason", pause.Reason, "stops", len(asked), "claims", claims)
+		"reason", pause.Reason, "suspend_running", pause.SuspendRunning, "stops", len(asked), "claims", claims)
 }
 
 func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause, []record.PauseHeldRow, error) {
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	restored, err := s.restoreSandboxes(ctx)
+	if err != nil {
+		return store.Pause{}, nil, err
+	}
 	at := s.now()
 	var held []record.PauseHeldRow
 	var dropped []record.DroppedGoalNotice
@@ -215,7 +329,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		return err
 	}, OwedStart: OwedStartRow}
 	var resumed store.Resumed
-	err := store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err
@@ -234,10 +348,17 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		})
 		return nil
 	})
-	if notPaused := (*store.NotPausedError)(nil); errors.As(err, &notPaused) {
+	notPaused := (*store.NotPausedError)(nil)
+	if errors.As(err, &notPaused) {
 		s.hold(store.Pause{})
 	}
 	if err != nil {
+		if restored != nil && notPaused == nil {
+			// The pause stands, so the Sandboxes this resume set Running are suspended again.
+			if still, found, read := s.store.OpenPause(ctx, s.project); read != nil || found && still.ID == restored.ID {
+				err = errors.Join(err, read, s.suspend(ctx, *restored))
+			}
+		}
 		return store.Pause{}, nil, err
 	}
 	ended := resumed.Pause
@@ -247,6 +368,22 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		s.effects.Resumed(ctx, ended, resumed.Launches)
 	}
 	return ended, held, nil
+}
+
+// restoreSandboxes sets Running again the Sandboxes the open pause suspended, all or none, and
+// answers that pause when it did.
+func (s *Service) restoreSandboxes(ctx context.Context) (*store.Pause, error) {
+	open, found, err := s.store.OpenPause(ctx, s.project)
+	if err != nil || !found || !open.SuspendRunning || s.sandboxes == nil {
+		return nil, err
+	}
+	restored, err := s.sandboxes.RestoreProject(ctx, open.ID)
+	s.log.Info("pause: set running again the Sandboxes the pause suspended", "pause", open.ID, "sandboxes", restored)
+	if err != nil {
+		s.log.Warn("pause: the pause stands, and no Sandbox it suspended runs, since not every one could be set running again", "pause", open.ID, "error", err)
+		return nil, &SandboxesError{Pause: open, Restore: true, Err: err}
+	}
+	return &open, nil
 }
 
 func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow) {
@@ -281,6 +418,9 @@ func (s *Service) Refresh(ctx context.Context) error {
 	pauses, resumes := s.owed.due(open, found)
 	s.owed.mu.Unlock()
 	s.hold(open)
+	if found && open.SuspendRunning && s.suspendOwed == open.ID {
+		_ = s.suspend(context.WithoutCancel(ctx), open)
+	}
 	if s.effects == nil {
 		return nil
 	}

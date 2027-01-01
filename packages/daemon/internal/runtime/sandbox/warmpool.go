@@ -299,7 +299,7 @@ func (r *Runtime) storedGuests() []*sandbox {
 // issue that finds none ready gets a pod of its own. Passes never overlap (keepWarmPoolEvery), so
 // no pass sees another's make half done.
 func (r *Runtime) keepWarmPool(ctx context.Context) {
-	if !r.synced() {
+	if !r.synced() || r.pauseHolds() {
 		return
 	}
 	type pool struct {
@@ -436,8 +436,12 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 	}); err != nil {
 		return fmt.Errorf("write warm pod %s's pool Secret: %w", name, err)
 	}
-	// No annotation is named: a merge patch's null annotations would remove the repository's.
-	if _, err := r.mergePatch(creating, s, modeRunning, map[string]*string{}); err != nil {
+	// No annotation is named: a merge patch's null annotations would remove the repository's. A pause
+	// that suspends the project's Sandboxes and was set after this pass read no hold refuses the write.
+	if err := r.startPod(func() error { return r.pauseHeld("start warm pod " + name) }, func() error {
+		_, err := r.mergePatch(creating, s, modeRunning, map[string]*string{})
+		return err
+	}); err != nil {
 		return fmt.Errorf("start warm pod %s: %w", name, err)
 	}
 	r.log.Info("sandbox runtime: made a warm pod", "sandbox", name, "repo", repo.String())

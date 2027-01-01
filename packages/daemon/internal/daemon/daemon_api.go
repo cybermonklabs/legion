@@ -143,6 +143,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		BootTokens:           s.tokens,
 		Project:              p.project,
 		DispatchProject:      cfg.Project,
+		DispatchURL:          cfg.DispatchURL,
 		OperatorToken:        p.operatorToken,
 		StateToken:           p.stateToken,
 		Controller:           st,

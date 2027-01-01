@@ -2173,21 +2173,28 @@ export const LegionReviewSubmitResponse = /* @__PURE__ */ lazySchema(
     })
 );
 
+// A pause or resume takes the controller's grant (grantId), or no grantId key when the caller sends a
+// Dispatch token that holds the settings scope as its bearer. suspendRunning also suspends the
+// project's running Sandboxes until the resume.
 export const LegionProjectPauseRequest = /* @__PURE__ */ lazySchema(
   "LegionProjectPauseRequest",
   () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-      reason: nonEmptyString,
-    })
+    z.union([
+      z.strictObject({
+        grantId: nonEmptyString,
+        reason: nonEmptyString,
+        suspendRunning: z.boolean().optional(),
+      }),
+      z.strictObject({
+        reason: nonEmptyString,
+        suspendRunning: z.boolean().optional(),
+      }),
+    ])
 );
 
 export const LegionProjectResumeRequest = /* @__PURE__ */ lazySchema(
   "LegionProjectResumeRequest",
-  () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-    })
+  () => z.union([z.strictObject({ grantId: nonEmptyString }), z.strictObject({})])
 );
 
 export const LegionProjectP0BoundRequest = /* @__PURE__ */ lazySchema(

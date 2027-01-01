@@ -43,18 +43,19 @@ func (a PauseActor) validate() error {
 }
 
 type Pause struct {
-	ID      int64
-	Project string
-	Since   time.Time
-	By      PauseActor
-	Reason  string
-	EndedAt time.Time
-	EndedBy PauseActor
+	ID             int64
+	Project        string
+	Since          time.Time
+	By             PauseActor
+	Reason         string
+	SuspendRunning bool
+	EndedAt        time.Time
+	EndedBy        PauseActor
 }
 
 func (p Pause) Ended() bool { return !p.EndedAt.IsZero() }
 
-func (p Pause) HoldsController() bool { return p.By.Kind == PauseByOperator }
+func (p Pause) HoldsController() bool { return p.By.Kind == PauseByOperator || p.SuspendRunning }
 
 type AlreadyPausedError struct {
 	Standing Pause
@@ -97,11 +98,12 @@ type PauseStopClaim struct {
 }
 
 type PauseRequest struct {
-	Project string
-	By      PauseActor
-	Reason  string
-	At      time.Time
-	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
+	Project        string
+	By             PauseActor
+	Reason         string
+	SuspendRunning bool
+	At             time.Time
+	StopRow        func(pause Pause, stop PauseStopClaim) (PauseRow, error)
 }
 
 func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
@@ -134,9 +136,9 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 		} else if runs {
 			return &ProjectReleasingError{Release: running}
 		}
-		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
-			values ($1, $2, $3, $4, $5) returning `+pauseColumns,
-			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
+		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason, suspend_running)
+			values ($1, $2, $3, $4, $5, $6) returning `+pauseColumns,
+			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason, req.SuspendRunning)); err != nil {
 			return fmt.Errorf("write the pause: %w", err)
 		}
 		if req.StopRow != nil {
@@ -298,14 +300,14 @@ func queueOwedStart(ctx context.Context, tx pgx.Tx, ended Pause, owed PauseLaunc
 	return err == nil, err
 }
 
-const pauseColumns = `id, project, began_at, by_kind, by_session, reason, ended_at,
+const pauseColumns = `id, project, began_at, by_kind, by_session, reason, suspend_running, ended_at,
 	coalesce(ended_by_kind, ''), coalesce(ended_by_session, '')`
 
 func scanPause(row pgx.Row) (Pause, error) {
 	var p Pause
 	var byKind, endedByKind string
 	var ended *time.Time
-	if err := row.Scan(&p.ID, &p.Project, &p.Since, &byKind, &p.By.Session, &p.Reason, &ended,
+	if err := row.Scan(&p.ID, &p.Project, &p.Since, &byKind, &p.By.Session, &p.Reason, &p.SuspendRunning, &ended,
 		&endedByKind, &p.EndedBy.Session); err != nil {
 		return Pause{}, err
 	}

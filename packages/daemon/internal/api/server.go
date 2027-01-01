@@ -55,6 +55,7 @@ type Options struct {
 	BootTokens           *BootTokens
 	Project              string
 	DispatchProject      string
+	DispatchURL          string
 	OperatorToken        string
 	StateToken           string
 	Controller           ControllerStore
@@ -148,6 +149,7 @@ type server struct {
 	bootTokens           *BootTokens
 	project              string
 	dispatchProject      string
+	dispatchURL          string
 	operatorSet          bool
 	operatorHash         [sha256.Size]byte
 	stateTokenSet        bool
@@ -257,6 +259,7 @@ func newServer(opts Options) *server {
 		bootTokens:           opts.BootTokens,
 		project:              opts.Project,
 		dispatchProject:      opts.DispatchProject,
+		dispatchURL:          opts.DispatchURL,
 		controller:           opts.Controller,
 		steps:                opts.Steps,
 		deployment:           opts.Deployment,

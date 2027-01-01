@@ -2866,6 +2866,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, runtime.ErrProjectReleased) {
 			return m.startWaitsForRelease(starting, err, l.charged, l.exempt)
 		}
+		if errors.Is(err, runtime.ErrPauseHoldsSandboxes) {
+			if pause, holds := m.pauseHolds(); holds {
+				return m.pauseHeldTry(starting, l, pause)
+			}
+			return m.startWaitsForPauseEnd(starting, err, l.charged, l.exempt)
+		}
 		if errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
 		}
@@ -3099,6 +3105,22 @@ func (m *Machine) startWaitsForStore(ctx context.Context, cause error, charged, 
 func (m *Machine) startWaitsForRelease(ctx context.Context, cause error, charged, exempt bool) error {
 	stopped := m.stopPrevious(ctx)
 	m.log.Info("supervise: the project release holds every pod of the project; this start charges nothing and waits",
+		"generation", m.claim.Generation, "retry", m.deps.Timeouts.Probe, "error", errors.Join(cause, stopped))
+	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, func(ctx context.Context) error {
+		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+	})
+	if failed := errors.Join(stopped, m.persist(ctx)); failed != nil {
+		return errors.Join(cause, failed)
+	}
+	return wait.Routine(cause)
+}
+
+// startWaitsForPauseEnd charges nothing for a start the runtime refused for a pause that holds the
+// project's Sandboxes and that had ended by the time the refusal came back, and tries the start
+// again at the probe interval.
+func (m *Machine) startWaitsForPauseEnd(ctx context.Context, cause error, charged, exempt bool) error {
+	stopped := m.stopPrevious(ctx)
+	m.log.Info("supervise: a pause that held the project's Sandboxes refused this start and has ended; this start charges nothing and is tried again",
 		"generation", m.claim.Generation, "retry", m.deps.Timeouts.Probe, "error", errors.Join(cause, stopped))
 	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, func(ctx context.Context) error {
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)

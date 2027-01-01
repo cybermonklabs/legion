@@ -21,6 +21,7 @@ go_test(
         "commit_outcome_test.go",
         "main_test.go",
         "pause_test.go",
+        "suspend_running_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/pause/pause_test.tsv",
     embed = [":pause"],

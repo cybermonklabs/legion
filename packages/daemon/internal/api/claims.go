@@ -611,15 +611,20 @@ func (s *server) refuseBadBody(w http.ResponseWriter, r *http.Request, err error
 type identityCheck func(w http.ResponseWriter, r *http.Request, body []byte) bool
 
 func (s *server) readBody(w http.ResponseWriter, r *http.Request, into any, check identityCheck) bool {
+	_, ok := s.readBodyBytes(w, r, into, check)
+	return ok
+}
+
+func (s *server) readBodyBytes(w http.ResponseWriter, r *http.Request, into any, check identityCheck) ([]byte, bool) {
 	body, err := decodeJSON(w, r, into, true)
 	if err == nil {
-		return true
+		return body, true
 	}
 	if check != nil && check(w, r, body) {
-		return false
+		return nil, false
 	}
 	s.refuseBadBody(w, r, err)
-	return false
+	return nil, false
 }
 
 func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *claim.RegisterRequest) bool {

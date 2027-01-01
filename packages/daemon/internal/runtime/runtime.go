@@ -129,6 +129,10 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
 
+// ErrPauseHoldsSandboxes is the refusal of a write that would start a pod of the project while a
+// pause that suspended the project's Sandboxes stands.
+var ErrPauseHoldsSandboxes = errors.New("a pause that suspended the project's Sandboxes holds every pod of the project until its resume")
+
 var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
 
 // ErrEvictionRefused is Kubernetes refusing the eviction of a pod that is still there, by a

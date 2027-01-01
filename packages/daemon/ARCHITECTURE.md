@@ -1078,6 +1078,21 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Moving an issue to Backlog in Dispatch stops its local team.
   An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro keeps.
 
+- A person pauses or resumes a project with a Dispatch token that holds the settings scope, on the controller's pause and resume routes, with no controller grant and no operator token.
+  The daemon asks Dispatch `GET /api/v2/me` with that token alone, not through its broker credential, follows no redirect, and takes the call as the operator's only on a 200 that names `settings`, no other project and no `project_lost: true`; any other answer refuses it (`settingsTokenActor` in `internal/api/pause.go`, `CallerOf` in `internal/dispatch/client.go`).
+  It reads that answer strictly (`readTokenHolder`): each field Dispatch's `MeV2` declares at most once, under its exact name and type, `kind` user or agent, `scopes` present; a field Dispatch adds later is passed over, and any other body answers 502 `DISPATCH_UNVERIFIED`.
+  A body with a `grantId` key takes the controller's path.
+  A daemon whose `legion.yaml` names no `dispatch_url` answers a controller-grant or operator pause or resume 409 `PAUSE_UNAVAILABLE`, but reads a bearer call with no `grantId` as a settings token first, and answers it 502 `DISPATCH_UNVERIFIED`.
+  The pause and the resume read and write only the store and Dispatch's HTTP API, and Dispatch checks a personal token in its own database, so the Envoy hub is on neither path of a serving daemon; a daemon serves its API only after boot connects to NATS (`internal/daemon/daemon.go`).
+
+- A pause with `suspendRunning` also suspends each Sandbox of the project that runs, a pod in a turn included, and names the pause on that Sandbox (`legion.dev/suspended-by-pause`), so the record of what it suspended lives with the Sandboxes and a restart keeps it (`internal/runtime/sandbox/project_suspend.go`).
+  The store keeps only the pause's flag, from which the boot, before it builds the runtime, and every sweep rebuild the hold (`Service.hold` in `internal/pause/pause.go`); the boot then suspends each Sandbox that still runs for the open pause (`FinishSuspension`), and each sweep tries again a suspension that failed.
+  While the hold stands, each runtime write that would make or start a pod of the project is refused with `runtime.ErrPauseHoldsSandboxes` where the project release's hold is asked, and the warm pool makes nothing; the boot's probe Sandbox is not held, so a daemon boots under such a pause.
+  A write that sets a Sandbox `Running` reads the hold and writes under a shared lock (`startPod`), and `SuspendProject` lists the project's Sandboxes under the same lock held exclusive, so a start under way when the pause is set is either in the list or refused.
+  The supervisor sends a launch the runtime refuses this way to the pause's gate, and charges no launch failure.
+  The resume restores the named Sandboxes, all or none, before it ends the pause: a restore that fails suspends again those it set `Running`, a failed end of the pause suspends them all again, and the pause stands for the next resume.
+  Such a pause holds the controller as an operator's pause does, even when the controller made it, and suspends the controller's Sandbox with the others, so under it the controller's process and turn stop too; an operator's pause and the controller's own pause without `suspendRunning` leave them running.
+
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` in `internal/daemon/notice_exceptions.go` decides whether to retry a notice, leave it waiting or end it.
   It goes by the answer to the daemon's own publish: the daemon hears no listener's report of a role message that was not delivered, since such a report carries the text of any project's message.

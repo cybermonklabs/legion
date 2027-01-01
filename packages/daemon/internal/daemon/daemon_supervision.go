@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -200,6 +201,15 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			p.agentRuns.decidesClaims(sup.decideNow)
 		}
 	}
+	if pauses != nil {
+		// The runtime starts its warm pool and its other pod writers once built, so it reads the open
+		// pause's hold from the first write.
+		if _, _, err := pauses.service.Load(boot); err != nil {
+			cancel()
+			endDrain()
+			return nil, fmt.Errorf("read whether the project is paused: %w", err)
+		}
+	}
 	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached, p.release.held)
 	if err != nil {
 		cancel()
@@ -327,6 +337,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
 		sup.deps.PauseStands, sup.deps.PauseLaunchOwed = pauses.pauseStands, pauses.launchOwed
 		pauses.supervisor = sup
+		if sandboxes, ok := rt.(pause.Sandboxes); ok {
+			pauses.service.SetSandboxes(sandboxes)
+			if err := pauses.service.FinishSuspension(boot); err != nil {
+				log.Warn("legion daemon: the open pause suspends the project's running Sandboxes, and not every one is suspended; each outbox sweep tries again",
+					"project", cfg.Project, "error", err)
+			}
+		}
 	}
 	stopping, beginStop := context.WithCancel(background)
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)

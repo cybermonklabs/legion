@@ -2,14 +2,18 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -17,6 +21,7 @@ import (
 
 type PauseService interface {
 	Pause(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error)
+	PauseSuspendingRunning(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error)
 	Resume(ctx context.Context, by store.PauseActor) (store.Pause, []record.PauseHeldRow, error)
 	OpenPause(ctx context.Context) (store.Pause, bool, error)
 	LastEndedPause(ctx context.Context) (store.Pause, bool, error)
@@ -24,8 +29,9 @@ type PauseService interface {
 }
 
 type ProjectPauseRequest struct {
-	GrantID string `json:"grantId"`
-	Reason  string `json:"reason"`
+	GrantID        string `json:"grantId"`
+	Reason         string `json:"reason"`
+	SuspendRunning bool   `json:"suspendRunning"`
 }
 
 type ProjectResumeRequest struct {
@@ -91,24 +97,88 @@ type PauseFailure struct {
 
 const projectPaused = "PROJECT_PAUSED"
 
+const (
+	dispatchSettingsScope = "settings"
+	settingsScopeRequired = "SETTINGS_SCOPE_REQUIRED"
+	dispatchTokenRefused  = "DISPATCH_TOKEN_REFUSED"
+	dispatchUnverified    = "DISPATCH_UNVERIFIED"
+)
+
 func (s *server) projectPause(w http.ResponseWriter, r *http.Request) {
 	var req ProjectPauseRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	body, ok := s.readBodyBytes(w, r, &req, s.redeemIdentityCheck)
+	if !ok {
 		return
 	}
-	if by, ok := s.controllerActor(w, r, req.GrantID, "a pause of the project requires a controller grant"); ok {
-		s.pauseProject(w, r, AnswerProjectPause, by, req.Reason)
+	if by, ok := s.pauseActor(w, r, body, req.GrantID, "a pause of the project requires a controller grant"); ok {
+		s.pauseProject(w, r, AnswerProjectPause, by, req.Reason, req.SuspendRunning)
 	}
 }
 
 func (s *server) projectResume(w http.ResponseWriter, r *http.Request) {
 	var req ProjectResumeRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	body, ok := s.readBodyBytes(w, r, &req, s.redeemIdentityCheck)
+	if !ok {
 		return
 	}
-	if by, ok := s.controllerActor(w, r, req.GrantID, "a resume of the project requires a controller grant"); ok {
+	if by, ok := s.pauseActor(w, r, body, req.GrantID, "a resume of the project requires a controller grant"); ok {
 		s.resumeProject(w, r, AnswerProjectResume, by)
 	}
+}
+
+func (s *server) pauseActor(w http.ResponseWriter, r *http.Request, body []byte, grantID, refusal string) (store.PauseActor, bool) {
+	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !bearer || token == "" || namesGrant(body) {
+		return s.controllerActor(w, r, grantID, refusal)
+	}
+	return s.settingsTokenActor(w, r, token)
+}
+
+func namesGrant(body []byte) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return true
+	}
+	for name := range fields {
+		if strings.EqualFold(name, "grantId") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *server) settingsTokenActor(w http.ResponseWriter, r *http.Request, token string) (store.PauseActor, bool) {
+	if s.dispatchURL == "" {
+		s.log.Warn("api: refused a Dispatch token for the project's pause", "route", r.URL.Path, "reason", "no dispatch_url")
+		s.writeFailure(w, r, http.StatusBadGateway, dispatchUnverified,
+			"this daemon names no dispatch_url, so it cannot ask Dispatch whether the token holds the settings scope; nothing changed")
+		return store.PauseActor{}, false
+	}
+	holder, err := dispatch.CallerOf(r.Context(), s.dispatchURL, DaemonAPIVersion(), token)
+	var refusal *dispatch.Error
+	switch {
+	case errors.As(err, &refusal) && (refusal.Status == http.StatusUnauthorized || refusal.Status == http.StatusForbidden):
+		s.log.Warn("api: refused a Dispatch token for the project's pause", "route", r.URL.Path, "reason", "Dispatch refused the token")
+		s.writeFailure(w, r, http.StatusForbidden, dispatchTokenRefused, fmt.Sprintf(
+			"Dispatch refused the token (%s); nothing changed", dispatch.ReadFailureDetail(err)))
+	case err != nil:
+		s.log.Warn("api: refused a Dispatch token for the project's pause", "route", r.URL.Path, "reason", "Dispatch did not verify the token",
+			"detail", dispatch.ReadFailureDetail(err))
+		s.writeFailure(w, r, http.StatusBadGateway, dispatchUnverified, fmt.Sprintf(
+			"Dispatch did not verify the token (%s); nothing changed", dispatch.ReadFailureDetail(err)))
+	case !slices.Contains(holder.Scopes, dispatchSettingsScope):
+		s.log.Warn("api: refused a Dispatch token for the project's pause", "route", r.URL.Path, "reason", "no settings scope")
+		s.writeFailure(w, r, http.StatusForbidden, settingsScopeRequired,
+			"Dispatch says the token does not hold the settings scope; nothing changed")
+	case holder.ProjectLost || holder.Project != nil && *holder.Project != s.dispatchProject:
+		s.log.Warn("api: refused a Dispatch token for the project's pause", "route", r.URL.Path, "reason", "another project")
+		s.writeFailure(w, r, http.StatusForbidden, settingsScopeRequired, fmt.Sprintf(
+			"Dispatch says the token is limited to a project other than this daemon's project %s, or was held to a project and lost it; nothing changed", s.dispatchProject))
+	default:
+		s.log.Info("api: a Dispatch token with the settings scope acts on the project's pause", "route", r.URL.Path)
+		return store.PauseActor{Kind: store.PauseByOperator}, true
+	}
+	return store.PauseActor{}, false
 }
 
 func (s *server) operatorProjectPause(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +186,7 @@ func (s *server) operatorProjectPause(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req, nil) {
 		return
 	}
-	s.pauseProject(w, r, answerUnparsed, store.PauseActor{Kind: store.PauseByOperator}, req.Reason)
+	s.pauseProject(w, r, answerUnparsed, store.PauseActor{Kind: store.PauseByOperator}, req.Reason, false)
 }
 
 func (s *server) operatorProjectResume(w http.ResponseWriter, r *http.Request) {
@@ -145,19 +215,26 @@ func (s *server) controllerActor(w http.ResponseWriter, r *http.Request, grantID
 	return store.PauseActor{Kind: store.PauseByController, Session: grant.Session}, true
 }
 
-func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer AnswerID, by store.PauseActor, reason string) {
+func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer AnswerID, by store.PauseActor, reason string, suspendRunning bool) {
 	if s.pause == nil {
 		s.refuseWithoutPause(w, r, "pause")
 		return
 	}
-	began, err := s.pause.Pause(r.Context(), by, reason)
+	begin := s.pause.Pause
+	if suspendRunning {
+		begin = s.pause.PauseSuspendingRunning
+	}
+	began, err := begin(r.Context(), by, reason)
 	var (
 		standing  *store.AlreadyPausedError
 		releasing *store.ProjectReleasingError
+		sandboxes *pause.SandboxesError
 	)
 	switch {
 	case err == nil:
 		s.writeAnswer(w, r, answer, http.StatusOK, ProjectPauseResponse{Pause: pauseViewOf(began)})
+	case errors.As(err, &sandboxes):
+		s.writeSandboxesFailure(w, r, sandboxes, pause.CodeSandboxesNotSuspended)
 	case errors.Is(err, pause.ErrReasonRequired):
 		s.writeFailure(w, r, http.StatusBadRequest, pause.CodeReasonRequired,
 			"a pause needs a reason: say in reason why the project is paused; nothing was paused")
@@ -186,10 +263,15 @@ func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer An
 		return
 	}
 	ended, released, err := s.pause.Resume(r.Context(), by)
-	var notPaused *store.NotPausedError
+	var (
+		notPaused *store.NotPausedError
+		sandboxes *pause.SandboxesError
+	)
 	switch {
 	case err == nil:
 		s.writeAnswer(w, r, answer, http.StatusOK, ProjectResumeResponse{Pause: pauseViewOf(ended), Released: len(released)})
+	case errors.As(err, &sandboxes):
+		s.writeSandboxesFailure(w, r, sandboxes, pause.CodeSandboxesNotRestored)
 	case errors.As(err, &notPaused):
 		body := PauseFailure{Failure: Failure{Code: pause.CodeNotPaused,
 			Error: "the project is not paused, and no pause of it has ended; this resume changed nothing"}}
@@ -209,6 +291,15 @@ func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer An
 		s.logRequestFailure(r, err, "api: the project's resume failed", "by", string(by.Kind), "by_session", by.Session)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RESUME_FAILED", "the project's resume failed: "+err.Error())
 	}
+}
+
+func (s *server) writeSandboxesFailure(w http.ResponseWriter, r *http.Request, failed *pause.SandboxesError, code string) {
+	s.logRequestFailure(r, failed, "api: the pause's Sandboxes failed", "pause", failed.Pause.ID)
+	view := pauseViewOf(failed.Pause)
+	s.writeAnswer(w, r, AnswerRefusal, http.StatusBadGateway, PauseFailure{
+		Failure: Failure{Code: code, Error: failed.Error()},
+		Pause:   &view,
+	})
 }
 
 func (s *server) refuseWithoutPause(w http.ResponseWriter, r *http.Request, act string) {

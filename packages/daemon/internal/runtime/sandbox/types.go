@@ -223,6 +223,7 @@ type Options struct {
 	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	LeakCheck                                LeakCheckReader
 	ProjectReleaseHolds                      func() bool
+	PauseHoldsSandboxes                      func() bool
 	Now                                      func() time.Time
 	Log                                      *slog.Logger
 }
