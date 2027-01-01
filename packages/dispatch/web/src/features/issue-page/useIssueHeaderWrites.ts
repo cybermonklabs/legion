@@ -1,4 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, createElement, type ReactNode, useContext } from "react";
 
 import {
   api,
@@ -227,4 +228,24 @@ export function useIssueHeaderWrites(
         : null,
     updateIssue,
   };
+}
+
+const IssueWritesContext = createContext<IssueHeaderWrites | null>(null);
+
+export function IssueWritesProvider({
+  children,
+  issue,
+}: {
+  readonly children: ReactNode;
+  readonly issue: IssueDetails;
+}): ReactNode {
+  const state = useQuery(userStateQuery()).data;
+  const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
+  return createElement(IssueWritesContext.Provider, { value: writes }, children);
+}
+
+export function useIssueWrites(): IssueHeaderWrites {
+  const writes = useContext(IssueWritesContext);
+  if (writes === null) throw new Error("useIssueWrites needs an IssueWritesProvider above it");
+  return writes;
 }
