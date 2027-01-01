@@ -35,9 +35,10 @@ import (
 // Rehearsals 1a (tree drift), 1b, 1c and 1d of the merge bot's takeover (INFRA-7964) on the runtime
 // harness's GitHub stand-in. Each asserts what the spec says the bot does (R5, R6 and "Merging a
 // group") and what plan task t-landing-wait says, not what the bot does today. At a head without
-// the landing change (t-landing-wait), SecondRunBuild's second run (t-second-run-build) and R8's
-// tell on the pull request, the spec's assertions fail by name, and the assertions that today's
-// code already meets pass. A fault (-rehearsal-spec-fault, rehearsalSpecFaults) makes named
+// the landing change (t-landing-wait) and SecondRunBuild's second run (t-second-run-build), the
+// spec's assertions fail by name, and the assertions that today's code already meets pass. The bot
+// tells a member's owner where R8 says: on its linked Dispatch issue, else on its pull request
+// (toldOwner). A fault (-rehearsal-spec-fault, rehearsalSpecFaults) makes named
 // assertions fail, so each rehearsal is shown able to fail. The faults need no source overlay, so
 // they run under Bazel. One source control, specFastControl (-control), plants in the server's
 // source; like every runtime control it runs under go test, not Bazel.
@@ -164,7 +165,7 @@ type spec1bCase struct {
 // TestMergeBotRehearsal1bPlantedFailureLeavesOthersLand is rehearsal 1b under spec R5: a member
 // carries a test that fails. The bot first runs the failed tests once more at the same staging
 // commit. The test fails again, so only the member that caused it leaves, with the stack layers
-// above it, and its owner is told on the issue and on the pull request, naming the test. The others
+// above it, and its owner is told where R8 says (on its linked issue), naming the test. The others
 // are tested again together and land, and the cause's head never merges. The case stack gives the
 // cause a real layer: #2 is stacked on #1, the cause.
 func TestMergeBotRehearsal1bPlantedFailureLeavesOthersLand(t *testing.T) {
@@ -208,7 +209,10 @@ func specRehearsal1b(t *testing.T, fault string, c spec1bCase) {
 		t.Fatalf("the group never staged: %v", saw)
 	}
 	issue := fmt.Sprintf("ACME-%d", c.cause)
-	told := func() []string { return specMentioning(r.issueComments(issue), specTargetPattern) }
+	told := func() []string {
+		_, matching := r.toldOwner(c.cause, []string{old}, specTargetPattern)
+		return matching
+	}
 	r.wait(5*time.Minute, func() bool {
 		for _, n := range others {
 			if !r.pull(n).Merged {
@@ -242,10 +246,10 @@ func specRehearsal1b(t *testing.T, fault string, c spec1bCase) {
 	h.expect(fmt.Sprintf("member-%d-leaves-with-its-reason", c.cause), check, []string{"1b-no-failure"}, len(reasoned) > 0,
 		map[string]any{"want": fmt.Sprintf("a told departure of #%d at %.8s for %s naming %s", c.cause, old, mergebot.LeftOwnFailure, specTarget),
 			"departures": r.departures(c.cause)})
-	onPull := r.postedOnPull(c.cause, []string{old}, specTargetPattern)
-	h.expect("owner-told-on-the-pull-request-naming-the-test", check, nil, len(onPull) > 0,
-		map[string]any{"matching": onPull, "bot_posts_on_old_head": r.checkRunBodies(old)})
-	h.expect("owner-told-on-the-issue-naming-the-test", check, []string{"1b-no-failure"}, len(told()) > 0, r.issueComments(issue))
+	place, toldOwner := r.toldOwner(c.cause, []string{old}, specTargetPattern)
+	h.expect("owner-told-naming-the-test", check, []string{"1b-no-failure"}, len(toldOwner) > 0,
+		map[string]any{"told_on": place, "matching": toldOwner, "issue_comments": r.issueComments(issue),
+			"pull_request_posts_naming_the_test": r.postedOnPull(c.cause, []string{old}, specTargetPattern), "bot_posts_on_old_head": r.checkRunBodies(old)})
 	left := map[int][]string{}
 	for n, head := range heads {
 		for _, l := range r.departuresWith(n, head, "") {
@@ -346,8 +350,8 @@ type specCase1c struct {
 // TestMergeBotRehearsal1cUnknownAndRefusedMerges is rehearsal 1c, plan task t-landing-wait (1) to
 // (4) and (7): for the next unit of a landing, UNKNOWN is a reason to wait a minute and then call
 // the merge; a 405 while UNKNOWN gets one more call a minute later; a second refusal makes the
-// member leave as not ready, with its reason on the pull request, in the log and on the linked
-// issue, while the others merge from the same staging, each with its tested change, and nothing is
+// member leave as not ready, with its reason told to its owner (R8) and in the log, while the
+// others merge from the same staging, each with its tested change, and nothing is
 // staged again. GitHub's CONFLICTING is no condition: git's own check against the current main
 // decides before each call, so CONFLICTING with a clean git result gets the merge call, and a real
 // git conflict makes the member leave before any call while the others merge. A later member's
@@ -539,30 +543,47 @@ func (r *specRun) expectFastWaits(check string, measured map[string]time.Duratio
 	r.h.expect("fast-setting-does-not-shorten-the-minute-waits", check, []string{specFastControl}, set && fast == "1" && len(measured) > 0 && len(short) == 0, observed)
 }
 
-// expectReason checks that number's reason for leaving, a text that one of patterns matches, is on
-// its pull request (a check run on head or a comment), in the merge bot's log on a line naming it,
-// and on its linked issue. The merge window's check run and log lines are not the bot's reason.
+// expectReason checks that number's reason for leaving, a text that one of patterns matches, reaches
+// its owner (R8: on its linked Dispatch issue, else on its pull request, toldOwner) and is in the
+// merge bot's log on a line naming it. The merge window's check run and log lines are not the bot's
+// reason. The bot may tell a moment after the departure, so the reads wait up to 30 seconds.
 func (r *specRun) expectReason(check string, number int, head string, patterns, controls []string) {
 	h := r.h
-	onPull := r.postedOnPull(number, []string{head}, patterns...)
-	h.expect("reason-on-the-pull-request", check, controls, len(onPull) > 0,
-		map[string]any{"patterns": patterns, "matching": onPull, "bot_posts_on_head": r.checkRunBodies(head)})
-	var logged, others []string
-	for _, line := range r.logLines() {
-		if !line.names(number) || len(specMentioning([]string{line.Raw}, patterns...)) == 0 {
-			continue
+	logged := func() (bot, others []string) {
+		for _, line := range r.logLines() {
+			if !line.names(number) || len(specMentioning([]string{line.Raw}, patterns...)) == 0 {
+				continue
+			}
+			if strings.HasPrefix(line.Message, "dispatch: merge bot") {
+				bot = append(bot, line.Raw)
+			} else {
+				others = append(others, line.Message)
+			}
 		}
-		if strings.HasPrefix(line.Message, "dispatch: merge bot") {
-			logged = append(logged, line.Raw)
-		} else {
-			others = append(others, line.Message)
-		}
+		return bot, others
 	}
-	h.expect("reason-in-the-log", check, controls, len(logged) > 0,
-		map[string]any{"patterns": patterns, "matching": logged, "matching_lines_of_others_not_counted": others})
-	issue := fmt.Sprintf("ACME-%d", number)
-	h.expect("reason-on-the-linked-issue", check, controls, len(specMentioning(r.issueComments(issue), patterns...)) > 0,
-		map[string]any{"patterns": patterns, "comments": r.issueComments(issue)})
+	r.wait(30*time.Second, func() bool {
+		_, told := r.toldOwner(number, []string{head}, patterns...)
+		bot, _ := logged()
+		return len(told) > 0 && len(bot) > 0
+	})
+	place, told := r.toldOwner(number, []string{head}, patterns...)
+	h.expect("owner-told-the-reason", check, controls, len(told) > 0,
+		map[string]any{"patterns": patterns, "told_on": place, "matching": told, "issue_comments": r.issueComments(fmt.Sprintf("ACME-%d", number)),
+			"pull_request_posts": r.postedOnPull(number, []string{head}, patterns...), "bot_posts_on_head": r.checkRunBodies(head)})
+	bot, others := logged()
+	h.expect("reason-in-the-log", check, controls, len(bot) > 0,
+		map[string]any{"patterns": patterns, "matching": bot, "matching_lines_of_others_not_counted": others})
+}
+
+// toldOwner is where the bot tells number's owner (R8): the comments on its linked Dispatch issue,
+// or, for a pull request that links no issue, the bot's posts on the pull request at heads. It
+// gives the place and the texts there that one of patterns matches.
+func (r *specRun) toldOwner(number int, heads []string, patterns ...string) (string, []string) {
+	if issue, linked := strings.CutPrefix(r.h.pullBody(number), "Dispatch: "); linked && issue != "" {
+		return "issue " + issue, specMentioning(r.issueComments(issue), patterns...)
+	}
+	return "pull request", r.postedOnPull(number, heads, patterns...)
 }
 
 // specConflictWithMain matches a reason that names a git conflict with main. It does not match the
@@ -839,8 +860,8 @@ func TestMergeBotRehearsal1dSilentMemberWarnsAndPages(t *testing.T) {
 // group": GitHub's squash of #2 holds a file that #2's staging commit does not, and its squash of
 // #3 takes the file out again, so main ends at the tested tree (rehearsalTreeDrift). After each
 // merge the bot compares main's tree with that member's staging commit. After #2's merge it logs
-// ERROR naming #2 and both tree ids, pages, and tells #2's owner on the pull request and on the
-// issue. The difference stops nothing: #3 lands and the landing does not fail.
+// ERROR naming #2 and both tree ids, pages, and tells #2's owner where R8 says (on its linked
+// issue). The difference stops nothing: #3 lands and the landing does not fail.
 func TestMergeBotRehearsal1aTreeDriftReported(t *testing.T) {
 	t.Parallel()
 	fault := specRehearsalStart(t, specTest1aDrift, "")
@@ -884,7 +905,8 @@ func TestMergeBotRehearsal1aTreeDriftReported(t *testing.T) {
 	}
 	// A short look for the bot's report, which may follow the merges.
 	r.wait(30*time.Second, func() bool {
-		return len(reported()) > 0 && len(r.postedOnPull(2, []string{head2}, told...)) > 0 && len(specMentioning(r.issueComments("ACME-2"), told...)) > 0
+		_, toldOwner := r.toldOwner(2, []string{head2}, told...)
+		return len(reported()) > 0 && len(toldOwner) > 0
 	})
 	var errorsOf2, rawReports, pagedReports []string
 	for _, line := range r.logLines() {
@@ -902,11 +924,10 @@ func TestMergeBotRehearsal1aTreeDriftReported(t *testing.T) {
 	h.expect("bot-error-names-2-and-both-trees", check, []string{"1a-no-drift"}, len(rawReports) > 0,
 		map[string]any{"trees": trees, "want": "an ERROR line naming #2 and both tree ids (or their first 8 characters)", "error_lines_naming_2": errorsOf2})
 	h.expect("drift-pages", check, nil, len(pagedReports) > 0, map[string]any{"trees": trees, "want": "the message \"dispatch: merge bot: a merge gave an untested tree\" on that ERROR line", "reports": rawReports})
-	onPull := r.postedOnPull(2, []string{head2}, told...)
-	h.expect("owner-told-on-the-pull-request", check, nil, len(onPull) > 0,
-		map[string]any{"trees": trees, "patterns": told, "matching": onPull, "bot_posts_on_head": r.checkRunBodies(head2)})
-	h.expect("owner-told-on-the-issue", check, nil, len(specMentioning(r.issueComments("ACME-2"), told...)) > 0,
-		map[string]any{"trees": trees, "patterns": told, "comments": r.issueComments("ACME-2")})
+	place, toldOwner := r.toldOwner(2, []string{head2}, told...)
+	h.expect("owner-told", check, nil, len(toldOwner) > 0,
+		map[string]any{"trees": trees, "patterns": told, "told_on": place, "matching": toldOwner, "issue_comments": r.issueComments("ACME-2"),
+			"pull_request_posts": r.postedOnPull(2, []string{head2}, told...), "bot_posts_on_head": r.checkRunBodies(head2)})
 	p2, p3 := r.pull(2), r.pull(3)
 	h.expect("member-3-lands-after-the-difference", check, []string{"1a-refuse-3"}, p2.Merged && p3.Merged && p3.Head == head3 && !p3.MergedAt.Before(p2.MergedAt),
 		map[string]any{"pulls": []runtimePull{p2, p3}, "merge_calls_of_3": r.puts(3)})
