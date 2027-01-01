@@ -2475,6 +2475,10 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			wantRefusals: []string{failed(test), unknown("claims.architect_exit_streak_max"), unknown("old_claims.architect_exit_streak"),
 				unknown("claims_architect_exit_streak"), packageChanged},
 			wantNotRun: []string{"claims.architect_exit_step", "claims.architect_exit_streak"}},
+		{name: "columns whose subtest names go test writes with a \\u escape, which regexp refuses in a pattern",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.c1\u0080x claims.soft\u00adhyphen claims.zero\u200bwidth claims.bom\ufeffx",
+			added:      []string{"claims.c1\u0080x", "claims.soft\u00adhyphen", "claims.zero\u200bwidth", "claims.bom\ufeffx"},
+			wantNotRun: []string{"claims.c1\u0080x", "claims.soft\u00adhyphen", "claims.zero\u200bwidth", "claims.bom\ufeffx"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
