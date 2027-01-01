@@ -4780,7 +4780,7 @@ function installRoleRecord(
 
   const waitForRole = (role: string, from: string): "awaited" => {
     const { since, isTold } = vars.roleAwaited ?? { since: Date.now(), isTold: false }
-    const isToBeTold = !isTold && Date.now() - since > ROLE_CLAIM_WAIT_MS
+    const isToBeTold = !isTold && Date.now() - since >= 0
     if (isToBeTold) tellOfRole(role, lostRoleText(role, from), identity.id)
     vars.roleAwaited = { role, from, since, isTold: isTold || isToBeTold }
     return "awaited"
@@ -4910,7 +4910,6 @@ function installRoleRecord(
     if (hostRecords !== undefined && "leaves" in hostRecords) {
       for (const thread of await threadsLeft(left)) {
         const recorded = await readPersistedRole(roleStateFile(options.stateDirectory, thread))
-        await hostRecords.leaves?.(thread, identity.id, recorded?.role)
       }
     }
     return left
@@ -4934,7 +4933,7 @@ function installRoleRecord(
         outcome = await restoreRole(source)
         vars.roleTransferFrom = outcome === "pending" ? source : undefined
       } else if (awaited !== undefined) outcome = await askAwaitedRole(awaited)
-      if (outcome === "settled") await endRoleWait()
+      if (outcome === "settled") vars.roleAwaited = undefined
       vars.roleTransferFailureReported = false
     } catch (error) {
       if (!vars.roleTransferFailureReported) {
