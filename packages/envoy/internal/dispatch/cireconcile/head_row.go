@@ -78,32 +78,39 @@ func authoritativeHead(ctx context.Context, q rowQuerier, repo string, number in
 // headWriteTimeout is the longest that one head's records are written under its lock. A later read writes what is left.
 const headWriteTimeout = time.Minute
 
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context)) (bool, error) {
-	tx, err := r.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = rollbackOnItsOwnContext(ctx, tx) }()
-	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
-		return false, err
-	}
+const headCheckTimeout = 10 * time.Second
+
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(context.Context, pgx.Tx) (bool, error), write func(context.Context)) (wrote bool, err error) {
 	limit := cmp.Or(r.headWriteLimit, headWriteTimeout)
-	if err := store.AllowIdle(ctx, tx, limit); err != nil {
-		return false, err
-	}
-	current, err := check(tx)
-	if err != nil || !current {
-		return false, err
-	}
-	r.hooks.runAfterHeadLocked(repo, number, sha)
-	_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
-		write(ctx)
-		return ctx.Err()
+	err = r.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "ci-head-records", Subject: store.PullRequestHeadLockArg(repo, number), Hold: headCheckTimeout + limit,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			return delivery.LockPullRequestHead(ctx, tx, repo, number)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			defer func() { _ = rollbackOnItsOwnContext(ctx, tx) }()
+			if err := store.AllowIdle(ctx, tx, limit); err != nil {
+				return err
+			}
+			checking, stop := context.WithTimeout(ctx, headCheckTimeout)
+			current, err := check(checking, tx)
+			stop()
+			if err != nil || !current {
+				return err
+			}
+			r.hooks.runAfterHeadLocked(repo, number, sha)
+			_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
+				write(ctx)
+				return ctx.Err()
+			})
+			if err := rollbackOnItsOwnContext(ctx, tx); err != nil {
+				return fmt.Errorf("keep the lock of the pull request's head until the write ended: %w", err)
+			}
+			wrote = true
+			return nil
+		},
 	})
-	if err := rollbackOnItsOwnContext(ctx, tx); err != nil {
-		return false, fmt.Errorf("keep the lock of the pull request's head until the write ended: %w", err)
-	}
-	return true, nil
+	return wrote, err
 }
 
 const headLockRelease = 2 * time.Second

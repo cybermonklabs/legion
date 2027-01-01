@@ -219,7 +219,7 @@ func TestAPageClosesAsManyUnusedDocumentsAsItNeeds(t *testing.T) {
 	service.srv.RoomIdleTimeout = time.Hour
 	small := headingDocuments(t, service, 256, 3, 3)
 	large := createEmptyDocument(t, service.store, 0)
-	needs := roomCharge(storeRows(t, service.store, large, markdownRows(t, strings.Repeat("# a\n\n", 500))))
+	needs := roomCharge(storeRows(t, service.store, large, markdownRows(t, strings.Repeat("# a\n\n", 360))))
 	for _, id := range small {
 		openWithNoPage(t, service, id)
 	}

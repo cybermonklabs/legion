@@ -238,6 +238,10 @@ Between the two steps, some answers are missing:
 
 - **A result whose webhook was lost stays missing** until step 2, or until a later webhook, a listener's request or a CI backfill has its commit read.
 
+7. Run [`ci-backfill --needed`](/legion/dispatch/server/ci-backfill/#the-commits-that-issues-need) once an hour from then on.
+   It reads a commit from before the activation that an issue comes to need later, and nothing else does.
+   Run `ci-backfill --needed=all` once, for the closed issues: until then a check that CI proves there can read unread.
+
 ## Before the first serve
 
 <a id="needs-by-changed-commits"></a>Until every Dispatch process runs a release whose changelog says that the repair searches its needs by changed commits, turn `ENVOY_GITHUB_CI_COPIES` on at no listener, and run no `ci-lane activate`, no full CI backfill and no `ci-lane serve`.

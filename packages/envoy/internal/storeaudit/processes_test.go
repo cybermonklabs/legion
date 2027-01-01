@@ -90,7 +90,7 @@ const registryOpened = "legion agent registry opened"
 func webhookListenerProcess() process {
 	return process{
 		name: webhookListener, binary: listenerBinary,
-		kind: "webhook-listener", machineID: "gke", account: "system:serviceaccount:envoy:envoy-listener",
+		kind: natsgrant.KindWebhookListener, machineID: "gke", account: "system:serviceaccount:envoy:envoy-listener",
 		serving: "/v1/sessions", ready: readiness{"/readyz", 6 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
@@ -116,7 +116,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 	const settingLine = "the NATS user holds no session-consumer grant, so this listener makes none of the calls the setting names (deploy/README.md)"
 	p := process{
 		name: name, binary: listenerBinary,
-		kind: "dispatch-listener", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
+		kind: natsgrant.KindDispatchListener, machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
 		serving: "/readyz", ready: readiness{"/healthz", 6 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
@@ -142,7 +142,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 func dispatchProcess(name, roles string) process {
 	return process{
 		name: name, binary: dispatchBinary,
-		kind: "dispatch", machineID: "dispatch", account: "system:serviceaccount:dispatch:dispatch",
+		kind: natsgrant.KindDispatch, machineID: "dispatch", account: "system:serviceaccount:dispatch:dispatch",
 		serving: "/readyz", ready: readiness{"/readyz", 2 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar:      "1",
@@ -190,7 +190,7 @@ func apiProcess() process {
 func sessionListener() process {
 	return process{
 		name: "session-listener", binary: listenerBinary,
-		kind: "listener", machineID: "envoy-hub", account: "system:serviceaccount:envoy:envoy-nats-listener",
+		kind: natsgrant.KindListener, machineID: "envoy-hub", account: "system:serviceaccount:envoy:envoy-nats-listener",
 		serving: "/v1/sessions",
 		settings: map[string]string{
 			"ENVOY_MACHINE_ID":       "envoy-hub",

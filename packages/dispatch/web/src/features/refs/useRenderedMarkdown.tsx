@@ -768,6 +768,7 @@ export function MarkdownPortals({
           ) : (
             <DispatchPicture
               caption={picture.caption}
+              inText
               linked={picture.linked}
               linkRoute={picture.linkRoute}
               route={picture.route}

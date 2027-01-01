@@ -42,12 +42,6 @@ const CiSupersededFailureForTest = ciSupersededFailure
 
 type IssueCheckResultsForTest = IssueCheckResults
 
-var LineWordsDropsForTest = LineWords.drops
-
-var LineWordsForForTest = lineWordsFor
-
-var LineWordsKeepForTest = LineWords.keep
-
 var LoadCheckResultsForTest = LoadCheckResults
 
 func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {

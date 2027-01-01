@@ -311,8 +311,7 @@ func TestAScanStopOwnerJoinsTheStopNotTheDiscardedTail(t *testing.T) {
 		closed := newOwnedStopWatcher()
 		defer closed.end()
 		closed.closeUpdates()
-		if _, err := kvwatch.ScanWritesSince(ctx, closed.handle(), "owned.>", "read an owned watch that closes early", 1,
-			kvwatch.ScanIdleTimeout, logger, visits.visit); err == nil {
+		if _, err := kvwatch.ScanDelivery(ctx, closed.watch, "read an owned watch that closes early", kvwatch.ScanIdleTimeout, logger, visits.visit); err == nil {
 			t.Fatal("a scan whose watch closed before its end answered no error")
 		}
 		if waited := ownerWaited(&owner); !waited {
@@ -327,8 +326,7 @@ func TestAScanStopOwnerJoinsTheStopNotTheDiscardedTail(t *testing.T) {
 		}
 		scanned := make(chan answer, 1)
 		go func() {
-			scan, err := kvwatch.ScanWritesSince(ctx, held.handle(), "owned.>", "read an owned watch whose Stop is held", 1,
-				kvwatch.ScanIdleTimeout, logger, visits.visit)
+			scan, err := kvwatch.ScanDelivery(ctx, held.watch, "read an owned watch whose Stop is held", kvwatch.ScanIdleTimeout, logger, visits.visit)
 			scanned <- answer{scan, err}
 		}()
 		held.updates <- revisionEntry{fakeEntry: fakeEntry{key: "owned.written"}, revision: 1}
@@ -415,8 +413,9 @@ func newOwnedStopWatcher() *ownedStopWatcher {
 	}
 }
 
-func (w *ownedStopWatcher) handle() bus.KeyValue {
-	return bus.NewKeyValue(bucketNameOnly{}, ownedStopWatch{watcher: w}, nil)
+func (w *ownedStopWatcher) watch(ctx context.Context) jetstream.KeyWatcher {
+	w.watchCtx = ctx
+	return w
 }
 
 func (w *ownedStopWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
@@ -454,21 +453,3 @@ func (w *ownedStopWatcher) end() {
 	w.releaseStop()
 	w.closeUpdates()
 }
-
-type ownedStopWatch struct {
-	jetstream.KeyValue
-	watcher *ownedStopWatcher
-}
-
-func (k ownedStopWatch) Watch(ctx context.Context, _ string, _ ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	k.watcher.watchCtx = ctx
-	return k.watcher, nil
-}
-
-type bucketNameOnly struct {
-	natsgo.KeyValue
-}
-
-func (bucketNameOnly) Bucket() string { return testBucketName }
-
-func (bucketNameOnly) LastRevisionFromLeader(context.Context, string) (uint64, error) { return 1, nil }
