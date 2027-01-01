@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -81,6 +82,9 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 		}
 		changes = append(changes, made...)
 		parts = append(parts, said)
+		if blocks := suggestedBlocks(made); len(blocks) != 0 {
+			request.suggested = append(request.suggested, suggestion{Head: said, Blocks: blocks})
+		}
 	}
 	if len(changes) == 0 && len(left) != 0 {
 		return Outcome{Question: left[0].question}, nil
@@ -97,6 +101,29 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 }
 
 type leftOut struct{ what, question string }
+
+type suggestion struct {
+	Head   string   `json:"head"`
+	Blocks []string `json:"blocks"`
+}
+
+func suggestedBlocks(made []agentwire.PlanChange) []string {
+	var blocks []string
+	for _, change := range made {
+		var call struct {
+			Body struct {
+				Anchor struct {
+					Quote string `json:"quote"`
+				} `json:"anchor"`
+				Suggestion *struct{} `json:"suggestion"`
+			} `json:"body"`
+		}
+		if json.Unmarshal(change.Arguments, &call) == nil && call.Body.Suggestion != nil {
+			blocks = append(blocks, call.Body.Anchor.Quote)
+		}
+	}
+	return blocks
+}
 
 func sentence(parts []string) string {
 	for at := 1; at < len(parts); at++ {

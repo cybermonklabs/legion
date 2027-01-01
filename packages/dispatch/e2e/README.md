@@ -84,6 +84,10 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=ch
 
 `e2e/going-plan-split.e2e.ts` needs both switches: a split request's plan drawn on the parent's issue list, on the parent's Children tab, and in the plan card from the Inbox, where an untick takes along the row that needs it and Enter runs exactly the ticked rows. `//packages/dispatch:e2e_going_plan_split` runs it in CI.
 
+`e2e/going-agent-documents.e2e.ts` needs both switches: on an issue whose claim a session of the stand-in Envoy holds, a suggestion planned in the bar leaves the spec as it was until Accept makes its new version, a direct edit of two places is one row that one approval makes with every block kept, and a suggestion with a message to the architect, revised in the panel, is approved one row at a time. `//packages/dispatch:e2e_going_agent_documents` runs it in CI.
+
+`e2e/going-agent-legion.e2e.ts` needs both switches: a hand-off to Legion with a label and a status is those two rows and no other, and one approval makes both, with the person as the actor of each in the issue's event log. `//packages/dispatch:e2e_going_agent_legion` runs it in CI.
+
 `e2e/going-agent-background.e2e.ts` needs both switches: Stop beside the panel's box and Esc in its empty box end a run at the server, so the stand-in chat model gets no call later than 1 s after either, and a run closed in the panel or the bar goes on, with the page's chip that says how it stands. `//packages/dispatch:e2e_going_agent_background` runs it in CI, as a target of its own because `//packages/dispatch:e2e_going_agent` would pass its 60 s limit with these rows.
 
 `e2e/going-agent-fast-tier.e2e.ts` needs both switches: on an issue whose claim a live session of the fake Envoy holds, the bar's fast tier offers no line that sends the words to that session, and the fake Envoy gets no message. `//packages/dispatch:e2e_going_agent_fast_tier` runs it in CI, as a target of its own because `//packages/dispatch:e2e_going_agent` would pass its 60 s limit with this row.

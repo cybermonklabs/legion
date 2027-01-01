@@ -60,7 +60,7 @@ function boundOf(level: RunLevel): LevelBound {
 
 export function levelLine(level: RunLevel): string {
   const bound = boundOf(level);
-  return `${bound.label}: ${bound.says}`;
+  return `${bound.label} — ${bound.says}`;
 }
 
 export const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {

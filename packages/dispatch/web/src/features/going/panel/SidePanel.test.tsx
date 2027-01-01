@@ -430,6 +430,59 @@ test("the next question from the panel uses the page the person opened from it",
   }
 });
 
+interface Started {
+  readonly context: RunContext;
+  readonly words: string;
+}
+
+async function toAnotherPage(shell: Shell): Promise<void> {
+  await shell.user.click(screen.getByRole("link", { name: "Another page" }));
+  await flush();
+}
+
+test("words that wait for a run's end go with the page they were typed on, not the page open when they leave", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await followUp(shell, "set this issue to P1");
+    await toAnotherPage(shell);
+    expect(startsSent(shell)).toHaveLength(1);
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    const second = startsSent(shell).at(-1) as Started;
+    expect([second.words, second.context.issue, second.context.path]).toEqual([
+      "set this issue to P1",
+      "DEMO-1",
+      "/issues/DEMO-1",
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("waiting words from two pages go as two follow-ups in the order typed, each with its page, the later after the earlier's run", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await followUp(shell, "set this issue to P1");
+    await toAnotherPage(shell);
+    await followUp(shell, "and close this one");
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    const second = startsSent(shell).at(-1) as Started;
+    expect(startsSent(shell)).toHaveLength(2);
+    expect([second.words, second.context.issue]).toEqual(["set this issue to P1", "DEMO-1"]);
+    expect(within(panel()).getByText(/and close this one/u)).toBeTruthy();
+    await answered(shell, "run-2", "DEMO-1 is P1 now.");
+    await flush();
+    const third = startsSent(shell).at(-1) as Started;
+    expect(startsSent(shell)).toHaveLength(3);
+    expect([third.words, third.context.issue]).toEqual(["and close this one", "DEMO-7"]);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Close leaves the page with no panel", async () => {
   const shell = openShell();
   try {
@@ -1528,4 +1581,38 @@ test("History opened from a panel that covers the page closes the panel, so Hist
 
 test("History opened from the docked panel keeps the panel beside it", async () => {
   expect(await historyFromThePanel(false)).toEqual({ page: "/command-bar", panel: true });
+});
+
+test("Esc in the panel's box after the answer moves the focus to the page, and the panel stays", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(panelBox());
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    expect(document.activeElement, "the page").toBe(document.getElementById("main-content"));
+    expect(panel(), "the panel stays").toBeTruthy();
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Esc while the panel's run works and its box holds words not sent moves the focus to the page, and keeps the words and the run", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(panelBox());
+    await shell.user.paste("and who owns it?");
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    expect(document.activeElement, "the page").toBe(document.getElementById("main-content"));
+    expect(panelBox().value, "the words not sent").toBe("and who owns it?");
+    expect(
+      shell.sent.filter((write) => write.path.endsWith("/state")),
+      "no stop"
+    ).toEqual([]);
+  } finally {
+    shell.restore();
+  }
 });

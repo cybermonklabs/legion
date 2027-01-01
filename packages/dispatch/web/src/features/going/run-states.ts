@@ -1,5 +1,4 @@
 import {
-  GOING_ERROR_AGENT_UNAVAILABLE,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
@@ -168,9 +167,6 @@ export function failureWords(reason: string): EndWords {
   const code = reasonCode(reason);
   if (code === "NO_MODEL" || code === GOING_ERROR_NO_MODEL_CONFIGURED) {
     return { action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS };
-  }
-  if (code === GOING_ERROR_AGENT_UNAVAILABLE) {
-    return { action: undefined, continueInDeep: false, noModel: false, text: reason };
   }
   const failure = FAILURE_WORDS[code];
   return {

@@ -92,12 +92,6 @@ export function unfiledReason(run: ChangeRun | undefined): string | undefined {
   return said === null || said === "" ? undefined : said;
 }
 
-export function filedTitle(run: ChangeRun | undefined): string {
-  const row = (run?.plan?.rows ?? []).find((plan) => plan.class === "create_plain");
-  const title = (row?.after as Readonly<Record<string, unknown>> | null)?.title;
-  return typeof title === "string" ? title : "";
-}
-
 export function leftOut(steps: readonly string[]): readonly string[] {
   return steps.filter((step) => step.startsWith(LEFT_OUT));
 }

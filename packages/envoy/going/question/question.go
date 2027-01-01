@@ -172,8 +172,8 @@ type stepVerb struct{ base, past, running string }
 var stepVerbs = []stepVerb{
 	{"read", "Read", "Reading"}, {"search", "Searched", "Searching"}, {"count", "Counted", "Counting"},
 	{"list", "Listed", "Listing"}, {"page", "Paged", "Paging"}, {"relay", "Relayed", "Relaying"},
-	{"check", "Checked", "Checking"}, {"write", "Wrote", "Writing"}, {"route", "Routed", "Routing"},
-	{"take", "Took", "Taking"}, {"find", "Found", "Finding"},
+	{"check", "Checked", "Checking"}, {"write", "Wrote", "Writing"}, {"take", "Took", "Taking"},
+	{"find", "Found", "Finding"},
 }
 
 // pastOf answers the past of the verb base, which opens the label of a step that did it, and

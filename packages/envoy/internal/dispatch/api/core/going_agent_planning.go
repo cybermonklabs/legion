@@ -108,6 +108,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if err != nil {
 		return nil, err
 	}
+	var carry *goingCarried
 	if plan != nil {
 		claimed.Plan = agentwire.PlanMade
 		if plan.State == agentwire.PlanWaiting {
@@ -115,7 +116,9 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 		}
 		claimed.RowsWait = goingRowsWait(plan)
 	} else {
-		carry, err := goingCarryOf(ctx, pool, run.Continues, run.Words, caller.Actor)
+		carry, err = goingCarryOf(ctx, pool, run.Continues, run.Words, caller.Actor, func(ctx context.Context, earlier string) (bool, error) {
+			return a.S.HidesRunWords(ctx, caller.Actor, earlier)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -156,6 +159,9 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	}
 	lease.sources.hold(recorded[run.ID].madeFrom)
 	lease.sources.record(goingPlaceSources(page))
+	if carry != nil {
+		lease.sources.record(carry.sources)
+	}
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {
 		return nil, err
 	}
@@ -212,8 +218,7 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 			if len(hidden) == 0 {
 				continue
 			}
-			ended := GoingGrantEnded{Reason: goingGrantSourceLost}
-			refusal = apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
+			refusal = goingSourceLost()
 		}
 		a.leases.refuse(run, token, refusal)
 		a.S.GoingRunEvents.Notify("")
@@ -290,10 +295,14 @@ func (a *AgentListener) maySeeSources(ctx context.Context, request agentwire.Cal
 	case err != nil:
 		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	case len(hidden) != 0:
-		ended := GoingGrantEnded{Reason: goingGrantSourceLost}
-		return apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
+		return goingSourceLost()
 	}
 	return nil
+}
+
+func goingSourceLost() *apirefusal.AgentRefusal {
+	ended := GoingGrantEnded{Reason: goingGrantSourceLost}
+	return apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
 }
 
 // grantCall answers the agent's check before a model request: the projects the model's words

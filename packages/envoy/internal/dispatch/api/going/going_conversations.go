@@ -11,10 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type goingConversation struct {
@@ -42,11 +44,12 @@ type goingConversationRead struct {
 
 type goingConversationTurn struct {
 	goingrun.Run
-	Context  *goingrun.Context        `json:"context"`
-	Steps    []goingrun.TurnStep      `json:"steps"`
-	Frames   []goingConversationFrame `json:"frames"`
-	Plan     *goingplan.Plan          `json:"plan"`
-	Undoable bool                     `json:"undoable"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
+	Context   *goingrun.Context        `json:"context"`
+	Steps     []goingrun.TurnStep      `json:"steps"`
+	Frames    []goingConversationFrame `json:"frames"`
+	Plan      *goingplan.Plan          `json:"plan"`
+	Undoable  bool                     `json:"undoable"`
 	// Reversals is what Undo did to each change of the turn, as the read of its run gives it.
 	Reversals []goingplan.UndoLine `json:"reversals,omitempty"`
 }
@@ -140,6 +143,11 @@ func (s *Server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	for index := range read.Turns {
+		reader.Text(&read.Turns[index].WordsTree, read.Turns[index].Words)
+	}
+	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
