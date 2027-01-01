@@ -956,7 +956,7 @@ test("with its logs kept, a failed stop, a failed removal of the bus store and a
       expect(summary?.slice(1), seen).toEqual(["2", "2", `directory ${root}, ${held}`]);
       expect(record.afterStop, seen).toEqual({
         dataKept: true,
-        logsKept: record.logs,
+        logsKept: record.logs ?? [],
         storeRemoved: false,
         templateDataRemoved: true,
       });
