@@ -19,7 +19,6 @@ const transpiler = new Bun.Transpiler({ loader: "ts" });
 const seen = new Set<string>();
 const pending = [...roots];
 mkdirSync(out, { recursive: true });
-for (const tree of generated) cpSync(tree, out, { recursive: true });
 
 while (pending.length > 0) {
   const name = pending.pop();
@@ -43,3 +42,5 @@ while (pending.length > 0) {
     pending.push(input);
   }
 }
+
+for (const tree of generated) cpSync(tree, out, { recursive: true });

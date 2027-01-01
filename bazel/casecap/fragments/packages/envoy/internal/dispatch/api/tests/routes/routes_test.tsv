@@ -241,9 +241,6 @@
 ["TestServerProcessesWithNothingLiveRequiresACredential"]	300
 ["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300
 ["TestTheAskListOfASourceAnswersItsQuestionMap"]	300
-["TestTheBackgroundWaitHoldsForAnOpenLiveSocket"]	300
-["TestTheBackgroundWaitHoldsForTheDeliveryHub"]	300
-["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]	300
 ["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]	300
 ["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300
 ["TestTheCredentialStateAnswersItsOwnRecordAlone"]	300

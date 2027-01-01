@@ -245,7 +245,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	clients, refused, waiting := len(rebuilt.clients), rebuilt.refused, rebuilt.waiting
 	ledger.AfterPublish(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
-		if err := s.endWithoutVersion(ctx, tx, artifactID, tree, actor, false); err != nil {
+		if err := s.endWithoutVersion(ctx, tx, artifactID, tree, actor, nil); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		return report, VersionResult{Version: latest.Version}, nil

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -95,6 +96,19 @@ func TestTheIssueWakeWaitNeedsEachWakeHandledAndNoRoomGone(t *testing.T) {
 	}
 }
 
+func issueAskRepairLeases(t *testing.T, database *store.Store) duty.Leases {
+	t.Helper()
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("issue ask repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leases
+}
+
 func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -104,14 +118,7 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	callers, err := f.Database.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leases, err := callers.For("issue ask repair")
-	if err != nil {
-		t.Fatal(err)
-	}
+	leases := issueAskRepairLeases(t, f.Database)
 	hold, err := f.Database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +148,49 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	testserver.RequireWithdrawn(t, f.Handler, issue.Key, ask, closer)
 	cancel()
 	testwait.Receive(t, "the issue ask repair loop to stop", stopped)
+}
+
+func TestTheIssueAskRepairLoopReturnsOnceItsHeldTreeStoreEnded(t *testing.T) {
+	t.Parallel()
+	const repairing = "issue-ask-repair-loop"
+	f := newRepairFixture(t)
+	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Closed by an older release", "Context")
+	ask := apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+	closer := apitest.RepairActor("session-older-closer")
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+	deps := f.Deps
+	deps.Store = storetest.Reopened(t, f.Database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["application_name"] = repairing
+	})
+	leases := issueAskRepairLeases(t, f.Database)
+	holder := apitest.LockedTable(t, f.Database, "text_trees")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		usecases.RunIssueAskRepair(ctx, deps, leases, time.Minute, 0)
+	}()
+	testwait.Until(t, "the first pass to commit the ask's withdrawal (the ask's resolved rows)", func() (int64, bool) {
+		resolved := apitest.CountRows(t, f.Database, `select count(*) from asks where id = $1 and state = 'resolved'`, ask)
+		return resolved, resolved == 1
+	})
+	testwait.Until(t, "the repair's tree store to queue behind the test's lock of text_trees (the repair's backends queued)", func() (int, bool) {
+		queued, err := storetest.LockWaitersFrom(t.Context(), holder, repairing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queued, queued > 0
+	})
+	cancel()
+	testwait.Quiet(t, "the issue ask repair loop's return", stopped, apitest.HeldTreeStoreQuiet,
+		"the loop's context has ended after its pass committed the withdrawal, its tree store waits on the test's lock of text_trees, and no state shows a return that the store's end did not precede")
+	apitest.ReleaseLock(t, holder)
+	testwait.Receive(t, "the issue ask repair loop to return once its tree store ended", stopped)
+	reason := "Withdrawn by the close of " + issue.Key + "."
+	if _, held := apitest.TableTreeIn(t, f.Database, pmdoc.DisplayLatest, reason); !held {
+		t.Fatalf("the loop returned with no display tree of the withdrawal's reason %q stored, want its tree store ended before it returned", reason)
+	}
 }
 
 func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.T) {
