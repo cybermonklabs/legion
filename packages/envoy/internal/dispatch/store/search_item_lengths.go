@@ -14,6 +14,8 @@ const (
 	SearchItemLengthsKept   = time.Hour
 	searchItemLengthsSample = 4000
 	searchItemLengthsLease  = "search-item-lengths"
+	storedLengthExactUpTo   = 24
+	storedLengthRoundedOff  = 0.0453
 )
 
 // SearchItemMeanLength is SQL for the mean length of the texts of a kind, in words, or of all kinds
@@ -27,7 +29,7 @@ func SearchItemMeanLength(kind string) string {
 var searchItemLengthsCount = `
 with held as materialized (select kind, count(*) as items from search_items group by kind),
      long as materialized (
-  select kind, count(*) as items, sum(length + greatest(length - 24, 0) * 0.0453) as words from search_items_bm25_terms group by kind),
+  select kind, count(*) as items, ` + fmt.Sprintf("sum(length + greatest(length - %d, 0) * %g)", storedLengthExactUpTo, storedLengthRoundedOff) + ` as words from search_items_bm25_terms group by kind),
      counted as materialized (
   select held.kind, held.items, held.items - coalesce(long.items, 0) as other_items, coalesce(long.words, 0) as long_words,
          (1::bigint << floor(log(2, greatest(1, (held.items - coalesce(long.items, 0)) / $1::bigint)::numeric))::int) as step
