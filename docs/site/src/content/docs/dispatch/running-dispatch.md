@@ -1884,6 +1884,7 @@ This version first runs on a database in `envoy-dispatch migrate` (step 2 below)
 Dispatch applies migrations and the other work of a release in `envoy-dispatch migrate`, never in a server.
 `gcp:Dispatch` runs it as a Job before it changes the servers, unless its `migrateStep` is `false`.
 In `aws:Dispatch` and the two Compose files, the server's container runs it and then starts the server.
+The shell that runs it there passes no signal on, so a stop during the step kills it once the container's time to stop is over, and the next start runs it again.
 In any other deployment, run it with the new image and the same database, dashboard
 files and configuration that its servers will use:
 
