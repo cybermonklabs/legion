@@ -211,10 +211,26 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 		}
 		return names, true
 	}
-	// testAlone holds each command that follows phases=(test) in its list of commands when no later
-	// assignment names another phase, so that bazel test is the only Bazel command after it.
+	// testAlone holds each command that follows phases=(test) in its list of commands when no
+	// assignment that can run after it names another phase, so that bazel test is the only Bazel
+	// command after it. An assignment in another branch of an if clause than the command's cannot.
 	testAlone := map[*syntax.CallExpr]bool{}
 	var otherPhases []syntax.Pos
+	type span struct{ from, to syntax.Pos }
+	var ifBranches [][]span
+	within := func(s span, at syntax.Pos) bool { return !s.from.After(at) && !at.After(s.to) }
+	apart := func(a, b syntax.Pos) bool {
+		for _, branches := range ifBranches {
+			for i, one := range branches {
+				for j, other := range branches {
+					if i != j && within(one, a) && within(other, b) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
 	syntax.Walk(tree, func(node syntax.Node) bool {
 		var stmts []*syntax.Stmt
 		switch n := node.(type) {
@@ -226,6 +242,13 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 			stmts = n.Stmts
 		case *syntax.IfClause:
 			stmts = n.Then
+			var branches []span
+			for clause := n; clause != nil; clause = clause.Else {
+				if len(clause.Then) > 0 {
+					branches = append(branches, span{clause.Then[0].Pos(), clause.Then[len(clause.Then)-1].End()})
+				}
+			}
+			ifBranches = append(ifBranches, branches)
 		case *syntax.Block:
 			stmts = n.Stmts
 		case *syntax.Subshell:
@@ -252,7 +275,7 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 		return true
 	})
 	for call := range testAlone {
-		if slices.ContainsFunc(otherPhases, func(at syntax.Pos) bool { return at.After(call.Pos()) }) {
+		if slices.ContainsFunc(otherPhases, func(at syntax.Pos) bool { return at.After(call.Pos()) && !apart(call.Pos(), at) }) {
 			delete(testAlone, call)
 		}
 	}
