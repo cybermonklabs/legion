@@ -263,9 +263,7 @@ func hearPublishRefusal(nc *nats.Conn, err error) {
 	openPublishes.mu.Lock()
 	defer openPublishes.mu.Unlock()
 	for p := range openPublishes.on[nc] {
-		if p.armed && p.matches(subject) {
-			p.hearLocked(subject, err)
-		}
+		p.hearLocked(subject, err)
 	}
 }
 
