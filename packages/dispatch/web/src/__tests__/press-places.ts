@@ -22,5 +22,5 @@ export function pressEachControlAtItsOwnPlace(): void {
 }
 
 export async function waitOutTheSecondOfANewVersion(): Promise<void> {
-  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 1_000)));
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 1_050)));
 }

@@ -352,6 +352,22 @@ test.each(LIKE_PRESSES)(
   }
 );
 
+test("the reader's own repeat waits a second from its refusal when the version changed more than a second before", async () => {
+  const { landing, name, sent } = onePlace(undefined, "v4");
+  await press("Answer first");
+  await tick(100);
+  name("v5");
+  await tick(1_500);
+  act(() => landing.get("first")?.());
+  await tick(300);
+  await press("Answer first");
+  expect(sent).toEqual(["first v4"]);
+
+  await tick(1_000);
+  await press("Answer first");
+  expect(sent).toEqual(["first v4", "first v5"]);
+});
+
 test.each(LIKE_PRESSES)(
   "a %s like an earlier press waits a second from a new version that a read alone drew, then sends it once",
   async (_, near, again) => {
