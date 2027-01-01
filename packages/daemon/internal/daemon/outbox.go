@@ -267,13 +267,19 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 	if row.LeaseToken == "" {
 		return nil
 	}
+	undecidedBefore := row.FirstPublish != nil && row.Kind.KeptForRole()
+	if row.FirstPublish != nil && row.Kind == record.OutboxKindNotice {
+		payload, _ := record.DecodeOutboxPayload(row)
+		notice, _ := payload.(record.Notice)
+		undecidedBefore = notice.Kind == record.ProductionVerificationEndedNotice
+	}
 	counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
 	return store.Transact(counting, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && row.Kind.KeptForRole())
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, undecidedBefore)
 	})
 }
 
@@ -913,6 +919,15 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
 		}
+		if row.Kind == record.OutboxKindOutstandingDeliveryCheckRead && row.LeaseToken != "" {
+			waiting, err := record.HasWaitingFinalizedDeliverySuccessor(ctx, tx, row, r.nowFor(row.Kind))
+			if err != nil {
+				return err
+			}
+			if waiting {
+				return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+			}
+		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
@@ -1114,6 +1129,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.checkWake(ctx, row, value)
 	case record.CheckBound:
 		return r.checkBound(ctx, row, value)
+	case record.OutstandingDeliveryCheckRead:
+		return r.readOutstandingDeliveryChecks(ctx, row.Issue, value)
 	case record.WaitDue:
 		if value.DeclarationEvent != 0 {
 			return r.personWaitDue(ctx, row.Issue, value)
@@ -2697,9 +2714,28 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
-	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding)
+	composed := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}
+	if payload.Kind == record.ProductionVerificationEndedNotice {
+		publish, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
+		if err != nil {
+			var response *dispatch.Error
+			if !errors.As(err, &response) || (response.Status != http.StatusNotFound && response.Status != http.StatusGone) {
+				return err
+			}
+		}
+		if !publish {
+			r.log.Info("outbox verification notice finished without publishing: Dispatch no longer reports its list of outstanding checks",
+				"row", row.ID, "issue", row.Issue)
+			return nil
+		}
+		composed.Topic = topic
+	}
+	first, sent, err := r.firstPublish(ctx, row, composed, notice, withholding)
 	if err != nil {
 		return err
+	}
+	if first.Topic != "" {
+		topic = first.Topic
 	}
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)

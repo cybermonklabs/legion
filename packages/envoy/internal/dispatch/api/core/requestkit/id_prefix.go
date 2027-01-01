@@ -103,13 +103,6 @@ func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 	wholeID := func(kind string, scope refs.Scope, prefix string) (string, error) {
 		return core.WholeID(ctx, q, kind, scope, prefix, caller.Actor, viewer)
 	}
-	if id != "" && step.Linked != (refs.Scope{}) {
-		whole, err := wholeID(route.IDs.Kind, step.Linked, id)
-		if err != nil || whole == "" {
-			return false, err
-		}
-		resolved["id"], id = whole, ""
-	}
 	missing, err := ResolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, viewer.Projects, wholeID)
 	return missing == nil && err == nil, err
 }
