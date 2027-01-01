@@ -243,6 +243,11 @@ func TestALimitedMembersWriteLeavesThePrioritiesAsTheyAre(t *testing.T) {
 			}
 		}
 	}
+	issues.send(t, apitest.BrokerTestPerson, http.MethodPatch, "/api/v2/issues/"+issues.beside, map[string]any{"status": "done"})
+	described := map[string]any{"components": map[string]any{"mode": "none", "reason": "It changes no component."}, "advances": []string{}}
+	refused := apitest.DispatchRequest(t, issues.Handler, http.MethodPatch, "/api/v2/issues/"+issues.beside, described, apitest.BrokerTestPerson)
+	apitest.RequireRefused(t, refused, http.StatusConflict, apicode.IssueClosed.Name())
+	issues.send(t, apitest.AccessRestricted, http.MethodPatch, "/api/v2/issues/"+issues.beside, described)
 }
 
 func TestALimitedMembersStatusChangeTellsNoPriority(t *testing.T) {

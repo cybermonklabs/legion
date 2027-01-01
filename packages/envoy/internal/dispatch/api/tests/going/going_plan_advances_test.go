@@ -181,14 +181,32 @@ func TestACommandPlanOfAMemberWhoBecameLimitedShowsNoPriorityAndItsUndoWritesNon
 
 func TestARepeatedReviewNamesNoPriorityToAMemberWhoBecameLimited(t *testing.T) {
 	t.Parallel()
+	const refusal = "advances revision 1 is not the issue's revision, 3"
 	w := testserver.NewCommandWitness(t)
 	issue := issueUnderTheGoal(t, w)
-	path, _ := w.Propose(t, "Rename the ferry work", leaveTheGoal(t, issue.Key))
+	quay := w.NewChild(t, "Quay timetable", issue.Key)
+	path, client := w.Propose(t, "Rename the ferry work and the quay work", leaveTheGoal(t, issue.Key), apitest.E4Rename(t, quay, "Summer quay timetable"))
+	apitest.RequireCommandStatus(t, "approve both changes", w.Review(t, path, w.ReadPlan(t, path),
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	w.AnswerWritesTo(issue.Key, apicode.AdvancesRevision, refusal)
+	apitest.RequireCommandStatus(t, "Bob renames the quay work", apitest.DispatchRequest(t, w.Bob, http.MethodPatch,
+		"/api/v2/issues/"+quay, map[string]string{"title": "Bob's quay timetable"}, ""), http.StatusOK)
 	shown := w.ReadPlan(t, path)
+	run, step := apitest.ClaimCommandRows(t, client, shown.Run, []int{0, 1})
+	call := func(index int) (agentwire.CallAnswer, error) {
+		return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: index + 1,
+			Kind: agentwire.KindRoute, Row: &run.Rows[index].PlanRow, Tool: run.Rows[index].Tool, Arguments: run.Rows[index].Arguments})
+	}
+	if answer, err := call(0); err != nil || answer.Status != http.StatusConflict {
+		t.Fatalf("the change of the priorities gets HTTP %d %s, %v, want it refused", answer.Status, answer.Body, err)
+	}
+	_, err := call(1)
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+	shown = w.ReadPlan(t, path)
 	review := func(stage string, kept bool) goingplan.Row {
 		t.Helper()
 		request := apitest.JsonRequest(t, http.MethodPut, path+"/plan-review", map[string]any{
-			"decision": "approve", "plan": shown.Number, "version": shown.Version, "rows": []apitest.CommandTick{{Row: 0, Tick: true}},
+			"decision": "approve", "plan": shown.Number, "version": shown.Version, "rows": []apitest.CommandTick{{Row: 1, Tick: true}},
 		}, nil)
 		request.Header.Set(contracts.IdempotencyKeyHeader, "ferry-review")
 		response := httptest.NewRecorder()
@@ -200,11 +218,17 @@ func TestARepeatedReviewNamesNoPriorityToAMemberWhoBecameLimited(t *testing.T) {
 		return apitest.DecodeBody[goingplan.Plan](t, response).Rows[0]
 	}
 	first := review("the review", false)
+	if first.Reason != refusal {
+		t.Fatalf("the review tells a full member that the change was refused with %q, want %q", first.Reason, refusal)
+	}
 	requirePlanAdvances(t, "the review before the change", first.Before, planAdvances{[]string{goalOfTheFerry}, issue.AdvancesRevision})
 	seedAliceOnEveryProject(t, w, "restricted")
 	repeated := review("the repeated review", true)
 	requirePlanAdvances(t, "the repeated review before the change", repeated.Before, planAdvances{})
 	requirePlanAdvances(t, "the repeated review after the change", repeated.After, planAdvances{})
+	if repeated.Reason != going.GoingRowRefusedWordsForTest {
+		t.Errorf("the repeated review tells a limited member that the change was refused with %q, want %q", repeated.Reason, going.GoingRowRefusedWordsForTest)
+	}
 }
 
 func TestARefusedChangeTellsNoPriorityToAMemberWhoBecameLimited(t *testing.T) {

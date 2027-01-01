@@ -1945,10 +1945,13 @@ The four share one module, which pins their dependency versions, and one image; 
   An issue goes to a limited member with `advances` empty and `advances_revision` 0, since a revision would tell that the issue has had a priority (`core.WithholdPriorities`).
   That holds while every project is public too, in each answer about an issue and in a kept answer that is repeated.
   The lists of an issue's events and an events view empty an `issue.*` event in the same way: its `changed` still says that the priorities changed.
-  No copy of an event that goes to the hub holds the two members, whoever gets it (`outbox.unpublishedFields`), so an agent that wants an issue's priorities reads the issue with its own login.
+  The rule `idle` of a closed pull request still says that the issue has a priority; neither says which.
+  No copy of an issue's event that goes to the hub holds the two members, whoever gets it (`outbox.unpublishedFields`), so an agent that wants an issue's priorities reads the issue with its own login.
   The `/api/v2` issue list filters by what its reader reads, so `advances=none` keeps every issue for a limited member and any other value keeps none.
-  A limited member's write of an issue leaves its priorities as they are, whatever it names, and so does their undo of a command run.
-  A plan stored while its person was a full member goes out without the priorities once they are a limited member (`PlanBackend.ReleaseRow`).
+  A limited member's write of an issue leaves the issue's own priorities as they are, whatever it names, and so does their undo of a command run.
+  The priorities that an issue takes from its parent follow the parent, also when a limited member moves the issue.
+  A plan stored while its person was a full member goes out without the priorities in what it shows once they are a limited member (`PlanBackend.ReleaseRow`, `PlanBackend.TellKeptForAPI`).
+  The ids that the plan's own arguments name stay.
   An issue's own rank, P0 to P3, is no strategic priority, and every reader of the issue reads it.
 
 - A document write hands its parsed tree and prepared task-run metadata to version recording in the same document-serialized transaction.

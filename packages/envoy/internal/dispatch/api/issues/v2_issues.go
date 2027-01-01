@@ -1204,8 +1204,6 @@ func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filter
 	return actor.ID, ok
 }
 
-const noPriorityID = ""
-
 func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects []string, ref *string, filters IssueFiltersV2, owner string) {
 	if filters.PageToken != nil {
 		if _, ok := s.issueListLoginV2(w, r, filters); !ok {
@@ -1288,12 +1286,8 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
-	if named := len(advances) > 0 || noAdvances || anyAdvances; named && !viewer.Open {
-		advances = []string{noPriorityID}
-		if noAdvances && !filters.Own {
-			advances = []string{}
-		}
-		noAdvances, anyAdvances = false, false
+	if !viewer.Open {
+		advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own)
 	}
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
