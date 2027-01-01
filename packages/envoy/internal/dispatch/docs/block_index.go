@@ -235,6 +235,7 @@ type liveAheadDocuments map[string]owedDocument
 // documents the calling loop's earlier ticks found live ahead, which this tick counts again
 // without reading and keeps up to date.
 func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments) (BlockIndexTick, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
 	if liveAhead == nil {
 		liveAhead = liveAheadDocuments{}
 	}

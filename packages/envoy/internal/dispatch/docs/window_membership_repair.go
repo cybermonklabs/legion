@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // kept for one release: window-membership-repair
@@ -43,6 +44,7 @@ const (
 //
 // kept for one release: window-membership-repair
 func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMembershipRepair) (bool, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
 	if state.done {
 		return false, nil
 	}

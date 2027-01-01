@@ -1077,6 +1077,52 @@ func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
 	d.requireIndexed(t, "once the writer stopped")
 }
 
+func TestAReadUnderTheLockTakesTheNewestVersionWhileAnEditFollowsIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, writer := batchService(t)
+	d := newBatchedDocument(t, database, writer, "typed-on", strings.Repeat("A paragraph.\n\n", 12))
+	d.edit(t, reworded(t, 0, "The newest version."))
+	d.typed(t, reworded(t, 0, "An edit that no version holds yet."))
+	passing, loads, statements, _ := passingService(t, database)
+	d.watch(passing)
+	loads.document = d.id
+	loads.before = func() {
+		t.Error("the pass read the document with the edit after its newest version: this test proves nothing of the stored edits")
+	}
+	passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
+	if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+		t.Fatalf("the read under the lock answered indexed=%t (%v)", indexed, err)
+	}
+	if documents, _ := readsUnderTheLock(statements); documents != 1 {
+		t.Fatalf("the pass read the newest version %d times under the lock, want once", documents)
+	}
+	d.requireIndexed(t, "while an edit follows the newest version")
+}
+
+func TestAPassReadsWithoutTheLockAgainAfterItFailedUnderIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, writer := batchService(t)
+	d := newBatchedDocument(t, database, writer, "fails-once", "One.\n\nTwo.\n\nThree.\n")
+	passing, _, statements, _ := passingService(t, database)
+	d.watch(passing)
+	passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
+	failed := errors.New("the batch fails once")
+	passing.afterBlockIndexWrite = func(string, int) error { return failed }
+	if _, err := d.run(ctx, time.Minute); !errors.Is(err, failed) {
+		t.Fatalf("the run under the lock answered %v, want %v", err, failed)
+	}
+	passing.afterBlockIndexWrite = nil
+	if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+		t.Fatalf("the next run answered indexed=%t (%v)", indexed, err)
+	}
+	if documents, _ := readsUnderTheLock(statements); documents != 1 {
+		t.Fatalf("the two runs read the document %d times under the lock, want the failed run's read alone", documents)
+	}
+	d.requireIndexed(t, "after the failed run")
+}
+
 func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

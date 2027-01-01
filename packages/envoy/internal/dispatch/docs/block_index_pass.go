@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -25,8 +26,8 @@ const (
 	// defaultBlockPassRun is the time after which a run for one document lets the loop go on to the
 	// others.
 	defaultBlockPassRun = 30 * time.Second
-	// overtakenReadsBeforeLock is how many reads in a row a newer version may make useless before the
-	// pass reads the document under the owner's lock, where no version can come in between.
+	// overtakenReadsBeforeLock is how many reads of a document a newer version may overtake, also after they
+	// gave some batches, before the pass reads it under the owner's lock, where no version can come in between.
 	overtakenReadsBeforeLock = 3
 	// defaultLockedReadBound is the time of that read, and lockedBatchTime what it and the batch
 	// after it are to take together.
@@ -173,6 +174,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 }
 
 func (s *Service) runBlockPass(ctx context.Context, document owedDocument, settle *refs.Owed, limit time.Duration) (indexed, liveAhead bool, err error) {
+	// The loops mark their context. The pass marks it too, so that the pool refuses a second connection also in
+	// a test that calls the pass by itself.
+	ctx = poolguard.WithTransactionTracking(ctx)
 	if document.version == 0 {
 		return false, false, nil
 	}
@@ -274,12 +278,11 @@ func (s *Service) batchFromLockedRead(ctx context.Context, artifactID string, se
 		}
 		return s.writeBlockBatch(queued, tx, owner, &pass, s.blockBatchSize, lockedBatchShare(s.blockBatchSize, time.Since(began)), settle)
 	})
-	if err == nil || errors.Is(err, errLockedReadOver) {
-		s.blockPasses.update(artifactID, func(state *blockPassState) {
-			state.overtaken = 0
-			state.keepAges(pass.ages)
-		})
-	}
+	// The count starts again after an error too: what fails under the lock can succeed without it.
+	s.blockPasses.update(artifactID, func(state *blockPassState) {
+		state.overtaken = 0
+		state.keepAges(pass.ages)
+	})
 	if errors.Is(err, errLockedReadOver) {
 		s.log().Warn("dispatch: block index could not read the document in time under its owner's lock; a later pass goes on from what stands",
 			"artifact", artifactID, "bound", s.lockedReadBound)
@@ -546,14 +549,14 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 		return preparedPass{}, false, fmt.Errorf("read the newest version of %s for its block index: %w", artifactID, err)
 	}
 	if !changed {
-		if err := s.readPage(ctx, &pass, stored); err != nil {
+		if err := s.readPage(ctx, q, &pass, stored); err != nil {
 			return preparedPass{}, false, err
 		}
 	}
 	if changed || pass.text == textAhead {
 		fromEdits, err := s.readStoredEdits(ctx, q, &pass)
 		if err == nil && !fromEdits && changed {
-			err = s.readPage(ctx, &pass, stored)
+			err = s.readPage(ctx, q, &pass, stored)
 		}
 		if err != nil {
 			return preparedPass{}, false, err
@@ -579,8 +582,8 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 }
 
 // readPage takes the document as the open page or its stored edits hold it now.
-func (s *Service) readPage(ctx context.Context, pass *preparedPass, stored versionRendering) error {
-	read, rendered, hasState, err := s.stampedText(ctx, pass.artifactID)
+func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering) error {
+	read, rendered, hasState, err := s.stampedText(ctx, q, pass.artifactID)
 	pass.read = read
 	switch {
 	case ctx.Err() != nil:

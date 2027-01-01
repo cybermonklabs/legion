@@ -177,7 +177,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 }
 
 func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveIDs bool) (source windowSource, err error) {
-	read, rendered, hasState, readErr := s.stampedText(ctx, artifactID)
+	read, rendered, hasState, readErr := s.stampedText(ctx, s.store.Pool, artifactID)
 	if ctx.Err() != nil {
 		return windowSource{}, ctx.Err()
 	}
