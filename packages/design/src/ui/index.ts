@@ -115,6 +115,7 @@ export {
 } from "./Listbox";
 export {
   isPopupStop,
+  MODAL_FRAME,
   NOTICE_LAYER,
   POPUP_IN_MODAL,
   PopupContainer,

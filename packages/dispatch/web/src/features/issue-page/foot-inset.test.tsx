@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { holdModal } from "@legion/design/ui";
-import { render, screen } from "@testing-library/react";
+import { Dialog, DialogPopup, holdModal } from "@legion/design/ui";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { type CSSProperties, type ReactNode, useRef } from "react";
 
 import { nextFrame } from "../../__tests__/frames";
@@ -167,28 +167,31 @@ test("an open dialog under a float is told the height that the float takes at th
 });
 
 test("a dialog of the shared frame is told the height of the update notice and not of Pending changes, which stands behind it", () => {
-  const view = render(
+  const withFloats = (floats: ReactNode) => (
     <>
-      <div className="z-(--layer-modal)" data-testid="dialog" />
-      <Float layer="status" />
+      <Dialog open>
+        <DialogPopup aria-label="Invite" />
+      </Dialog>
+      {floats}
     </>
   );
+  const view = render(withFloats(<Float layer="status" />));
   const dialogFoot = () => document.documentElement.style.getPropertyValue(DIALOG_FOOT_PROPERTY);
-  const dialog = screen.getByTestId("dialog");
-  dialog.getBoundingClientRect = () => new DOMRect(500, 80, 400, window.innerHeight - 96);
-  const close = holdModal(dialog);
   try {
+    screen.getByRole("dialog").getBoundingClientRect = () =>
+      new DOMRect(500, 80, 400, window.innerHeight - 96);
+    fireEvent(window, new Event("resize"));
     expect(dialogFoot()).toBe("");
     view.rerender(
-      <>
-        <div className="z-(--layer-modal)" data-testid="dialog" />
-        <Float layer="status" />
-        <Float />
-      </>
+      withFloats(
+        <>
+          <Float layer="status" />
+          <Float />
+        </>
+      )
     );
     expect(dialogFoot()).toBe(`${FLOAT_HEIGHT + 2 * 16}px`);
   } finally {
-    close();
     view.unmount();
   }
 });
