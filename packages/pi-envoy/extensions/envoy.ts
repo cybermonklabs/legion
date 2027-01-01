@@ -1437,7 +1437,6 @@ export default async function envoyExtension(
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
-    nativeLeftOut: nativeLeftOut(),
     relayAlone: relayAlone({
       tell(text) {
         if (!vars.shuttingDown) later.unwritten.sendNotice(envoyNoticeText({ notice: text }));
