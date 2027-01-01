@@ -222,7 +222,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	}, envoybustest.WithWindowClock(row.window), envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, row.database), url, row.counter)
-	reader, err := envoybustest.Connect([]string{url})
+	reader, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}
