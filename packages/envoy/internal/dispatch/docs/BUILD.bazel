@@ -297,6 +297,7 @@ _FOLD_HEAP = [
 _EDIT_REBUILD = [
     "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
     "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
+    "TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark",
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
     "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
 ]
