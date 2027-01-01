@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The daemon uploads the document of a message that is too long for a comment under an
+  `Idempotency-Key` of its own. Where the answer to the upload was lost and the daemon sends the
+  message again, Dispatch answers the repeated upload from its first call. Without the key, the
+  repeat met the daemon's own document, which Dispatch now refuses to replace
+  (`400 PRECONDITION_REQUIRED`), and the comment would have said that the document was refused
+  although it was there. Where another writer's document has the name, the comment says so, and that
+  document stays as it is.
+time: 2027-01-01T00:49:00Z
+custom:
+  Issue: INFRA-7363

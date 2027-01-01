@@ -66,6 +66,14 @@ func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Servi
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for index, markdown := range versions {
 		write := func() error {
+			var replaced *model.EditPrecondition
+			if index > 0 {
+				_, token, err := service.TextWithToken(ctx, id)
+				if err != nil {
+					return err
+				}
+				replaced = &model.EditPrecondition{Document: token}
+			}
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				return err
@@ -88,7 +96,7 @@ func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Servi
 					return err
 				}
 			} else {
-				if _, err := service.ReplaceText(joined, id, markdown, alice, nil); err != nil {
+				if _, err := service.ReplaceText(joined, id, markdown, alice, replaced); err != nil {
 					return err
 				}
 				version, err := service.SnapshotVersion(joined, id, alice)

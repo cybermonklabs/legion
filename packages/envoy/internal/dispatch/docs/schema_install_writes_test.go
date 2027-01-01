@@ -54,14 +54,15 @@ func TestANamedVersionAfterAnEditsAnchorRefreshAcrossAnInstallStoresTheInstalled
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testing.T) {
 	useCalloutKindUncreatable(t)
-	service, id := newResidentReadService(t, calloutsDocument)
+	service, id := newResidentReadService(t, "Outside paragraph.\n\nLast paragraph.\n")
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
+	base := liveDocumentToken(t, service, id)
 	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	uploaded := strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1)
 	var answered string
 	if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-		stored, err := service.ReplaceText(ctx, id, uploaded, reuseAgent, nil)
+		stored, err := service.ReplaceText(ctx, id, uploaded, reuseAgent, base)
 		if err != nil {
 			return err
 		}
@@ -363,6 +364,7 @@ func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
 			if row.browser {
 				browserReplaceText(t, issue.service, issue.spec, head, alice)
 			}
+			base := liveDocumentToken(t, issue.service, issue.spec)
 			checks := 0
 			issue.service.OnWriteSchemaCheckForTest(func() {
 				checks++
@@ -379,7 +381,7 @@ func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
 			var between time.Time
 			if err := joinedWrite(issue.service, func(ctx context.Context) error {
 				upload := strings.Replace(head, "holds the corpus", "holds the whole corpus", 1)
-				if _, err := issue.service.ReplaceText(ctx, issue.spec, upload, row.actor, nil); !errors.Is(err, ErrSchemaChangedDuringWrite) || checks != 2 {
+				if _, err := issue.service.ReplaceText(ctx, issue.spec, upload, row.actor, base); !errors.Is(err, ErrSchemaChangedDuringWrite) || checks != 2 {
 					t.Fatalf("the upload two installs overtook answered %v after %d checks, want %v after 2", err, checks, ErrSchemaChangedDuringWrite)
 				}
 				between = time.Now()
