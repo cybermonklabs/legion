@@ -194,6 +194,15 @@ function sameConflict(displaced: HttpResult, absent: HttpResult, child: string, 
     expect(displaced.text).not.toContain(privateValue);
 }
 
+// Where an error was thrown: the first frame of its stack. A send-all failure line carries it, so
+// the test report still shows the code location of an unexpected exception (the report prints the
+// cause's inner errors without their frames).
+function whereThrown(error: unknown): string {
+  const stack = error instanceof Error ? error.stack : undefined;
+  const frame = stack?.split("\n").find((line) => /^\s+at /.test(line));
+  return frame === undefined ? "" : ` (${frame.trim()})`;
+}
+
 function scenario<const Requests extends readonly Request[]>({
   group,
   name,
@@ -211,8 +220,8 @@ function scenario<const Requests extends readonly Request[]>({
     async run(client, phase, { sendAll = false } = {}) {
       // A scenario stops at its first failed request unless `sendAll` is set. The replay rows set
       // it, so a scenario still reads each recorded answer it needs and a fault in one answer fails
-      // only the rows that read it. The failure's message lists every failed request, so the test
-      // report shows each one, and its cause holds every error.
+      // only the rows that read it. The failure's message lists every failed request with where its
+      // error was thrown, so the test report shows each one, and its cause holds every error.
       const results: HttpResult[] = [];
       const failed: { request: string; error: unknown }[] = [];
       for (const req of requests)
@@ -226,7 +235,9 @@ function scenario<const Requests extends readonly Request[]>({
         throw new Error(
           [
             `${failed.length} of ${requests.length} requests failed:`,
-            ...failed.map(({ request, error }) => `${request}: ${String(error)}`),
+            ...failed.map(
+              ({ request, error }) => `${request}: ${String(error)}${whereThrown(error)}`
+            ),
           ].join("\n"),
           { cause: new AggregateError(failed.map(({ error }) => error)) }
         );
@@ -1786,4 +1797,40 @@ test("Skills replacement scenario with send-all sends every request and names ea
   expect(error.cause).toBeInstanceOf(AggregateError);
   expect(error.cause.errors).toHaveLength(refused.length);
   for (const [index, inner] of error.cause.errors.entries()) expect(inner).toBe(refused[index]);
+});
+
+// A client whose every request meets an unexpected exception (a TypeError in the client's code).
+function broken(thrown: unknown[]): Client {
+  return {
+    generation: "broken",
+    async get() {
+      try {
+        // A real TypeError: reading a field of the null that JSON.parse returns.
+        return JSON.parse("null").response;
+      } catch (error) {
+        thrown.push(error);
+        throw error;
+      }
+    },
+  };
+}
+
+test("Skills replacement scenario with send-all shows where each unexpected exception was thrown", async () => {
+  const thrown: unknown[] = [];
+  const entry = requireValue(scenarios[0], "first scenario");
+  const error = await entry.run(broken(thrown), "retained", { sendAll: true }).catch((e) => e);
+  expect(thrown.length).toBeGreaterThan(1);
+  const lines = error.message.split("\n").slice(1);
+  expect(lines).toHaveLength(thrown.length);
+  for (const [index, inner] of thrown.entries()) {
+    expect(inner).toBeInstanceOf(TypeError);
+    const stack = (inner as Error).stack ?? "";
+    const frame = requireValue(
+      stack.split("\n").find((line) => /^\s+at /.test(line)),
+      "first frame"
+    ).trim();
+    expect(frame).toContain("skills-replacement.test.ts:");
+    expect(lines[index]).toContain("TypeError: ");
+    expect(lines[index]).toContain(frame);
+  }
 });
