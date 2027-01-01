@@ -340,6 +340,10 @@ func (c backlogStopTasks) CheckIssueAdmission(ctx context.Context, key string, r
 	return c.client.CheckIssueAdmission(ctx, key, revision, reservation, moveToActive)
 }
 
+func (c backlogStopTasks) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	return c.client.EventsPage(ctx, key, after)
+}
+
 func (d *backlogStopDispatch) CheckIssueAdmission(_ context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

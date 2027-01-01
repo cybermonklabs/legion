@@ -28,7 +28,6 @@ type List struct {
 	TakenOff     map[string][]string        `json:"taken_off"`
 	LeftOut      uint64                     `json:"left_out"`
 	LeftOutSince *int64                     `json:"left_out_since,omitempty"`
-	Owner        string                     `json:"owner,omitempty"`
 	SignIn       bool                       `json:"sign_in"`
 	From         *Position                  `json:"from,omitempty"`
 	CameBy       *uint64                    `json:"came_by,omitempty"`
@@ -141,9 +140,6 @@ func DecodeList(body []byte) (List, error) {
 	}
 	if list.From != nil && (!validID(list.From.LogID) || list.From.LogSeq > native.JSONSequenceMax) {
 		return List{}, errors.New("listentry: from has an invalid identity or number")
-	}
-	if list.Owner != "" && !native.ValidContextOwner(list.Owner) {
-		return List{}, errors.New("listentry: the owner is malformed")
 	}
 	if list.Waiting != nil && (list.Waiting.Since < 0 || list.Waiting.Topics == nil) {
 		return List{}, errors.New("listentry: waiting is malformed")

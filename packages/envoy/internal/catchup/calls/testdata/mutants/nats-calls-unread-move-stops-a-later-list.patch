@@ -1,0 +1,14 @@
+# nats-calls-unread-move-stops-a-later-list: a record of the move that cannot be read stops each list and not only the first one.
+# package: ./internal/catchup/calls/
+# must fail: TestOnlyTheFirstListNeedsTheRecordOfTheMove
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -41,7 +41,7 @@
+ }
+ 
+ func (r moveRecord) tellsAlone() bool {
+-	return r.state != moveMissing && r.state != moveUnread
++	return r.state != moveMissing
+ }
+ 
+ func (c *Calls) admit(session string, record moveRecord, request native.SessionListRequest, last listentry.List) error {
