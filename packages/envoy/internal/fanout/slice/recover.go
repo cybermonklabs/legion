@@ -153,8 +153,9 @@ func (c *core) underPresent(row native.FanoutRow) native.FanoutRow {
 		}
 		row.Gap, row.LogSeq, row.LogTime, row.GapAt = true, through, 0, gapAt
 	}
-	row.RemovalSeq = min(row.RemovalSeq, through)
-	if row.FromListLogSeq > through {
+	again := min(through, c.stores.Resume)
+	row.RemovalSeq = min(row.RemovalSeq, again)
+	if row.FromListLogSeq > again {
 		row.FromChange, row.FromListLogSeq = 0, 0
 	}
 	row.LogID = c.logID

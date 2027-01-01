@@ -50,10 +50,14 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 	if isDone && len(duty.Open) == 0 {
 		return nil, nil
 	}
-	of := at.StoreID
+	log, unnamed := r.Ancestry(ctx)
+	if unnamed != nil {
+		return nil, unnamed
+	}
+	of := log.Now.String() + " " + at.StoreID
 	switch {
 	case err != nil:
-		of = "unreadable"
+		of = log.Now.String() + " unreadable"
 	case isDone:
 		of += " " + strings.Join(duty.Open, " ")
 	}
