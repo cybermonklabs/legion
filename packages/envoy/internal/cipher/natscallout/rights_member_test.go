@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func (s *session) saysMember(t testing.TB, word string) *session {
@@ -143,7 +144,7 @@ func TestAnUnreadKindIsTriedAgain(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := newSession(t, "ses_a", 15*time.Minute).saysMember(t, native.TokenMemberFull)
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Member: row.member, NativeGrant: fixtureNativeGrant,
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Member: row.member, NativeGrant: natsgrant.NativeSession,
 				Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 					t.Error("the sign-in asked for its path, which stores one")
 					return sessionpath.Admission{Path: sessionpath.Native}, nil, nil

@@ -340,7 +340,8 @@ lapsed** value (the Board's **Unclaimed** chip) lists the issue, while the sessi
 as unresponsive, because it has not ended and
 may yet answer. A session that reads `gone` is unclaimed at once: its
 [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent) is a hollow ring and the chip
-reads **not running**.
+reads **not running**. Of an agent in a private project that you may not see, Dispatch says
+only whether the claim can be taken now.
 
 ## Creating an issue
 

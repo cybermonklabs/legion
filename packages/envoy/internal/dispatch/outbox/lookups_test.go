@@ -111,7 +111,7 @@ func TestTheBatchReadsTheAuthorOfAMessageItRepliesToFromItsComment(t *testing.T)
 			t.Fatalf("ask for the author of %s: %v", id, err)
 		}
 	}
-	found, err := loadLookups(context.Background(), database.Pool, want)
+	found, err := loadLookups(context.Background(), database.Pool, nil, want)
 	if err != nil {
 		t.Fatalf("load the batch's lookups: %v", err)
 	}

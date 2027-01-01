@@ -3,6 +3,7 @@ package bus_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -95,9 +96,9 @@ func TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn(t *testing.T) {
 }
 
 func TestStreamInfoMustComeFromTheLeader(t *testing.T) {
-	answers := &streamAnswers{t: t, replies: []string{`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9},"cluster":{"leader":"n2","replicas":[{"name":"n2"}]}}`}}
+	answers := &streamAnswers{t: t, replies: []string{bus.InfoOf("S", `"state":{"last_seq":9},"cluster":{"leader":"n2","replicas":[{"name":"n2"}]}`)}}
 	_, err := bus.ReadStreamInfo(t.Context(), bus.JetStreamAPI{Requests: answers}, "S")
-	require.Error(t, err)
+	require.ErrorIs(t, err, bus.ErrNotFromLeader)
 }
 
 func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
@@ -121,7 +122,7 @@ func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
 func TestANewestReadingCannotReturnAnotherSubject(t *testing.T) {
 	answers := &streamAnswers{t: t, replies: []string{`{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`}}
 	got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", "s.a", "test")
-	require.Error(t, err)
+	require.ErrorIs(t, err, bus.ErrOtherAnswer)
 	require.Zero(t, got)
 }
 
@@ -140,6 +141,7 @@ func TestTheRawExactReadSendsOnlyTheNumber(t *testing.T) {
 			answers := &streamAnswers{t: t, replies: []string{row.reply}}
 			got, err := bus.ReadExactValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", 7)
 			require.ErrorIs(t, err, row.want)
+			require.Equal(t, row.returned != 0, errors.Is(err, bus.ErrOtherAnswer))
 			require.Equal(t, []string{`$JS.API.STREAM.MSG.GET.S {"seq":7}`}, answers.requests)
 			require.Equal(t, row.returned, got.ReturnedSequence)
 			if row.want != nil {

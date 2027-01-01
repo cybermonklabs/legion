@@ -214,7 +214,7 @@ func TestForgetSucceedsWhenAPeerDeregistersAfterTheSnapshot(t *testing.T) {
 	defer peerHTTP.Close()
 	lifetime, stop := context.WithCancel(t.Context())
 	listener := api.StartTestHookFanoutForTest(peer, lifetime)
-	t.Cleanup(func() { stop(); listener.Wait() })
+	t.Cleanup(func() { stop(); listener.Running.Wait() })
 	testwait.Eventually(t, "both test-hook listeners to hold their locks", func() bool {
 		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 2
@@ -224,7 +224,7 @@ func TestForgetSucceedsWhenAPeerDeregistersAfterTheSnapshot(t *testing.T) {
 		return query.SQL == `select pg_notify($1, $2)` && query.Args[0] == core.TestHooksChannel
 	}, func(context.Context, *pgx.Conn) {
 		stop()
-		listener.Wait()
+		listener.Running.Wait()
 		peerHTTP.Close()
 		deregistered = true
 		if err := registration.Deregister(ctx); err != nil {
@@ -263,7 +263,7 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 	}
 	lifetime, stop := context.WithCancel(t.Context())
 	listener := api.StartTestHookFanoutForTest(peer, lifetime)
-	t.Cleanup(func() { stop(); listener.Wait() })
+	t.Cleanup(func() { stop(); listener.Running.Wait() })
 	testwait.Eventually(t, "both test-hook listeners to hold their locks", func() bool {
 		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 2
@@ -273,7 +273,7 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 		t.Fatalf("with both listeners, forget answered %d %s", ok.Code, ok.Body)
 	}
 	stop()
-	listener.Wait()
+	listener.Running.Wait()
 	testwait.Eventually(t, "the peer's test-hook lock to disappear", func() bool {
 		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 1

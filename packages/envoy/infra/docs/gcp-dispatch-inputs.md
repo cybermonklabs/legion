@@ -1176,6 +1176,9 @@ deadline counts the Job pod's start, the wait for a node, the image pull and the
 sidecar's start, before `envoy-dispatch migrate` runs, so the component refuses a value below 120,
 naming `migrateDeadlineSeconds`. It also refuses a value above 9,223,372,036, the longest wait
 Pulumi's engine reads as a duration, and the input without `migrateStep`, whose Job alone it bounds.
+A new value makes a new Job, so `envoy-dispatch migrate` runs again: Pulumi replaces the migrate Job
+on any change of it and never updates it in place, because Kubernetes refuses a change of a Job's
+pod template.
 
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
 Dispatch applies and whose views it reads. It is an object of three required fields and an

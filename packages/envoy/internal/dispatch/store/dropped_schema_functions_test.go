@@ -62,7 +62,7 @@ func TestTheDroppedSchemaTakesOnlyTheMessagePartsOutOfAFunction(t *testing.T) {
 		t.Fatal(err)
 	}
 	migrated := functionsOfPublic(t, database.Pool)
-	execFixture(t, t.Context(), database, "the dropped schema", string(script))
+	execScript(t, t.Context(), database, "the dropped schema", string(script))
 	replaced := 0
 	for name, function := range functionsOfPublic(t, database.Pool) {
 		before, held := migrated[name]

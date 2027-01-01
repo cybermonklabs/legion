@@ -32,6 +32,9 @@ import (
 // first try and no send. The listener's take-over window counts from it, since an intent held behind
 // an earlier event of its owner is tried long after its creation.
 //
+// LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that
+// was tried, nil means that a send began and nothing was recorded after it (rolesend.EarlierCause).
+//
 // PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
 // selects an intent (IntentBoundSQL), and the relay sets it where it cannot decode the intent's post,
 // attempt or event IntentMaxRetryAge after its commit. The relay decides expiry (RetryDeadline) from
@@ -254,7 +257,7 @@ type Fence struct {
 	FenceHooks
 	Hold        func(ctx context.Context, tx pgx.Tx) error
 	OnDelivered func(destination string)
-	Guard       func(intentID string) (release func(), taken bool)
+	Guard       func(intent DeliveryIntent) (release func(), taken bool)
 	Deadline    func() time.Time
 }
 
@@ -270,12 +273,12 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 	return f.Hold(ctx, tx)
 }
 
-// Take takes intentID through f.Guard, and takes every intent where f has none.
-func (f Fence) Take(intentID string) (release func(), taken bool) {
+// Take takes intent through f.Guard, and takes every intent where f has none.
+func (f Fence) Take(intent DeliveryIntent) (release func(), taken bool) {
 	if f.Guard == nil {
 		return func() {}, true
 	}
-	return f.Guard(intentID)
+	return f.Guard(intent)
 }
 
 // Delivered calls f.OnDelivered, where it is set.

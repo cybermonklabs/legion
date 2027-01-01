@@ -99,6 +99,36 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	}
 }
 
+// The delivery rank of a private project by an agent's token that names it holds that project to the
+// grants of the rank's snapshot too: the token's list alone does not keep the project readable once its
+// person lost it. The same request answers before the loss.
+func TestAnAgentsDeliveryRankHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+	}
+	const token = "the-readers-agent"
+	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
+	answer.Person, answer.Projects = apitest.SnapshotReader, []string{apitest.PrivateTestProject}
+	rig.Broker.Says(token, answer)
+	send := func() *httptest.ResponseRecorder {
+		return rig.Send(t, token, http.MethodPost, "/api/v2/projects/"+apitest.PrivateTestProject+"/delivery-rank",
+			map[string]any{"returned": []string{}, "starting": []string{}})
+	}
+	if before := send(); before.Code != http.StatusOK {
+		t.Fatalf("the rank while the token's person reads %s: %d %s, want 200", apitest.PrivateTestProject, before.Code, before.Body)
+	}
+	hook.Armed.Store(true)
+	lost := send()
+	if !hook.Ran.Load() {
+		t.Fatalf("the rank read nothing of what its caller sees, so nothing was taken from it: %d %s", lost.Code, lost.Body)
+	}
+	apitest.AssertRankRouteRefusal(t, lost, http.StatusNotFound, "PROJECT_NOT_FOUND")
+}
+
 // A read of a project's controller holds the project to the grants of the snapshot it reads the
 // binding in: the reader loses the project between the sight gate's read of what it sees and that
 // snapshot, and the binding written after is not answered; the project answers as one that does

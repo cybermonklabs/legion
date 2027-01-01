@@ -418,6 +418,9 @@ runtime:
     #                                  # stays on storage_class in either sandbox.
     #     keep_volume: false           # true: a non-virtual microVM issue pod's volume outlives the pod.
     #                                  # docs/kubernetes/a-kept-volume-on-a-microvm-pod.md, A kept volume on a microVM pod.
+    #     keep_volume_limit: 20        # optional: at most this many issue Sandboxes own a kept volume;
+    #                                  # a new one past it gets the pod-owned disk. No key: no limit.
+    #                                  # Needs keep_volume: true.
     #     metadata:                    # optional: a microVM pod's launcher serves the metadata
     #                                  # server's paths inside the pod. The pod then gets its
     #                                  # Google credential without the node's own address.

@@ -662,7 +662,7 @@ func DispatchOutboxInbox(machineID string) string {
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
-// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// takeover lane (bus.TakeoverSubjectPrefix), and every public wake subject (named below),
 // since this user publishes them. The outbox keeps a role route's copy on the kept lane
 // (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
 // no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep

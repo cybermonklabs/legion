@@ -64,6 +64,8 @@ const ViewReadsLegionForTest = viewReadsLegion
 
 var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
 
+const RaiseOutcomeInputForTest = raiseOutcomeInput
+
 const RaiseOutcomeRefusedForTest = raiseOutcomeRefused
 
 // What the tests of legion alone borrow of this package's private parts. Each goes when the code it

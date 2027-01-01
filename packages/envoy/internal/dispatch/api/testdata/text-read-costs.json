@@ -1581,16 +1581,16 @@
   },
   "GET /api/v2/issues/{key}/reference-summary trees": {
     "cold": {
-      "statements": 25,
-      "round_trips": 37
+      "statements": 21,
+      "round_trips": 31
     },
     "not modified": {
-      "statements": 25,
-      "round_trips": 25
+      "statements": 21,
+      "round_trips": 21
     },
     "warm": {
-      "statements": 25,
-      "round_trips": 25
+      "statements": 21,
+      "round_trips": 21
     }
   },
   "GET /api/v2/issues/{key}/references [linked from] trees": {
@@ -1609,16 +1609,16 @@
   },
   "GET /api/v2/issues/{key}/references [mentions in] trees": {
     "cold": {
-      "statements": 25,
-      "round_trips": 37
+      "statements": 21,
+      "round_trips": 31
     },
     "not modified": {
-      "statements": 25,
-      "round_trips": 25
+      "statements": 21,
+      "round_trips": 21
     },
     "warm": {
-      "statements": 25,
-      "round_trips": 25
+      "statements": 21,
+      "round_trips": 21
     }
   },
   "GET /api/v2/issues/{key}/references [three lists] trees": {

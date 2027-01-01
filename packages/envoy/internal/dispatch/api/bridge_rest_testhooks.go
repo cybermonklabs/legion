@@ -70,6 +70,7 @@ type DrainedBodyFieldsForTest struct {
 
 type DrainingWriterFieldsForTest struct {
 	ResponseWriter http.ResponseWriter
+	Begun          bool
 	Body           *drainedBody
 }
 
@@ -104,7 +105,7 @@ func NewDrainedBodyForTest(f DrainedBodyFieldsForTest) *drainedBody {
 }
 
 func NewDrainingWriterForTest(f DrainingWriterFieldsForTest) *drainingWriter {
-	return &drainingWriter{ResponseWriter: f.ResponseWriter, body: f.Body}
+	return &drainingWriter{ResponseWriter: f.ResponseWriter, begun: f.Begun, body: f.Body}
 }
 
 func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter {

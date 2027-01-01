@@ -249,6 +249,7 @@ go_test(
         "direct_send_await_test.go",
         "dispatch_ci_durable_test.go",
         "dispatch_requests_hold_test.go",
+        "dispatch_requests_limit_test.go",
         "dispatch_session_access_lifecycle_test.go",
         "dispatch_session_access_test.go",
         "dotted_machine_id_test.go",
@@ -682,7 +683,8 @@ _CONTROLS = [(
     ("discarded-connection-kept", "TestADiscardedConnectionIsForgottenOnceItIsClosed", "the client to forget the discarded connection's errors"),
     ("discarded-connections-report-kept", "TestADiscardedConnectionIsForgottenOnceItIsClosed", "the client to forget the discarded connection's report"),
     ("queue-renewal-names-the-last-error", "TestAQueueSubscriptionIsJudgedByItsOwnRefusalAlone/refused_before_an_error_of_another_subject", "the renewal does not name its own refusal"),
-    ("queue-subscription-stands-after-its-revoke", "TestAQueueSubscriptionRevokedBeforeItIsKeptDoesNotStand", "a subscription stands that the server ended before it was kept"),
+    ("queue-subscription-ends-by-anothers-limit", "TestAQueueSubscriptionEndsByItsOwnRefusalBeforeItIsKept/another_met_the_limit", "another subscription's limit ended a granted one"),
+    ("queue-subscription-stands-after-its-revoke", "TestAQueueSubscriptionEndsByItsOwnRefusalBeforeItIsKept/its_own_right_was_revoked", "a subscription stands that the server ended before it was kept"),
     ("last-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_before_the_read", "the older refusal answered it"),
     ("older-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_during_the_read", "the older refusal answered it"),
 ]]

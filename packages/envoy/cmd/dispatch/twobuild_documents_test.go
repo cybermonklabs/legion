@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -295,17 +293,33 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 	return numbers
 }
 
-func (b *twoBuilds) liveWindow() time.Duration {
-	return cmp.Or(3*b.heartbeat, processes.LiveWindow)
+func (b *twoBuilds) liveWindow(ctx context.Context) (time.Duration, error) {
+	server := b.current()
+	select {
+	case <-server.Exited:
+		server = b.previous()
+	default:
+	}
+	var rechecks struct {
+		LiveWindowMs int64 `json:"live_window_ms"`
+	}
+	if _, err := tryGetJSON(ctx, server, "/api/v1/artifacts/_test/schema-rechecks", &rechecks); err != nil {
+		return 0, err
+	}
+	return time.Duration(rechecks.LiveWindowMs) * time.Millisecond, nil
 }
 
 func (b *twoBuilds) tryFleet(ctx context.Context) (fleetNumbers, error) {
+	window, err := b.liveWindow(ctx)
+	if err != nil {
+		return fleetNumbers{}, fmt.Errorf("read the server's live window: %w", err)
+	}
 	var numbers fleetNumbers
 	if err := b.database.Pool.QueryRow(ctx, `
 		select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
 		from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)`,
-		b.liveWindow().Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
+		window.Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
 		return fleetNumbers{}, fmt.Errorf("read the live fleet's schema numbers: %w", err)
 	}
 	if numbers.live == 0 {

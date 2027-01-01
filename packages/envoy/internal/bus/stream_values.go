@@ -54,7 +54,7 @@ func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (Strea
 }
 
 // ErrWrongSequence means that a server returned another number instead of the requested message.
-var ErrWrongSequence = errors.New("bus: the stream returned a different sequence")
+var ErrWrongSequence = fmt.Errorf("bus: the stream returned a different sequence: %w", ErrOtherAnswer)
 
 // ErrBrokenHeader says that nats.go cannot decode the header of a stored message. NATS stores such a message from any
 // client, and nats.go gives it to a subscriber without a header.
@@ -267,13 +267,10 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	page, err := decodeSubjectsPage(answer.Data)
+	page, err := decodeSubjectsPage(answer.Data, stream)
 	eventline.APIError("leaderInfo", "STREAM.INFO", err)
 	if err != nil {
 		return leaderAnswer{}, err
-	}
-	if page.Type != "io.nats.jetstream.api.v1.stream_info_response" || page.Config.Name != stream {
-		return leaderAnswer{}, fmt.Errorf("%w: the question for stream %s was answered with %q of %q", ErrOtherAnswer, stream, page.Type, page.Config.Name)
 	}
 	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return leaderAnswer{}, err
@@ -308,7 +305,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		return StreamValue{}, got.Error
 	}
 	if got.Message == nil {
-		return StreamValue{}, fmt.Errorf("%w: the stream's answer holds no message", jetstream.ErrInvalidJetStreamResponse)
+		return StreamValue{}, fmt.Errorf("%w: %w: the stream's answer holds no message", ErrOtherAnswer, jetstream.ErrInvalidJetStreamResponse)
 	}
 	value := StreamValue{
 		Subject: got.Message.Subject, Seq: got.Message.Sequence,

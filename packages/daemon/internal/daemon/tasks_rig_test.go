@@ -207,6 +207,7 @@ type tasksPod struct {
 	launches       []tasksPodLaunch
 	copies         map[string]podCopy
 	runs           []string
+	dropsBranch    bool
 	refusedResumes []string
 	hold           func(ctx context.Context, method string, token claim.Token) error
 }
@@ -315,6 +316,9 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.dropsBranch {
+		branch = ""
+	}
 	dir, err := p.copyDir(token, branch)
 	if err != nil {
 		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
@@ -953,12 +957,27 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
+// taskInput is one input a task merges into its working copy: the input task's id and the
+// revision it was told to merge.
+type taskInput struct{ id, head string }
+
+// mergeTaskInputs merges the input revisions the step's prompt names.
 func (r *tasksRig) mergeTaskInputs(step taskStep) {
+	var inputs []taskInput
+	for _, input := range inputRevisionPattern.FindAllStringSubmatch(inputRevisionsLine.FindString(step.text), -1) {
+		inputs = append(inputs, taskInput{id: input[1], head: input[2]})
+	}
+	r.mergeInputs(step, inputs)
+}
+
+// mergeInputs merges each input into the step's working copy, in order. The one conflict it
+// repairs is task c's input into task d on the conflicting issue.
+func (r *tasksRig) mergeInputs(step taskStep, inputs []taskInput) {
 	t := r.t
 	t.Helper()
 	at := r.local(r.key, step.dir)
-	for _, input := range inputRevisionPattern.FindAllStringSubmatch(inputRevisionsLine.FindString(step.text), -1) {
-		id, head := input[1], input[2]
+	for _, input := range inputs {
+		id, head := input.id, input.head
 		r.pod.mu.Lock()
 		out, err := r.pod.gitLocked(at, "merge", "--quiet", "--no-edit", head)
 		r.pod.mu.Unlock()

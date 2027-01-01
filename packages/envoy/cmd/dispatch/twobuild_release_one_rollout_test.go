@@ -212,6 +212,10 @@ func TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn(t *testing.T) {
 			session := releaseOneSessionID()
 			post := releaseOneIssueMessage(t, base, issue, "A message of "+stem+".\n\nIts second paragraph.", "session:"+session, nil)
 			roll.listener.awaitArrival(t, releaseOneRelayWait, "the send of "+post, func(a releaseOneArrival) bool { return strings.HasPrefix(a.key, post) })
+			testwait.Until(t, "the failed try of "+post+" to be recorded", func() (int, bool) {
+				tried := releaseOneCount(t, roll.database, "read the tries of "+post, `select count(*) from delivery_intents where post_id::text = $1 and first_tried_at is not null`, post)
+				return tried, tried > 0
+			})
 			requireReleaseOneStatus(t, "the base's edit of "+post, releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+post,
 				map[string]any{"body": "An edited message of " + stem + ".\n\nIts second paragraph."}, asReleaseOnePerson()), http.StatusOK)
 			return releaseOneDeletedMessage{id: post, stem: stem, session: session}

@@ -17,6 +17,7 @@ import (
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -36,6 +37,8 @@ type CommentRelay struct {
 	send                          resolvedDelivery
 	finding                       string
 	firstTry, repeatsMessageFrame bool
+
+	throughRoleService bool
 }
 
 func (c *CommentRelay) load(ctx context.Context) (bool, error) {
@@ -174,6 +177,13 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if strings.HasPrefix(notice, core.TaskFixFindingIntentPrefix) {
 		c.finding = notice
 	}
+	c.throughRoleService = (&Server{Server: c.S}).throughRoleService(c.Intent.Target, c.finding != "")
+	if c.throughRoleService {
+		c.read.ResolveError = nil
+		if !state.mayHaveArrived(c.Intent) {
+			c.read.SessionID = nil
+		}
+	}
 	created, err := (&Server{Server: c.S}).commentFrameEvent(ctx, c.S.Deps.Store.Pool, comment)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -199,7 +209,11 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		pinned := target.attemptSessionID
 		target.SessionID = &pinned
 	}
-	recorded, renewed, firstTry, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, target, claim, resolveError)
+	kept := target
+	if c.throughRoleService {
+		kept, resolveError = target.naming(core.Deref(c.read.SessionID)), nil
+	}
+	recorded, renewed, firstTry, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, kept, claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
@@ -260,7 +274,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		post: c.post(),
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, urgency: c.read.Urgency,
 		wanted: wanted, frame: frame, connectedOnly: connectedOnly, directSend: directSend,
-		project: created.Project, checked: c.finding != "",
+		project: created.Project, throughRoleService: c.throughRoleService,
 		anyPrivate: state.anyPrivate,
 	}
 	return c.send, nil, nil
@@ -324,18 +338,42 @@ func (c *CommentRelay) undoStopped(ctx context.Context, fence model.Fence) error
 	return (&Server{Server: c.S}).undoStoppedMentionResolution(ctx, c.Intent, c.read, c.recorded, fence)
 }
 
-// stampFirstTry is the last write before a send, and asks for each try whether it is still this
-// relay's to make: the attempt is pending, its first try is the one this relay read, and the
-// publisher's hold stands. The claim's time says nothing here, since the publisher renews it while a
-// try waits (outbox renewPendingIntentClaims).
-func (c *CommentRelay) stampFirstTry(ctx context.Context, state relayAttemptState, fence model.Fence) (*time.Time, error) {
+// stampTry is the last write before a send, and asks for each try whether it is still this relay's to
+// make: the attempt is pending, its first try is the one this relay read, and the publisher's hold
+// stands. The claim's time says nothing here, since the publisher renews it while a try waits (outbox
+// renewPendingIntentClaims).
+//
+// For a role's post it keeps the rule of rolesend.EarlierCause, by which a tried intent with no cause has
+// a send that may have arrived. Where the try sends nothing, since outcome is a failure already, its cause
+// goes in with its time, as the record of the try would write it.
+//
+// Where the try sends, it takes away the cause of an earlier try that did not arrive: if Dispatch stops
+// before it records this try, that cause would speak for a post that the role's holder may have. A cause
+// that says that an earlier try may have arrived stays, since another copy of the comment can read it
+// meanwhile. A try of the role service puts its own in the place of one of the listener, which a stop then
+// leaves (rolesend.UnconfirmedCause).
+func (c *CommentRelay) stampTry(
+	ctx context.Context, state relayAttemptState, outcome SendOutcome, fence model.Fence,
+) (*stampedTry, error) {
+	try := stampedTry{before: c.Intent.LastError}
+	var cause *string
+	switch earlier := core.Deref(c.Intent.LastError); {
+	case routeRole(c.Intent.Target) == "":
+	case outcome.failure != "":
+		tried := c.Intent
+		tried.FirstTriedAt = state.firstTried
+		try.newCause, cause = true, new(intentFailure(tried, outcome))
+	case rolesend.LastingCause(earlier) == "":
+		try.newCause = earlier != ""
+	case c.throughRoleService:
+		try.newCause, cause = true, new(rolesend.UnconfirmedCause)
+	}
 	tx, err := c.S.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var stamped time.Time
-	err = tx.QueryRow(ctx, stampFirstTrySQL, c.Intent.ID, state.firstTried).Scan(&stamped)
+	err = tx.QueryRow(ctx, stampTrySQL, c.Intent.ID, state.firstTried, try.newCause, cause).Scan(&try.firstTried)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -348,11 +386,11 @@ func (c *CommentRelay) stampFirstTry(ctx context.Context, state relayAttemptStat
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return &stamped, nil
+	return &try, nil
 }
 
-func (c *CommentRelay) clearFirstTry(ctx context.Context, untried relayAttemptState, written time.Time, fence model.Fence) error {
-	if !c.firstTry {
+func (c *CommentRelay) undoStamp(ctx context.Context, untried relayAttemptState, try stampedTry, fence model.Fence) error {
+	if !c.firstTry && !try.newCause {
 		return nil
 	}
 	tx, err := c.S.Begin(ctx)
@@ -361,9 +399,12 @@ func (c *CommentRelay) clearFirstTry(ctx context.Context, untried relayAttemptSt
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
-		update delivery_intents set first_tried_at = $3, comment_relay_first_tried_at = null
+		update delivery_intents
+		set first_tried_at = $3,
+		    comment_relay_first_tried_at = case when $4 then null else comment_relay_first_tried_at end,
+		    last_error = case when $5 then $6 else last_error end
 		where id = $1 and state = 'pending' and first_tried_at = $2
-	`, c.Intent.ID, written, untried.firstTried); err != nil {
+	`, c.Intent.ID, try.firstTried, untried.firstTried, c.firstTry, try.newCause, try.before); err != nil {
 		return err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
@@ -372,11 +413,23 @@ func (c *CommentRelay) clearFirstTry(ctx context.Context, untried relayAttemptSt
 	return tx.Commit(ctx)
 }
 
+func (c *CommentRelay) nameHolder(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `
+		update comment_deliveries set session_id = nullif($4, '')
+		where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and session_id is null
+		  and `+intentClaimHeldHere("$5"),
+		c.Intent.PostID, c.Intent.Target, c.Intent.Attempt, c.target.holder(), c.Intent.ID)
+	return err
+}
+
 func (c *CommentRelay) createdAt() time.Time { return c.read.CreatedAt }
 
 func (c *CommentRelay) answer(ctx context.Context, outcome SendOutcome, state relayAttemptState) (relayAnswer, error) {
 	c.repeatsMessageFrame = outcome.duplicate && c.firstTry && c.Intent.PostKind != model.IntentPostComment
 	answered := listenerAnswered{sessionID: c.recorded.SessionID, resolveError: c.recorded.ResolveError}
+	if holder := c.target.holder(); c.throughRoleService && answered.sessionID == nil && holder != "" {
+		answered.sessionID = &holder
+	}
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
 		answered.sessionID, answered.resolveError = answer.SessionID, &answer.ResolveError
 		outcome.failure = answer.ResolveError
@@ -566,12 +619,12 @@ func (s *Server) RecordCommentIntentResolution(
 	recorded, err = core.ScanCommentDelivery(tx.QueryRow(ctx, intentSendClaimSQL("comment_deliveries",
 		`,
 			    delivery = $4,
-			    session_id = coalesce(session_id, $5),
+			    session_id = case when $8 then $5 else coalesce(session_id, $5) end,
 			    resolve_error = $6`,
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7")+`
 			  and not `+commentDeletedSQL("$1"),
 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
-		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
+		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID, target.namesExactly),
 		&renewed.claimedAt, &firstTry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{

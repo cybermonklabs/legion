@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 	"time"
 
@@ -93,7 +94,7 @@ func relayIntentDestination(
 func relayWithTurn(
 	ctx context.Context, deps Deps, holder uuid.UUID, intent model.DeliveryIntent, turn *model.SendTurn,
 ) (model.IntentOutcome, error) {
-	if !deps.relaying.take(intent.ID) {
+	if !deps.relaying.take(intent) {
 		turn.Release(false)
 		return model.IntentOutcome{Unsent: true}, nil
 	}
@@ -108,38 +109,48 @@ func relayWithTurn(
 	return outcome, err
 }
 
-// relayingIntents is Deps.relaying: the ids of the delivery intents a relay of this outbox runs
-// for now (relayWithTurn). An event's batch and the intent pass each relay intents, and both can
-// reach one intent at once: the pass reads an intent past its bound whatever its event's state
-// (loadDuePassIntents), while that event's batch relays the same intent. Two relays of one intent
-// each re-take its claim (intentClaimHeldHere in internal/dispatch/api), so both send it, and the
-// first settle wins: for a message queued for a session the listener has no record of, that can
-// be the second publish, which the stream reports as a duplicate with no envelope. A pair's
-// later intent relays the pair's first intent too (relayFirstOfPair in internal/dispatch/api),
-// which takes it here through the relay's fence (intentFence). The publisher hold keeps every
-// other process's outbox from relaying (intentFence), so this set is the one place two relays of
-// one intent meet.
+// relayingIntents is Deps.relaying: the delivery intents a relay of this outbox runs for now
+// (relayWithTurn), by their ids, each as it was read before that relay. An event's batch and the
+// intent pass each relay intents, and both can reach one intent at once: the pass reads an intent
+// past its bound whatever its event's state (loadDuePassIntents), while that event's batch relays
+// the same intent. Two relays of one intent each re-take its claim (intentClaimHeldHere in
+// internal/dispatch/api), so both send it, and the first settle wins: for a message queued for a
+// session the listener has no record of, that can be the second publish, which the stream reports
+// as a duplicate with no envelope. A pair's later intent relays the pair's first intent too
+// (relayFirstOfPair in internal/dispatch/api), which takes it here through the relay's fence
+// (intentFence). The publisher hold keeps every other process's outbox from relaying (intentFence),
+// so this set is the one place two relays of one intent meet.
 type relayingIntents struct {
 	mu  sync.Mutex
-	ids map[string]struct{}
+	ids map[string]model.DeliveryIntent
 }
 
-// take marks id relaying and reports whether no other relay of this outbox held it. A nil set -
-// a batch run with no outbox, as this package's tests run one - takes every id.
-func (r *relayingIntents) take(id string) bool {
+// take marks intent relaying and reports whether no other relay of this outbox held it. A nil set -
+// a batch run with no outbox, as this package's tests run one - takes every intent.
+func (r *relayingIntents) take(intent model.DeliveryIntent) bool {
 	if r == nil {
 		return true
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, held := r.ids[id]; held {
+	if _, held := r.ids[intent.ID]; held {
 		return false
 	}
 	if r.ids == nil {
-		r.ids = map[string]struct{}{}
+		r.ids = map[string]model.DeliveryIntent{}
 	}
-	r.ids[id] = struct{}{}
+	r.ids[intent.ID] = intent
 	return true
+}
+
+// addTo adds each intent that a relay runs now to found.
+func (r *relayingIntents) addTo(found map[string]model.DeliveryIntent) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.Copy(found, r.ids)
 }
 
 // release ends the relay of id that take admitted.
@@ -158,11 +169,11 @@ func (r *relayingIntents) release(id string) {
 // runs with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
 	relaying := deps.relaying
-	fence := model.Fence{Deadline: deps.holdDeadline, Guard: func(id string) (func(), bool) {
-		if !relaying.take(id) {
+	fence := model.Fence{Deadline: deps.holdDeadline, Guard: func(first model.DeliveryIntent) (func(), bool) {
+		if !relaying.take(first) {
 			return nil, false
 		}
-		return func() { relaying.release(id) }, true
+		return func() { relaying.release(first.ID) }, true
 	}}
 	if intent.EventCreatedAt != nil {
 		fence.OnDelivered = func(destination string) {

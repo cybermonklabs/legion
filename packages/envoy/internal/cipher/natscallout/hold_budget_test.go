@@ -206,7 +206,7 @@ func TestTheKindLeavesTimeForThePathAndTheList(t *testing.T) {
 			steps := make(chan string, 8)
 			answerPath, answerList := make(chan struct{}), make(chan struct{})
 			deps := Deps{
-				Clock: fake, NativeGrant: fixtureNativeGrant,
+				Clock: fake, NativeGrant: natsgrant.NativeSession,
 				Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 					answer, err := base(ctx, token)
 					if err != nil {

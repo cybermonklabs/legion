@@ -444,11 +444,13 @@ test("Back from the loading Inbox refocuses the addressed comment @phone", async
                 .getByRole("button", { exact: true, name: "Open navigation" })
                 .click();
             }
-            const navigation =
+            const toInbox =
               width === 390
-                ? page.getByRole("dialog", { exact: true, name: "Navigation" })
-                : iconRail(page);
-            await navigation.getByRole("link", { exact: true, name: "Dispatch" }).click();
+                ? page
+                    .getByRole("dialog", { exact: true, name: "Navigation" })
+                    .getByRole("link", { name: /^Inbox/ })
+                : iconRail(page).getByRole("link", { exact: true, name: "Dispatch" });
+            await toInbox.click();
             await expect(page).toHaveURL((url) => url.pathname === "/");
             await inbox.expectFallback();
             await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
@@ -1295,7 +1297,7 @@ test("Back restores Open navigation when it was the only control focused @phone"
             } else {
               await opener.click();
             }
-            await drawer.getByRole("link", { exact: true, name: "Dispatch" }).click();
+            await drawer.getByRole("link", { name: /^Inbox/ }).click();
             await expect(page).toHaveURL((url) => url.pathname === "/");
             await inbox.expectFallback();
             await page.goBack();
