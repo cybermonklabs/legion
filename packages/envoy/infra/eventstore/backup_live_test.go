@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -81,7 +83,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	signing := "<access_key_id>test</access_key_id>\n            <secret_access_key>test</secret_access_key>"
 	passwords := eventstore.Passwords{Schema: "schema0", BusWriter: "connect0", Reader: "read0", DispatchReader: "dispatch0"}
 	const backupPassword = "backup0"
-	fixtureBackups := "<backups><allowed_path>" + fixture + "/</allowed_path></backups>"
+	fixtureBackups := "<backups><allowed_path>" + fixture + "/</allowed_path></backups><zookeeper_log><database>system</database><table>zookeeper_log</table></zookeeper_log>"
 
 	starting := time.Now()
 	source := startServer(t, binary, serverFiles{
@@ -118,6 +120,12 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	writer := startReplica(1, fixtureBackups)
 	t.Logf("starting the source, three Keepers and the destination took %s", time.Since(starting))
 	// The source and destination use independent servers and Keeper logs.
+	diagKeepers := append([]string{"127.0.0.1"}, members...)
+	for _, host := range diagKeepers {
+		diagFourLetter(host, "srst")
+	}
+	diagCPU, diagLoad := diagRead("/sys/fs/cgroup/cpu.stat"), diagRead("/proc/loadavg")
+	t.Logf("DIAG cgroup cpu.max %s; NumCPU %d", diagRead("/sys/fs/cgroup/cpu.max"), runtime.NumCPU())
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
 			t.Parallel()
@@ -133,6 +141,32 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		})
 	}) {
 		t.FailNow()
+	}
+	t.Logf("DIAG cgroup cpu.stat before the restores: %s", diagCPU)
+	t.Logf("DIAG cgroup cpu.stat after the restores: %s", diagRead("/sys/fs/cgroup/cpu.stat"))
+	t.Logf("DIAG loadavg before %s, after %s", diagLoad, diagRead("/proc/loadavg"))
+	for i, host := range diagKeepers {
+		t.Logf("DIAG Keeper %d at %s over the restores: %s", i, host, diagMntr(diagFourLetter(host, "mntr")))
+	}
+	for _, s := range []*server{source, writer} {
+		diagQuery(s, "SYSTEM FLUSH LOGS")
+		t.Logf("DIAG %s RESTORE (status, s, ZooKeeperTransactions, ZooKeeperWait s, OSCPUWait s, OSCPUVirtualTime s, RealTime s, UserTime s, SystemTime s): %s", s.name, diagQuery(s,
+			"SELECT status, dateDiff('second', start_time, end_time), ProfileEvents['ZooKeeperTransactions'], "+
+				"round(ProfileEvents['ZooKeeperWaitMicroseconds'] / 1e6, 2), round(ProfileEvents['OSCPUWaitMicroseconds'] / 1e6, 2), "+
+				"round(ProfileEvents['OSCPUVirtualTimeMicroseconds'] / 1e6, 2), round(ProfileEvents['RealTimeMicroseconds'] / 1e6, 2), "+
+				"round(ProfileEvents['UserTimeMicroseconds'] / 1e6, 2), round(ProfileEvents['SystemTimeMicroseconds'] / 1e6, 2) "+
+				"FROM system.backups WHERE status = 'RESTORED' FORMAT TSV"))
+		t.Logf("DIAG %s Keeper responses by calling thread (thread, count, sum s, p50 ms, p99 ms, span s, query id):\n%s", s.name, diagQuery(s,
+			"SELECT thread_id, count(), round(sum(duration_microseconds) / 1e6, 2), round(quantile(0.5)(duration_microseconds) / 1e3, 2), "+
+				"round(quantile(0.99)(duration_microseconds) / 1e3, 2), dateDiff('second', min(event_time), max(event_time)), any(query_id) "+
+				"FROM system.zookeeper_log WHERE type = 'Response' GROUP BY thread_id ORDER BY 3 DESC LIMIT 8 FORMAT TSV"))
+		t.Logf("DIAG %s Keeper responses by operation (op, count, sum s, p50 ms, p99 ms):\n%s", s.name, diagQuery(s,
+			"SELECT op_num, count(), round(sum(duration_microseconds) / 1e6, 2), round(quantile(0.5)(duration_microseconds) / 1e3, 2), "+
+				"round(quantile(0.99)(duration_microseconds) / 1e3, 2) FROM system.zookeeper_log WHERE type = 'Response' "+
+				"GROUP BY op_num ORDER BY 3 DESC LIMIT 10 FORMAT TSV"))
+		t.Logf("DIAG %s Keeper requests in flight, per second (second, responses, sum s):\n%s", s.name, diagQuery(s,
+			"SELECT toUnixTimestamp(event_time) % 1000, count(), round(sum(duration_microseconds) / 1e6, 2) FROM system.zookeeper_log "+
+				"WHERE type = 'Response' GROUP BY event_time ORDER BY event_time FORMAT TSV"))
 	}
 	reading := time.Now()
 	sourceTables, writerTables := tableUUIDs(t, source), tableUUIDs(t, writer)
@@ -576,4 +610,55 @@ func (s *server) snapshotRows(t *testing.T, ids map[string]string) map[string]in
 		counts[table] = n
 	}
 	return counts
+}
+
+func diagRead(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err.Error()
+	}
+	return strings.Join(strings.Fields(string(data)), " ")
+}
+
+func diagFourLetter(host, word string) string {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, fmt.Sprint(eventstore.KeeperPort)), 5*time.Second)
+	if err != nil {
+		return err.Error()
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write([]byte(word)); err != nil {
+		return err.Error()
+	}
+	data, err := io.ReadAll(conn)
+	if err != nil {
+		return string(data) + err.Error()
+	}
+	return string(data)
+}
+
+func diagMntr(text string) string {
+	var keep []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "latency") || strings.Contains(line, "packets") || strings.Contains(line, "outstanding") || strings.Contains(line, "server_state") {
+			keep = append(keep, strings.Join(strings.Fields(line), "="))
+		}
+	}
+	if len(keep) == 0 {
+		return "UNKNOWN, mntr said: " + text
+	}
+	return strings.Join(keep, " ")
+}
+
+func diagQuery(s *server, statement string) string {
+	response, err := http.Post(s.url+"/?wait_end_of_query=1", "text/plain", strings.NewReader(statement))
+	if err != nil {
+		return err.Error()
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err.Error()
+	}
+	return strings.TrimSpace(string(body))
 }
