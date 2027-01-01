@@ -490,6 +490,7 @@ func (r *EndpointRequester) requestOnItsReply(ctx context.Context, watch connWat
 			} else {
 				alone = r.sends.end(send, sent == nil || denied || unconfirmed)
 			}
+			alone = true
 			if uncertain, ok := errors.AsType[*publishUncertain](sent); ok && alone {
 				return deniedPublishError(uncertain.subject, uncertain.violation)
 			}
