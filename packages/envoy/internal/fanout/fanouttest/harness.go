@@ -178,7 +178,7 @@ func (m *timedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetst
 const replicaWriteTimeout = 5 * time.Second
 
 func replicaOptions(process, role string) []nats.Option {
-	return []nats.Option{nats.Name("fanout-pace " + process + " " + role), nats.MaxReconnects(-1), nats.SkipHostLookup(), nats.FlusherTimeout(replicaWriteTimeout)}
+	return []nats.Option{nats.Name("fanout-pace " + process + " " + role), nats.MaxReconnects(-1), nats.SkipHostLookup()}
 }
 
 // RunReplica owns each of the native.FanoutSlices slices and runs it: the log from LogFirst by
