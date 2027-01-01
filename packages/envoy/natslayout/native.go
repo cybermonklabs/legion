@@ -215,8 +215,8 @@ type nativeBuilder struct {
 }
 
 // OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: the reads
-// that it has outside a stop. A store of the role service is deleted there by the operator's user of the
-// account that holds it.
+// that it has outside a stop, and its calls to the read service, which stands in the same account. A store of
+// the role service is deleted there by the operator's user of the account that holds it.
 func OperatorAtNative() natsgrant.Permissions { return natsgrant.Operator("") }
 
 func (n *nativeBuilder) right(to string, publish []string) {
@@ -278,7 +278,7 @@ func (n *nativeBuilder) streamAs(from, to, subject, local string) {
 
 const infoOfTheRemovedPrivacyAnswer = jsAPI + "STREAM.INFO.KV_envoy_privacy_answer"
 
-var subjectsWithoutAStore = []string{natsgrant.LoginSubject}
+var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), natsgrant.LoginSubject)
 
 func todaysSubjects(stores []nativeStore) []string {
 	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects()}

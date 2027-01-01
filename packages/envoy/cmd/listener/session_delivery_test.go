@@ -884,6 +884,8 @@ type recordingRelay struct {
 
 func (r *recordingRelay) pathChanged(string) {}
 
+func (r *recordingRelay) cameBack(string, bool) {}
+
 func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64, _ relayConsumerFloor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
