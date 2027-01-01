@@ -95,7 +95,7 @@ func judgeDocument(ctx context.Context, q store.Queryer, artifactID string, live
 	case err != nil || changed:
 		return liveIsStray, err
 	case held:
-		return liveIsHeldByRoom, nil
+		return liveIsStray, nil
 	}
 	return liveIsLatest, nil
 }
@@ -190,7 +190,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 		source.replaced = true
 	case stand == "":
 		source.windowless = true
-	case source.judged != liveIsAhead:
+	case source.judged != liveIsAhead && source.judged != liveIsLatest:
 		source.replaced, err = documentReplaced(ctx, source.tx, artifactID, source.read)
 	}
 	return source, err
