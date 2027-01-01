@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -104,13 +106,13 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestAStopStoresTheEditsQueuedBehindAHeldOne(t *testing.T) {
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	artifactID := apitest.CreateInteractionIssue(t, handler, "STOP", "A stop with an edit in the queue", "Notes.").PrimaryArtifactID
+	database := storetest.Open(t)
 	stopping := storetest.SecondProcess(t, database)
 	stop := newHeldStopOf(t, stopping, docs.New(docs.Deps{
 		Store: stopping, Events: events.NewBroker(), Identity: apitest.HeaderIdentity(stopping), Settle: apitest.PastTheRun, TestHooks: true,
 	}))
 	stop.probes.clock = stop.clock
+	artifactID := seedStopDocument(t, stopping, stop.documents)
 	browser := apitest.ConnectBrowserPeer(t, stop.documents, artifactID)
 
 	gate, err := database.Pool.Begin(context.Background())
@@ -127,9 +129,15 @@ func TestAStopStoresTheEditsQueuedBehindAHeldOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	browser.AppendParagraph(t, "queued")
-	browser.Barrier(t)
+	testwait.Until(t, "the second edit to stand in the room's queue behind the held one", func() (int64, bool) {
+		unstored := stop.documents.RoomFigures().DurableAppends
+		return unstored, unstored == 2
+	})
 
 	stop.start()
+	documentsEnd := stopBegan.Add(documentShutdownTimeout)
+	stop.clock.AwaitArmedAt(t, "the end of the time the stop gives open documents", documentsEnd)
+	stop.clock.Set(documentsEnd)
 	looks := stop.heldSince.Add(stop.probes.pause)
 	stop.clock.AwaitArmedAt(t, "the pause after the stop's first look at what is still open", looks)
 	if err := gate.Rollback(context.Background()); err != nil {
@@ -141,7 +149,7 @@ func TestAStopStoresTheEditsQueuedBehindAHeldOne(t *testing.T) {
 	})
 	stop.clock.Set(looks)
 	if awaitArmedUnlessReturned(t, stop.clock, stop.done, "the stop to look again", looks.Add(stop.probes.pause)) {
-		t.Fatal("the stop ended between two appends, with an edit still in the room's queue")
+		t.Fatalf("the stop ended between two appends, with an edit still in the room's queue:\n%s", stop.logged.String())
 	}
 	stop.requireReport(t, "document edits not stored yet", "")
 
@@ -156,4 +164,25 @@ func TestAStopStoresTheEditsQueuedBehindAHeldOne(t *testing.T) {
 	if err != nil || strings.Count(text, "held") != 1 || strings.Count(text, "queued") != 1 {
 		t.Fatalf("after the stop the stored document reads %q, %v; want the edit that waited at the lock and the one behind it, once each", text, err)
 	}
+}
+
+func seedStopDocument(t *testing.T, database *store.Store, documents *docs.Service) string {
+	t.Helper()
+	apitest.SeedPeople(t, database, "alice")
+	apitest.SeedExec(t, database, "the project", `insert into projects (key, name, default_assignee) values ('STOP', 'Stop', 'alice')`)
+	apitest.SeedExec(t, database, "the issue", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('STOP-1', 'STOP', 1, 'A stop with an edit in the queue', '{"kind":"user","id":"alice"}', 'U')`)
+	var artifactID string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('STOP-1', 'STOP', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+		returning id::text`).Scan(&artifactID); err != nil {
+		t.Fatalf("seed the document: %v", err)
+	}
+	backfillJoinedWrite(t, database, documents, func(ctx context.Context, _ pgx.Tx) error {
+		_, err := documents.SeedText(ctx, artifactID, "Notes.", model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	return artifactID
 }
