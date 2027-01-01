@@ -401,7 +401,7 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			if got := len(launchesSince(r.rt, owner.Token, 0)); got != launches {
 				t.Fatalf("the failed architect made %d more launches, want none", got-launches)
 			}
-			r.wantRanOutQuestionNotWorkerDied(t, owner, failed.Generation)
+			r.drainFailedOwnerPrerequisite(t, owner, "worker-died")
 			r.notices.mu.Lock()
 			delete(r.notices.holders, string(owner.Token))
 			r.notices.mu.Unlock()

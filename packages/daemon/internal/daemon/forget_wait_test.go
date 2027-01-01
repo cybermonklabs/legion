@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -144,7 +145,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			}
 			return notify.Holder{Session: taken, State: "live", Side: notify.Listener}, nil
 		})
-		runtime := sup.deps.Runtime.(*fake.Runtime)
+		rt := sup.deps.Runtime.(*fake.Runtime)
 		sup.deps.Limits.LaunchFailures = 1
 		token := claim.ControllerToken("legion")
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
@@ -170,14 +171,17 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		mu.Lock()
 		freed = true
 		mu.Unlock()
-		runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pull the controller's image: not found")})
+		// The launch fails for a cause no failure budget counts, a system prompt too large to launch: a launch failure
+		// that spent the controller's budget would hold the controller (holdPastBudget), and the keeper retries only a
+		// failed controller.
+		rt.ScriptSpawn(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleController, Bytes: 1 << 20, Frame: 1 << 21}})
 		if err := k.keep(); err == nil || errors.Is(err, supervise.ErrForgetWaitsForRole) {
 			t.Logf("the admitted retry answered %v", err)
 		}
 		clock = clock.Add(time.Hour)
 		m, _ := sup.Machine(token)
-		if state := m.Claim().State; state != supervise.StateExhausted {
-			t.Fatalf("after the admitted retry's failed launch the controller is %s, want exhausted: the row needs the claim ended again", state)
+		if state := m.Claim().State; state != supervise.StateFailed {
+			t.Fatalf("after the admitted retry's failed launch the controller is %s, want failed: the row needs the claim failed again", state)
 		}
 		step()
 		retries := lineOf(logs.String(), "controller: retrying the daemon's controller")
