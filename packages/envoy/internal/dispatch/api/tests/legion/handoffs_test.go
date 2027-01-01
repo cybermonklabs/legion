@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -227,6 +229,28 @@ func TestHandoffWriteRefusals(t *testing.T) {
 
 // The list is every handoff's metadata, newest first and without bodies; latest answers a phase's
 // newest, and a phase or id with none is 404 HANDOFF_NOT_FOUND.
+func TestARefusedValueOfAHandoffNamesItsMember(t *testing.T) {
+	t.Parallel()
+	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOf("CORE-1"), Proven: true}
+	_, noBody := issues.HandoffBodyText(nil)
+	_, noObject := issues.HandoffBodyText(new("[1]"))
+	_, blankStep := issues.HandoffStepSession(model.Actor{}, "CORE-1", daemon, new(" "))
+	for _, refused := range []struct {
+		what, member string
+		err          error
+	}{
+		{"no body", "body", noBody},
+		{"a body that is no object", "body", noObject},
+		{"a blank step_session", "step_session", blankStep},
+		{"a phase that is no slug", "phase", issues.HandoffPhaseRefusal("No Slug")},
+	} {
+		var refusal *apicode.Refused
+		if !errors.As(refused.err, &refusal) || refusal.Code != apicode.HandoffInput || refusal.Input != refused.member {
+			t.Errorf("%s is refused with %+v, want %s naming the member %s", refused.what, refused.err, apicode.HandoffInput, refused.member)
+		}
+	}
+}
+
 func TestHandoffReadsListNewestFirstAndRefuseWhatIsAbsent(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
