@@ -704,12 +704,12 @@ test(ROWS.retries, async ({ page }) => {
   });
 });
 
-// SLOW(>=2s): a seeded issue; a route save from the drawer held at the network while the head
-// tries to close the issue, then let through.
+// SLOW(>=2s): an issue with no children; a route save from the drawer held at the network while
+// the head closes the issue, then let through.
 test(ROWS.heldWrite, async ({ page }) => {
   test.setTimeout(120_000);
-  const scene = await seedDrawerIssue();
-  const key = scene.issue;
+  await createProject({ key: "SDB", name: "Sidebar" });
+  const { key } = await createIssue({ project: "SDB", title: "A lone issue the head closes" });
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const sent: string[] = [];
   await page.route(`**/api/v1/issues/${key}`, async (route) => {
