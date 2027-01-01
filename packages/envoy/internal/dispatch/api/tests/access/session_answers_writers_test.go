@@ -2084,16 +2084,21 @@ func otherWriterRows() []answersWriterRow {
 			testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 			listener := apitest.NewKeepingListener(t, client)
 			rig := newWritersRig(t, writersRigOptions{envoyURL: listener.URL})
-			ctx, cancel := context.WithCancel(context.Background())
-			stopped := make(chan struct{})
-			go func() {
-				defer close(stopped)
-				outbox.New(rig.outboxFor(client)).Run(ctx)
-			}()
-			testcleanup.Add(t, func() {
-				cancel()
-				<-stopped
-			})
+			publish := func() (stop func()) {
+				ctx, cancel := context.WithCancel(context.Background())
+				stopped := make(chan struct{})
+				go func() {
+					defer close(stopped)
+					outbox.New(rig.outboxFor(client)).Run(ctx)
+				}()
+				stop = func() {
+					cancel()
+					<-stopped
+				}
+				testcleanup.Add(t, stop)
+				return stop
+			}
+			stopFirst := publish()
 			rig.Route(t, "session:"+rig.session)
 			rig.Check(t, "the issue's route to the session")
 			role := legionclaim.RoleToken("ans", rig.Issue, "reviewer")
@@ -2119,6 +2124,9 @@ func otherWriterRows() []answersWriterRow {
 			}); err != nil {
 				t.Fatalf("store the expiry notice of the kept copy: %v", err)
 			}
+			// An outbox reads the expiries when it takes the hold, and then only every 30 s.
+			stopFirst()
+			publish()
 			testwait.Until(t, "the outbox to settle the kept attempt failed at its copy's expiry", func() (string, bool) {
 				attempts := rig.attempts(t, comment.id)
 				return strings.Join(attempts, ", "), len(attempts) == 1 && strings.HasPrefix(attempts[0], model.DeliveryStateFailed)
