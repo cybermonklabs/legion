@@ -111,9 +111,12 @@ func Read(ctx context.Context, store *codegraphbases.Store, buckets codegraphbas
 // attempt recorded first, so Record reads that record and holds it. Only then does Record create
 // the held record in the other bucket, so that bucket holds no record or the same one, and a
 // later attempt's Record writes a record it lacks. Record returns an error and no commit when the
-// first bucket neither creates nor returns a record, when a read-back after a refused create
-// fails or finds no record that decodes, and when the other bucket holds another commit or
-// branch. When the other bucket refuses the create for another reason, the held record stands.
+// first bucket neither creates nor returns a record, or when a read-back there after a refused
+// create fails or finds no record that decodes. Once the first bucket holds a record, Record
+// returns that record in every case, with an error when a read-back in the other bucket after a
+// refused create fails or finds no record that decodes, and when the other bucket holds another
+// commit or branch. When the other bucket refuses the create for another reason, the held record
+// stands with no error.
 func Record(ctx context.Context, store *codegraphbases.Store, buckets codegraphbases.BucketPair, repo, engineHash string, target Target) (Target, error) {
 	name, err := ObjectName(repo, target.RepositoryID, engineHash, target.Run)
 	if err != nil {
@@ -133,9 +136,9 @@ func Record(ctx context.Context, store *codegraphbases.Store, buckets codegraphb
 	recorded, lost, err := claim(ctx, store, buckets[regions[1]], name, held)
 	switch {
 	case lost && err != nil:
-		return Target{}, fmt.Errorf("%s: %w", regions[1], err)
+		return held, fmt.Errorf("%s: %w", regions[1], err)
 	case lost && !sameTarget(held, recorded):
-		return Target{}, fmt.Errorf("%w: run %s records commit %s on branch %q in %s and commit %s on branch %q in %s",
+		return held, fmt.Errorf("%w: run %s records commit %s on branch %q in %s and commit %s on branch %q in %s",
 			codegraphbases.ErrObjectIntegrity, target.Run, held.Commit, held.DefaultBranch, regions[0], recorded.Commit, recorded.DefaultBranch, regions[1])
 	}
 	return held, nil

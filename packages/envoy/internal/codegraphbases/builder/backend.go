@@ -163,10 +163,16 @@ func (b jobStorage) recordTarget(ctx context.Context, input SourceInputs) error 
 		Commit: candidate, DefaultBranch: b.request.DefaultBranch, RepositoryID: b.request.RepositoryID, Run: b.request.Run,
 		Job: b.job.result.Job, PodUID: b.job.result.PodUID, RecordedAt: b.job.now().UTC(),
 	})
-	if err != nil {
-		return &typedReason{reason: "the run's target record could not be written", err: err}
+	if held.Commit != "" {
+		b.job.result.TargetCommit = held.Commit
 	}
-	b.job.result.TargetCommit = held.Commit
+	if err != nil {
+		reason := "the run's target record could not be written"
+		if held.Commit != "" && held.Commit != candidate {
+			reason = fmt.Sprintf("run %s recorded target %s, not commit %s that this attempt checked out, and the run's target record could not be written", b.request.Run, held.Commit, candidate)
+		}
+		return &typedReason{reason: reason, err: err}
+	}
 	if held.DefaultBranch != b.request.DefaultBranch {
 		return otherBranch(b.request, held)
 	}
