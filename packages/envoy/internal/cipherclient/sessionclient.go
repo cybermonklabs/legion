@@ -40,7 +40,7 @@ type SessionClient struct {
 	Session         string
 	TokenFile       bool
 	cachePrincipal  string
-	deviceKey       string
+	device          deviceLoginHeld
 	keyFromIdentity bool
 	person          string
 	selection       string
@@ -295,22 +295,7 @@ func sessionTokenFileClient(getenv func(string) string, own string, read *ReadTr
 	return &SessionClient{Client: client, Session: session, TokenFile: true}, nil
 }
 
-func requireDevicePersonTrade(getenv func(string) string) error {
-	off, err := personTradeOff(getenv)
-	if err != nil {
-		return err
-	}
-	if off {
-		return fmt.Errorf("%s=off turns off every trade made as a person, and %s=%s trades this machine's device login as the person who approved it; unset one of them",
-			personTradeVar, IdentityVar, IdentityDeviceLogin)
-	}
-	return nil
-}
-
 func sessionDeviceClient(ctx context.Context, getenv func(string) string, cfg Config, login *DeviceLoginIdentity) (*SessionClient, error) {
-	if err := requireDevicePersonTrade(getenv); err != nil {
-		return nil, err
-	}
 	binding, err := login.loaded(ctx)
 	if err != nil {
 		return nil, err
@@ -319,14 +304,11 @@ func sessionDeviceClient(ctx context.Context, getenv func(string) string, cfg Co
 		return nil, err
 	}
 	cfg.Key = binding.key
-	if cfg.Session == "" {
-		cfg.Session = DeviceLoginSessionName(binding.thumbprint)
-	}
 	session, err := sessionExchange(getenv, cfg, true)
 	if err != nil {
 		return nil, err
 	}
-	session.deviceKey = binding.thumbprint
+	session.device = deviceLoginHeld{thumbprint: binding.thumbprint, credentialID: binding.credentialID}
 	session.cachePrincipal = sessionPrincipalDigest(IdentityDeviceLogin, binding.broker, binding.credentialID, binding.thumbprint, session.Client.projects)
 	return session, nil
 }
@@ -349,5 +331,5 @@ func sessionExchange(getenv func(string) string, cfg Config, person bool) (*Sess
 	if err != nil {
 		return nil, err
 	}
-	return &SessionClient{Client: client, Session: cfg.Session}, nil
+	return &SessionClient{Client: client, Session: client.session}, nil
 }

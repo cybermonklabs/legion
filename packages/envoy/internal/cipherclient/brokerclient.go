@@ -242,6 +242,7 @@ type outageGate struct {
 // can run; a trade that names them also asks for the word Member in the token's authority. Replaces
 // are the sessions that this one replaces, the newest first: each trade names the first 16 until the
 // session is admitted at the hub (Client.Admitted). A trade says nothing of either where it is empty.
+// A device login's trade with no Session names DeviceLoginSessionName of its key.
 type Config struct {
 	BrokerURL            cipheraddr.Address
 	Key                  *ecdsa.PrivateKey
@@ -312,6 +313,13 @@ func New(cfg Config) (*Client, error) {
 	}
 	if oauthwire.ValidProjects(cfg.Projects) != nil {
 		return nil, fmt.Errorf("brokerclient: the projects to trade for are not at most %d project keys, sorted and each named once", oauthwire.MaxProjects)
+	}
+	if _, device := cfg.Subject.(*DeviceLoginIdentity); device && cfg.Session == "" {
+		thumbprint, err := proof.Thumbprint(&cfg.Key.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Session = DeviceLoginSessionName(thumbprint)
 	}
 	client := &Client{
 		wake:                 make(chan struct{}, 1),

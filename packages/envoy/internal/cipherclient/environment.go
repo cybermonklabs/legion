@@ -192,6 +192,9 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 }
 
 func deviceLoginSource(getenv func(string) string, client *http.Client) (*DeviceLoginIdentity, error) {
+	if err := requireDevicePersonTrade(getenv); err != nil {
+		return nil, err
+	}
 	broker, err := required(getenv, BrokerURLVar, IdentityDeviceLogin)
 	if err != nil {
 		return nil, err
@@ -206,6 +209,18 @@ func deviceLoginSource(getenv func(string) string, client *http.Client) (*Device
 	}
 	login.attempt = deviceLoginTradeAttempt(getenv(tradeAttemptVar))
 	return login, nil
+}
+
+func requireDevicePersonTrade(getenv func(string) string) error {
+	off, err := personTradeOff(getenv)
+	if err != nil {
+		return err
+	}
+	if off {
+		return fmt.Errorf("%s=off turns off every trade made as a person, and %s=%s trades this machine's device login as the person who approved it; unset one of them",
+			personTradeVar, IdentityVar, IdentityDeviceLogin)
+	}
+	return nil
 }
 
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {

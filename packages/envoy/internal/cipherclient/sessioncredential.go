@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/idna"
@@ -50,9 +51,14 @@ type SessionCredential struct {
 	clientKey sessionCacheKey
 	held      *sessionAccess
 	refused   string
+	trading   atomic.Pointer[Client]
 
-	deviceKey          string
+	device             deviceLoginHeld
 	deviceNeedsRefresh bool
+}
+
+type deviceLoginHeld struct {
+	thumbprint, credentialID string
 }
 
 // NewSessionCredential checks the config and defers file reads and network calls to the first
@@ -167,6 +173,9 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	waits, stop := lockWaitContext(ctx)
 	defer stop()
 	if err := c.mu.LockContext(waits); err != nil {
+		if outage := c.tradingOutage(ctx, err); outage != nil {
+			return nil, unquotedAnswer(outage)
+		}
 		return nil, attemptWaitError(ctx, err, "this process's other request for the session's broker token")
 	}
 	defer c.mu.Unlock()
@@ -184,7 +193,7 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		}
 		return nil, err
 	}
-	if c.deviceKey != "" && client.deviceKey != "" && c.deviceKey != client.deviceKey {
+	if c.device != (deviceLoginHeld{}) && client.device != (deviceLoginHeld{}) && c.device != client.device {
 		return nil, ErrDeviceLoginReplaced
 	}
 	if client.TokenFile {
@@ -211,8 +220,8 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		cache.reclaim(now)
 		if kept := cache.live(c.client.Client.Now(), c.refused); kept != nil {
 			c.held = kept
-			if client.deviceKey != "" {
-				c.deviceKey = client.deviceKey
+			if client.device != (deviceLoginHeld{}) {
+				c.device = client.device
 			}
 			return kept, nil
 		}
@@ -227,19 +236,45 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 			client.drop(ctx, held)
 		}
 	}
+	c.trading.Store(c.client.Client)
 	access, err := sessionClientAccess(ctx, c.client, lookup)
+	c.trading.Store(nil)
 	if err != nil {
+		if held := c.held; held != nil && IsFinalRefusal(err) {
+			c.forget(held.token.AccessToken)
+			if cache != nil {
+				cache.drop(held.token.AccessToken)
+			}
+		}
 		return nil, err
 	}
 	c.held = access
-	if client.deviceKey != "" {
-		c.deviceKey = client.deviceKey
+	if client.device != (deviceLoginHeld{}) {
+		c.device = client.device
 		c.deviceNeedsRefresh = false
 	}
 	if cache != nil && sessionTokenFresh(access.token, key.Scope, c.client.Client.Now()) {
 		cache.store(access)
 	}
 	return access, nil
+}
+
+func (c *SessionCredential) tradingOutage(ctx context.Context, err error) *UnavailableError {
+	client := c.trading.Load()
+	if client == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+		return nil
+	}
+	_, outage := client.outageLeft(client.Now())
+	return outage
+}
+
+func (c *SessionCredential) forget(token string) {
+	if c.held == nil || c.held.token.AccessToken == token {
+		c.held, c.refused = nil, token
+		if c.client.device != (deviceLoginHeld{}) {
+			c.deviceNeedsRefresh = true
+		}
+	}
 }
 
 func attemptWaitError(ctx context.Context, err error, holder string) error {
@@ -296,13 +331,7 @@ func (c *SessionCredential) drop(ctx context.Context, access *sessionAccess) {
 	defer c.mu.Unlock()
 	token := access.token.AccessToken
 	if c.client != nil && c.clientKey == access.cache.key {
-		if c.held == nil || c.held.token.AccessToken == token {
-			c.held = nil
-			c.refused = token
-			if c.client.deviceKey != "" {
-				c.deviceNeedsRefresh = true
-			}
-		}
+		c.forget(token)
 		c.client.Client.drop(ctx, access.token)
 	}
 	cache, _ := lockSessionCache(ctx, access.cache, false)
@@ -325,9 +354,22 @@ func (t *sessionCredentialTransport) RoundTrip(r *http.Request) (*http.Response,
 		closeCredentialRequest(r)
 		return nil, errors.New("session credential can be sent only to its configured HTTP origin")
 	}
-	resp, inactive, err := t.send(r)
+	access, err := t.credential.access(r.Context())
+	if err != nil {
+		closeCredentialRequest(r)
+		return nil, err
+	}
+	resp, inactive, err := t.send(r, access)
 	if !inactive || r.Body != nil && r.Body != http.NoBody && r.GetBody == nil {
 		return resp, err
+	}
+	next, err := t.credential.access(r.Context())
+	if err != nil {
+		_ = resp.Body.Close()
+		return nil, err
+	}
+	if next.token.AccessToken == access.token.AccessToken {
+		return resp, nil
 	}
 	retry := r.Clone(r.Context())
 	if r.Body != nil && r.Body != http.NoBody {
@@ -339,16 +381,11 @@ func (t *sessionCredentialTransport) RoundTrip(r *http.Request) (*http.Response,
 		retry.Body = body
 	}
 	_ = resp.Body.Close()
-	resp, _, err = t.send(retry)
+	resp, _, err = t.send(retry, next)
 	return resp, err
 }
 
-func (t *sessionCredentialTransport) send(r *http.Request) (*http.Response, bool, error) {
-	access, err := t.credential.access(r.Context())
-	if err != nil {
-		closeCredentialRequest(r)
-		return nil, false, err
-	}
+func (t *sessionCredentialTransport) send(r *http.Request, access *sessionAccess) (*http.Response, bool, error) {
 	t.mu.Lock()
 	if t.key == nil || !t.key.Equal(access.key) {
 		t.key = access.key
