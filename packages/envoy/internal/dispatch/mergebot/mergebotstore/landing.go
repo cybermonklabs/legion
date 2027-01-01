@@ -240,9 +240,8 @@ const mergesGivenAt = `coalesce(a.confirmed_at,case when a.action='failure_poste
 
 // RecordTestedTrees records the tree that the staging tested for each merged layer of the merge id,
 // which is confirmed, or of whose stack GitHub merged only a part.
-// Each pull request that this record finds merged with another tree is owed a notice from then on. The
-// bot compares with no lease, so the write takes no fence: a layer's first record stands, and only that
-// one owes its notice.
+// The bot compares with no lease. The staging row lock serializes comparisons of the same squash
+// across attempts, and the first recorded comparison decides whether it owes a notice.
 func (s *Store) RecordTestedTrees(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
 	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
 		return updateMergeTx(ctx, tx, id, layers, func(a mergebot.MergeAction, written []mergebot.MergeLayer) error {
@@ -254,8 +253,18 @@ func (s *Store) RecordTestedTrees(ctx context.Context, id int64, layers []mergeb
 					owed = append(owed, written[i].Number)
 				}
 			}
-			tag, err := tx.Exec(ctx, `update merge_bot_merges a set layers=$2::jsonb,untold_layers=untold_layers||$3::bigint[]
-				where id=$1 and `+mergesGivenAt+` is not null`, id, written, owed)
+			tag, err := tx.Exec(ctx, `update merge_bot_merges a set layers=$2::jsonb,untold_layers=untold_layers||array(
+				select (layer->>'number')::bigint
+				from jsonb_array_elements($2::jsonb) with ordinality as layers(layer,ordinal)
+				where (layer->>'number')::bigint=any($3::bigint[])
+				and not exists (
+					select 1 from merge_bot_merges sibling
+					cross join lateral jsonb_array_elements(sibling.layers) recorded
+					where (sibling.repo,sibling.staging)=(a.repo,a.staging) and sibling.id<>a.id
+					and (recorded->>'number',recorded->>'head',recorded->>'commit')=(layer->>'number',layer->>'head',layer->>'commit')
+					and coalesce(recorded->>'tested_tree','')<>'')
+				order by ordinal)
+				where a.id=$1 and `+mergesGivenAt+` is not null`, id, written, owed)
 			return oneRow(tag, err, fmt.Sprintf("merge %d is absent, or gave the default branch nothing", id))
 		})
 	})
