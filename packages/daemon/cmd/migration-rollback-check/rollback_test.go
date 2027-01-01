@@ -3551,6 +3551,43 @@ func TestATemporaryTableOrCreateTableIfNotExistsKeepsTheTablesNewColumns(t *test
 	})
 }
 
+// wayBackName is the refusal of a new column c that function writes without a table name, where the
+// way back of the previous release's migration probeFunctionPath creates the function again.
+func wayBackName(c, function string) string {
+	table := c[:strings.LastIndex(c, ".")]
+	return probeColumnPath + ": adds " + c + ", a name that function " + function + ", which the way back of 20990101000000_probe_function.up.sql creates again, writes without a table name in a query that reads " + table +
+		", so the function reads the new column or fails on an ambiguous name once an operator runs that way back" +
+		"\nrecord finding: FUNCTION " + function + " WAY BACK 20990101000000_probe_function.up.sql FOR " + c
+}
+
+// TestAFunctionThatAWayBackCreatesAgainRefusesANewColumnWhoseNameItWrites runs check on a previous
+// release whose migration's way back, the last paragraph of its header, creates a function again, and a
+// candidate that adds a column. The previous release's daemon runs that way back with the candidate's
+// columns in place. A PL/pgSQL function that the way back creates is not read until it runs, and an SQL
+// function fails the way back, where the function writes the column's name without a table name. The
+// refusal has a finding that a record can accept, since the candidate cannot change the previous
+// release's way back. A qualified function, and a function in a header paragraph that is not the way
+// back, pass.
+func TestAFunctionThatAWayBackCreatesAgainRefusesANewColumnWhoseNameItWrites(t *testing.T) {
+	const issueKey = "alter table issues add column issue_key text;\n"
+	const live = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = probe_mark.issue_key; end $$;"
+	const plpgsql = "create or replace function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	candidate := map[string]string{probeColumnPath: issueKey}
+	runFunctionNameCases(t, []functionNameCase{
+		{name: "a PL/pgSQL function that the way back creates again",
+			previous: "-- Probe.\n--\n-- " + plpgsql + "\n" + live, candidate: candidate,
+			wants: []string{wayBackName("public.issues.issue_key", "probe_mark(text)")}},
+		{name: "an SQL function that the way back creates again, as the way back of 20261204000400_tree_run does",
+			previous: "-- Probe.\n--\n-- begin;\n-- create or replace function probe_witness(issue_key text) returns bigint language sql stable as $$\n--   select count(*) from issues where key = issue_key\n-- $$;\n-- commit;\n" +
+				"create function probe_witness(issue_key text) returns bigint language sql stable as $$ select count(*) from issues i where i.key = probe_witness.issue_key $$;",
+			candidate: candidate, wants: []string{wayBackName("public.issues.issue_key", "probe_witness(text)")}},
+		{name: "control: a qualified function that the way back creates again",
+			previous: "-- Probe.\n--\n-- " + strings.Replace(plpgsql, "= issue_key", "= probe_mark.issue_key", 1) + "\n" + live, candidate: candidate},
+		{name: "control: a function in a header paragraph that is not the way back",
+			previous: "-- " + plpgsql + "\n--\n-- This migration carries no way back.\n" + live, candidate: candidate},
+	})
+}
+
 // TestAnErrorReadingThePreviousReleasesFunctionsKeepsTheCandidatesOtherRefusals runs check on a
 // previous release with a migration that does not parse, so the check cannot read its functions,
 // and a candidate whose new migration also refuses for another reason. The check reports both.
@@ -3689,8 +3726,10 @@ func TestAFunctionThatWritesANewColumnsNameRefusesInTheMigrationAfterWhichBothEx
 // TestTheShippedFunctionsRefuseANewIssueKeyColumn runs check with every migration of this commit as
 // the previous release. selected_claims_mark_issue's parameter issue_key is written without a table
 // name in a query that reads issues, so a new issues.issue_key column refuses, as the replay found in
-// run 20261231T192912Z-fa1cb53005f5-3caa. #18041's column, which no function names, passes: the
-// shipped functions hold no body the check cannot read.
+// run 20261231T192912Z-fa1cb53005f5-3caa. The way back of 20261204000400_tree_run creates the old
+// step_run_witness again, which writes issue_key the same way, so the column refuses for it too, as the
+// replay of #19465's tester found in run 20270101T013258Z-d39305a4bf22-e3b5. #18041's column, which no
+// function names, passes: the shipped functions hold no body the check cannot read.
 func TestTheShippedFunctionsRefuseANewIssueKeyColumn(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -3705,6 +3744,8 @@ func TestTheShippedFunctionsRefuseANewIssueKeyColumn(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, column, want string }{
 		{"issues.issue_key", "alter table issues add column issue_key text;", sameName("public.issues.issue_key", "selected_claims_mark_issue(text, bool)")},
+		{"issues.issue_key, for the function that the way back of 20261204000400_tree_run creates again", "alter table issues add column issue_key text;",
+			"which the way back of 20261204000400_tree_run.up.sql creates again, writes without a table name in a query that reads public.issues"},
 		{"control: #18041's column", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
