@@ -144,6 +144,9 @@ func TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(namesIn(missing, "check_ins")) != 0 {
+		t.Errorf("the released switch still names check_ins: %q", missing)
+	}
 	policed := readNames(t, database.Pool, `select relname::text from pg_catalog.pg_class where relnamespace = 'public'::regnamespace and relrowsecurity`)
 	for name, table := range RowSecurityClasses {
 		owned := slices.Contains([]RowSecurityClass{RowSecurityProject, RowSecurityOwned, RowSecurityLink}, table.Class) && !table.View
