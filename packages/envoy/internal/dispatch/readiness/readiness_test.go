@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package readiness_test
 
 import (
@@ -10,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMain(m *testing.M) {
@@ -24,6 +27,7 @@ const (
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 	noDecisions   = "delete from release_pass_receipts where pass = 'decisions-phase-1'"
 	noCounts      = "delete from release_pass_receipts where pass = 'version-counts-fill'"
+	noAnswers     = "delete from release_pass_receipts where pass = 'person-answers-fill'"
 	noLastEvent   = "delete from release_pass_receipts where pass = 'issue-last-event-fill'"
 )
 
@@ -39,8 +43,13 @@ var readinessCases = []struct {
 	{name: "version counts receipt absent", change: noCounts, missing: "pass version-counts-fill"},
 	{name: "version counts receipt absent with no dashboard index", change: noCounts, missing: "pass version-counts-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
 	{name: "version counts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'version-counts-fill'`, missing: "pass version-counts-fill"},
-	{name: "task run starts receipt absent", change: `delete from release_pass_receipts where pass = 'task-run-starts-fill'`, missing: "pass task-run-starts-fill"},
-	{name: "task run starts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'task-run-starts-fill'`, missing: "pass task-run-starts-fill"},
+	{name: "person answers receipt absent", change: noAnswers, missing: "pass person-answers-fill"},
+	{name: "person answers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'person-answers-fill'`, missing: "pass person-answers-fill"},
+	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},
+	{name: "workflow task attempt keys fill incomplete", change: `update workflow_task_attempt_keys_fill set done = false`, missing: attemptKeysPass},
+	{name: "workflow task attempt keys insert trigger disabled", change: `alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert`, missing: attemptKeysPass},
+	{name: "workflow task attempt keys update trigger origin only", change: `alter table workflow_task_attempts enable trigger workflow_task_attempt_keys_update`, missing: attemptKeysPass},
+	{name: "workflow task attempt keys delete trigger replica only", change: `alter table workflow_task_attempts enable replica trigger workflow_task_attempt_keys_delete`, missing: attemptKeysPass},
 	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
 	{name: "old writer added an ask after the receipt", change: unmarkedAsk},
@@ -67,7 +76,7 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		database, build := readyBuild(t)
 		exec(t, database, `drop table release_pass_receipts`)
 		build.HoldDecisionsStep, build.ParentStatusRepair = true, false
-		requireMissing(t, database, build, "pass issue-last-event-fill", "pass version-counts-fill", "pass task-run-starts-fill")
+		requireMissing(t, database, build, "pass issue-last-event-fill", "pass version-counts-fill", "pass person-answers-fill")
 	})
 	for _, tc := range readinessCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,7 +134,7 @@ func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
 	t.Parallel()
 	database, build := readyBuild(t)
 	exec(t, database, unmarkedAsk)
-	owed, err := graphcensus.AsksOwed(t.Context(), database)
+	owed, err := graphcensus.ObjectsOwed(t.Context(), database)
 	if err != nil || !owed {
 		t.Fatalf("the older writer must leave graph backfill work: owed=%t, err=%v", owed, err)
 	}
@@ -139,6 +148,7 @@ func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
 func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	t.Helper()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	build := readiness.Build{
 		ReleaseBuild:       "release",
 		DashboardBuild:     "dashboard",
@@ -154,12 +164,31 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
-		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
+	recordBuildPassReceipts(t, database, build.ReleaseBuild)
+	if err := readiness.RecordPassReceipt(t.Context(), database.Pool, readiness.PassParentStatusRepair, build.ReleaseBuild); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.FillWorkflowTaskAttemptKeys(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return database, build
+}
+
+func recordBuildPassReceipts(t *testing.T, database *store.Store, build string) {
+	t.Helper()
+	for _, pass := range []string{
+		readiness.PassIssueLastEventFill,
+		readiness.PassVersionCountsFill,
+		readiness.PassPersonAnswersFill,
+		readiness.PassDecisionsPhase1,
+	} {
+		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return database, build
 }
 
 const unmarkedAsk = `

@@ -5,73 +5,38 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type routeIndexV2Query struct {
-	pageQuery
-}
-
-type routeIndexV2Entry struct {
-	Method       string              `json:"method"`
-	Path         string              `json:"path"`
-	Auth         string              `json:"auth"`
-	Scopes       []string            `json:"scopes"`
-	Description  string              `json:"description"`
-	Resource     string              `json:"resource"`
-	Kind         string              `json:"kind"`
-	Key          string              `json:"key"`
-	TimeFields   []string            `json:"time_fields"`
-	Position     *routeIndexPosition `json:"position"`
-	List         *routeIndexList     `json:"list"`
-	CrossProject bool                `json:"cross_project"`
-}
-
-type routeIndexPosition struct {
-	Field string `json:"field"`
-	Type  string `json:"type"`
-}
-
-type routeIndexList struct {
-	DefaultLimit *int `json:"default_limit"`
-	MaxLimit     *int `json:"max_limit"`
-	MinLimit     int  `json:"min_limit"`
+	core.PageQuery `dispatch:"private"`
 }
 
 type routeIndexV2 struct {
-	Docs string `json:"docs"`
-	page[routeIndexV2Entry]
+	Docs                              string `json:"docs"`
+	core.Page[core.RouteIndexV2Entry] `dispatch:"private"`
 }
 
-func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
-	entries := make([]routeIndexV2Entry, len(routes))
+func routeIndexV2Entries(routes []core.ApiRoute) []core.RouteIndexV2Entry {
+	entries := make([]core.RouteIndexV2Entry, len(routes))
 	for index, route := range routes {
-		entry := routeIndexV2Entry{
+		entries[index] = core.RouteIndexV2Entry{
 			Method:       route.Method,
 			Path:         route.Pattern,
-			Auth:         route.Caller.auth(),
-			Scopes:       append([]string{}, route.Caller.scopes()...),
+			Auth:         callerRuleAuth(route.Caller),
+			Scopes:       append([]string{}, callerRuleScopes(route.Caller)...),
 			Description:  route.Description,
 			Resource:     route.Resource,
 			Kind:         string(route.Kind),
 			Key:          route.Key,
 			TimeFields:   append([]string{}, route.TimeFields...),
+			Position:     core.RouteIndexPositionOf(route),
+			List:         core.RouteIndexListOf(route),
 			CrossProject: route.CrossProject,
 		}
-		if route.Position != (positionField{}) {
-			entry.Position = &routeIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
-		}
-		if query, err := compileV2Query(route.Query); err == nil {
-			if _, pages := query.field("limit"); pages {
-				least, fallback, most := route.List.limits()
-				entry.List = &routeIndexList{MinLimit: least}
-				if !route.List.Whole {
-					entry.List.DefaultLimit, entry.List.MaxLimit = &fallback, &most
-				}
-			}
-		}
-		entries[index] = entry
 	}
-	slices.SortFunc(entries, func(left, right routeIndexV2Entry) int {
+	slices.SortFunc(entries, func(left, right core.RouteIndexV2Entry) int {
 		return cmp.Or(strings.Compare(left.Path, right.Path), strings.Compare(left.Method, right.Method))
 	})
 	return entries
@@ -79,10 +44,10 @@ func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 
 const routeIndexV2Docs = "skill://using-dispatch"
 
-func routeIndexV2Body(entries []routeIndexV2Entry, query pageQuery) routeIndexV2 {
-	return routeIndexV2{Docs: routeIndexV2Docs, page: pageOf(entries, query)}
+func routeIndexV2Body(entries []core.RouteIndexV2Entry, query core.PageQuery) routeIndexV2 {
+	return routeIndexV2{Docs: routeIndexV2Docs, Page: core.PageOf(entries, query)}
 }
 
 func (s *server) getRouteIndexV2(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, http.StatusOK, routeIndexV2Body(s.routeIndexV2, v2Query[routeIndexV2Query](r).pageQuery))
+	core.WriteJSON(w, http.StatusOK, routeIndexV2Body(s.RouteIndexV2, core.V2Query[routeIndexV2Query](r).PageQuery))
 }

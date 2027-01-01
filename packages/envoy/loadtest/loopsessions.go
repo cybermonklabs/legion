@@ -15,10 +15,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
+	"github.com/sjawhar/envoy/relaywire"
 )
 
 const unitCapPerProposal = 30
@@ -258,7 +258,7 @@ type natsSub struct{ sub *nats.Subscription }
 func (s natsSub) unsubscribe() error { return s.sub.Unsubscribe() }
 
 func newLoopListener(url, token string) *listenerclient.Client {
-	return &listenerclient.Client{URL: url, Token: token, HTTP: &http.Client{Timeout: loopCallTimeout}}
+	return newListenerClient(url, token, &http.Client{Timeout: loopCallTimeout})
 }
 
 type loopRelay struct {
@@ -283,8 +283,8 @@ func (r *loopRelay) delivery() *listenerwire.SubscribeDelivery {
 	return d
 }
 
-func (r *loopRelay) answered(ans *listenerwire.SubscribeResponse) {
-	if ans == nil || ans.Delivery == nil {
+func (r *loopRelay) answered(ans listenerwire.SubscribeResponse) {
+	if ans.Delivery == nil {
 		return
 	}
 	if ans.Delivery.Mode != sessionDeliveryConsumer || ans.Delivery.StreamID == "" {
@@ -453,7 +453,7 @@ func (lp *loopSessions) run(ctx context.Context, s *loopSession, end time.Time) 
 	ready := sync.OnceFunc(func() { close(s.ready) })
 	defer ready()
 
-	deliver := bus.DeliverSubject(s.id)
+	deliver := relaywire.DeliverSubject(s.id)
 	sub, err := lp.bus.subscribe(s.conn, deliver, lp.frames(s))
 	if err != nil {
 		lp.failedStart(s, fmt.Errorf("subscribe %s: %w", deliver, err))
@@ -551,23 +551,23 @@ func (lp *loopSessions) unsubscribe(ctx context.Context, s *loopSession) ([]stri
 func (lp *loopSessions) frames(s *loopSession) func(busMsg) {
 	agentSubject := contracts.LegacyAgentSubject(s.id)
 	return func(m busMsg) {
-		if m.header(bus.ConnectionProbeHeader) == "1" {
+		if m.header(relaywire.ConnectionProbeHeader) == "1" {
 			_ = m.respond(relayReplyDone)
 			return
 		}
 		now := time.Now().UnixNano()
 		_ = m.respond(relayReplyReceived)
-		seq, _ := strconv.ParseUint(m.header(bus.RelayHeaderStreamSeq), 10, 64)
+		seq, _ := strconv.ParseUint(m.header(relaywire.HeaderStreamSeq), 10, 64)
 		var stored int64
-		if at, err := time.Parse(time.RFC3339Nano, m.header(bus.RelayHeaderStoredAt)); err == nil {
+		if at, err := time.Parse(time.RFC3339Nano, m.header(relaywire.HeaderStoredAt)); err == nil {
 			stored = at.UnixNano()
 		}
 		if id, _, ok := envelopeEvent(m.data()); ok && s.relay.take(seq) {
 			lp.receipts.add(receipt{EventID: id, Recv: now, Published: stored, Session: s.id,
-				Agent: m.header(bus.RelayHeaderSubject) == agentSubject})
+				Agent: m.header(relaywire.HeaderSubject) == agentSubject})
 		}
 		_ = m.respond(relayReplyDone)
-		s.relay.wrote(m.header(bus.RelayHeaderStreamID), seq)
+		s.relay.wrote(m.header(relaywire.HeaderStreamID), seq)
 	}
 }
 

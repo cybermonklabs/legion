@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestColumnSourcesReadTheShippedSet(t *testing.T) {
@@ -65,8 +68,8 @@ func TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall(t *testing.T)
 			t.Parallel()
 			got, err := kindOf(column{Schema: "public", Table: "t", Column: "at"}, tc.sources)
 			switch {
-			case tc.want == nil && err == nil:
-				t.Errorf("the column takes the kind %s; want a refusal, since neither kind covers the other", got.name)
+			case tc.want == nil && !errors.As(err, new(undecided)):
+				t.Errorf("the column takes the kind %v, %v; want a refusal that a new kind solves, since neither kind covers the other", got, err)
 			case tc.want != nil && err != nil:
 				t.Errorf("kindOf refuses the column: %v; want the kind %s", err, tc.want.name)
 			case tc.want != nil && got != tc.want:
@@ -98,7 +101,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	}
 	name := strconv.Itoa(cutVersion) + "_baseline.up.sql"
 	replay := migrated(t, server, set)
-	conn, err := connect(ctx, replay.url)
+	conn, err := testdb.Connect(ctx, urlFlag, replay.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,17 +117,17 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 		{column{Schema: "public", Table: "stamped_t", Column: "at"}, varyingKind{&transactionTime, written}, "select at::text from stamped_t where id = 1"},
 		{column{Schema: "public", Table: "clocked_t", Column: "at"}, varyingKind{&clockTime, written}, "select at::text from clocked_t where id = 1"},
 	}
-	load := func(t *testing.T, text string) scratchDatabase {
+	load := func(t *testing.T, text string) testdb.Scratch {
 		t.Helper()
 		database := testDatabase(t, server)
-		if err := migrateWithTexts(t, database.url, set.with(crafted{name: text})); err != nil {
+		if err := migrateWithTexts(t, database.URL(), set.with(crafted{name: text})); err != nil {
 			t.Fatalf("the runner does not load the baseline: %v", err)
 		}
 		return database
 	}
 	loaded := load(t, text)
 	for _, cell := range cells {
-		findings, err := checkKind(ctx, loaded.url, "the loaded baseline", cell.column, cell.kind, keys)
+		findings, err := checkKind(ctx, loaded.URL(), "the loaded baseline", cell.column, cell.kind, keys)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,7 +150,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 		} {
 			t.Run(cell.column.String()+" "+variant.name, func(t *testing.T) {
 				t.Parallel()
-				findings, err := checkKind(ctx, load(t, variant.text).url, "the frozen baseline", cell.column, cell.kind, keys)
+				findings, err := checkKind(ctx, load(t, variant.text).URL(), "the frozen baseline", cell.column, cell.kind, keys)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -159,10 +162,11 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	}
 }
 
-// guardedFile is a crafted file in the form of 20261130131125_pull_request_texts.up.sql's guard: a
-// function that answers why the database is refused, one that raises that answer, its select and
-// its drop. It refuses a database whose bytea_output is not hex.
-const guardedFile = `create function bytea_refusal() returns text language sql stable as $$ select case when current_setting('bytea_output') <> 'hex' then 'dispatch-test: bytea_output is ' || current_setting('bytea_output') || ', not hex' end $$;
+const guardedFile = `create function bytea_refusal() returns text language sql stable as $$
+  select 'dispatch-test: bytea_output is ' || split_part(setting, '=', 2) || ', not hex'
+  from pg_db_role_setting s cross join unnest(s.setconfig) setting
+  where s.setdatabase = (select oid from pg_database where datname = current_database()) and s.setrole = 0
+    and starts_with(setting, 'bytea_output=') and setting <> 'bytea_output=hex' $$;
 create function bytea_refuse() returns void language plpgsql as $guard$
 declare
   refusal text := bytea_refusal();
@@ -192,21 +196,19 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 		t.Fatalf("cut: %v", err)
 	}
 	name := strconv.Itoa(cutVersion) + "_baseline.up.sql"
-	escape := func(t *testing.T) scratchDatabase {
+	escape := func(t *testing.T) testdb.Scratch {
 		t.Helper()
 		database := testDatabase(t, server)
-		if err := admin(ctx, server, "alter database "+database.name+" set bytea_output = 'escape'"); err != nil {
-			t.Fatal(err)
-		}
+		execOn(t, server, "alter database "+database.Name+" set bytea_output = 'escape'")
 		return database
 	}
 
 	refused := escape(t)
-	err = migrateWithTexts(t, refused.url, set.with(crafted{name: text}))
+	err = migrateWithTexts(t, refused.URL(), set.with(crafted{name: text}))
 	if err == nil || !strings.Contains(err.Error(), "dispatch-test: bytea_output is escape, not hex") {
 		t.Fatalf("the baseline on an escape database: %v; want the guard's refusal", err)
 	}
-	conn, err := connect(ctx, refused.url)
+	conn, err := testdb.Connect(ctx, urlFlag, refused.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +222,7 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 		t.Errorf("the refused baseline left guarded_t (%t) and %d rows of schema_migrations; want neither", tableExists, rows)
 	}
 
-	if err := migrateWithTexts(t, testDatabase(t, server).url, set.with(crafted{name: text})); err != nil {
+	if err := migrateWithTexts(t, testDatabase(t, server).URL(), set.with(crafted{name: text})); err != nil {
 		t.Errorf("the baseline on a plain database: %v", err)
 	}
 
@@ -239,7 +241,7 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 		}
 		unguarded = strings.Replace(unguarded, statement+";\n", "", 1)
 	}
-	if err := migrateWithTexts(t, escape(t).url, set.with(crafted{name: unguarded})); err != nil {
+	if err := migrateWithTexts(t, escape(t).URL(), set.with(crafted{name: unguarded})); err != nil {
 		t.Errorf("the baseline without the guard's statements on an escape database: %v", err)
 	}
 
@@ -247,5 +249,21 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 	inputs.guards = missing
 	if _, err := cutBaseline(ctx, &testLog{t: t}, inputs); err == nil || !strings.Contains(err.Error(), "select bytea_absent()") {
 		t.Errorf("a cut whose guard declares a statement its file lacks: %v; want a refusal naming it", err)
+	}
+}
+
+func TestTheRecordOfAColumnNamesItsFirstSourcesAndCountsTheRest(t *testing.T) {
+	t.Parallel()
+	sources := make([]pgmigrate.ColumnSource, shownPerTable+3)
+	for i := range sources {
+		sources[i] = pgmigrate.ColumnSource{File: fmt.Sprintf("%04d_a.up.sql", i+1), Line: 1, Text: "select now()", Calls: []string{"now"}}
+	}
+	described := describeSources(sources)
+	last, first := sources[shownPerTable-1].File, sources[shownPerTable].File
+	if !strings.Contains(described, last) || strings.Contains(described, first) || !strings.HasSuffix(described, "; and 3 more") {
+		t.Errorf("the sources read %q; want them through %s, and then a count of 3 more", described, last)
+	}
+	if whole := describeSources(sources[:shownPerTable]); strings.Contains(whole, "more") {
+		t.Errorf("%d sources read %q; want each named and no count", shownPerTable, whole)
 	}
 }

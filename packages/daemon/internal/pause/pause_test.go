@@ -63,6 +63,7 @@ type pausedCall struct {
 
 type resumedCall struct {
 	ended   store.Pause
+	owed    []store.PauseLaunch
 	flagged bool
 	logged  bool
 }
@@ -91,11 +92,11 @@ func (f *fakeEffects) Paused(_ context.Context, pause store.Pause, asked []store
 	}
 }
 
-func (f *fakeEffects) Resumed(_ context.Context, ended store.Pause) {
+func (f *fakeEffects) Resumed(_ context.Context, ended store.Pause, owed []store.PauseLaunch) {
 	_, flagged := f.svc.Paused()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.resumed = append(f.resumed, resumedCall{ended: ended, flagged: flagged,
+	f.resumed = append(f.resumed, resumedCall{ended: ended, owed: owed, flagged: flagged,
 		logged: strings.Contains(f.log.String(), "pause: the project is resumed")})
 }
 
@@ -392,52 +393,22 @@ func TestTheControllersPauseAndResumeSetAndClearTheFlag(t *testing.T) {
 	}
 }
 
-func TestTheOperatorsActsTellTheControllerOnlyWhileOneIsRegistered(t *testing.T) {
+func TestTheOperatorsPauseAndResumeAreRecordedAsTheOperators(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
 	seedClaims(t, r.st)
-
-	first, err := r.svc.Pause(ctx, operator, "an outage, with no controller running")
-	if err != nil {
-		t.Fatalf("pause as the operator with no controller registered: %v", err)
-	}
-	r.clock.Advance(time.Minute)
-	if _, _, err := r.svc.Resume(ctx, operator); err != nil {
-		t.Fatalf("resume as the operator with no controller registered: %v", err)
-	}
-	if _, notices := controllerNotices(t, r.st); len(notices) != 0 {
-		t.Fatalf("controller notices with no controller registered = %+v, want none", notices)
-	}
-	if by, ended := actors(t, r.st, first.ID); by != operator || ended != operator {
-		t.Fatalf("project_pauses says pause %d was made by %+v and ended by %+v, want the operator both times", first.ID, by, ended)
-	}
-
 	registerController(t, r.st)
-	r.clock.Advance(time.Minute)
-	const reason = "the model provider is down"
-	pause, err := r.svc.Pause(ctx, operator, reason)
+
+	pause, err := r.svc.Pause(ctx, operator, "the model provider is down")
 	if err != nil {
 		t.Fatalf("pause as the operator: %v", err)
 	}
-	r.clock.Advance(20 * time.Minute)
-	ended, _, err := r.svc.Resume(ctx, operator)
-	if err != nil {
+	r.clock.Advance(time.Minute)
+	if _, _, err := r.svc.Resume(ctx, operator); err != nil {
 		t.Fatalf("resume as the operator: %v", err)
 	}
-	issues, notices := controllerNotices(t, r.st)
-	if len(notices) != 2 {
-		t.Fatalf("controller notices = %+v, want the pause's and the resume's", notices)
-	}
-	paused, resumed := notices[0], notices[1]
-	if issues[0] != "LEGION" || paused.Kind != record.ProjectPausedNotice || paused.Pause == nil || paused.Pause.ID != pause.ID ||
-		paused.Pause.By != (record.PauseActor{Kind: record.PauseByOperator}) || !paused.Pause.At.Equal(pause.Since) || paused.Pause.Reason != reason {
-		t.Fatalf("the pause's notice on %s = %+v %+v, want project-paused on LEGION naming pause %d, the operator, %s and %q",
-			issues[0], paused, paused.Pause, pause.ID, pause.Since, reason)
-	}
-	if issues[1] != "LEGION" || resumed.Kind != record.ProjectResumedNotice || resumed.Pause == nil || resumed.Pause.ID != pause.ID ||
-		resumed.Pause.By != (record.PauseActor{Kind: record.PauseByOperator}) || !resumed.Pause.At.Equal(ended.EndedAt) || resumed.Pause.Reason != "" {
-		t.Fatalf("the resume's notice on %s = %+v %+v, want project-resumed on LEGION naming pause %d, the operator and %s",
-			issues[1], resumed, resumed.Pause, pause.ID, ended.EndedAt)
+	if by, ended := actors(t, r.st, pause.ID); by != operator || ended != operator {
+		t.Fatalf("project_pauses says pause %d was made by %+v and ended by %+v, want the operator both times", pause.ID, by, ended)
 	}
 }
 
@@ -785,8 +756,8 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	claims, _ := line["claims"].([]any)
 	if line["level"] != "INFO" || line["pause"] != float64(pause.ID) || line["by"] != "operator" || line["by_session"] != "" ||
 		line["reason"] != reason || line["stops"] != float64(3) ||
-		!slices.Equal(claims, []any{string(claim.ControllerToken("legion")), string(implementer), string(tester)}) || line["told_controller"] != true {
-		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking the controller, %s and %s to stop, with the controller told",
+		!slices.Equal(claims, []any{string(claim.ControllerToken("legion")), string(implementer), string(tester)}) {
+		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking the controller, %s and %s to stop",
 			line, pause.ID, reason, implementer, tester)
 	}
 
@@ -796,7 +767,7 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	}
 	line = resumed[0]
 	if line["level"] != "INFO" || line["pause"] != float64(pause.ID) || line["by"] != "controller" || line["by_session"] != controller.Session ||
-		line["paused_by"] != "operator" || line["paused_by_session"] != "" || line["held"] != float64(2) || line["told_controller"] != false {
+		line["paused_by"] != "operator" || line["paused_by_session"] != "" || line["held"] != float64(2) {
 		t.Fatalf("resume line = %v, want pause %d ended by the controller's session, made by the operator, holding 2 rows", line, pause.ID)
 	}
 

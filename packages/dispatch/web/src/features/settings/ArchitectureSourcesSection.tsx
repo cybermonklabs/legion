@@ -1,11 +1,19 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Field, Input } from "@legion/design/ui";
+import {
+  type QueryKey,
+  type UseQueryResult,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
-import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
+import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useReadBound } from "../../api/read-bound";
+import { holdReadThrough } from "../../api/read-bound";
+import type { ArchitectureSource } from "../../api/types";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -20,12 +28,10 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { dangerHoverText, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  linkHoverText,
-  linkText,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -36,7 +42,6 @@ import {
   useKeyedWrite,
   useRefusalOfSubject,
 } from "../writes/useKeyedWrite";
-import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./classes";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 
 interface SourceKey {
@@ -44,11 +49,27 @@ interface SourceKey {
   readonly repo: string;
 }
 
+function sourcesKey(project: string): QueryKey {
+  return projectArchitectureSourcesQuery(project).queryKey;
+}
+
+function sourcesOfEveryProject(reads: UseQueryResult<ArchitectureSource[]>[]) {
+  const failed = reads.filter((read) => read.isError);
+  return {
+    isError: failed.length > 0,
+    isFetching: failed.some((read) => read.isFetching),
+    isPending: reads.some((read) => read.isPending),
+    refetch: () => Promise.all(failed.map((read) => read.refetch())),
+    rows: reads.flatMap((read) => read.data ?? []),
+  };
+}
+
 function sourceName(source: SourceKey): string {
   return `the architecture source ${source.repo} for ${source.project}`;
 }
 
 export const ARCHITECTURE_SOURCES_HEADING_ID = "architecture-sources-heading";
+const SOURCES_LOADING = "Loading architecture sources…";
 
 export function ArchitectureSourcesSection(): ReactNode {
   const queryClient = useQueryClient();
@@ -57,8 +78,13 @@ export function ArchitectureSourcesSection(): ReactNode {
   const [repository, setRepository] = useState("");
   const [branch, setBranch] = useState("main");
   const submitGuard = useSubmitGuard();
-  const sources = useQuery(architectureSourcesQuery());
   const projects = useQuery(projectsQuery());
+  const sources = useQueries({
+    combine: sourcesOfEveryProject,
+    queries: (projects.data ?? []).map(({ key }) => projectArchitectureSourcesQuery(key)),
+  });
+  const [opened, setOpened] = useState(false);
+  if (!opened && projects.data !== undefined && !sources.isPending) setOpened(true);
   const saveSource = useKeyedWrite({
     inline: true,
     label: (input: { project: string; repo: string; branch: string }) =>
@@ -67,15 +93,13 @@ export function ArchitectureSourcesSection(): ReactNode {
     write: (input, bounds) =>
       api.putArchitectureSource(input.project, input.repo, { branch: input.branch }, bounds),
     onSettled: () => submitGuard.release(),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
+    onSuccess: (_result, { project: saved }) => {
+      void queryClient.invalidateQueries({ queryKey: sourcesKey(saved) });
       setProject("");
       setRepository("");
       setBranch("main");
     },
   });
-  const readKey = architectureSourcesQuery().queryKey;
-  const [, holdThrough] = useReadBound(readKey);
   const deleteSource = useKeyedWrite({
     label: (source: SourceKey) => `${source.project}'s architecture source ${source.repo} removed`,
     method: "DELETE",
@@ -85,18 +109,29 @@ export function ArchitectureSourcesSection(): ReactNode {
         isSourceNotFound
       ),
     onMutate: pressOfWrite,
-    onSuccess: (_result, _source, press) =>
-      holdThrough(invalidateWaitingForPaused(queryClient, readKey), press),
+    onSuccess: (_result, source, press) => {
+      const readKey = sourcesKey(source.project);
+      return holdReadThrough(
+        queryClient,
+        readKey,
+        invalidateWaitingForPaused(queryClient, readKey),
+        press
+      );
+    },
   });
   const refreshSource = useKeyedWrite({
     label: (source: SourceKey) =>
       `Refresh of ${source.project}'s architecture source ${source.repo}`,
     method: "POST",
     write: (source, bounds) => api.syncArchitectureSource(source.project, source.repo, bounds),
-    onSettled: () =>
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+    onSettled: (_result, _error, source) =>
+      void queryClient.invalidateQueries({ queryKey: sourcesKey(source.project) }),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
+  const refreshing = (source: SourceKey) =>
+    refreshSource.isPending &&
+    refreshSource.variables.project === source.project &&
+    refreshSource.variables.repo === source.repo;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formHeld) return;
@@ -107,8 +142,7 @@ export function ArchitectureSourcesSection(): ReactNode {
     submitGuard.guard(() => saveSource.mutate({ branch, project, repo: repository }));
   };
   const listed = (source: SourceKey) =>
-    sources.data?.some((row) => row.project === source.project && row.repo === source.repo) ===
-    true;
+    sources.rows.some((row) => row.project === source.project && row.repo === source.repo);
   const deleteRefused = useRefusalOfSubject(deleteSource, listed)
     ? deleteSource.variables
     : undefined;
@@ -127,115 +161,140 @@ export function ArchitectureSourcesSection(): ReactNode {
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
         A project can import its architecture documents from several repositories, each on one
         branch. Its component model is every source's components together, so a component id must
-        not repeat across a project's sources. Saving verifies the Dispatch GitHub App can read the
-        repository and that the branch exists in it (a branch name, not a commit or tag); saving a
-        repository the project already has changes its branch.
+        not repeat across a project's sources. Saving a new source, or another branch for one the
+        project has, verifies that the Dispatch GitHub App can read the repository and that the
+        branch exists in it (a branch name, not a commit or tag). Refresh verifies a saved source
+        again.
       </p>
 
-      {sources.isPending || projects.isPending ? (
-        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading architecture sources…</p>
+      {!opened && (sources.isPending || projects.isPending) ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`}>{SOURCES_LOADING}</p>
       ) : null}
-      {sources.isError ? (
-        <div className="mt-6">
-          <QueryError
-            message="Couldn't load architecture sources."
-            onRetry={() => void sources.refetch()}
-            retrying={sources.isFetching}
-          />
-        </div>
-      ) : null}
-      {sources.isSuccess && projects.isSuccess ? (
+      {opened && projects.data !== undefined ? (
         <>
-          <TableShell
-            className="mt-6"
-            holdsControls={sources.data.length > 0}
-            label="Architecture sources"
-          >
-            <TableHead>
-              <TableHeadCell>Project</TableHeadCell>
-              <TableHeadCell>Repository</TableHeadCell>
-              <TableHeadCell>Branch</TableHeadCell>
-              <TableHeadCell>Status</TableHeadCell>
-              <TableHeadCell>
-                <span className="sr-only">Actions</span>
-              </TableHeadCell>
-            </TableHead>
-            <TableBody>
-              {sources.data.length === 0 ? (
-                <TableEmpty colSpan={5}>No architecture sources yet.</TableEmpty>
-              ) : (
-                sources.data.map((source) => (
-                  <TableRow key={`${source.project} ${source.repo}`}>
-                    <TableCell mono tone="primary">
-                      {source.project}
-                    </TableCell>
-                    <TableCell mono tone="primary">
-                      {source.repo}
-                    </TableCell>
-                    <TableCell mono tone="secondary">
-                      {source.branch}
-                    </TableCell>
-                    <TableCell tone="secondary">
-                      {source.last_error !== null ? (
-                        <>
-                          <span className={dangerText}>{source.last_error}</span>
-                          {source.last_commit !== null ? (
-                            <div className={textMutedOnSurface}>
-                              Previous model stays up at{" "}
-                              <span className="font-mono">{source.last_commit.slice(0, 12)}</span>
-                              {` · ${componentCount(source.components)}`}
-                            </div>
-                          ) : null}
-                        </>
-                      ) : source.last_commit !== null ? (
-                        <>
-                          Synced{" "}
-                          <span className="font-mono">{source.last_commit.slice(0, 12)}</span>
-                          {` · ${componentCount(source.components)}`}
-                          {source.last_sync_at !== null ? (
+          {sources.rows.length > 0 || !sources.isError ? (
+            <TableShell
+              className="mt-6"
+              holdsControls={sources.rows.length > 0}
+              label="Architecture sources"
+            >
+              <TableHead>
+                <TableHeadCell>Project</TableHeadCell>
+                <TableHeadCell>Repository</TableHeadCell>
+                <TableHeadCell>Branch</TableHeadCell>
+                <TableHeadCell>Status</TableHeadCell>
+                <TableHeadCell>
+                  <span className="sr-only">Actions</span>
+                </TableHeadCell>
+              </TableHead>
+              <TableBody>
+                {sources.rows.length === 0 ? (
+                  <TableEmpty colSpan={5}>
+                    {sources.isPending ? SOURCES_LOADING : "No architecture sources yet."}
+                  </TableEmpty>
+                ) : (
+                  sources.rows.map((source) => {
+                    const busy = formHeld || refreshing(source);
+                    return (
+                      <TableRow key={`${source.project} ${source.repo}`}>
+                        <TableCell tone="primary">
+                          <code className="font-mono">{source.project}</code>
+                        </TableCell>
+                        <TableCell tone="primary">
+                          <code className="font-mono">{source.repo}</code>
+                        </TableCell>
+                        <TableCell tone="secondary">
+                          <code className="font-mono">{source.branch}</code>
+                        </TableCell>
+                        <TableCell tone="secondary">
+                          {source.last_error !== null ? (
                             <>
-                              {" "}
-                              <Timestamp at={source.last_sync_at} className={textMutedOnSurface} />
+                              <span className={dangerText}>{source.last_error}</span>
+                              {source.last_commit !== null ? (
+                                <div className={textMutedOnSurface}>
+                                  Previous model stays up at{" "}
+                                  <code className="font-mono">
+                                    {source.last_commit.slice(0, 12)}
+                                  </code>
+                                  {` · ${componentCount(source.components)}`}
+                                </div>
+                              ) : null}
                             </>
-                          ) : null}
-                        </>
-                      ) : (
-                        "Access verified"
-                      )}
-                    </TableCell>
-                    {}
-                    <TableCell align="right">
-                      <button
-                        aria-label={`Refresh architecture source ${source.repo} for ${source.project}`}
-                        className={`mr-4 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
-                        {...heldPress(
-                          refreshSource.isPending || deleteSource.isPending || saveSource.isPending,
-                          () => refreshSource.mutate({ project: source.project, repo: source.repo })
-                        )}
-                        type="button"
-                      >
-                        {refreshSource.isPending &&
-                        refreshSource.variables.project === source.project &&
-                        refreshSource.variables.repo === source.repo
-                          ? "Refreshing…"
-                          : "Refresh"}
-                      </button>
-                      <button
-                        aria-label={`Delete architecture source ${source.repo} for ${source.project}`}
-                        className={`font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`}
-                        {...heldPress(deleteSource.isPending || saveSource.isPending, () =>
-                          deleteSource.mutate({ project: source.project, repo: source.repo })
-                        )}
-                        type="button"
-                      >
-                        Delete
-                      </button>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </TableShell>
+                          ) : source.last_commit !== null ? (
+                            <>
+                              Synced{" "}
+                              <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
+                              {` · ${componentCount(source.components)}`}
+                              {source.last_sync_at !== null ? (
+                                <>
+                                  {" "}
+                                  <Timestamp
+                                    at={source.last_sync_at}
+                                    className={textMutedOnSurface}
+                                  />
+                                </>
+                              ) : null}
+                            </>
+                          ) : (
+                            "Access verified"
+                          )}
+                        </TableCell>
+                        {}
+                        <TableCell align="right">
+                          <div className="flex items-center justify-end gap-4">
+                            <Button
+                              aria-label={`Refresh architecture source ${source.repo} for ${source.project}`}
+                              onClick={
+                                heldPress(formHeld || refreshSource.isPending, () =>
+                                  refreshSource.mutate({
+                                    project: source.project,
+                                    repo: source.repo,
+                                  })
+                                ).onClick
+                              }
+                              pending={busy}
+                              refused={
+                                busy || !refreshSource.isPending
+                                  ? undefined
+                                  : "Another source is refreshing."
+                              }
+                              variant="link"
+                            >
+                              {refreshing(source) ? "Refreshing…" : "Refresh"}
+                            </Button>
+                            <Button
+                              aria-label={`Delete architecture source ${source.repo} for ${source.project}`}
+                              onClick={
+                                heldPress(formHeld, () =>
+                                  deleteSource.mutate({
+                                    project: source.project,
+                                    repo: source.repo,
+                                  })
+                                ).onClick
+                              }
+                              pending={formHeld}
+                              variant="link-danger"
+                            >
+                              Delete
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </TableShell>
+          ) : null}
+          {sources.isError ? (
+            <div className="mt-6">
+              <QueryError
+                message="Couldn't load architecture sources."
+                onRetry={sources.refetch}
+                retrying={sources.isFetching}
+              />
+            </div>
+          ) : null}
 
           <form
             className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-2 sm:items-end ${borderDefault}`}
@@ -251,12 +310,10 @@ export function ArchitectureSourcesSection(): ReactNode {
               projects={projects.data}
               value={project}
             />
-            <label className={settingsFieldLabel} htmlFor="architecture-source-repository">
-              Source repository
-              <input
+            <Field label="Source repository">
+              <Input
                 {...heldField(saveSource.isPending)}
-                className={settingsMonoInput}
-                id="architecture-source-repository"
+                mono
                 onChange={(event) => setRepository(event.target.value)}
                 pattern={GITHUB_REPOSITORY_NAME_PATTERN}
                 placeholder="owner/repo"
@@ -264,26 +321,20 @@ export function ArchitectureSourcesSection(): ReactNode {
                 title={repository === "" ? undefined : repository}
                 value={repository}
               />
-            </label>
-            <label className={settingsFieldLabel} htmlFor="architecture-source-branch">
-              Branch
-              <input
+            </Field>
+            <Field label="Branch">
+              <Input
                 {...heldField(saveSource.isPending)}
-                className={settingsMonoInput}
-                id="architecture-source-branch"
+                mono
                 onChange={(event) => setBranch(event.target.value)}
                 required
                 title={branch === "" ? undefined : branch}
                 value={branch}
               />
-            </label>
-            <button
-              aria-disabled={formHeld || undefined}
-              className={settingsSubmitButton}
-              type="submit"
-            >
+            </Field>
+            <Button pending={formHeld} type="submit" variant="primary">
               Add source
-            </button>
+            </Button>
           </form>
           {projectMissing ? <NoProjectPicked /> : null}
           {saveSource.isError ? (

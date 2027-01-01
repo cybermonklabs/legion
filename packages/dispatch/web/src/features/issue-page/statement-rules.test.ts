@@ -114,6 +114,64 @@ test("a fail at the named commit leaves its statement Not met, and a fail at ano
   expect(statementState(atNamedCommit([passed, failedElsewhere]))).toBe("unknown");
 });
 
+type Answer = CheckBlock["pass_stands"]["answer"];
+
+function headsRead(answer: Answer, oldestFirst: string): CheckBlock {
+  const results = oldestFirst.split(", ").map((recorded, minute) => {
+    const [head = "", verdict] = recorded.split(" ");
+    const commit = head.toLowerCase().repeat(40);
+    const merged = head === "C" || head === "D";
+    return result({
+      check_block_id: "c-heads",
+      commit_sha: commit,
+      commit_stands: { answer: "at_basis", basis: { commit, kind: "pull_request", merged } },
+      created_at: `2026-11-13T09:0${minute}:00Z`,
+      id: recorded,
+      verdict: verdict === "pass" ? "pass" : "fail",
+    });
+  });
+  return check({
+    block_id: "c-heads",
+    pass_stands: { answer },
+    results: results.reverse(),
+  });
+}
+
+test("a check before the merge reads the result that decides over the open heads A and B and the merged heads C and D", () => {
+  const cases: readonly (readonly [Answer, string, CheckState, string])[] = [
+    ["no", "A fail, B pass", "failed", "A fail"],
+    ["unknown", "A pass, A fail, B pass", "failed", "A fail"],
+    ["unknown", "A fail, B pass", "failed", "A fail"],
+    ["no", "A fail, B fail", "failed", "B fail"],
+    ["no", "A fail, A pass", "passed", "A pass"],
+    ["no", "A pass", "passed", "A pass"],
+    ["no", "C fail, A pass", "passed", "A pass"],
+    ["yes", "C fail, A pass", "passed", "A pass"],
+    ["no", "A fail, C pass", "failed", "A fail"],
+    ["no", "C pass", "passed", "C pass"],
+    ["no", "D fail, C pass", "passed", "C pass"],
+    ["yes", "A pass, C fail", "passed", "A pass"],
+    ["no", "A pass, C fail", "failed", "C fail"],
+    ["unknown", "A pass, C fail", "failed", "C fail"],
+    ["yes", "D pass, C fail", "passed", "D pass"],
+    ["yes", "A pass, C pass", "passed", "C pass"],
+    ["no", "C pass, D fail", "failed", "D fail"],
+    ["no", "C fail", "failed", "C fail"],
+    ["yes", "C fail", "failed", "C fail"],
+  ];
+  for (const [answer, oldestFirst, state, stands] of cases) {
+    const standing = checkStanding(headsRead(answer, oldestFirst));
+    expect([standing.state, standing.stands?.id], `${answer}: ${oldestFirst}`).toEqual([
+      state,
+      stands,
+    ]);
+  }
+});
+
+test("a fail at an open head under a later pass at another leaves the statement Unknown", () => {
+  expect(statementState(atNamedCommit([headsRead("no", "A fail, B pass")]))).toBe("unknown");
+});
+
 test("a check the server says passed with no pass in the read is Out of date at the named commit", () => {
   const unheld = twoHeads({
     block_id: "c-unheld",
@@ -261,10 +319,82 @@ test("a production check after the merge whose deploy does not hold the merge re
   expect(rowReading(unmerged)).toEqual({ state: "unmarked", word: "Cannot tell" });
 });
 
-test("a production check after the merge whose deploy could not be read reads Cannot tell over a pass at its basis", () => {
+test("a production check after the merge whose deploy could not be read reads Could not read over a pass at its basis", () => {
   const unread = liveCheck({ pass_stands: { answer: "unknown", reason: "read_failed" } });
 
-  expect(rowReading(unread)).toEqual({ state: "unmarked", word: "Cannot tell" });
+  expect(rowReading(unread)).toEqual({ state: "unreadable", word: "Could not read" });
+  expect(checkStanding(unread).stands).toBeUndefined();
+});
+
+const UNREAD: Readonly<Record<string, Partial<CheckBlock>>> = {
+  "CI could not be read and the answer leaves its heads out": {
+    ci_unread: true,
+    pass_stands: { answer: "unknown" },
+  },
+  "no head could be read": { pass_stands: { answer: "unknown", reason: "read_failed" } },
+};
+
+for (const [read, partial] of Object.entries(UNREAD)) {
+  test(`a check where ${read} reads Could not read, with no result, an older one and one at another head`, () => {
+    const older = result({
+      check_block_id: "c-ci",
+      commit_sha: OTHER_COMMIT,
+      commit_stands: { answer: "other_commit" },
+      id: "pass-older",
+    });
+    const elsewhere = result({ check_block_id: "c-ci", commit_sha: OTHER_COMMIT, id: "pass-head" });
+
+    for (const results of [[], [older], [elsewhere]]) {
+      const block = twoHeads({ block_id: "c-ci", ...partial, results });
+      expect(rowReading(block)).toEqual({ state: "unreadable", word: "Could not read" });
+      expect(stateAtCommit(checkStanding(block), COMMIT)).toBe("unreadable");
+    }
+  });
+}
+
+test("a check whose CI could not be read names no result, though one passes at the head", () => {
+  const unread = twoHeads({
+    block_id: "c-ci",
+    ci_unread: true,
+    pass_stands: { answer: "unknown" },
+    results: [
+      result({
+        check_block_id: "c-ci",
+        commit_sha: OTHER_COMMIT,
+        commit_stands: { answer: "unknown" },
+        created_at: "2026-11-14T09:00:00Z",
+        id: "pass-nowhere",
+      }),
+      result({ check_block_id: "c-ci", id: "pass-head" }),
+    ],
+  });
+
+  expect(checkStanding(unread)).toEqual({ state: "unreadable" });
+});
+
+test("a check with unread CI at one head keeps what another head decides", () => {
+  const fail = result({
+    check_block_id: "c-ci",
+    created_at: "2026-11-14T09:00:00Z",
+    failed: 1,
+    id: "fail-head",
+    verdict: "fail",
+  });
+  const failed = twoHeads({
+    block_id: "c-ci",
+    ci_unread: true,
+    pass_stands: { answer: "no" },
+    results: [fail],
+  });
+  const conflicted = twoHeads({
+    block_id: "c-ci",
+    ci_unread: true,
+    pass_stands: { answer: "unknown", reason: "pass_and_fail" },
+    results: [fail, result({ check_block_id: "c-ci", id: "pass-head" })],
+  });
+
+  expect(checkStanding(failed)).toEqual({ stands: fail, state: "failed" });
+  expect(checkStanding(conflicted)).toEqual({ stands: fail, state: "failed" });
 });
 
 test("a production check before the merge reads Passed on a pass at its head", () => {
@@ -299,6 +429,25 @@ test("a code check after the merge with a pass and then a fail at its basis read
 
   expect(rowReading(code)).toEqual({ state: "failed", word: "Failed" });
   expect(checkStanding(code)).toEqual({ stands: fail, state: "failed" });
+});
+
+test("a code check after the merge with a fail at an older commit of its branch reads Passed on its newest result", () => {
+  const code = liveCheck({
+    pass_stands: { answer: "yes" },
+    results: [
+      PASS_AT_BASIS,
+      result({
+        check_block_id: LIVE,
+        commit_sha: OTHER_COMMIT,
+        created_at: "2026-11-13T00:00:00Z",
+        id: "fail-older-commit",
+        verdict: "fail",
+      }),
+    ],
+    subject: undefined,
+  });
+
+  expect(checkStanding(code)).toEqual({ stands: PASS_AT_BASIS, state: "passed" });
 });
 
 test("a production check after the merge with no deploy and no result reads Cannot tell", () => {

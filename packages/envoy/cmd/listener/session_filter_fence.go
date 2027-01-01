@@ -265,8 +265,17 @@ func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
 
 func rowMovedUnder(newest, wrote uint64) bool { return newest > wrote }
 
+type topicsReader func(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error)
+
 func storedTopics(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error) {
-	row, revision, err := registry.RefreshAt(ctx, sessionID)
+	return rowTopics(registry.RefreshAt(ctx, sessionID))
+}
+
+func leaderTopics(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error) {
+	return rowTopics(registry.RefreshAtLeader(ctx, sessionID))
+}
+
+func rowTopics(row store.Interest, revision uint64, err error) ([]string, uint64, error) {
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return nil, revision, errInterestRowAbsent
@@ -361,6 +370,9 @@ func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *s
 var errNoSessionConsumers = errors.New("this listener holds no session-consumer connection, so it writes no consumer filter")
 
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string, row rebuildReader) (uint64, filterWriteOutcome, error) {
+	if m.configuredNoGrant() {
+		return 0, filterWriteNotMade, bus.ErrConsumerNotGranted
+	}
 	topics, revision, read, err := row(ctx)
 	switch {
 	case bus.RequestUnsent(err):
@@ -428,6 +440,7 @@ func consumerCallAnswered(err error) bool {
 	var api *jetstream.APIError
 	return errors.As(err, &api) ||
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
+		errors.Is(err, bus.ErrOldStreamEnd) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
 }

@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,6 +74,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	})
 	d.delivery = &listenerDeliveryHandlerConfig{
 		client:              d.client,
+		clock:               heldBoundsToTheGiveUp(t),
 		forwardRole:         startRoleForward(d.client, clock.Real()),
 		registry:            d.registry,
 		sessions:            d.sessions,
@@ -82,11 +86,12 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		roleDeadLetters:     metrics.New().NewCounter("test_role_dead_letters", "test"),
 		roleReceipts:        metrics.New().NewCounter("test_role_receipts", "test"),
 		roleKeptUndecodable: metrics.New().NewCounter("test_role_kept_undecodable", "test"),
-		publishDeadLetter:   d.client.PublishStoredAs,
+		publishDeadLetter:   d.client.PublishOwnNotice,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
 		keepPublish:         d.client.PublishStoredAckKeptFor,
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
+		reports:             newTestReportKeeper(t, heldBoundsToTheGiveUp(t)),
 		now:                 time.Now,
 		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
 			err := d.client.ProbeConsumerCalls(ctx)
@@ -370,10 +375,12 @@ func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	const role = "frozen-hub"
 	claimRoleFor(t, registry, sessions, "ses_holder", role, nil)
 	startStandIn(t, uri, "ses_holder")
@@ -484,11 +491,16 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy")
 	publishTo(t, harness.client, contracts.LegacyAgentSubject("ses_self_subscribed"), forwardCopy)
 	ctx := testwait.Context(t)
+	var last *natsgo.ConsumerInfo
 	testwait.Until(t, "the durable to acknowledge the stored copy", func() (*natsgo.ConsumerInfo, bool) {
 		info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return last, false
+			}
 			t.Fatalf("read the durable: %v", err)
 		}
+		last = info
 		return info, info.Delivered.Stream >= 1 && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
 	if harness.config.dedupeCache.Seen(bus.MsgIDKey(forwardCopy), "ses_subscriber") {
@@ -496,5 +508,146 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	}
 	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].SessionID != "ses_self_subscribed" {
 		t.Fatalf("want one wake line naming the copy's session ses_self_subscribed, which has no record, got %+v", reports)
+	}
+}
+
+func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing.T) {
+	t.Parallel()
+	const steer = `{"delivery":{"attempt":1,"mode":"steer"}}`
+	unsent := fmt.Errorf("forward the message: %w", natsgo.ErrNoResponders)
+	refused := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
+	release := func(rig *knownSessionRig, first, _, role string) error {
+		_, err := rig.deps.registry.Remove(testwait.Context(t), first, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil)
+		return err
+	}
+	for _, exit := range []struct {
+		name   string
+		fields map[string]any
+		change func(rig *knownSessionRig, first, second, role string) error
+		later  error
+		keep   error
+		status int
+		takes  bool
+		agent  bool
+		both   bool
+		noLead bool
+	}{
+		{name: "the role has no holder", fields: map[string]any{"keep": false}, change: release, status: http.StatusNotFound, both: true},
+		{name: "a send to a running session finds no holder", fields: map[string]any{"connected_only": true}, change: release, status: http.StatusConflict},
+		{name: "the next holder does not take the delivery mode", fields: map[string]any{"payload": steer}, change: func(rig *knownSessionRig, _, second, role string) error {
+			_, _, err := rig.deps.registry.SetRole(second, "test-machine", role, false)
+			return err
+		}, status: http.StatusForbidden},
+		{name: "no leader confirms that the role has no holder", fields: map[string]any{"keep": false}, change: release, status: http.StatusServiceUnavailable, agent: true, both: true, noLead: true},
+		{name: "the next forward is refused", later: refused, status: http.StatusForbidden, both: true},
+		{name: "the bus refuses to keep the message", change: release, keep: bus.ErrSubjectNotDeployed, status: http.StatusServiceUnavailable},
+		{name: "the message is too large to keep", change: release, keep: bus.ErrTooLarge, status: http.StatusRequestEntityTooLarge},
+		{name: "the message is kept for the next holder", change: release, status: http.StatusAccepted, takes: true},
+		{name: "the message is handed to the role's daemon", fields: map[string]any{"source": "agent", "source_session": "ses_maybe_second"}, change: release, status: http.StatusOK, takes: true, agent: true},
+	} {
+		for _, earlier := range []struct {
+			name  string
+			err   error
+			maybe bool
+		}{
+			{"unacknowledged", fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged), true},
+			{"in process", fmt.Errorf("forward the message: %w", errEarlierAttemptInProcess), true},
+			{"denied while an earlier attempt was in process", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, refused), true},
+			{"never sent", unsent, false},
+		} {
+			if errors.Is(earlier.err, errEarlierAttemptInProcess) && !exit.both {
+				continue
+			}
+			t.Run(exit.name+" after a forward that was "+earlier.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newKnownSessionRig(t)
+				withPublishRoute(t, rig.deps)
+				rig.deps.keepRoleWithoutSourceSession = true
+				const first, second = "ses_maybe_first", "ses_maybe_second"
+				role := "maybe-stored"
+				if exit.agent {
+					entry := legionAgentEntry("ses_maybe_stopped", "INFRA-204", "tester")
+					withLegionAgent(t, rig.deps, entry)
+					role = entry.RoleToken
+				}
+				rig.register(t, first, deliveryModes(nil))
+				rig.register(t, second, nil)
+				grantRoleClaim(t, rig.mux, first, role, "", false)
+				var mu sync.Mutex
+				forwards := 0
+				rig.deps.delivery.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep) (func() (bus.StoredAck, error), error) {
+					mu.Lock()
+					defer mu.Unlock()
+					forwards++
+					if forwards > 1 {
+						return nil, exit.later
+					}
+					if exit.change != nil {
+						if err := exit.change(rig, first, second, role); err != nil {
+							t.Errorf("change role %s after its first forward: %v", role, err)
+						}
+						if exit.noLead {
+							swapRegistryRoleHandle(t, rig.deps.registry, withNoLeader)
+						}
+					}
+					return nil, earlier.err
+				}
+				if exit.keep != nil {
+					rig.deps.delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+						return bus.StoredAck{}, exit.keep
+					}
+				}
+				fields := map[string]any{"topic": contracts.RoleTopicPrefix + role, "message": "to the role's holder"}
+				maps.Copy(fields, exit.fields)
+				answer := inventoryMessageCall(t, rig.mux, "publish", fields, false, "")
+				mu.Lock()
+				defer mu.Unlock()
+				want := 1
+				if exit.later != nil {
+					want = 2
+				}
+				if forwards != want {
+					t.Fatalf("the send forwarded %d times, want %d; it answered %d %s", forwards, want, answer.Code, answer.Body)
+				}
+				var body listenerwire.APIError
+				_ = json.Unmarshal(answer.Body.Bytes(), &body)
+				if earlier.maybe && !exit.takes {
+					if answer.Code != http.StatusServiceUnavailable || body.Code != listenerwire.CodeMaybeStored || answer.Header().Get("Retry-After") != "1" {
+						t.Fatalf("the send answered %d %s (Retry-After %q), want 503 %s to be sent again under its key: its first forward may be stored",
+							answer.Code, answer.Body, answer.Header().Get("Retry-After"), listenerwire.CodeMaybeStored)
+					}
+					return
+				}
+				if answer.Code != exit.status || body.Code == listenerwire.CodeMaybeStored {
+					t.Fatalf("the send answered %d %s, want %d", answer.Code, answer.Body, exit.status)
+				}
+			})
+		}
+	}
+}
+
+func TestARoleSendThatCannotReadItsStoredCopySaysSoAfterALostAcknowledgement(t *testing.T) {
+	t.Parallel()
+	rig := newKnownSessionRig(t)
+	withPublishRoute(t, rig.deps)
+	const role, holder = "copy-unread", "ses_copy_unread_holder"
+	rig.register(t, holder, nil)
+	grantRoleClaim(t, rig.mux, holder, role, "", false)
+	var forwards atomic.Int64
+	rig.deps.delivery.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep) (func() (bus.StoredAck, error), error) {
+		if forwards.Add(1) == 1 {
+			return nil, fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged)
+		}
+		return func() (bus.StoredAck, error) { return bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, nil }, nil
+	}
+	answer := inventoryMessageCall(t, rig.mux, "publish", map[string]any{"topic": contracts.RoleTopicPrefix + role, "message": "to the role's holder"}, false, "")
+	var body listenerwire.APIError
+	_ = json.Unmarshal(answer.Body.Bytes(), &body)
+	if forwards.Load() != 2 || answer.Code != http.StatusServiceUnavailable || body.Code != listenerwire.CodeMaybeStored {
+		t.Fatalf("after %d forwards the send answered %d %s, want 503 %s after 2", forwards.Load(), answer.Code, answer.Body, listenerwire.CodeMaybeStored)
+	}
+	lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeStoredCopyUnreadable)})
+	if len(lines) != 1 {
+		t.Fatalf("the send wrote %d lines recorded %s, want one naming the read that failed; it answered %s", len(lines), outcomeStoredCopyUnreadable, answer.Body)
 	}
 }

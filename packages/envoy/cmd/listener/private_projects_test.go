@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -15,13 +17,16 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -48,11 +53,16 @@ type privateRig struct {
 }
 
 type privateRigOptions struct {
-	now      func() time.Time
-	unread   bool
-	noBucket bool
-	nakDelay time.Duration
-	url      string
+	now          func() time.Time
+	unread       bool
+	noBucket     bool
+	nakDelay     time.Duration
+	url          string
+	connect      []bus.ConnectOption
+	operatorMade bool
+	logs         io.Writer
+	relay        *relayRig
+	clock        clock.Clock
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -63,30 +73,56 @@ func newPrivateRig(t *testing.T) *privateRig {
 func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
 	var conn func() *natsgo.Conn
-	private := newPrivateProjects(func() *natsgo.Conn { return conn() }, logging.New("test"))
+	private := newPrivateProjects(func() *natsgo.Conn { return conn() }, logging.NewWithWriter("test", cmp.Or[io.Writer](options.logs, os.Stderr)))
 	if options.now != nil {
 		private.now = options.now
 	}
 	met := metrics.New()
 	configure := func(relays *sessionRelays) {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
+		relays.cfg.privateProjects = private.current
 		outcomes := newDeliveryOutcomes(met)
 		relays.delivery.outcomes = outcomes
 		outcomes.follow(relays)
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
 		}
+		if options.clock != nil {
+			relays.clock = options.clock
+		}
 	}
 	var rig *edgeRig
-	if options.url == "" {
+	switch {
+	case options.relay != nil:
+		rig = newEdgeRigServingOn(t, nil, options.relay, configure)
+	case options.url == "" && options.connect == nil:
 		rig = newEdgeRigServing(t, nil, configure)
-	} else {
-		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+	default:
+		url := options.url
+		if url == "" {
+			url = testnats.URL(t)
+		}
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, url, options.connect...), url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
+	if options.operatorMade {
+		client, err := bus.Connect([]string{rig.url}, bus.WithEnvironment(func(key string) (string, bool) {
+			if key == bus.StreamsOperatorMadeEnvVar {
+				return "1", true
+			}
+			return "", false
+		}))
+		if err != nil {
+			t.Fatalf("connect with %s=1: %v", bus.StreamsOperatorMadeEnvVar, err)
+		}
+		t.Cleanup(client.Close)
+		conn, private.missingIsUnread = client.Connection, client.StreamsOperatorMade()
+	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
+	rig.deps.delivery.privateProjects = private.current
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	rig.deps.dispatchPrincipal = listenerListedSubject
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	p := &privateRig{edgeRig: rig, private: private, met: met, issuer: newClusterIssuer(t),
 		brokers: listenerBrokerTokens(t, rig.broker), wakes: subscribeWakes(t, rig.harness.client.Conn)}
@@ -106,12 +142,18 @@ func (p *privateRig) createBucket(t *testing.T) {
 	p.bucket = createSyncedBucket(t, p.harness.client.JS())
 }
 
-func createSyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
+func createUnsyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
 	t.Helper()
 	bucket, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 	}
+	return bucket
+}
+
+func createSyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
+	t.Helper()
+	bucket := createUnsyncedBucket(t, js)
 	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatalf("put %s's completion marker: %v", bus.PrivateProjectsBucket, err)
 	}
@@ -132,6 +174,14 @@ func (p *privateRig) withheld(t *testing.T, reason string) int64 {
 	recorder := httptest.NewRecorder()
 	p.met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return counterValue(t, recorder.Body.String(), `envoy_private_frames_withheld_total{reason="`+reason+`"}`)
+}
+
+func (p *privateRig) awaitWithheld(t *testing.T, reason string, want int64, what string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("envoy_private_frames_withheld_total{reason=%q} to read %d: %s", reason, want, what), func() (int64, bool) {
+		got := p.withheld(t, reason)
+		return got, got == want
+	})
 }
 
 func (p *privateRig) makePrivate(t *testing.T, project string) {
@@ -200,9 +250,38 @@ func (p *privateRig) callShared(t *testing.T, method, path, body string) *httpte
 	return recorder
 }
 
+func (p *privateRig) callDispatch(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Host = "127.0.0.1:9020"
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+p.issuer.token(t, listenerListedSubject))
+	recorder := httptest.NewRecorder()
+	p.identity.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
+	t.Helper()
+	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
+	if err != nil || !found {
+		t.Fatalf("read %s's entry: found %t, %v", sessionID, found, err)
+	}
+	return entry
+}
+
 func (p *privateRig) claimAs(t *testing.T, token, session, role string) *httptest.ResponseRecorder {
 	t.Helper()
 	return p.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
+}
+
+func requirePrivateProjectsUnknown(t *testing.T, answer *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	requireStatus(t, answer, http.StatusServiceUnavailable, what)
+	var refusal listenerwire.EdgeRefusal
+	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || refusal.Code != "private_projects_unknown" || refusal.Reason != "private_projects_unknown" || answer.Header().Get("Retry-After") != "1" {
+		t.Errorf("%s answered %s (Retry-After %q), want code and reason private_projects_unknown and Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
+	}
 }
 
 func (p *privateRig) sendTo(t *testing.T, token, target string) *httptest.ResponseRecorder {
@@ -227,8 +306,8 @@ func listed(t *testing.T, recorder *httptest.ResponseRecorder) map[string]listen
 
 func (p *privateRig) serviceSession(t *testing.T, sessionID string) {
 	t.Helper()
-	requireStatus(t, p.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", privTopic)), http.StatusOK, "the service session's registration")
-	requireStatus(t, p.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, privRole)), http.StatusOK, "the service session's claim")
+	requireStatus(t, p.callDispatch(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", privTopic)), http.StatusOK, "the session's registration by Dispatch")
+	requireStatus(t, p.callDispatch(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, privRole)), http.StatusOK, "the session's claim by Dispatch")
 }
 
 func (p *privateRig) holder(t *testing.T, role string) string {
@@ -290,16 +369,18 @@ func TestAPrivateProjectsRoleIsNeitherClaimedNorReadByATokenThatDoesNotNameIt(t 
 		requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+privRole, ""), http.StatusOK, "the read of PRIV's role by a token that names PRIV")
 		requireStatus(t, rig.claimAs(t, token, peer, privRole), http.StatusOK, "the claim of PRIV's role by a token that names PRIV")
 	})
-	t.Run("service credentials (control)", func(t *testing.T) {
+	t.Run("callers without their own token", func(t *testing.T) {
 		t.Parallel()
 		rig := newPrivateRig(t)
 		rig.ownedPrivRole(t)
 		rig.makePrivate(t, "PRIV")
 		for name, call := range rig.services(t) {
-			requireStatus(t, call(http.MethodGet, "/v1/roles/"+privRole, ""), http.StatusOK, "a read on "+name)
+			requireEdgeRefusal(t, call(http.MethodGet, "/v1/roles/"+privRole, ""), http.StatusForbidden, edgeRoleNotInProject, "a read on "+name)
 			claim := call(http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, privIntruder, privRole))
-			requireStatus(t, claim, http.StatusOK, "a claim on "+name+", a service credential the rule does not hold")
+			requireEdgeRefusal(t, claim, http.StatusForbidden, edgeRoleNotInProject, "a claim on "+name)
 		}
+		requireStatus(t, rig.callDispatch(t, http.MethodGet, "/v1/roles/"+privRole, ""), http.StatusOK, "Dispatch's read")
+		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, privIntruder, privRole)), http.StatusOK, "Dispatch's claim")
 	})
 }
 
@@ -315,8 +396,8 @@ func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testin
 		token := rig.namedToken(privIntruder, "INFRA")
 		registration := rig.subscribe(t, token, privIntruder, topics...)
 		t.Logf("subscribe %v as the INFRA session: %d %s", topics, registration.Code, strings.TrimSpace(registration.Body.String()))
-		requireTopicRefusal(t, registration, edgeTopicNotInProject, privTopic, wildcard)
-		requireStatus(t, rig.subscribe(t, token, privIntruder, topics[2:]...), http.StatusOK, "the registration of the topics the refusal did not name")
+		requireTopicRefusal(t, registration, edgeTopicNotInProject, privTopic)
+		requireStatus(t, rig.subscribe(t, token, privIntruder, topics[1:]...), http.StatusOK, "the registration retaining the wildcard")
 	})
 	t.Run("public (control)", func(t *testing.T) {
 		t.Parallel()
@@ -329,15 +410,36 @@ func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testin
 		rig.makePrivate(t, "PRIV")
 		requireStatus(t, rig.subscribe(t, rig.personToken(privIntruder, "INFRA", "PRIV"), privIntruder, topics...), http.StatusOK, "the registration by a token naming PRIV")
 	})
-	t.Run("service credentials (control)", func(t *testing.T) {
+	t.Run("callers without their own token", func(t *testing.T) {
 		t.Parallel()
 		rig := newPrivateRig(t)
 		rig.makePrivate(t, "PRIV")
 		for name, call := range rig.services(t) {
 			session := "ses_service_" + strings.ReplaceAll(name, " ", "_")
-			requireStatus(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)), http.StatusOK, "the registration on "+name)
+			requireTopicRefusal(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)), edgeTopicNotInProject, privTopic)
+			requireStatus(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics[1:]...)), http.StatusOK, "the wildcard registration on "+name)
 		}
+		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration("ses_dispatch_registered", "epoch-1", topics...)), http.StatusOK, "Dispatch's registration")
 	})
+}
+
+func TestARefusedPublishToABareRoleNameNamesNoPrivateProjectsRole(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	for _, holder := range []struct{ session, project string }{{"ses_infra_reviewer", "INFRA"}, {"ses_priv_reviewer", "PRIV"}} {
+		requireStatus(t, rig.subscribe(t, rig.namedToken(holder.session, holder.project), holder.session), http.StatusOK, "the registration of "+holder.session)
+		role := holder.project + ".reviewer"
+		if _, _, err := rig.deps.registry.SetRole(holder.session, "test-machine", role, false); err != nil {
+			t.Fatalf("claim %s for %s: %v", role, holder.session, err)
+		}
+		awaitRoleInView(t, rig.deps, holder.session, role)
+	}
+	publish := func() *httptest.ResponseRecorder {
+		return rig.call(t, http.MethodPost, rig.namedToken(privIntruder, "INFRA"), "/v1/messages/publish", noSessionPublish("reviewer", "please review"))
+	}
+	requireBareRoleRefusal(t, publish(), "; a role of this name is held as notifications.role.INFRA.reviewer and as notifications.role.PRIV.reviewer")
+	rig.makePrivate(t, "PRIV")
+	requireBareRoleRefusal(t, publish(), "; a role of this name is held as notifications.role.INFRA.reviewer")
 }
 
 func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t *testing.T) {
@@ -371,7 +473,7 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 			t.Logf("publish to %s as the INFRA session: %d %s", lane, answer.Code, strings.TrimSpace(answer.Body.String()))
 			requireEdgeRefusal(t, answer, http.StatusForbidden, edgeTopicNotInProject, "the INFRA session's publish to "+lane)
 		}
-		reaches(t, standIn, rig.callShared(t, http.MethodPost, "/v1/messages/publish", body(lanes[0])), "the marker publish on the shared bearer")
+		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, "/v1/messages/publish", body(lanes[0])), "the marker publish by Dispatch")
 	})
 	t.Run("a token naming the project (control)", func(t *testing.T) {
 		t.Parallel()
@@ -385,15 +487,16 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 			reaches(t, standIn, publish(rig, token, lane), "the publish to "+lane+" by a token naming PRIV")
 		}
 	})
-	t.Run("service credentials (control)", func(t *testing.T) {
+	t.Run("callers without their own token", func(t *testing.T) {
 		t.Parallel()
 		rig := newPrivateRig(t)
 		rig.ownedPrivRole(t)
 		standIn := startSessionStandIn(t, rig.url, privOwner, answerDone)
 		rig.makePrivate(t, "PRIV")
 		for name, call := range rig.services(t) {
-			reaches(t, standIn, call(http.MethodPost, "/v1/messages/publish", body(lanes[0])), "the publish on "+name)
+			requireEdgeRefusal(t, call(http.MethodPost, "/v1/messages/publish", body(lanes[0])), http.StatusForbidden, edgeTopicNotInProject, "the publish on "+name)
 		}
+		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, "/v1/messages/publish", body(lanes[0])), "Dispatch's publish")
 	})
 	t.Run("public (control)", func(t *testing.T) {
 		t.Parallel()
@@ -463,7 +566,10 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 			rig := newPrivateRigWith(t, row.options)
 			token := rig.namedToken(privIntruder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's registration")
+			const infraAgent, infraStopped = "ses_infra_agent", "ses_infra_stopped"
 			rig.placeElsewhere(t, privOwner, "PRIV")
+			withLegionAgent(t, rig.deps, legionAgentEntry(infraAgent, "INFRA-3", "architect"))
+			registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, infraStopped)
 			row.blind()
 			t.Cleanup(func() { offset.Store(0) })
 			for name, answer := range map[string]*httptest.ResponseRecorder{
@@ -475,22 +581,35 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the list of sessions":                 rig.call(t, http.MethodGet, token, "/v1/sessions", ""),
 				"the list of interests":                rig.call(t, http.MethodGet, token, "/v1/interests/", ""),
 				"a send to PRIV's session":             rig.sendTo(t, token, privOwner),
+				"the agents of an issue of PRIV":       rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=PRIV-7", ""),
+				"the agents of a role of PRIV":         rig.call(t, http.MethodGet, token, "/v1/legion/agents/roles/"+privRole, ""),
 			} {
 				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
 				if answer.Header().Get("Retry-After") != "1" {
 					t.Errorf("%s: Retry-After %q, want 1", name, answer.Header().Get("Retry-After"))
 				}
 			}
+			requireStatus(t, rig.sendTo(t, token, infraAgent), http.StatusOK, "a send to INFRA's own stopped agent")
+			requireStatus(t, rig.sendTo(t, token, infraStopped), http.StatusOK, "a send to INFRA's own stopped session")
+			requireStatus(t, rig.sendTo(t, token, taskSubagentOf(infraStopped)), http.StatusNotFound, "a send to a task subagent of INFRA's own stopped session")
+			requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents/sessions/"+infraAgent, ""), http.StatusOK, "a read of INFRA's own agent")
+			if own := rig.call(t, http.MethodGet, token, "/v1/registry/"+infraAgent, ""); own.Code != http.StatusNotFound || !strings.Contains(own.Body.String(), `"handoff":true`) {
+				t.Errorf("a lookup of INFRA's own stopped agent answers %d %s, want 404 with handoff true", own.Code, own.Body.String())
+			}
+			for query, status := range map[string]int{"": http.StatusNotFound, "?include=stopped": http.StatusOK, "?view=registration": http.StatusNotFound} {
+				requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+infraStopped+query, ""), status, "a lookup of INFRA's own stopped session"+query)
+			}
 			requireStatus(t, rig.claimAs(t, token, privIntruder, "legion-infra-infra-3-architect"), http.StatusOK, "a claim of INFRA's own role")
 			requireStatus(t, rig.claimAs(t, token, privIntruder, "lead-reviewer"), http.StatusOK, "a claim of a role of no project")
 			requireStatus(t, rig.subscribe(t, token, privIntruder, "notifications.dispatch.issue.INFRA.>"), http.StatusOK, "a registration of INFRA's own topic")
+			requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=INFRA-3", ""), http.StatusOK, "the agents of INFRA's own issue")
 			for name, call := range rig.services(t) {
 				for _, path := range []string{"/v1/sessions", "/v1/interests/", "/v1/registry/" + privOwner, "/v1/roles/" + privRole} {
-					if answer := call(http.MethodGet, path, ""); answer.Code == http.StatusServiceUnavailable {
-						t.Errorf("%s: GET %s answered %d %s, want an answer that needs no list", name, path, answer.Code, answer.Body.String())
-					}
+					requirePrivateProjectsUnknown(t, call(http.MethodGet, path, ""), name+": GET "+path)
 				}
 			}
+			requireStatus(t, rig.subscribe(t, token, privIntruder, issueWild), http.StatusOK, "a wildcard registration while the list is unknown")
+			requireStatus(t, rig.callDispatch(t, http.MethodGet, "/v1/sessions", ""), http.StatusOK, "Dispatch's list while the private-project list is unknown")
 		})
 	}
 }
@@ -532,6 +651,18 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 		if err := json.Unmarshal(read.Body.Bytes(), &info); err != nil || read.Code != http.StatusOK || slices.Contains(info.Roles, privRole) || slices.Contains(info.Topics, privTopic) {
 			t.Errorf("the INFRA token's read of the service session answers %d %s, want 200 without PRIV's role and topic", read.Code, read.Body.String())
 		}
+		for name, call := range rig.services(t) {
+			unscoped, entry, registration := reads(rig, func(path string) *httptest.ResponseRecorder { return call(http.MethodGet, path, "") })
+			if _, shown := unscoped[privOwner]; shown || entry != http.StatusNotFound || registration != http.StatusNotFound {
+				t.Errorf("%s reads PRIV's session: listed %t, entry %d, registration %d; want hidden, 404 and 404", name, shown, entry, registration)
+			}
+			if _, shown := unscoped[privIntruder]; !shown {
+				t.Errorf("%s's list omitted the public INFRA session", name)
+			}
+			if row := unscoped[service]; slices.Contains(row.Roles, privRole) || slices.Contains(row.Topics, privTopic) {
+				t.Errorf("%s's list disclosed PRIV's role or topic: %+v", name, row)
+			}
+		}
 	})
 	for _, control := range []struct {
 		name    string
@@ -544,8 +675,8 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 		{"a token naming the project (control)", true, func(rig *privateRig, path string) *httptest.ResponseRecorder {
 			return rig.call(t, http.MethodGet, rig.personToken("ses_priv_reader", "INFRA", "PRIV"), path, "")
 		}},
-		{"the shared bearer (control)", true, func(rig *privateRig, path string) *httptest.ResponseRecorder {
-			return rig.callShared(t, http.MethodGet, path, "")
+		{"Dispatch account (control)", true, func(rig *privateRig, path string) *httptest.ResponseRecorder {
+			return rig.callDispatch(t, http.MethodGet, path, "")
 		}},
 	} {
 		t.Run(control.name, func(t *testing.T) {
@@ -596,13 +727,15 @@ func TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt(t *tes
 	t.Run("private", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn := setUp(t, true)
-		answer := rig.sendTo(t, rig.namedToken(privIntruder, "INFRA"), privOwner)
+		token := rig.namedToken(privIntruder, "INFRA")
+		answer := rig.sendTo(t, token, privOwner)
 		t.Logf("send to %s: %d %s", privOwner, answer.Code, strings.TrimSpace(answer.Body.String()))
 		requireStatus(t, answer, http.StatusNotFound, "the INFRA token's send to PRIV's session")
-		if want := unknownSession(privOwner); !strings.Contains(answer.Body.String(), want.Error) {
-			t.Errorf("the refused send answers %s, want the answer of a session no listener has heard of", answer.Body.String())
+		never := rig.sendTo(t, token, "ses_no_such_session")
+		if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", privOwner); never.Code != http.StatusNotFound || answer.Body.String() != want {
+			t.Errorf("the refused send answers %s, want the answer of a session no listener has heard of, %d %s", answer.Body.String(), never.Code, want)
 		}
-		reaches(t, standIn, rig.callShared(t, http.MethodPost, sendRoute, message), "the marker send on the shared bearer")
+		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, sendRoute, message), "the marker send by Dispatch")
 	})
 	t.Run("public (control)", func(t *testing.T) {
 		t.Parallel()
@@ -614,12 +747,13 @@ func TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt(t *tes
 		rig, standIn := setUp(t, true)
 		reaches(t, standIn, rig.sendTo(t, rig.personToken(privIntruder, "INFRA", "PRIV"), privOwner), "the send by a token naming PRIV")
 	})
-	t.Run("service credentials (control)", func(t *testing.T) {
+	t.Run("callers without their own token", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn := setUp(t, true)
 		for name, call := range rig.services(t) {
-			reaches(t, standIn, call(http.MethodPost, sendRoute, message), "the send on "+name)
+			requireStatus(t, call(http.MethodPost, sendRoute, message), http.StatusNotFound, "the send on "+name)
 		}
+		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, sendRoute, message), "Dispatch's send")
 	})
 }
 
@@ -628,8 +762,8 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	writerSeed, writerPublic := testnats.User(t)
 	staticSeed, staticPublic := testnats.User(t)
 	calloutSeed, calloutPublic := testnats.User(t)
-	static := natsgrant.Listener("private-reader")
-	callout := natsgrant.Listener("private-reader")
+	static := natsgrant.Listener("private-reader", storeWords)
+	callout := natsgrant.Listener("private-reader", storeWords)
 	callout.Publish = append(callout.Publish, natsgrant.PrivateProjectsRead()...)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: writerPublic, Publish: []string{">"}, Subscribe: []string{">"}},
@@ -694,6 +828,163 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	}
 }
 
+func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_" + bus.PrivateProjectsBucket
+	server, uri := testnats.Start(t)
+	admin := func() natsgo.JetStreamContext {
+		t.Helper()
+		conn := testnats.Connect(t, uri)
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return js
+	}
+	put := func(js natsgo.JetStreamContext, key, value string) *natsgo.StreamInfo {
+		t.Helper()
+		if _, err := js.Publish("$KV."+bus.PrivateProjectsBucket+"."+key, []byte(value)); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+		info, err := js.StreamInfo(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	js := admin()
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
+	}
+	conn := testnats.Connect(t, uri, func(options *natsgo.Options) error {
+		options.AllowReconnect, options.MaxReconnect, options.ReconnectWait = true, -1, 50*time.Millisecond
+		return nil
+	})
+	t.Cleanup(conn.Close)
+	private := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.New("test"))
+	requireRead := func(want ...string) {
+		t.Helper()
+		testwait.Eventually(t, "a read that reaches the server", func() bool {
+			private.refresh(t.Context())
+			return !private.failing
+		})
+		if got, ok := private.current(); !ok || !slices.Equal(got, want) {
+			t.Fatalf("the listener reads private projects %v (a list: %t), want %v", got, ok, want)
+		}
+	}
+
+	put(js, "AA", "1 committed")
+	kept := put(js, bus.PrivateProjectsSyncedKey, "2026-12-21T00:00:00Z")
+	listed := put(js, "BB", "1 committed")
+	requireRead("AA", "BB")
+	server.CutStream(t, stream, func(int64) int64 { return int64(kept.State.Bytes) })
+	again := put(admin(), "CC", "1 committed")
+	if !again.Created.Equal(listed.Created) || again.State.FirstSeq != listed.State.FirstSeq ||
+		again.State.LastSeq != listed.State.LastSeq || again.State.Msgs != listed.State.Msgs {
+		t.Fatalf("control: the stream of %v holds %+v, want that of %v with the counters of %+v", again.Created, again.State, listed.Created, listed.State)
+	}
+	requireRead("AA", "CC")
+}
+
+func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		unsynced bool
+		cause    string
+	}{
+		{"a missing bucket", false, bus.MissingStore("KV_"+bus.PrivateProjectsBucket, true, false, nil).Error()},
+		{"a bucket with no completion marker", true, "completion marker"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRigWith(t, privateRigOptions{noBucket: true, operatorMade: true})
+			if row.unsynced {
+				createUnsyncedBucket(t, rig.harness.client.JS())
+			}
+			logs := &logtest.Buffer{}
+			rig.private.logger = logging.NewWithWriter("test", logs)
+			start := time.Now()
+			now := start
+			rig.private.now = func() time.Time { return now }
+			var named []time.Duration
+			for lines := 0; now.Sub(start) <= 2*time.Minute; now = now.Add(privateProjectsRefresh) {
+				rig.private.refresh(t.Context())
+				got := 0
+				for line := range strings.Lines(logs.String()) {
+					if strings.Contains(line, privateProjectsUnknownLine) && strings.Contains(line, row.cause) {
+						got++
+					}
+				}
+				if got > lines {
+					lines = got
+					named = append(named, now.Sub(start))
+				}
+			}
+			if want := []time.Duration{0, 30 * time.Second, time.Minute, 90 * time.Second, 2 * time.Minute}; !slices.Equal(named, want) {
+				t.Fatalf("over two minutes the listener named %s at %v, want %v:\n%s", row.name, named, want, logs.String())
+			}
+		})
+	}
+}
+
+func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	for _, tc := range []struct {
+		setting   string
+		endpoints bool
+		acts      bool
+	}{{"", false, true}, {"1", false, false}, {"", true, false}} {
+		t.Run(fmt.Sprintf("%s=%q, the endpoints for Dispatch %t", bus.StreamsOperatorMadeEnvVar, tc.setting, tc.endpoints), func(t *testing.T) {
+			lookup := func(key string) (string, bool) {
+				if key == bus.StreamsOperatorMadeEnvVar {
+					return tc.setting, true
+				}
+				return "", false
+			}
+			client, err := bus.Connect([]string{url}, bus.WithEnvironment(lookup))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			private := privateProjectsFor(config.Service{}, tc.endpoints, client, logging.New("test"), lookup)
+			private.refresh(t.Context())
+			if projects, acts := private.current(); acts != tc.acts || len(projects) != 0 {
+				t.Errorf("over a hub with no %s the reader holds %v (a list it may act on: %t), want none and %t", bus.PrivateProjectsBucket, projects, acts, tc.acts)
+			}
+		})
+	}
+}
+
+func TestAColdListenerOnAnOperatorMadeHubKnowsNoListBeforeTheFirstSyncedListing(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true, operatorMade: true})
+	const claimant = "ses_operator_made_claimant"
+	token := rig.namedToken(claimant, "INFRA")
+	requireUnknown := func(role, over string) {
+		t.Helper()
+		rig.private.refresh(t.Context())
+		if absent, unknown := rig.private.absent(), rig.private.unknown(); absent != 0 || unknown != 1 {
+			t.Errorf("%s: envoy_private_projects_absent reads %d and envoy_private_projects_unknown %d, want 0 and 1", over, absent, unknown)
+		}
+		requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, role), "the INFRA token's claim of a PUB role over "+over)
+	}
+	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
+	requireUnknown("legion-pub-pub-1-architect", "a missing bucket")
+	requireStatus(t, rig.claimAs(t, token, claimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of INFRA's role")
+	requirePrivateProjectsUnknown(t, rig.callShared(t, http.MethodGet, "/v1/sessions", ""), "the shared bearer's list of sessions")
+	requireStatus(t, rig.callDispatch(t, http.MethodGet, "/v1/sessions", ""), http.StatusOK, "Dispatch's list of sessions")
+	bucket := createUnsyncedBucket(t, rig.harness.client.JS())
+	requireUnknown("legion-pub-pub-2-architect", "a bucket with no completion marker")
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	rig.read(t)
+	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-3-architect"), http.StatusOK, "the INFRA token's claim of a PUB role once the bucket is finished")
+}
+
 func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
@@ -706,13 +997,6 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 		}
 		if got := rig.private.unknown(); got != unknown {
 			t.Errorf("%s: envoy_private_projects_unknown reads %d, want %d", what, got, unknown)
-		}
-	}
-	requireUnknown := func(answer *httptest.ResponseRecorder, what string) {
-		t.Helper()
-		requireStatus(t, answer, http.StatusServiceUnavailable, what)
-		if !strings.Contains(answer.Body.String(), privateProjectsUnknown) || answer.Header().Get("Retry-After") != "1" {
-			t.Errorf("%s answered %s (Retry-After %q), want private_projects_unknown, Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
 		}
 	}
 	rig.private.refresh(t.Context())
@@ -762,8 +1046,8 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	}
 	rig.private.refresh(t.Context())
 	requireGauges("an unsynced bucket after a synced listing", 0, 1)
-	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-6-architect"), "a claim after the completion marker disappears")
-	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
+	requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-6-architect"), "a claim after the completion marker disappears")
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatal(err)
 	}
 	rig.read(t)
@@ -772,7 +1056,7 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	}
 	rig.private.refresh(t.Context())
 	requireGauges("a missing bucket after a synced listing", 0, 1)
-	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
+	requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
 }
 
 func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
@@ -812,52 +1096,21 @@ func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
 	}
 }
 
-func TestReachesProjectReadsEachFamilyAProjectIsNamedIn(t *testing.T) {
-	t.Parallel()
-	for topic, want := range map[string]bool{
-		"notifications.>":                                                     true,
-		"notifications.dispatch.>":                                            true,
-		"notifications.dispatch.issue.>":                                      true,
-		"notifications.dispatch.issue.*.*.comment.created":                    true,
-		"notifications.dispatch.issue.*.comment.created":                      true,
-		"notifications.dispatch.document.*.>":                                 true,
-		"notifications.dispatch.project.>":                                    true,
-		"notifications.role.*":                                                true,
-		"notifications.role.*.>":                                              true,
-		"notifications.legion.*.controller":                                   true,
-		"notifications.dispatch.issue.INFRA.>":                                false,
-		"notifications.dispatch.issue.*.INFRA-3.>":                            true,
-		"notifications.github.>":                                              false,
-		"notifications.slack.>":                                               false,
-		"notifications.team.*":                                                false,
-		"notifications.dispatch.server.>":                                     false,
-		"notifications.legion.infra.controller":                               false,
-		"notifications.role.INFRA.legion-infra-infra-1-dev":                   false,
-		"notifications.envoy.exceptions.>":                                    true,
-		"notifications.envoy.exceptions.notifications.role.*":                 true,
-		"notifications.envoy.exceptions.notifications.dispatch.issue.INFRA.>": false,
-	} {
-		if got := reachesProject(topic, "PRIV"); got != want {
-			t.Errorf("reachesProject(%q, PRIV) = %v, want %v", topic, got, want)
-		}
-	}
-}
-
 func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 	t.Parallel()
 	private := newPrivateProjects(nil, nil)
-	private.recordRead([]string{"PRIV"}, "")
-	hold := &privateHold{named: []string{"INFRA"}, source: private}
+	private.recordRead([]string{"PRIV"}, "", private.now())
+	hold := &privateHold{allowed: []string{"INFRA"}, source: private}
 	for topic, want := range map[string]bool{
 		privTopic:                                                             true,
 		"notifications.dispatch.issue.PRIV-7.>":                               true,
 		"notifications.dispatch.issue.*.PRIV-7.>":                             true,
-		"notifications.dispatch.issue.>":                                      true,
+		"notifications.dispatch.issue.>":                                      false,
 		"notifications.dispatch.document.PRIV.>":                              true,
 		"notifications.role." + privRole:                                      true,
 		"notifications.role.INFRA." + privRole:                                true,
 		"notifications.role.PRIV.lead-reviewer":                               true,
-		"notifications.role.*":                                                true,
+		"notifications.role.*":                                                false,
 		"notifications.legion.priv.controller":                                true,
 		"notifications.dispatch.issue.INFRA.>":                                false,
 		"notifications.dispatch.issue.*.INFRA-3.>":                            false,
@@ -868,7 +1121,7 @@ func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 		"notifications.agent." + privIntruder:                                 false,
 		"notifications.agent.PRIV.ses_someone":                                false,
 		"notifications.envoy.exceptions.notifications.dispatch.issue.PRIV.>":  true,
-		"notifications.envoy.exceptions.notifications.role.*":                 true,
+		"notifications.envoy.exceptions.notifications.role.*":                 false,
 		"notifications.envoy.exceptions.notifications.dispatch.issue.INFRA.>": false,
 	} {
 		if got, err := hold.topicRefused(privIntruder, topic); got != want || err != nil {
@@ -876,17 +1129,17 @@ func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 		}
 	}
 	publicProjects := newPrivateProjects(nil, nil)
-	publicProjects.recordRead(nil, "")
-	public := &privateHold{named: []string{"INFRA"}, source: publicProjects}
+	publicProjects.recordRead(nil, "", publicProjects.now())
+	public := &privateHold{allowed: []string{"INFRA"}, source: publicProjects}
 	if got, err := public.topicRefused(privIntruder, "notifications.dispatch.issue.>"); got || err != nil {
 		t.Errorf("with no private project, topicRefused of a wildcard = %v, %v, want false", got, err)
 	}
-	blind := &privateHold{named: []string{"INFRA"}, source: newPrivateProjects(nil, nil)}
+	blind := &privateHold{allowed: []string{"INFRA"}, source: newPrivateProjects(nil, nil)}
 	for topic, want := range map[string]error{
 		"notifications.dispatch.issue.INFRA.>": nil,
 		"notifications.team.example-team":      nil,
 		privTopic:                              errPrivateProjectsUnknown,
-		"notifications.dispatch.issue.>":       errPrivateProjectsUnknown,
+		"notifications.dispatch.issue.>":       nil,
 	} {
 		if _, err := blind.topicRefused(privIntruder, topic); err != want {
 			t.Errorf("with no list it may act on, topicRefused(%q) answers %v, want %v", topic, err, want)
@@ -899,14 +1152,14 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	now := time.Now()
 	private := newPrivateProjects(nil, logging.New("test"))
 	private.now = func() time.Time { return now }
-	private.recordRead(nil, "")
+	private.recordRead(nil, "", private.now())
 	request := httptest.NewRequest(http.MethodPost, "/", nil)
 	request = request.WithContext(context.WithValue(request.Context(), brokerCallerKey{}, ciphertoken.Caller{Projects: []string{"INFRA"}}))
 	hold := private.holdOf(request)
 	if refusal := hold.roleRefusal(privRole); refusal != nil {
 		t.Fatalf("a public project's role was refused: %+v", refusal)
 	}
-	private.recordRead([]string{"PRIV"}, "")
+	private.recordRead([]string{"PRIV"}, "", private.now())
 	if refusal := hold.roleRefusal(privRole); refusal == nil || refusal.status != http.StatusForbidden {
 		t.Errorf("a hold made before PRIV became private did not refuse its role: %+v", refusal)
 	}
@@ -923,7 +1176,7 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	if refusal := hold.roleRefusal("legion-infra-infra-1-architect"); refusal != nil {
 		t.Errorf("the token's own role needs no list: %+v", refusal)
 	}
-	private.recordRead(nil, "")
+	private.recordRead(nil, "", private.now())
 	if refusal := hold.roleRefusal(privRole); refusal != nil {
 		t.Errorf("a hold whose list recovered still refused a public project's role: %+v", refusal)
 	}
@@ -975,13 +1228,14 @@ func TestARoleHeldByAPrivateProjectsSessionReadsAsUnclaimed(t *testing.T) {
 		rig.makePrivate(t, "PRIV")
 		holds(t, read(t, rig, rig.personToken("ses_priv_reader", "INFRA", "PRIV")), "the read by a token naming PRIV")
 	})
-	t.Run("service credentials (control)", func(t *testing.T) {
+	t.Run("callers without their own token", func(t *testing.T) {
 		t.Parallel()
 		rig, _ := setUp(t)
 		rig.makePrivate(t, "PRIV")
 		for name, call := range rig.services(t) {
-			holds(t, call(http.MethodGet, "/v1/roles/"+role, ""), "the read on "+name)
+			requireStatus(t, call(http.MethodGet, "/v1/roles/"+role, ""), http.StatusNotFound, "the read on "+name)
 		}
+		holds(t, rig.callDispatch(t, http.MethodGet, "/v1/roles/"+role, ""), "Dispatch's read")
 	})
 }
 
@@ -1058,6 +1312,16 @@ func TestAPrivateProjectsInterestsAreHiddenFromATokenThatDoesNotNameIt(t *testin
 				t.Errorf("GET %s holds topics %v, want %v", path, row.Topics, want)
 			}
 		}
+		for name, call := range rig.services(t) {
+			rows := readInterestRows(t, call(http.MethodGet, "/v1/interests/", ""), name+": the interest list")
+			if _, shown := rows[privOwner]; shown {
+				t.Errorf("%s's list disclosed PRIV's session", name)
+			}
+			if row := rows[service]; !slices.Equal(row.Topics, kept) {
+				t.Errorf("%s's list holds the public service topics %v, want %v", name, row.Topics, kept)
+			}
+			requireStatus(t, call(http.MethodGet, "/v1/interests/"+privOwner, ""), http.StatusNotFound, name+": PRIV's interests")
+		}
 	})
 	t.Run("public (control)", func(t *testing.T) {
 		t.Parallel()
@@ -1071,217 +1335,10 @@ func TestAPrivateProjectsInterestsAreHiddenFromATokenThatDoesNotNameIt(t *testin
 		token := rig.personToken("ses_priv_reader", "INFRA", "PRIV")
 		shows(t, func(path string) *httptest.ResponseRecorder { return rig.call(t, http.MethodGet, token, path, "") })
 	})
-	t.Run("service credentials (control)", func(t *testing.T) {
+	t.Run("Dispatch account (control)", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, true)
-		for name, call := range rig.services(t) {
-			t.Logf("reading on %s", name)
-			shows(t, func(path string) *httptest.ResponseRecorder { return call(http.MethodGet, path, "") })
-		}
-	})
-}
-
-func TestAStoppedPrivateProjectsSessionIsNeitherReadNorSentToByATokenThatDoesNotNameIt(t *testing.T) {
-	t.Parallel()
-	stopped := "/v1/registry/" + privOwner + "?include=stopped"
-	setUp := func(t *testing.T, private bool) *privateRig {
-		t.Helper()
-		rig := newPrivateRig(t)
-		requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner, privTopic), http.StatusOK, "PRIV's session's registration")
-		requireStatus(t, stopSession(t, rig.mux, privOwner, ""), http.StatusOK, "PRIV's session's stop")
-		testwait.Eventually(t, "the known-session record of PRIV's stopped session", func() bool {
-			record, recorded := rig.deps.known.Get(privOwner)
-			return recorded && slices.Equal(record.ScopeProjects(), []string{"PRIV"})
-		})
-		if private {
-			rig.makePrivate(t, "PRIV")
-		}
-		return rig
-	}
-	stored := func(t *testing.T, rig *privateRig) bool {
-		t.Helper()
-		_, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(privOwner))
-		if err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
-			t.Fatalf("read the stream's last message on %s: %v", contracts.LegacyAgentSubject(privOwner), err)
-		}
-		return err == nil
-	}
-	reached := func(t *testing.T, rig *privateRig, read, send func(method, path, body string) *httptest.ResponseRecorder) {
-		t.Helper()
-		answer := read(http.MethodGet, stopped, "")
-		requireStatus(t, answer, http.StatusOK, "the read of the stopped session")
-		var info listenerwire.StoppedSessionInfo
-		if err := json.Unmarshal(answer.Body.Bytes(), &info); err != nil || !slices.Contains(info.Topics, privTopic) {
-			t.Errorf("the read of the stopped session answers %s, want it with %s", answer.Body.String(), privTopic)
-		}
-		requireStatus(t, read(http.MethodGet, "/v1/interests/"+privOwner, ""), http.StatusOK, "the read of the stopped session's interests")
-		requireStatus(t, send(http.MethodPost, sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's session"}`, privOwner, privIntruder)), http.StatusOK, "the send to the stopped session")
-		if !stored(t, rig) {
-			t.Errorf("the send to the stopped session stored nothing on its agent subject")
-		}
-		awaitWake(t, rig.wakes, wakeKindAgent, privOwner)
-	}
-	t.Run("private", func(t *testing.T) {
-		t.Parallel()
-		rig := setUp(t, true)
-		token := rig.namedToken(privIntruder, "INFRA")
-		for path, unknown := range map[string]string{
-			stopped:                      "/v1/registry/ses_no_such_session?include=stopped",
-			"/v1/interests/" + privOwner: "/v1/interests/ses_no_such_session",
-		} {
-			hidden, never := rig.call(t, http.MethodGet, token, path, ""), rig.call(t, http.MethodGet, token, unknown, "")
-			requireStatus(t, hidden, http.StatusNotFound, "GET "+path)
-			if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", privOwner); hidden.Body.String() != want {
-				t.Errorf("GET %s answers %s, want the answer of a session no listener has heard of, %s", path, hidden.Body.String(), want)
-			}
-		}
-		send := rig.sendTo(t, token, privOwner)
-		requireStatus(t, send, http.StatusNotFound, "the send to the stopped session")
-		if stored(t, rig) {
-			t.Errorf("the refused send stored a message on %s", contracts.LegacyAgentSubject(privOwner))
-		}
-		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, privOwner)
-	})
-	t.Run("public (control)", func(t *testing.T) {
-		t.Parallel()
-		rig := setUp(t, false)
-		token := rig.namedToken(privIntruder, "INFRA")
-		call := func(method, path, body string) *httptest.ResponseRecorder {
-			return rig.call(t, method, token, path, body)
-		}
-		reached(t, rig, call, call)
-	})
-	t.Run("a token naming the project (control)", func(t *testing.T) {
-		t.Parallel()
-		rig := setUp(t, true)
-		token := rig.personToken(privIntruder, "INFRA", "PRIV")
-		call := func(method, path, body string) *httptest.ResponseRecorder {
-			return rig.call(t, method, token, path, body)
-		}
-		reached(t, rig, call, call)
-	})
-	t.Run("the shared bearer (control)", func(t *testing.T) {
-		t.Parallel()
-		rig := setUp(t, true)
-		call := func(method, path, body string) *httptest.ResponseRecorder {
-			return rig.callShared(t, method, path, body)
-		}
-		reached(t, rig, call, call)
-	})
-}
-
-func TestTheHandOffHoldOfAStoppedLegionAgent(t *testing.T) {
-	t.Parallel()
-	listed := func(projects ...string) *privateProjects {
-		copied := newPrivateProjects(nil, logging.New("test"))
-		copied.recordRead(projects, "")
-		return copied
-	}
-	private, public, blind := listed("PRIV"), listed(), newPrivateProjects(nil, logging.New("test"))
-	privAgent := legionAgentEntry("ses_priv_agent", "PRIV-7", "architect")
-	byRole := legionagents.Entry{SessionID: "ses_priv_role_agent", RoleToken: privRole}
-	nameless := legionagents.Entry{SessionID: "ses_nameless_agent"}
-	for _, row := range []struct {
-		name   string
-		named  []string
-		source *privateProjects
-		agent  legionagents.Entry
-		want   error
-	}{
-		{"an agent of PRIV, PRIV private", []string{"INFRA"}, private, privAgent, errHiddenAgent},
-		{"an agent of PRIV by its role token, PRIV private", []string{"INFRA"}, private, byRole, errHiddenAgent},
-		{"an agent of no project, PRIV private", []string{"INFRA"}, private, nameless, errHiddenAgent},
-		{"an agent of no project, a token naming PRIV", []string{"INFRA", "PRIV"}, private, nameless, nil},
-		{"an agent of no project, no project private", []string{"INFRA"}, public, nameless, nil},
-		{"an agent of PRIV, a token naming PRIV", []string{"INFRA", "PRIV"}, private, privAgent, nil},
-		{"an agent of PRIV, PRIV public", []string{"INFRA"}, public, privAgent, nil},
-		{"an agent of INFRA, PRIV private", []string{"INFRA"}, private, legionAgentEntry("ses_infra_agent", "INFRA-7", "architect"), nil},
-		{"an agent of PRIV, no list", []string{"INFRA"}, blind, privAgent, errPrivateProjectsUnknown},
-	} {
-		hold := &privateHold{named: row.named, source: row.source}
-		if got := hold.agentRefusal(row.agent); !errors.Is(got, row.want) || (got == nil) != (row.want == nil) {
-			t.Errorf("%s: agentRefusal = %v, want %v", row.name, got, row.want)
-		}
-	}
-	var none *privateHold
-	if got := none.agentRefusal(privAgent); got != nil {
-		t.Errorf("a request the rule does not hold: agentRefusal = %v, want nil", got)
-	}
-}
-
-func TestAStoppedLegionAgentOfAPrivateProjectIsNotHandedOffToATokenThatDoesNotNameIt(t *testing.T) {
-	t.Parallel()
-	const agent = "ses_priv_legion_agent"
-	body := func(optOut bool) string {
-		return fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's architect","handoff":%t}`, agent, privIntruder, !optOut)
-	}
-	setUp := func(t *testing.T, private bool) *privateRig {
-		t.Helper()
-		rig := newPrivateRig(t)
-		withLegionAgent(t, rig.deps, legionAgentEntry(agent, "PRIV-7", "architect"))
-		requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the INFRA session's registration")
-		if private {
-			rig.makePrivate(t, "PRIV")
-		}
-		return rig
-	}
-	reached := func(t *testing.T, rig *privateRig, send func(body string) *httptest.ResponseRecorder) {
-		t.Helper()
-		requireStatus(t, send(body(false)), http.StatusOK, "the send handed to the agent's daemon")
-		if count, _ := handoffs(t, rig.harness.client, agent); count != 1 {
-			t.Errorf("the stream holds %d hand-offs for %s, want 1", count, agent)
-		}
-		requireStatus(t, send(body(true)), http.StatusNotFound, "the send that opted out of the hand-off")
-		awaitWake(t, rig.wakes, wakeKindAgent, agent)
-	}
-	t.Run("private", func(t *testing.T) {
-		t.Parallel()
-		rig := setUp(t, true)
-		token := rig.namedToken(privIntruder, "INFRA")
-		for _, optOut := range []bool{false, true} {
-			answer := rig.call(t, http.MethodPost, token, sendRoute, body(optOut))
-			requireStatus(t, answer, http.StatusNotFound, fmt.Sprintf("the INFRA token's send to the agent (opted out %t)", optOut))
-			if want := unknownSession(agent); !strings.Contains(answer.Body.String(), want.Error) || strings.Contains(answer.Body.String(), "handoff") {
-				t.Errorf("the refused send answers %s, want the answer of a session no listener has heard of", answer.Body.String())
-			}
-		}
-		if count, data := handoffs(t, rig.harness.client, agent); count != 0 {
-			t.Errorf("the stream holds %d hand-offs for %s, want none; the last: %s", count, agent, data)
-		}
-		if _, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(agent)); !errors.Is(err, natsgo.ErrMsgNotFound) {
-			t.Errorf("the refused sends stored a message on %s: %v", contracts.LegacyAgentSubject(agent), err)
-		}
-		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, agent)
-		hidden, never := rig.call(t, http.MethodGet, token, "/v1/registry/"+agent, ""), rig.call(t, http.MethodGet, token, "/v1/registry/ses_no_such_session", "")
-		if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", agent); hidden.Code != http.StatusNotFound || hidden.Body.String() != want {
-			t.Errorf("the lookup of the agent answers %d %s, want 404 %s", hidden.Code, hidden.Body.String(), want)
-		}
-	})
-	t.Run("public (control)", func(t *testing.T) {
-		t.Parallel()
-		rig := setUp(t, false)
-		token := rig.namedToken(privIntruder, "INFRA")
-		if lookup := rig.call(t, http.MethodGet, token, "/v1/registry/"+agent, ""); !strings.Contains(lookup.Body.String(), `"handoff":true`) {
-			t.Errorf("the lookup of the agent answers %s, want handoff true", lookup.Body.String())
-		}
-		reached(t, rig, func(body string) *httptest.ResponseRecorder {
-			return rig.call(t, http.MethodPost, token, sendRoute, body)
-		})
-	})
-	t.Run("a token naming the project (control)", func(t *testing.T) {
-		t.Parallel()
-		rig := setUp(t, true)
-		token := rig.personToken(privIntruder, "INFRA", "PRIV")
-		reached(t, rig, func(body string) *httptest.ResponseRecorder {
-			return rig.call(t, http.MethodPost, token, sendRoute, body)
-		})
-	})
-	t.Run("the shared bearer (control)", func(t *testing.T) {
-		t.Parallel()
-		rig := setUp(t, true)
-		reached(t, rig, func(body string) *httptest.ResponseRecorder {
-			return rig.callShared(t, http.MethodPost, sendRoute, body)
-		})
+		shows(t, func(path string) *httptest.ResponseRecorder { return rig.callDispatch(t, http.MethodGet, path, "") })
 	})
 }
 

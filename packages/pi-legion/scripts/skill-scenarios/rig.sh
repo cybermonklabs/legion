@@ -259,7 +259,7 @@
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
 # docker. The two Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own on this machine's loopback, which the batch provisions
-# with every bucket a listener copies before its listener starts (fixturebuckets). Each run gets
+# with the operator-managed buckets before its listener starts (fixturebuckets). Each run gets
 # a Dispatch of its own (own_dispatch): a database named after the run's directory (run_<id>) in
 # the batch's Postgres, and the e2e harness's real Go Dispatch server
 # (packages/dispatch/e2e/run-server.sh) on that database, seeded and read back through its API
@@ -366,9 +366,9 @@
 #                                 a key=value connection string: services_up refuses one, since
 #                                 the batch can take a password out of a URL alone. It must hold
 #                                 no sslpassword parameter, a client key's passphrase, its key
-#                                 percent-decoded as safe_url decodes it (`%73slpassword=` is
-#                                 `sslpassword=`): services_up refuses one, since pg_sql takes
-#                                 only the password out of the URL it gives psql, and every user
+#                                 percent-decoded (`%73slpassword=` is `sslpassword=`):
+#                                 services_up refuses one, as pg-url.sh does,
+#                                 since libpq reads one from no environment variable, and every user
 #                                 of this machine can read psql's arguments. It must be the
 #                                 Postgres on this machine: services_up reads the URL with
 #                                 require_loopback_env (scripts/e2e/lib/loopback-dsn.sh) before
@@ -402,8 +402,8 @@
 #                                 of the batch's own: the listener, every tester-proof run's agent
 #                                 (as ENVOY_NATS_URL) and a forward run's Dispatch for a world with
 #                                 comments get this URL, so never give a pod's own ENVOY_NATS_URL
-#                                 or a shared hub here. The batch provisions it with every bucket a
-#                                 listener copies before its listener starts (fixturebuckets), so
+#                                 or a shared hub here. The batch provisions the operator-managed
+#                                 buckets before its listener starts (fixturebuckets), so
 #                                 it must name one server, with no `,` list nats.go would dial any
 #                                 server of, on this machine's loopback
 # Set both and the batch starts no container, so it needs neither docker nor a docker daemon. It
@@ -471,8 +471,8 @@
 #                                 directory's label-texts/ (cmd_source_features) and each
 #                                 checkout's directory under it (load_label), so the original head
 #                                 read before the controls is not built again for `head`
-#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three e2e-tagged
-#                                 Go test executables, named workflow.test, daemon.test and api.test
+#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three Go test
+#                                 executables, named workflow.test, daemon.test and api.test
 #   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables and plugin
 #                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
@@ -745,6 +745,9 @@ load_label() {
   [ -f "$P/pin-sha256" ] ||
     fail "label $1 has no pin-sha256, the digest of the archive its .omp-pin names, which rig_omp holds SKILL_SCENARIOS_OMP to: remove $P and run \`rig.sh profile $1 <checkout>\` again"
   pin_sha256=$(<"$P/pin-sha256")
+  [ ! -d "$P/cache" ] || [ -L "$P/cache" ] ||
+    fail "label $1 keeps the gateway's key in $P/cache, a directory that is saved with the work directory: remove $P and run \`rig.sh profile $1 <checkout>\` again"
+  restore_key_cache
   profile=$(<"$P/profile")
   RIG_TEXTS_BIN=${SKILL_SCENARIOS_TEXTS_BIN:-$work/label-texts/$(printf '%s' "$co" | sha256sum | cut -c1-16)}
   export RIG_TEXTS_BIN
@@ -765,7 +768,13 @@ install_model_route() {
   esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in
   gateway)
-    bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$dir/cache"
+    local cache
+    cache=$(mktemp -d -p /dev/shm skill-scenarios-key.XXXXXXXX) || {
+      echo "could not make a private directory in /dev/shm for the gateway's key" >&2
+      return 1
+    }
+    ln -s -- "$cache" "$dir/cache" &&
+      bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$cache"
     ;;
   key-file)
     if [ -z "${LEGION_E2E_ANTHROPIC_KEY_FILE:-}" ]; then
@@ -879,11 +888,20 @@ route_model_standin() {
   mv "$file.new" "$file"
 }
 
+key_directory() {
+  local target
+  target=$(readlink -- "$1") && [[ $target =~ ^/dev/shm/skill-scenarios-key\.[A-Za-z0-9]+$ ]] && printf '%s\n' "$target"
+}
+
 # shellcheck disable=SC2329 # on_exit's trap runs it
 drop_unready_keys() {
-  local ready=$1
+  local ready=$1 keys target
   shift
-  [ -f "$ready" ] || rm -rf -- "$@"
+  [ ! -f "$ready" ] || return 0
+  for keys in "$@"; do
+    ! target=$(key_directory "$keys") || rm -rf -- "$target"
+    rm -rf -- "$keys"
+  done
 }
 
 checkout_commit() {
@@ -930,7 +948,7 @@ cmd_profile() {
   P=$work/profiles/$(openssl rand -hex 8)
   mkdir -p "$P" "$maps/profiles"
   ln -sfn -- "../../profiles/${P##*/}" "$maps/profiles/$label"
-  on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
+  on_exit "$(printf 'drop_unready_keys %q %q %q' "$P/ready" "$P/model-key" "$P/cache")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
   local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile plugins='' package packed
@@ -1227,6 +1245,15 @@ key_command_file() {
   bash -c "$(grep -m1 '^key_file=' "$1")"$'\nprintf %s "$key_file"'
 }
 
+restore_key_cache() {
+  local target
+  [ -L "$P/cache" ] || return 0
+  target=$(key_directory "$P/cache") ||
+    fail "$P/cache is a link to a folder that this rig did not make: remove the profile $P and build it again"
+  mkdir -p -m 0700 -- "$target" ||
+    fail "could not make the private directory in /dev/shm that $P/cache names for the gateway's key"
+}
+
 fresh_gateway_key() {
   local cache=$P/cache/hawk-token.key kept_until='' deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
@@ -1272,7 +1299,7 @@ agent_view() {
   fi
   if [ -x "$P/key/hawk-token" ]; then
     fresh_gateway_key
-    view_bind --ro-bind "$P/cache"
+    view_bind --ro-bind "$(readlink -f -- "$P/cache")"
   fi
   dir=$(dirname -- "$(dirname -- "$omp")")
   view_bind --ro-bind "$(realpath -e -- "$dir")" "$dir"
@@ -1558,17 +1585,19 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied tags=()
+  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied helper flags=()
   supplied=${!name:-}
-  [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
+  [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf -v "$into" '%s' "$supplied"
   else
+    helper=$checkout/packages/envoy/scripts/nats-server-stamp.sh
+    [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || [ ! -f "$helper" ] || mapfile -t flags < <("$helper")
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") 2>>"$log" || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") 2>>"$log" || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" "${flags[@]}" "$pkg") || return 1
     fi
     printf -v "$into" '%s' "$output"
   fi
@@ -1579,7 +1608,7 @@ listener_up() {
   rig_program listener_binary SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener
   rig_program fixture_binary SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
-    fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
+    fail "fixturebuckets could not provision the NATS at $nats_at with the operator-managed buckets; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
   printf 'e2e-token\n' | owner_only "$S/dispatch-token"
   start_listener
@@ -1644,7 +1673,8 @@ start_dispatch() {
       printf '%s\n' '#!/usr/bin/env bash' 'unset ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_DISABLED'
       printf 'ENVOY_TOKEN=$(<%q) || exit 1\n' "$token_file"
       printf '%s\n' 'export ENVOY_TOKEN NATS_URLS="$RIG_DISPATCH_NATS_URL"' 'unset RIG_DISPATCH_NATS_URL'
-      printf 'exec %q\n' "$binary"
+      printf 'export ENVOY_MACHINE_ID=%q\n' "$tag"
+      printf 'exec %q "$@"\n' "$binary"
     } >"$driver"
     chmod u+x "$driver"
     server=$driver
@@ -1654,9 +1684,9 @@ start_dispatch() {
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
-    'msg="dispatch: listening" addr=127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
-  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
+    'dispatch: listening".*["=]127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
+  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v2/me" \
+    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v2/me"
 }
 
 start_broker() {
@@ -1678,8 +1708,7 @@ given_services() {
 }
 
 safe_url() {
-  local url scheme rest user='' kept='' param key
-  local -a params=()
+  local url
   case $1 in
   postgres://* | postgresql://*) ;;
   *)
@@ -1691,22 +1720,7 @@ safe_url() {
     printf '%s\n' '<a Postgres URL pg-url.sh refuses>'
     return
   fi
-  scheme=${url%%://*} rest=${url#*://}
-  if [[ ${rest%%/*} == *@* ]]; then
-    user=${rest%%@*}@
-    rest=${rest#*@}
-  fi
-  case $rest in *\?*)
-    IFS='&' read -ra params <<<"${rest#*\?}"
-    rest=${rest%%\?*}
-    ;;
-  esac
-  for param in "${params[@]}"; do
-    key=${param%%=*}
-    printf -v key '%b' "${key//%/\\x}"
-    [ "$key" = sslpassword ] || kept+="&$param"
-  done
-  printf '%s://%s%s%s\n' "$scheme" "$user" "$rest" "${kept:+?${kept#&}}"
+  printf '%s\n' "$url"
 }
 
 pg_sql() {
@@ -1790,20 +1804,20 @@ services_up() {
       key=${param%%=*}
       printf -v key '%b' "${key//%/\\x}"
       [ "$key" != sslpassword ] ||
-        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase"
+        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: libpq reads one from no environment variable, so psql's arguments, which every user of this machine can read, would hold it"
     done
-    pg_url_without_password "$SKILL_SCENARIOS_POSTGRES_URL" >/dev/null ||
-      fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
     for tool in psql python3; do
       command -v "$tool" >/dev/null ||
         fail "$tool is not on PATH: a batch given SKILL_SCENARIOS_POSTGRES_URL reads that URL with python3 and libpq, and reaches the server with psql"
     done
     require_loopback_env pg_host SKILL_SCENARIOS_POSTGRES_URL "each run creates a database there" || fail "$pg_host"
+    pg_url_run "$SKILL_SCENARIOS_POSTGRES_URL" true ||
+      fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
     run_database_url_env run_url SKILL_SCENARIOS_POSTGRES_URL run_placeholder "each run's Dispatch opens its database there" || fail "$run_url"
     [[ $SKILL_SCENARIOS_NATS_URL != *,* ]] ||
-      fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone"
+      fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go can dial any of them. Give the batch the one server where fixturebuckets will create the operator-managed buckets."
     endpoint=$(nats_endpoint "$SKILL_SCENARIOS_NATS_URL") ||
-      fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback"
+      fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1) so fixturebuckets can create the operator-managed buckets there."
     endpoint_host=${endpoint% *} nats_port=${endpoint##* }
     nats_at=$endpoint_host:$nats_port
     [[ $endpoint_host != *:* ]] || nats_at="[$endpoint_host]:$nats_port"
@@ -2128,12 +2142,16 @@ judge_profiles() {
   mkdir -p "$dir"
   exec 9>"$dir.lock"
   flock 9
+  for kind in ste bare; do
+    [ ! -d "$dir/$kind/cache" ] || [ -L "$dir/$kind/cache" ] || rm -f -- "$dir/ready"
+  done
   if [ ! -f "$dir/ready" ]; then
-    on_exit "$(printf 'drop_unready_keys %q %q %q' "$dir/ready" "$dir/ste/model-key" "$dir/bare/model-key")"
+    on_exit "$(printf 'drop_unready_keys %q %q %q %q %q' "$dir/ready" "$dir"/{ste,bare}/{model-key,cache})"
     [ -f "$root/skills/asd-ste100/SKILL.md" ] || fail "$root has no skills/asd-ste100, the judge's one skill"
     commit=$(checkout_commit "$root") || fail "cannot read the commit of $root with jj or git"
     for kind in ste bare; do
       P=$dir/$kind
+      drop_unready_keys "$dir/ready" "$P/cache"
       rm -rf "$P"
       mkdir -p "$P/home/.omp"
       install_model_route "$root" "judge-$kind" "$P" >"$P/install.log" 2>&1 ||
@@ -2155,7 +2173,6 @@ judge_profiles() {
 
 judge_keys() {
   local P=$1 agent=$2 keys=$3 host_command token exp deadline payload key_file read_from
-  (umask 077 && mkdir -p -- "$keys") || fail "judge-omp: cannot make $keys"
   if [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" = provider ]; then
     key_file=$(provider_key_file "$agent/models.yml")
     case $key_file in /*) ;; *) fail "judge-omp: $agent/models.yml does not read its key as \"!cat <absolute file>\"" ;; esac
@@ -2174,6 +2191,7 @@ judge_keys() {
   else
     host_command=$P/key/hawk-token
     [ -x "$host_command" ] || fail "judge-omp: the gateway profile $P has no key command $host_command"
+    restore_key_cache
     token=$("$host_command" 2>/dev/null) && [ -n "$token" ] ||
       fail "judge-omp: the gateway's key command gave no key; see $P/key/hawk-token.log"
     deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
@@ -2192,9 +2210,8 @@ judge_keys() {
   fi
   # shellcheck disable=SC2016 # the key command's own text, which expands when it runs
   (umask 077 && printf '#!/bin/sh\nkey=$(cat %s) && [ -n "$key" ] && printf "%%s\\n" "$key"\n' "$read_from" >"$keys/anthropic-key")
-  chmod 0700 "$keys/anthropic-key"
-  sed "s#!exec $host_command\"#!exec /opt/key/anthropic-key\"#g" "$agent/models.yml" >"$keys/models.yml"
-  if ! grep -q '!exec /opt/key/anthropic-key"' "$keys/models.yml" || grep -qF "$host_command" "$keys/models.yml"; then
+  sed "s#!exec $host_command\"#!exec /bin/sh /opt/key/anthropic-key\"#g" "$agent/models.yml" >"$keys/models.yml"
+  if ! grep -q '!exec /bin/sh /opt/key/anthropic-key"' "$keys/models.yml" || grep -qF "$host_command" "$keys/models.yml"; then
     fail "judge-omp: $agent/models.yml does not name the key command $host_command"
   fi
   [ -z "${key_file:-}" ] || printf '%s\n' "$key_file"
@@ -2349,8 +2366,8 @@ cmd_judge_omp() {
   fi
   P=$work/judge-profiles/$kind
   agent=$P/home/.omp/profiles/judge-$kind/agent
-  keys=$dir.key
-  rm -rf -- "$keys"
+  keys=$(mktemp -d -p /dev/shm skill-scenarios-judge.XXXXXXXX) ||
+    fail "judge-omp: could not make a private directory in /dev/shm for the judge's key"
   on_exit "$(printf 'stop_judge %q' "$keys")"
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
   printf 'model %s\nthinking %s\n' "$judge_model" "$judge_thinking" >"$dir/judge-model.txt"

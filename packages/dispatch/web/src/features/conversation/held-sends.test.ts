@@ -24,7 +24,9 @@ import { agentMessagesQuery } from "../../api/queries";
 import type { Comment, Message } from "../../api/types";
 import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
+import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
   FIRST_BACKOFF_MS,
   SEND_DEADLINE_MS,
@@ -34,6 +36,7 @@ import {
 } from "../writes/keyed-write";
 import { editBlocks } from "./block-spans";
 import {
+  composerSend,
   type HeldSend,
   type HeldSendOutcome,
   type HeldSends,
@@ -107,6 +110,158 @@ function retryHeld(store: HeldSends, mutationKey: MutationKey): void {
   store.retry(mutationKey);
 }
 
+test("manual Retry after reload sends the saved issue comment POST", async () => {
+  const tab = keptTab();
+  const path = "/api/v1/issues/CORE-1/comments";
+  const mutationKey = ["comment-composer", path];
+  const key = keyMinted(Date.now());
+  const draft = { ...request.draft, body: "Text in the restored composer" };
+  expect(
+    tab.page().keep({
+      carried: "POST",
+      detail: composerSend.keep?.({
+        draft: { ask: request.ask, draft },
+        mutationKey,
+        request: { ...request, draft, sendKey: key },
+        rowKey: key,
+      }),
+      key,
+      keyed: true,
+      kind: composerSend.name,
+      label: "Comment",
+      login: "alice",
+      made: "posted",
+      presentation: "composer",
+      pressedAt: Date.now(),
+      request: {
+        body: { body: "The original POST body", reply_to: "first-comment" },
+        method: "POST",
+        path,
+      },
+      sent: true,
+      state: { refusal: { kind: "stopped" }, status: "refused" },
+      target: null,
+    })
+  ).toBe(true);
+  const fetch = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({ id: "restored-comment" }, { status: 201 })
+  );
+  try {
+    const { held, writes } = heldOf(tab);
+    writes.resume("alice");
+    await settle();
+    expect(fetch).not.toHaveBeenCalled();
+    retryHeld(held, mutationKey);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const [sentPath, init] = fetch.mock.calls[0] ?? [];
+    expect(sentPath).toBe(path);
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe('{"body":"The original POST body","reply_to":"first-comment"}');
+    expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(key);
+    await waitFor(() => expect(held.get(mutationKey)).toBeUndefined());
+  } finally {
+    fetch.mockRestore();
+    tab.close();
+  }
+});
+
+test.each([
+  ["manual issue", { issueKey: "CORE-1", kind: "issue" }, "/api/v1/issues/CORE-1/asks", true],
+  [
+    "manual artifact",
+    { artifactId: "artifact-1", kind: "artifact", project: "CORE" },
+    "/api/v1/artifacts/artifact-1/asks",
+    true,
+  ],
+  ["automatic issue", { issueKey: "CORE-1", kind: "issue" }, "/api/v1/issues/CORE-1/asks", false],
+  [
+    "automatic artifact",
+    { artifactId: "artifact-1", kind: "artifact", project: "CORE" },
+    "/api/v1/artifacts/artifact-1/asks",
+    false,
+  ],
+] as const)(
+  "%s Ask replay after reload sends its original POST once",
+  async (_name, owner, path, manual) => {
+    const tab = keptTab();
+    const mutationKey = ["comment-composer", path];
+    const key = keyMinted(Date.now());
+    const draft = { body: "Different question in the restored composer", replacement: "" };
+    const ask = {
+      multiple: false,
+      options: [{ label: "Green" }, { label: "Blue" }],
+      urgency: "med",
+    } as const;
+    const body = {
+      multiple: true,
+      options: [{ label: "Red" }, { label: "Blue" }],
+      question: "Which original options?",
+      urgency: "high",
+    };
+    const original = JSON.stringify(body);
+    const statuses: number[] = [];
+    expect(
+      tab.page().keep({
+        carried: "POST",
+        detail: composerSend.keep?.({
+          draft: { ask, draft },
+          mutationKey,
+          request: { ...request, ask, draft, kind: "ask", owner, sendKey: key },
+          rowKey: key,
+        }),
+        key,
+        keyed: true,
+        kind: composerSend.name,
+        label: "Ask",
+        login: "alice",
+        made: "posted",
+        presentation: "composer",
+        pressedAt: Date.now(),
+        request: { body, method: "POST", path },
+        sent: true,
+        state: manual ? { refusal: { kind: "stopped" }, status: "refused" } : { status: "sending" },
+        target: null,
+      })
+    ).toBe(true);
+    async function answer(url: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+      if (
+        url !== path ||
+        init?.method !== "POST" ||
+        new Headers(init.headers).get("Idempotency-Key") !== key
+      ) {
+        throw new Error("Ask replay changed its method, path or key");
+      }
+      if (init.body !== original) {
+        statuses.push(422);
+        return Response.json(
+          { code: "KEY_REUSED", error: "The saved Ask used a different request body" },
+          { headers: { "Idempotency-Key": key }, status: 422 }
+        );
+      }
+      statuses.push(201);
+      return Response.json({ id: "restored-ask" }, { status: 201 });
+    }
+    answer.preconnect = () => {};
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(answer);
+    const { held, writes } = heldOf(tab);
+    try {
+      writes.resume("alice");
+      if (manual) {
+        await settle();
+        expect(fetch).not.toHaveBeenCalled();
+        retryHeld(held, mutationKey);
+      }
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      expect(statuses).toEqual([201]);
+      await waitFor(() => expect(held.get(mutationKey)).toBeUndefined());
+    } finally {
+      writes.clear();
+      fetch.mockRestore();
+      tab.close();
+    }
+  }
+);
+
 test("one send per composer name: out refuses another, refused gives way", async () => {
   const first = Promise.withResolvers<unknown>();
   const createComment = spyOn(api, "createComment")
@@ -152,6 +307,42 @@ test("a send that lands, with or without its answer, refreshes its session", asy
     }
   }
 });
+
+for (const kind of ["comment", "message"] as const) {
+  test(`a held ${kind} reply sent from the Inbox refreshes the thread's root read after its composer left`, async () => {
+    const client = signedIn();
+    const { held } = heldOf(keptTab(), client);
+    const answer = Promise.withResolvers<never>();
+    const send =
+      kind === "comment"
+        ? spyOn(api, "createComment").mockReturnValue(answer.promise)
+        : spyOn(api, "createMessage").mockReturnValue(answer.promise);
+    const queryKey =
+      kind === "comment" ? commentQuery("root").queryKey : messageQuery("CORE-1", "root").queryKey;
+    const observer = new QueryObserver(client, {
+      queryKey,
+      initialData: ["Root"],
+      queryFn: async () => ["Root", "My reply"],
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    const stop = observer.subscribe(() => {});
+    const key = [INBOX_THREAD_SEND, "root"];
+    try {
+      held.send(key, {
+        ...request,
+        replyTo: { actor: { id: "bob", kind: "user" }, excerpt: "", id: "root", parentKind: kind },
+      });
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      answer.resolve({} as never);
+      await waitFor(() => expect(held.get(key)).toBeUndefined());
+      expect(observer.getCurrentResult().data).toEqual(["Root", "My reply"]);
+    } finally {
+      stop();
+      send.mockRestore();
+      client.clear();
+    }
+  });
+}
 
 test("a send to a session lands with its press and the read of its conversation", async () => {
   const client = signedIn();
@@ -201,8 +392,7 @@ test("a send to a session lands with its press and the read of its conversation"
 
 test("a refusal survives a reload with the draft written over it, until it is discarded", async () => {
   const tab = keptTab();
-  const refused = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValueOnce(refused);
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValueOnce(verdict);
   const before = heldOf(tab).held;
   try {
     before.send(agentKey, agentSend);
@@ -217,8 +407,8 @@ test("a refusal survives a reload with the draft written over it, until it is di
     expect(held).toMatchObject({ draft: rewritten, status: "refused" });
     expect(held?.request).toEqual(agentSend);
     expect(held?.status === "refused" && held.refusal).toMatchObject({
-      code: "KEY_REUSED",
-      status: 422,
+      code: "COMMENT_INPUT",
+      status: 400,
     });
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
     expect(after.discard(agentKey)).toBe(true);
@@ -403,6 +593,33 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
       delivery: "steer",
       reply_to: "comment-3",
     });
+  } finally {
+    createComment.mockRestore();
+    tab.close();
+  }
+});
+
+test("a held comment on several table cells keeps its anchor across a reload", async () => {
+  const tab = keptTab();
+  const createComment = spyOn(api, "createComment").mockReturnValue(
+    Promise.withResolvers<Comment>().promise
+  );
+  const key: MutationKey = ["margin-composer", "send-apart"];
+  const anchor = {
+    apart: true,
+    artifact: "artifact-1",
+    mark_id: "mark-1",
+    quote: "b1\nb2",
+  } as const;
+  try {
+    heldOf(tab).held.send(key, { ...request, anchor, sendKey: "send-apart" });
+    await settle();
+    pressedLongAgo(tab, "send-apart");
+
+    const { held: after, writes } = heldOf(tab);
+    writes.resume("alice");
+    await settle();
+    expect(after.get(key)?.request.anchor).toEqual(anchor);
   } finally {
     createComment.mockRestore();
     tab.close();

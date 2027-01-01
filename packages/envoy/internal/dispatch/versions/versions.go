@@ -10,10 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 type Querier interface {
@@ -32,7 +33,41 @@ func CheckSchemaVersion(schemaVersion int) error {
 	return nil
 }
 
-func CheckTransactionInserts(ctx context.Context, tx pgx.Tx, inserts int) error {
+var versionTables = [...]string{"artifact_version_forms", "artifact_versions"}
+
+type tableWrites struct{ inserted, updated, deleted int64 }
+
+type versionTableWrites [len(versionTables)]tableWrites
+
+// TransactionInserts runs the statements that Insert makes in one transaction, and checks that
+// nothing else in that transaction wrote the version tables.
+type TransactionInserts struct{ own versionTableWrites }
+
+// Exec runs in tx a statement that Insert made for one version. The server counts an update by the
+// statement's triggers as it counts any other, so only counts read right before and right after the
+// statement tell whose an update is.
+func (t *TransactionInserts) Exec(ctx context.Context, tx pgx.Tx, statement string, args ...any) error {
+	before, err := readVersionTableWrites(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	after, err := readVersionTableWrites(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for i := range t.own {
+		t.own[i].inserted++
+		t.own[i].updated += after[i].updated - before[i].updated
+	}
+	return nil
+}
+
+// Check refuses tx when a statement that Exec did not run wrote a version table, itself or through a
+// trigger, and when the server counts no writes.
+func (t *TransactionInserts) Check(ctx context.Context, tx pgx.Tx) error {
 	var counting string
 	if err := tx.QueryRow(ctx, `select current_setting('track_counts')`).Scan(&counting); err != nil {
 		return fmt.Errorf("read whether the server counts the transaction's writes (track_counts): %w", err)
@@ -40,34 +75,29 @@ func CheckTransactionInserts(ctx context.Context, tx pgx.Tx, inserts int) error 
 	if counting != "on" {
 		return fmt.Errorf("the version tables' writes cannot be checked: track_counts is %s, so the server counts no writes", counting)
 	}
-	rows, err := tx.Query(ctx, `
-		select c.relname::text, coalesce(s.n_tup_ins, 0), coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0)
-		  from pg_class c
-		  left join pg_stat_xact_user_tables s on s.relid = c.oid
-		 where c.oid in ('public.artifact_versions'::regclass, 'public.artifact_version_forms'::regclass)
-		 order by c.relname`)
+	writes, err := readVersionTableWrites(ctx, tx)
 	if err != nil {
-		return fmt.Errorf("read the transaction's writes of the version tables: %w", err)
+		return err
 	}
-	type writes struct {
-		table                      string
-		inserted, updated, deleted int64
-	}
-	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (writes, error) {
-		var w writes
-		err := row.Scan(&w.table, &w.inserted, &w.updated, &w.deleted)
-		return w, err
-	})
-	if err != nil {
-		return fmt.Errorf("read the transaction's writes of the version tables: %w", err)
-	}
-	for _, w := range tables {
-		if w.inserted != int64(inserts) || w.updated != 0 || w.deleted != 0 {
-			return fmt.Errorf("%s was written outside Insert: the transaction's counts there are %d inserted, %d updated and %d deleted, where %d versions written through Insert make %d inserts and nothing else",
-				w.table, w.inserted, w.updated, w.deleted, inserts, inserts)
+	for i, table := range versionTables {
+		if all, own := writes[i], t.own[i]; all != own {
+			return fmt.Errorf("%s was written outside Insert: the transaction's counts there are %d inserted, %d updated and %d deleted, where %d versions written through Insert make %d inserts and nothing else, apart from %d updates by their triggers, which these counts leave out",
+				table, all.inserted, all.updated-own.updated, all.deleted, own.inserted, own.inserted, own.updated)
 		}
 	}
 	return nil
+}
+
+func readVersionTableWrites(ctx context.Context, tx pgx.Tx) (versionTableWrites, error) {
+	var forms, versions tableWrites
+	if err := tx.QueryRow(ctx, `
+		select pg_stat_get_xact_tuples_inserted(forms), pg_stat_get_xact_tuples_updated(forms), pg_stat_get_xact_tuples_deleted(forms),
+		       pg_stat_get_xact_tuples_inserted(versions), pg_stat_get_xact_tuples_updated(versions), pg_stat_get_xact_tuples_deleted(versions)
+		  from (values ('public.artifact_version_forms'::regclass, 'public.artifact_versions'::regclass)) as version_tables (forms, versions)`).
+		Scan(&forms.inserted, &forms.updated, &forms.deleted, &versions.inserted, &versions.updated, &versions.deleted); err != nil {
+		return versionTableWrites{}, fmt.Errorf("read the transaction's writes of the version tables: %w", err)
+	}
+	return versionTableWrites{forms, versions}, nil
 }
 
 type Form struct {
@@ -101,17 +131,7 @@ func (f Form) head() bool {
 
 func (f Form) HasTextForm() bool { return f.head() }
 
-func (f Form) HasTaskRunStarts() bool { return f.taskRunStarts }
-
 func ReadForm(ctx context.Context, q Querier) (Form, error) {
-	return readForm(ctx, q, "artifact_version_forms")
-}
-
-func ReadFormIn(ctx context.Context, q Querier, schema string) (Form, error) {
-	return readForm(ctx, q, pgx.Identifier{schema, "artifact_version_forms"}.Sanitize())
-}
-
-func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 	var has, taskRunStarts bool
 	err := q.QueryRow(ctx, `
 		select exists (
@@ -124,7 +144,7 @@ func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 			  from pg_attribute
 			 where attrelid = to_regclass($1)
 			   and attname = 'task_run_starts' and attnum > 0 and not attisdropped
-		)`, relation).Scan(&has, &taskRunStarts)
+		)`, "artifact_version_forms").Scan(&has, &taskRunStarts)
 	if err != nil {
 		return Form{}, fmt.Errorf("read artifact_version_forms from catalog: %w", err)
 	}
@@ -169,10 +189,6 @@ func SearchSizeOf(alias string) string {
 	return "pg_column_size(" + colPrefix(alias) + "search)"
 }
 
-func SetSearch(value string) string {
-	return "search = " + value
-}
-
 func IsDocument(alias string) string {
 	return "(" + colPrefix(alias) + "markdown is not null or exists (select " + formRowOf(alias) +
 		" and version_form.text_form is not null))"
@@ -196,14 +212,6 @@ func (f Form) TextOf(alias string) string {
 		return TextOf(alias)
 	}
 	return colPrefix(alias) + "markdown"
-}
-
-func (f Form) SizeOf(alias string) string {
-	if f.head() {
-		return SizeOf(alias)
-	}
-	p := colPrefix(alias)
-	return "coalesce(" + p + "size, octet_length(" + p + "markdown))"
 }
 
 func (f Form) DocumentSizeOf(alias string) string {
@@ -234,89 +242,9 @@ func (f Form) IsDocument(alias string) string {
 	return "(" + colPrefix(alias) + "markdown is not null)"
 }
 
-func (f Form) CopyColumns() []string {
-	columns := [...]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at", "schema_version", "task_run_starts"}
-	if !f.head() {
-		return columns[:7]
-	}
-	if !f.taskRunStarts {
-		return columns[:8]
-	}
-	return columns[:]
-}
-
-func (f Form) CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int, taskRunStarts map[string]int) ([]any, error) {
-	if f.schema == noSchema {
-		return nil, errUnsetForm
-	}
-	if f.head() {
-		if err := CheckSchemaVersion(schemaVersion); err != nil {
-			return nil, err
-		}
-		if f.taskRunStarts {
-			return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion, taskRunStarts}, nil
-		}
-		return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion}, nil
-	}
-	return []any{id, artifactID, number, markdown, authors, named, createdAt}, nil
-}
-
-type Copier interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	CopyFrom(ctx context.Context, tableName pgx.Identifier, columnNames []string, rowSrc pgx.CopyFromSource) (int64, error)
-}
-
-const makeCopiedVersions = `
-	create temporary table if not exists artifact_versions_copied (
-		id uuid, artifact_id uuid, number integer, markdown text, authors jsonb, named boolean,
-		created_at timestamptz, schema_version integer, task_run_starts jsonb
-	) on commit drop`
-
-const writeCopiedVersionsPrefix = `
-	with copied as (
-		delete from pg_temp.artifact_versions_copied returning *
-	), written as (
-		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
-		select id, artifact_id, number, markdown, authors, named, created_at from copied order by number desc
-		returning id
-	)`
-
-const writeCopiedVersions = writeCopiedVersionsPrefix + `
-	insert into public.artifact_version_forms (version_id, schema_version)
-	select copied.id, copied.schema_version from copied join written on written.id = copied.id`
-
-const writeCopiedVersionsWithTaskRuns = writeCopiedVersionsPrefix + `
-	insert into public.artifact_version_forms (version_id, schema_version, task_run_starts)
-	select copied.id, copied.schema_version, copied.task_run_starts from copied join written on written.id = copied.id`
-
-func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
-	if f.schema == noSchema {
-		return errUnsetForm
-	}
-	if !f.head() {
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"}, f.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
-			return fmt.Errorf("copy the version rows: %w", err)
-		}
-		return nil
-	}
-	if _, err := tx.Exec(ctx, makeCopiedVersions); err != nil {
-		return fmt.Errorf("make the table the version rows are copied into: %w", err)
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "artifact_versions_copied"}, f.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
-		return fmt.Errorf("copy the version rows: %w", err)
-	}
-	statement := writeCopiedVersions
-	if f.taskRunStarts {
-		statement = writeCopiedVersionsWithTaskRuns
-	}
-	if _, err := tx.Exec(ctx, statement); err != nil {
-		return fmt.Errorf("write the copied version rows with their form rows: %w", err)
-	}
-	return nil
-}
-
 const DeleteVersionsOf = `
-	with gone as (delete from artifact_versions where artifact_id = $1 returning id)
+	with gone as (delete from artifact_versions where artifact_id = $1 returning id),
+	owed as (delete from public.artifact_version_pass_owed where artifact_id = $1)
 	delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id`
 
 type Stored struct {
@@ -328,7 +256,7 @@ type Stored struct {
 }
 
 func (s Stored) Admit() error {
-	return pmdoc.AdmitDeclared(s.SchemaVersion)
+	return pmdoc.AdmitDeclared(s.SchemaVersion, s.Text)
 }
 
 func (s Stored) Tree() (*pmdoc.Node, error) {
@@ -338,13 +266,13 @@ func (s Stored) Tree() (*pmdoc.Node, error) {
 	return pmdoc.ParseRendering(s.Text)
 }
 
-var storedColumns = HeadForm.storedColumns()
+const storedFormRow = `from public.artifact_version_forms version_form where version_form.version_id = v.id`
 
-func (f Form) storedColumns() string {
-	return `v.number, ` + f.TextOf("v") + `, not ` + f.IsDocument("v") + `, coalesce(` + f.SchemaVersionOf("v") + `, 0), v.renderer_version`
-}
+const storedColumns = `v.number, case when v.markdown is not null then v.markdown else artifact_version_text(v.artifact_id, v.number) end, ` +
+	`not (v.markdown is not null or exists (select ` + storedFormRow + ` and version_form.text_form is not null)), ` +
+	`coalesce((select version_form.schema_version ` + storedFormRow + `), 0), v.renderer_version`
 
-var versionColumns = storedColumns + `, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256`
+const versionColumns = storedColumns + `, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256`
 
 type Metadata struct {
 	Number    int
@@ -389,8 +317,7 @@ func wrapReadError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "XX001" {
+	if sqlstate.Read(err).Is(pgerrcode.DataCorrupted) {
 		return fmt.Errorf("%w: %w", ErrCorruptVersion, err)
 	}
 	return err
@@ -420,18 +347,16 @@ func Version(ctx context.Context, q Querier, artifactID string, number int) (Met
 	return metadata, stored, nil
 }
 
-var (
-	headTextsQuery = HeadForm.textsQuery()
-	baseTextsQuery = BaseForm.textsQuery()
-)
-
-func (f Form) textsQuery() string {
-	return `
-		select ` + f.storedColumns() + `
+const textsQueryTail = `
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid and v.number = any($2::int[])
 	`
-}
+
+const headTextsQuery = `
+		select ` + storedColumns + textsQueryTail
+
+const baseTextsQuery = `
+		select v.number, v.markdown, not (v.markdown is not null), coalesce(null::integer, 0), v.renderer_version` + textsQueryTail
 
 func Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (map[int]Stored, error) {
 	return HeadForm.Texts(ctx, q, artifactID, numbers)
@@ -444,11 +369,13 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 	if len(numbers) == 0 {
 		return map[int]Stored{}, nil
 	}
-	query := baseTextsQuery
+	var rows pgx.Rows
+	var err error
 	if f.head() {
-		query = headTextsQuery
+		rows, err = q.Query(ctx, headTextsQuery, artifactID, numbers)
+	} else {
+		rows, err = q.Query(ctx, baseTextsQuery, artifactID, numbers)
 	}
-	rows, err := q.Query(ctx, query, artifactID, numbers)
 	if err != nil {
 		return nil, wrapReadError(err)
 	}
@@ -481,14 +408,6 @@ func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadat
 	}
 	metadata.Size = size
 	return metadata, stored, docUpdateVersion, nil
-}
-
-func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
-	err = q.QueryRow(ctx, MatchStatement, artifactID, text).Scan(&matched, &newest)
-	if err != nil {
-		return nil, nil, wrapReadError(err)
-	}
-	return matched, newest, nil
 }
 
 const MatchStatement = `

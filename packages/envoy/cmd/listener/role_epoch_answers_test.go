@@ -64,8 +64,7 @@ func (r *epochAnswerRig) serve(t *testing.T, method, path, body string) *httptes
 
 func serveEpochRoute(t *testing.T, routes http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	recorder := httptest.NewRecorder()
-	routes.ServeHTTP(recorder, httptest.NewRequest(method, path, strings.NewReader(body)))
+	recorder := answeredByTheGiveUp(t, routes, httptest.NewRequest(method, path, strings.NewReader(body)))
 	t.Logf("%s %s %s answered %d (Retry-After %q): %s", method, path, body, recorder.Code, recorder.Header().Get("Retry-After"), strings.TrimSpace(recorder.Body.String()))
 	return recorder
 }
@@ -262,7 +261,7 @@ func renewEpochRole(t *testing.T, registry *store.Registry, sessionID, instance,
 	if err != nil {
 		t.Fatalf("read %s's interest record: %v", sessionID, err)
 	}
-	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, 0, nil, nil, nil)
+	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, 0, nil, store.HolderStatement{})
 	if err != nil || !slices.Contains(renewal.Renewed, role) {
 		t.Fatalf("UNKNOWN: %s's renewal renewed %v (%v), not %s's claim, so the row tests nothing", sessionID, renewal.Renewed, err, role)
 	}
@@ -575,9 +574,9 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		refused := rig.serve(t, http.MethodPost, "/v1/roles/set-if-holder", conditionalClaim(claimant, secondProcess))
 
 		conflict := decodeEpochConflict(t, refused)
-		if refused.Code != http.StatusConflict || conflict.Code != "holder_condition_failed" || conflict.Role != role || conflict.Holder != holder {
-			t.Fatalf("%s's holder-conditional claim of %s, held by %s, answered %d %s, want the 409 holder_condition_failed naming %s",
-				claimant, role, holder, refused.Code, strings.TrimSpace(refused.Body.String()), holder)
+		if refused.Code != http.StatusConflict || conflict.Code != listenerwire.CodeHolderConditionFailed || conflict.Role != role || conflict.Holder != holder {
+			t.Fatalf("%s's holder-conditional claim of %s, held by %s, answered %d %s, want the 409 %s naming %s",
+				claimant, role, holder, refused.Code, strings.TrimSpace(refused.Body.String()), listenerwire.CodeHolderConditionFailed, holder)
 		}
 		requireAnswerHolderEpoch(t, "the holder-conditional claim's 409", refused, want.HolderEpoch())
 
@@ -728,39 +727,55 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		requireClaimedAtFollowsTheGrant(t, false, "ses_epoch_claimed_gone", "ses_epoch_claimed_gone_next", "epoch-answer-claimed-gone")
 	})
 
-	t.Run("I-A16 the role read's 200 for a claim whose record holds no grant time names its holder with no claimed_at, before a renewal binds it an epoch and after", func(t *testing.T) {
+	t.Run("I-A16 the role read's 200 and its 404 for a lapsed holder name the holder of a claim whose record holds no grant time with no claimed_at, before a renewal binds it an epoch and after", func(t *testing.T) {
 		t.Parallel()
-		const holder, role = "ses_epoch_no_grant_time", "epoch-answer-no-grant-time"
 		rig := newEpochAnswerRig(t)
-		rig.live(t, holder)
-		if _, err := registryRoleKV(t, rig.registry).Create(role, []byte(holder)); err != nil {
-			t.Fatalf("store %s's claim as the bare session id %s: %v", role, holder, err)
-		}
-		bare := epochLeaderClaim(t, rig.registry, role)
-		if bare.Revision == 0 || bare.HolderSessionID != holder || bare.ClaimedAt != 0 || bare.RenewedAt != 0 || bare.HolderEpoch() != 0 {
-			t.Fatalf("UNKNOWN: the leader holds %+v for %s, not the bare session id %s with no grant time, renewal or epoch, so the row tests nothing", bare, role, holder)
-		}
-		readNoGrantTime := func(step string, claim store.RoleClaim) *httptest.ResponseRecorder {
-			t.Helper()
-			answer := rig.serve(t, http.MethodGet, "/v1/roles/"+role, "")
-			var read listenerwire.RoleHolder
-			if err := json.Unmarshal(answer.Body.Bytes(), &read); err != nil {
-				t.Fatalf("decode %s: %v", answer.Body.String(), err)
+		for _, row := range []struct {
+			holder, role string
+			live         bool
+			status       int
+			reason       string
+		}{
+			{holder: "ses_epoch_no_grant_time", role: "epoch-answer-no-grant-time", live: true, status: http.StatusOK},
+			{holder: "ses_epoch_no_grant_time_gone", role: "epoch-answer-no-grant-time-gone", status: http.StatusNotFound, reason: "holder_lapsed"},
+		} {
+			if row.live {
+				rig.live(t, row.holder)
 			}
-			if answer.Code != http.StatusOK || read.Holder != holder || read.ClaimRevision != claim.Revision {
-				t.Fatalf("GET /v1/roles/%s after %s answered %d %+v, want the 200 naming %s at claim revision %d", role, step, answer.Code, read, holder, claim.Revision)
+			if _, err := registryRoleKV(t, rig.registry).Create(row.role, []byte(row.holder)); err != nil {
+				t.Fatalf("store %s's claim as the bare session id %s: %v", row.role, row.holder, err)
 			}
-			requireNoClaimedAt(t, "GET /v1/roles/"+role+" after "+step, answer)
-			return answer
-		}
+			bare := epochLeaderClaim(t, rig.registry, row.role)
+			if bare.Revision == 0 || bare.HolderSessionID != row.holder || bare.ClaimedAt != 0 || bare.RenewedAt != 0 || bare.HolderEpoch() != 0 {
+				t.Fatalf("UNKNOWN: the leader holds %+v for %s, not the bare session id %s with no grant time, renewal or epoch, so the row tests nothing", bare, row.role, row.holder)
+			}
+			readNoGrantTime := func(step string, claim store.RoleClaim) *httptest.ResponseRecorder {
+				t.Helper()
+				answer := rig.serve(t, http.MethodGet, "/v1/roles/"+row.role, "")
+				var read struct {
+					Reason        string `json:"reason"`
+					Holder        string `json:"holder"`
+					ClaimRevision uint64 `json:"claim_revision"`
+				}
+				if err := json.Unmarshal(answer.Body.Bytes(), &read); err != nil {
+					t.Fatalf("decode %s: %v", answer.Body.String(), err)
+				}
+				if answer.Code != row.status || read.Reason != row.reason || read.Holder != row.holder || read.ClaimRevision != claim.Revision {
+					t.Fatalf("GET /v1/roles/%s after %s answered %d %+v, want %d (reason %q) naming %s at claim revision %d",
+						row.role, step, answer.Code, read, row.status, row.reason, row.holder, claim.Revision)
+				}
+				requireNoClaimedAt(t, "GET /v1/roles/"+row.role+" after "+step, answer)
+				return answer
+			}
 
-		requireNoHolderEpoch(t, "GET /v1/roles/"+role+" after the bare session id's store", readNoGrantTime("the bare session id's store", bare))
+			requireNoHolderEpoch(t, "GET /v1/roles/"+row.role+" after the bare session id's store", readNoGrantTime("the bare session id's store", bare))
 
-		if _, err := rig.registry.Upsert(store.Interest{SessionID: holder, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
-			t.Fatalf("register %s's interest in %s's lane topic: %v", holder, role, err)
+			if _, err := rig.registry.Upsert(store.Interest{SessionID: row.holder, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + row.role}); err != nil {
+				t.Fatalf("register %s's interest in %s's lane topic: %v", row.holder, row.role, err)
+			}
+			renewed := renewEpochRole(t, rig.registry, row.holder, holdingProcess, row.role, bare)
+			requireAnswerHolderEpoch(t, "GET /v1/roles/"+row.role+" after its renewal", readNoGrantTime("its renewal", renewed), renewed.HolderEpoch())
 		}
-		renewed := renewEpochRole(t, rig.registry, holder, holdingProcess, role, bare)
-		requireAnswerHolderEpoch(t, "GET /v1/roles/"+role+" after its renewal", readNoGrantTime("its renewal", renewed), renewed.HolderEpoch())
 	})
 
 	t.Run("I-A19 an echo's repeat names its sender as the holder and carries no epoch of the earlier holder's claim", func(t *testing.T) {

@@ -101,7 +101,6 @@
 ["TestAReadingThatPanicsNowAndThenWithReadingsBetweenLeavesTheTrimmerOn"]	300
 ["TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused"]	300
 ["TestARealRolesAgentIsAdmittedAndItsChildIsRefused"]	300
-["TestAReapingControllerShimsAdoptedOrphansAreNotSpared"]	300
 ["TestAReclaimableRootUnderALinkedElementIsSkippedAndTheRestAreSwept"]	300
 ["TestARecurringPeakAtSweepStartsRaisesNoEpisodeOnEveryCycle"]	300
 ["TestARefusalThatDoesNotChangeIsLoggedOnce"]	300
@@ -246,10 +245,7 @@
 ["TestAnUnreadableVolumesLineThatPanicsIsWrittenAtTheNextInterval"]	300
 ["TestCheckTestPostgresRunsEveryStepAndStopsTheServer"]	300
 ["TestClaudeKeeperRefusesASessionIDThatIsNoUUID"]	300
-["TestControllerClassifierMarksNoAgent"]	300
 ["TestControllerDrainPIDOneHelper"]	300
-["TestControllerDrainRunningHeldPIDOneHelper"]	300
-["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerStartedSinceTheBandsLastReadingBeforeTheSleepingWorkers"]	300
@@ -429,7 +425,6 @@
 ["TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace"]	300
 ["TestTheContainersStopEndsEveryRoleWithinOneStopGrace"]	300
 ["TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInsideTheGrace"]	300
-["TestTheControllerPodsDrainLeavesARunningHeldChildToFinish"]	300
 ["TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits"]	300
 ["TestTheControllersLauncherInAMicroVMRunsTheGuestWatch"]	300
 ["TestTheControllersLauncherServesTheMetadataEndpoint"]	300
@@ -445,7 +440,6 @@
 ["TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry"]	300
 ["TestTheDerivationRefusesACloneThatIsASymlinkBeforeTheSweepStarts"]	300
 ["TestTheDerivationRefusesAPointerThatNamesNoEntryItCanRead"]	300
-["TestTheDrainsSignalsPassOverAProcessTheyMayNotSignal"]	300
 ["TestTheEndOfItsConnectionEndsTheWaitOfAStartForItsCredential"]	300
 ["TestTheEpisodeNumberFollowsTheVolumeAcrossTheMarks"]	300
 ["TestTheFirstPassKeepsALockAProcessHoldsOpen"]	300

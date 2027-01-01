@@ -1,6 +1,7 @@
 /** @stack real each operator form and each chip narrows a list the server answers */
 import { createComment, createIssue, createProject, patchIssue } from "./api";
 import { controlRow, openFilterPanel } from "./filters";
+import { changeItems } from "./hand-written-rows";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { pressOnceTheShellListens } from "./keyboard";
 import { sql } from "./psql";
@@ -141,7 +142,7 @@ test("each chip narrows the same list and reads back in the words the person cho
     { login: "bob" }
   );
   const older = await createComment(kept.key, { body: "The astrolabe arrived last week." });
-  await sql(
+  await changeItems(
     `update comments set created_at = now() - interval '10 days', edited_at = edited_at where id = '${older.id}'`
   );
   for (const comment of [ready, kernel, retired, polished, older]) {
@@ -187,8 +188,11 @@ test("each chip narrows the same list and reads back in the words the person cho
       .click();
     await expect(options).toHaveCount(3);
 
-    await narrow.getByLabel("Author").fill("alice");
-    await narrow.getByLabel("Author").press("Enter");
+    await narrow.getByRole("button", { exact: true, name: "Author" }).click();
+    await page
+      .getByRole("listbox", { name: "Author options" })
+      .getByRole("option", { exact: true, name: "alice" })
+      .click();
     await expect(options).toHaveCount(2);
 
     await narrow.getByLabel("Updated since").fill(since.value);
@@ -206,7 +210,9 @@ test("each chip narrows the same list and reads back in the words the person cho
 
     await narrow.getByRole("button", { name: "Remove Author alice filter" }).click();
     await expect(options).toHaveCount(2);
-    await expect((await openFilterPanel(page, dialog)).getByLabel("Author")).toBeVisible();
+    await expect(
+      (await openFilterPanel(page, dialog)).getByRole("button", { exact: true, name: "Author" })
+    ).toBeVisible();
   } finally {
     await context.close();
   }

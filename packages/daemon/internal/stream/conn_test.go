@@ -309,7 +309,7 @@ func TestEventsCarryTheTurnInWireOrderAndNoAck(t *testing.T) {
 		TurnStart{Claim: testClaim},
 		ToolStep{Claim: testClaim, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: conn.Sequence()},
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		Closed{Claim: testClaim},
 	}
 	var got []Event
@@ -346,12 +346,13 @@ func TestAToolStepEventRecordsACallsEndAndAnUnmodelledFrameIsDropped(t *testing.
 func TestAMessageEndNamesTheModelThatAnswered(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
+	sequence := h.conn().Sequence()
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"implement the plan"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"<synthetic>"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":""}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
 	p.conn.Close()
-	want := Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration}
+	want := Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: sequence}
 	if got := h.next(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event = %#v, want %#v: the user's and the synthetic message name no model that answered", got, want)
 	}
@@ -366,16 +367,17 @@ func TestAMessageEndNamesTheModelThatAnswered(t *testing.T) {
 func TestAMessageEndNamingAModelNoStoreTakesAnswersWithNoModel(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
+	sequence := h.conn().Sequence()
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"first","model":"first-model"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"secret\u0000model"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"secret\u0000provider","model":"second-model"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
 	p.conn.Close()
 	for _, want := range []Event{
-		Answered{Claim: testClaim, Provider: "first", Model: "first-model", Generation: testGeneration},
-		Answered{Claim: testClaim, Generation: testGeneration},
-		Answered{Claim: testClaim, Generation: testGeneration},
-		Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration},
+		Answered{Claim: testClaim, Provider: "first", Model: "first-model", Generation: testGeneration, ConnSequence: sequence},
+		Answered{Claim: testClaim, Generation: testGeneration, ConnSequence: sequence},
+		Answered{Claim: testClaim, Generation: testGeneration, ConnSequence: sequence},
+		Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: sequence},
 		Closed{Claim: testClaim},
 	} {
 		if got := h.next(); !reflect.DeepEqual(got, want) {
@@ -449,7 +451,7 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true})
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: "no model"}})
 	want := []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "completed", Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "aborted", Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Generation: testGeneration},
@@ -475,7 +477,7 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 		`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true},` +
 		"\"sessionSettled\":true}\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
 			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5", Generation: testGeneration},
 	} {
@@ -505,7 +507,7 @@ func TestAPromptResultCarriesTheTurnSequenceTheBridgeNames(t *testing.T) {
 	p.send(shimwire.AgentEnd{})
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"completed","turnSequence":7}` + "\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "completed", TurnSequence: 7, Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
@@ -526,7 +528,7 @@ func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"error","sessionSettled":true,` +
 		`"error":{"message":"503 cyber_policy: synthetic refusal text","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}` + "\n")
 	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Generation: testGeneration},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
 			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy", Generation: testGeneration},
 	} {
@@ -901,7 +903,7 @@ func TestChunkSequencesInterleavedWithWholeFramesReassemble(t *testing.T) {
 		if !state.IsStreaming {
 			t.Fatal("GetState lost the chunked answer's isStreaming")
 		}
-		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}}
+		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Generation: testGeneration}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Generation: testGeneration}}
 		var got []Event
 		for range want {
 			got = append(got, h.next())
@@ -932,12 +934,37 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want the interrupting TurnStart", event)
 	}
-	if event := h.next(); event != (TurnEnd{Claim: testClaim}) {
+	if event := h.next(); event != (TurnEnd{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want the plain agent_end's TurnEnd and nothing from the dropped sequence", event)
 	}
 	logs := h.logs.Lines()
 	if len(logs) == 0 || !strings.Contains(logs[0], "abandoned after 2 of") {
 		t.Fatalf("logs = %q, want the abandoned sequence named first", logs)
+	}
+}
+
+func TestTheHelloAckAnnouncesTurnEndAcksAndANumberedTurnEndIsAcknowledged(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.dial()
+	p.send(shimwire.Hello2{BootToken: testToken})
+	if ack := p.expect(shimwire.TypeHelloAck).(shimwire.HelloAck); !ack.TurnEndAcks {
+		t.Fatalf("hello_ack = %#v, want it to say the daemon acknowledges turn ends", ack)
+	}
+	if event, ok := h.next().(Hello); !ok {
+		t.Fatalf("first event = %#v, want Hello", event)
+	}
+	p.send(shimwire.AgentEnd{TurnEnd: 7})
+	p.send(shimwire.AgentEnd{})
+	for _, want := range []Event{TurnEnd{Claim: testClaim, Number: 7, Generation: testGeneration}, TurnEnd{Claim: testClaim, Generation: testGeneration}} {
+		if event := h.next(); event != want {
+			t.Fatalf("event = %#v, want %#v", event, want)
+		}
+	}
+	if err := h.conn().AckTurnEnd(context.Background(), 7); err != nil {
+		t.Fatalf("AckTurnEnd: %v", err)
+	}
+	if ack := p.expect(shimwire.TypeTurnEndAck).(shimwire.TurnEndAck); ack.TurnEnd != 7 {
+		t.Fatalf("turn_end_ack = %#v, want turn end 7", ack)
 	}
 }
 
@@ -1502,6 +1529,9 @@ func TestReadUnpushedAsksTheShimAndReadsItsResult(t *testing.T) {
 			if reason := runtime.RefusalReason(err); reason != tc.reason {
 				t.Fatalf("runtime.RefusalReason(%v) = %q, want the far side's words %q", err, reason, tc.reason)
 			}
+			if frame, want := refusalFrame(err), tc.answer("", "").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
+			}
 			for _, sentinel := range []error{runtime.ErrPromptRefused, runtime.ErrTokenRefused} {
 				if errors.Is(err, sentinel) {
 					t.Fatalf("a refused read is %v", sentinel)
@@ -1533,8 +1563,9 @@ func TestAgentSecretsEnrollmentRefusalIsARefusedError(t *testing.T) {
 	p.send(shimwire.AgentSecretsEnrollmentResult{ID: request.ID, OK: false, Error: "key dir is read-only"})
 	err := awaitResult(t, result)
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsEnrollment || refused.Reason != "key dir is read-only" {
-		t.Fatalf("err = %v, want a RefusedError with the shim's reason", err)
+	if !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsEnrollment || refused.Reason != "key dir is read-only" ||
+		refusalFrame(err) != shimwire.TypeAgentSecretsEnrollmentResult {
+		t.Fatalf("err = %v, want a RefusedError with the shim's reason, from its result frame", err)
 	}
 }
 
@@ -1590,11 +1621,22 @@ func TestATokenRequestTheShimCannotAnswerIsRefused(t *testing.T) {
 			if !errors.Is(err, runtime.ErrTokenRefused) || !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsToken {
 				t.Fatalf("err = %v, want a RefusedError that is runtime.ErrTokenRefused", err)
 			}
+			if frame, want := refusalFrame(err), answer("").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
+			}
 			if errors.Is(err, runtime.ErrPromptRefused) {
 				t.Fatal("a refused token request reads as a refused prompt")
 			}
 		})
 	}
+}
+
+func refusalFrame(err error) string {
+	var refusal interface{ RefusalFrame() string }
+	if errors.As(err, &refusal) {
+		return refusal.RefusalFrame()
+	}
+	return ""
 }
 
 func readWorkspace(ctx context.Context, conn *Conn, timeout time.Duration) (<-chan error, *runtime.WorkspaceWork) {
@@ -1815,6 +1857,10 @@ func TestARefusalInsideAWorkspaceWorkResultIsAskedAgain(t *testing.T) {
 		{"a malformed answer", shimwire.WorkspaceWorkResult{OK: true, Head: "not-a-commit"}, func(err error) bool {
 			return errors.Is(err, shimwire.ErrMalformedFrame)
 		}},
+		{"a refusal that reports work", shimwire.WorkspaceWorkResult{OK: false, Error: "jj: the working copy is stale", Changed: true}, func(err error) bool {
+			var refused *RefusedError
+			return errors.Is(err, shimwire.ErrMalformedFrame) && !errors.As(err, &refused)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := startListener(t, harnessOptions{})
@@ -1941,6 +1987,9 @@ func TestTheFrameDecidesNotTheText(t *testing.T) {
 			err := awaitResult(t, result)
 			if err == nil || errors.Is(err, runtime.ErrShimCannotReadWorkspace) != tc.cannotRead {
 				t.Fatalf("err = %v, want a failed read that is runtime.ErrShimCannotReadWorkspace: %t", err, tc.cannotRead)
+			}
+			if frame, want := refusalFrame(err), tc.answer("").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
 			}
 
 			again, _ := readWorkspace(context.Background(), conn, time.Minute)
@@ -2120,6 +2169,9 @@ func TestARefusalOfTheReadIsARefusedError(t *testing.T) {
 			}
 			if reason := runtime.RefusalReason(err); reason != test.reason {
 				t.Fatalf("the refusal carries %q, want %q", reason, test.reason)
+			}
+			if frame, want := refusalFrame(err), test.answer("").FrameType(); frame != want {
+				t.Fatalf("the refusal names the frame %q, want %q, the one that carried it", frame, want)
 			}
 			if errors.Is(err, runtime.ErrPromptRefused) {
 				t.Fatal("a refused read of the totals reads as a refused prompt")

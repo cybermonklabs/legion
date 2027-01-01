@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -29,20 +27,24 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -331,7 +333,7 @@ func (g *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case rest == "/installation":
 		_ = json.NewEncoder(w).Encode(rulesInstallation(installation, repo))
 	case rest == "":
-		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": repo, "default_branch": "main"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": installation, "full_name": repo, "default_branch": "main"})
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs"):
 		g.serveRuns(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-runs"))
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-suites"):
@@ -541,7 +543,7 @@ type rulesServer struct {
 	github    *rulesGitHub
 	listener  *rulesListener
 	natsURL   string
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	leases    *pgx.Conn
 
 	env      map[string]string
@@ -549,32 +551,6 @@ type rulesServer struct {
 }
 
 func startRulesServer(t *testing.T) *rulesServer {
-	t.Helper()
-	return startRulesServerOn(t, "", "")
-}
-
-const (
-	rulesBaseDispatchBinEnv = "RESULTS_RULES_BASE_DISPATCH_BIN"
-	rulesBaseListenerBinEnv = "RESULTS_RULES_BASE_LISTENER_BIN"
-)
-
-func rulesBaseBinaries(t *testing.T) (dispatch, listener string) {
-	t.Helper()
-	dispatch, listener = os.Getenv(rulesBaseDispatchBinEnv), os.Getenv(rulesBaseListenerBinEnv)
-	var unset []string
-	for name, value := range map[string]string{rulesBaseDispatchBinEnv: dispatch, rulesBaseListenerBinEnv: listener} {
-		if value == "" {
-			unset = append(unset, name)
-		}
-	}
-	if len(unset) > 0 {
-		slices.Sort(unset)
-		t.Fatalf("%s unset: each names a build of the pull request's base commit, which this test compares with", strings.Join(unset, " and "))
-	}
-	return dispatch, listener
-}
-
-func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *rulesServer {
 	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: these tests run envoy-dispatch on a database of their own there", storetest.DatabaseURLEnv)
@@ -585,16 +561,15 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	database := storetest.Open(t)
 	leases := holdBackgroundLeases(t, database.Pool.Config().ConnString())
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	envoybustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKey})
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKey})
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
-	listener := startRulesListenerFrom(t, natsURL, listenerBinary, "results-rules")
-	publisher, err := bus.Connect([]string{natsURL})
+	listener := startRulesListener(t, natsURL)
+	publisher, err := envoybustest.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -607,9 +582,9 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 
 func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	t.Helper()
-	const passLine = `msg="ci reconcile pass"`
-	before := len(s.process.logLines(passLine))
-	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
+	passLine := logLine("ci reconcile pass")
+	before := len(s.process.linesMatching(passLine))
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("give back the lease ci-reconcile: %v", err)
 	}
 	testwait.Eventually(t, "the CI reconcile loop to take its lease", func() bool {
@@ -618,19 +593,55 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 		err := s.database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks
 			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
 			and database = (select oid from pg_database where datname = current_database()))`,
-			duty.LeaseNamespace, "ci-reconcile").Scan(&taken)
-		return err == nil && taken || len(s.process.logLines(passLine)) > before
+			advisorystore.LeaseNamespace, "ci-reconcile").Scan(&taken)
+		return err == nil && taken || len(s.process.linesMatching(passLine)) > before
 	})
-	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("take the lease ci-reconcile again: %v", err)
 	}
-	var lines []string
+	var lines []dispatchlog.Line
 	testwait.Eventually(t, "the CI reconcile pass to log its line", func() bool {
-		lines = s.process.logLines(passLine)
+		lines = s.process.linesMatching(passLine)
 		return len(lines) > before
 	})
-	t.Logf("the CI reconcile pass: %s", lines[before])
-	return lines[before]
+	t.Logf("the CI reconcile pass: %s", lines[before].Raw)
+	return lines[before].Raw
+}
+
+func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cirecord.State, bool) {
+	t.Helper()
+	return attemptsRecordOf(t, records, rulesOwner, rulesName, number, head)
+}
+
+func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cirecord.State, bool) {
+	t.Helper()
+	key := cirecord.Key(owner, name, strconv.Itoa(number), head)
+	entry, err := records.Get(key)
+	if errors.Is(err, natsgo.ErrKeyNotFound) {
+		return cirecord.State{}, false
+	}
+	if err != nil {
+		t.Fatalf("read the CI record %s: %v", key, err)
+	}
+	var state cirecord.State
+	if err := json.Unmarshal(entry.Value(), &state); err != nil {
+		t.Fatalf("decode the CI record %s: %v: %s", key, err, entry.Value())
+	}
+	return state, true
+}
+
+func (s *rulesServer) attemptsSettled(t *testing.T, records natsgo.KeyValue, issue string, number int, head string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the listener to settle the record of #%d at %s", number, head), func() (string, bool) {
+		state, found := attemptsRecord(t, records, number, head)
+		return fmt.Sprintf("found %t, settled_emitted %t, emitted_count %d", found, state.SettledEmitted, state.EmittedCount), found && state.SettledEmitted
+	})
+	testnats.AwaitConsumed(t, s.publisher.JS(), testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, "Dispatch's delivery intake to take every envelope")
+	testwait.Eventually(t, "no check states mark of "+issue+" to be due", func() bool {
+		var due int
+		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&due)
+		return err == nil && due == 0
+	})
 }
 
 func (s *rulesServer) startAnother(t *testing.T, label string) *dispatchProcess {
@@ -654,21 +665,20 @@ type rulesListener struct {
 	port    int
 }
 
-func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *rulesListener {
+func startRulesListener(t *testing.T, natsURL string) *rulesListener {
 	t.Helper()
-	if binary == "" {
-		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
-	}
 	held := cmdtest.HoldPort(t)
-	cmd := exec.Command(binary)
+	cmd := exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"}))
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{
-		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=" + machineID,
+		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=results-rules",
 		"NATS_URLS=" + natsURL, "ENVOY_API_TOKEN=" + rulesListenerAPIToken,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + rulesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
+		// The tests wait out this quiet time after the last delivery of each head whose settle they need.
+		"ENVOY_CI_DEBOUNCE=1s",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	listener := &rulesListener{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
+	listener := &rulesListener{process: cmdtest.Start(t, "the listener", cmd), port: held.Port}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the output of the listener:\n%s", listener.process.Output.String())
@@ -931,7 +941,7 @@ func holdBackgroundLeases(t *testing.T, databaseURL string) *pgx.Conn {
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	for _, name := range rulesBackgroundLeases {
 		var taken bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name).Scan(&taken); err != nil || !taken {
+		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name).Scan(&taken); err != nil || !taken {
 			t.Fatalf("take the lease %s: taken %v, %v", name, taken, err)
 		}
 	}
@@ -989,6 +999,7 @@ func (s *rulesServer) syncRepo(t *testing.T, project, repo, branch, commit strin
 	if want := fmt.Sprintf("Synced %s architecture from %s@%s: commit %s", project, repo, branch, commit); run.code != 0 || !strings.Contains(run.stdout, want) {
 		t.Fatalf("dispatch architecture-sync exited %d, want 0 and %q:\n%s", run.code, want, run.said())
 	}
+	s.process.awaitLinesQueuedSoFar(t)
 }
 
 func (s *rulesServer) importFrom(t *testing.T, project string) {
@@ -998,7 +1009,7 @@ func (s *rulesServer) importFrom(t *testing.T, project string) {
 
 func (s *rulesServer) importRepo(t *testing.T, project, repo, branch string) {
 	t.Helper()
-	s.process.call(t, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
+	s.process.call(t, http.MethodPut, "/api/v2/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
 }
 
 type rulesResult struct {
@@ -1139,7 +1150,7 @@ func (s *rulesServer) project(t *testing.T, key, repo string) {
 	t.Helper()
 	s.process.createProject(t, key, "Results rules "+key)
 	if repo != "" {
-		s.process.call(t, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", encodedBody(t, map[string]string{"repo": repo}), http.StatusOK)
+		s.process.call(t, http.MethodPatch, "/api/v2/projects/"+key, encodedBody(t, map[string]string{"default_repository": repo}), http.StatusOK)
 	}
 }
 
@@ -1163,6 +1174,12 @@ func (s *rulesServer) issueUnder(t *testing.T, project, title, repo, parent, ver
 	answer := s.process.call(t, http.MethodPost, "/api/v1/issues", encodedBody(t, fields), http.StatusCreated)
 	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" {
 		t.Fatalf("create issue %q: %v: %s", title, err, answer)
+	}
+	if id := rulesInstallations[repo]; id != 0 {
+		if _, err := s.database.Pool.Exec(t.Context(), `insert into project_repository_ids (project, repo, repository_id)
+			values ($1, lower($2), $3) on conflict (project, repo) do nothing`, project, repo, id); err != nil {
+			t.Fatalf("record GitHub's id of %s for %s: %v", repo, project, err)
+		}
 	}
 	s.process.call(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
 		encodedBody(t, map[string]string{"name": "verification.md", "content": verification}), http.StatusCreated)
@@ -1196,12 +1213,13 @@ func (s *rulesServer) mergedPullRequest(t *testing.T, issue, repo string, number
 func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time, fields map[string]string) {
 	t.Helper()
 	testwait.Eventually(t, "Dispatch's delivery intake to hold its durable", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	})
 	owner, name, _ := strings.Cut(repo, "/")
 	payload := map[string]string{
 		"kind": "pr", "repo": repo,
+		"pull_repository_id": strconv.FormatInt(rulesInstallations[repo], 10), "pull_request_id": strconv.Itoa(number),
 		"number": strconv.Itoa(number), "title": issue + " the results rules e2e run", "body": "",
 		"head_ref": "legion/" + strings.ToLower(issue), "head_repo": repo, "head_sha": head, "base_ref": "main",
 		"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "updated_at": updatedAt.UTC().Format(time.RFC3339),
@@ -1607,8 +1625,8 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	t.Run("dispatch architecture-sync imports the commit whose .dispatch/ci-checks.yaml maps the old job to the new ones", func(t *testing.T) {
 		server.github.setMain(mapped, fmt.Sprintf("app_id: 15368\nchecks:\n  %s:\n    - %s\n    - %s\n", oldJob, unitJob, raceJob))
 		server.sync(t, "RRM", mapped)
-		imported := server.process.logLines(`msg="dispatch: imported the CI checks map"`, "repo="+rulesRepo, "commit="+mapped)
-		t.Logf("the process's lines of the import: %q", imported)
+		imported := server.process.linesMatching(logLine("dispatch: imported the CI checks map", "repo", rulesRepo, "commit", mapped))
+		t.Logf("the process's lines of the import:\n%s", rawLines(imported))
 		if len(imported) == 0 {
 			t.Errorf("the process logged no line of importing the CI checks map of %s at %s", rulesRepo, mapped)
 		}

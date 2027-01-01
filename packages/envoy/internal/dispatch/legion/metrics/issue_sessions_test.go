@@ -15,11 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const issueSessionsTriggersMigration = 20261204124951
 
 const (
 	mainIssueSessionsSQL = `select issue_key, actor->>'id', min(created_at) from events where issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null group by 1, 2`
@@ -579,7 +578,7 @@ func TestAnUpdateOfAnEventRecomputesOnlyThePairsItNames(t *testing.T) {
 	}
 	found := recomputeCases(t, ctx, db)
 	requireControlFails(t, "an update function that recomputes both sides whatever each names", found, "case (i)")
-	if !store.TextNamesSQLState(found.String(), pgerrcode.NotNullViolation) {
+	if !sqlstatetest.InText(found.String(), pgerrcode.NotNullViolation) {
 		t.Errorf("the control fails case (i) with %q, want a not null violation (SQLSTATE %s)", found, pgerrcode.NotNullViolation)
 	}
 }
@@ -726,164 +725,4 @@ func TestATruncateOfEventsEmptiesIssueSessions(t *testing.T) {
 	db := storetest.Open(t)
 	mustExec(t, ctx, db.Pool, "drop the truncate trigger", `drop trigger events_issue_sessions_truncated on events`)
 	requireControlFails(t, "events_issue_sessions_truncated dropped", truncateScenario(t, ctx, db), "truncate: ", "new log: ")
-}
-
-const (
-	issueSessionsFillRowMigration = 20261204124952
-	fillRowCondition              = "where exists (select from public.events)"
-)
-
-func applyFillRow(t *testing.T, ctx context.Context, db *store.Store, condition func(emptyAtTriggers bool) string, emptyAtTriggers bool) {
-	t.Helper()
-	if condition == nil {
-		if err := db.MigrateThrough(ctx, issueSessionsFillRowMigration); err != nil {
-			t.Fatalf("migrate through the fill row: %v", err)
-		}
-		return
-	}
-	text, err := store.MigrationText(issueSessionsFillRowMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(text, fillRowCondition); n != 1 {
-		t.Fatalf("the fill-row migration holds %q %d times, want once, so the control cannot rewrite it", fillRowCondition, n)
-	}
-	mustExec(t, ctx, db.Pool, "apply the fill-row migration with another condition", strings.Replace(text, fillRowCondition, condition(emptyAtTriggers), 1))
-}
-
-func progressRow(t *testing.T, ctx context.Context, q sqlRunner) (rows int, notStarted bool) {
-	t.Helper()
-	if err := q.QueryRow(ctx, `select count(*), coalesce(bool_and(issue_key is null and seq is null), true) from issue_sessions_fill`).Scan(&rows, &notStarted); err != nil {
-		t.Fatalf("read the progress row: %v", err)
-	}
-	return rows, notStarted
-}
-
-var emptyLogCases = []struct {
-	name string
-	run  func(t *testing.T, ctx context.Context, condition func(bool) string) findings
-}{
-	{"case (i)", func(t *testing.T, ctx context.Context, condition func(bool) string) findings {
-		var found findings
-		db := openBeforeIssueSessions(t)
-		keys := seedIssues(t, ctx, db.Pool, "EMP", 1)
-		if err := db.MigrateThrough(ctx, issueSessionsTriggersMigration); err != nil {
-			t.Fatalf("migrate through the triggers: %v", err)
-		}
-		applyFillRow(t, ctx, db, condition, true)
-		if rows, _ := progressRow(t, ctx, db.Pool); rows != 0 {
-			found.addf("case (i): issue_sessions_fill holds %d rows on an empty log, want none", rows)
-		}
-		mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(9))
-		if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n != 1 {
-			found.addf("case (i): the first session event left %d pairs, want 1", n)
-		}
-		if diff := pairsDiff(t, ctx, db.Pool); diff != "" {
-			found.addf("case (i): issue_sessions differs from main's group by: %s", diff)
-		}
-		return found
-	}},
-	{"case (ii)", func(t *testing.T, ctx context.Context, condition func(bool) string) findings {
-		var found findings
-		db := openBeforeIssueSessions(t)
-		keys := seedIssues(t, ctx, db.Pool, "EMP", 1)
-		mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(9))
-		if err := db.MigrateThrough(ctx, issueSessionsTriggersMigration); err != nil {
-			t.Fatalf("migrate through the triggers: %v", err)
-		}
-		applyFillRow(t, ctx, db, condition, false)
-		if rows, notStarted := progressRow(t, ctx, db.Pool); rows != 1 || !notStarted {
-			found.addf("case (ii): issue_sessions_fill holds %d rows (every cursor column null: %t), want one with both cursor columns null", rows, notStarted)
-		}
-		if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n != 0 {
-			found.addf("case (ii): issue_sessions holds %d pairs of the event logged before the triggers, want none", n)
-		}
-		return found
-	}},
-	{"case (iii)", func(t *testing.T, ctx context.Context, condition func(bool) string) findings {
-		var found findings
-		db := openBeforeIssueSessions(t)
-		keys := seedIssues(t, ctx, db.Pool, "EMP", 1)
-		if err := db.MigrateThrough(ctx, issueSessionsTriggersMigration); err != nil {
-			t.Fatalf("migrate through the triggers: %v", err)
-		}
-		mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(9))
-		if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n != 1 {
-			found.addf("case (iii): the trigger left %d pairs for the committed event, want 1", n)
-		}
-		applyFillRow(t, ctx, db, condition, true)
-		if rows, notStarted := progressRow(t, ctx, db.Pool); rows != 1 || !notStarted {
-			found.addf("case (iii): issue_sessions_fill holds %d rows (every cursor column null: %t), want one with both cursor columns null", rows, notStarted)
-		}
-		if diff := pairsDiff(t, ctx, db.Pool); diff != "" {
-			found.addf("case (iii): issue_sessions differs from main's group by: %s", diff)
-		}
-		return found
-	}},
-}
-
-func TestAnEmptyLogOwesNoFill(t *testing.T) {
-	t.Run("the fill-row migration", func(t *testing.T) {
-		t.Parallel()
-		for _, c := range emptyLogCases {
-			t.Run(c.name, func(t *testing.T) {
-				t.Parallel()
-				ctx := testwait.Context(t)
-				if found := c.run(t, ctx, nil); len(found) > 0 {
-					t.Errorf("%s with the fill-row migration: %s", c.name, found)
-				}
-			})
-		}
-	})
-	t.Run("the tree's own head", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		head := storetest.Open(t)
-		if rows, _ := progressRow(t, ctx, head.Pool); rows != 0 {
-			t.Errorf("the tree's own head holds %d rows in issue_sessions_fill, want none", rows)
-		}
-		mustInsertEvent(t, ctx, head.Pool, seedIssues(t, ctx, head.Pool, "EMP", 1)[0], 1, sessionActor("s1"), after(9))
-		if n := countOf(t, ctx, head.Pool, `select count(*) from issue_sessions`); n != 1 {
-			t.Errorf("the first session event on the tree's own head left %d pairs, want 1", n)
-		}
-		if diff := pairsDiff(t, ctx, head.Pool); diff != "" {
-			t.Errorf("on the tree's own head issue_sessions differs from main's group by: %s", diff)
-		}
-	})
-	for _, control := range []struct {
-		name      string
-		condition func(emptyAtTriggers bool) string
-		fails     []string
-	}{
-		{"a fill-row migration that writes its row unconditionally", func(bool) string { return "where true" }, []string{"case (i)"}},
-		{"a fill-row migration that writes no row", func(bool) string { return "where false" }, []string{"case (ii)", "case (iii)"}},
-		{
-			"a fill-row migration that holds a check recorded when the triggers were installed on an empty log",
-			func(emptyAtTriggers bool) string { return fmt.Sprintf("where %t", !emptyAtTriggers) },
-			[]string{"case (iii)"},
-		},
-	} {
-		t.Run(control.name, func(t *testing.T) {
-			t.Parallel()
-			var all findings
-			byCase := make([]findings, len(emptyLogCases))
-			t.Run("cases", func(t *testing.T) {
-				for i, c := range emptyLogCases {
-					t.Run(c.name, func(t *testing.T) {
-						t.Parallel()
-						ctx := testwait.Context(t)
-						found := c.run(t, ctx, control.condition)
-						if failed, want := len(found) > 0, slices.Contains(control.fails, c.name); failed != want {
-							t.Errorf("control %q: %s fails the checks: %t, want %t (%s)", control.name, c.name, failed, want, found)
-						}
-						byCase[i] = found
-					})
-				}
-			})
-			for _, found := range byCase {
-				all = append(all, found...)
-			}
-			requireControlFails(t, control.name, all, control.fails...)
-		})
-	}
 }

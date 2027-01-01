@@ -4,7 +4,10 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func live(id, text string, position int) Stored {
@@ -201,5 +204,154 @@ func TestReadCarriedNamesTheBadField(t *testing.T) {
 	}
 	if _, err := ReadCarried(stored, body, []Carried{{"b1", 11}, {"b2", 11}}); err != nil {
 		t.Errorf("two spans at one offset, a join, refused: %v", err)
+	}
+}
+
+func TestAlignRewordsNoBlockPastTheOrdinaryCount(t *testing.T) {
+	t.Parallel()
+	const limit = contracts.DispatchItemBlocks
+	build := func(liveCount, removedCount, nextCount int, reviveAt int, changeAt ...int) ([]Stored, []Block) {
+		stored := make([]Stored, 0, liveCount+removedCount+1)
+		removedBefore := removedCount / 2
+		for i := range removedBefore {
+			stored = append(stored, Stored{
+				ID:       "r" + strconv.Itoa(i+1),
+				Type:     "paragraph",
+				Hash:     "d" + strconv.Itoa(i),
+				Position: -1,
+			})
+		}
+		for i := range liveCount {
+			stored = append(stored, Stored{
+				ID:       "b" + strconv.Itoa(i+1),
+				Type:     "paragraph",
+				Hash:     "h" + strconv.Itoa(i),
+				Position: i,
+			})
+		}
+		stored = append(stored, Stored{ID: "b-removed", Type: "paragraph", Hash: "h-revive", Position: -1})
+		for i := removedBefore; i < removedCount; i++ {
+			stored = append(stored, Stored{
+				ID:       "r" + strconv.Itoa(i+1),
+				Type:     "paragraph",
+				Hash:     "d" + strconv.Itoa(i),
+				Position: -1,
+			})
+		}
+		next := make([]Block, nextCount)
+		for i := range nextCount {
+			next[i] = Block{Type: "paragraph", Hash: "h" + strconv.Itoa(i)}
+		}
+		if reviveAt >= 0 {
+			next[reviveAt].Hash = "h-revive"
+		}
+		for _, at := range changeAt {
+			next[at].Hash = "h-changed-" + strconv.Itoa(at)
+		}
+		return stored, next
+	}
+
+	for _, tc := range []struct {
+		name         string
+		liveCount    int
+		removedCount int
+		nextCount    int
+		reviveAt     int
+		changeAt     []int
+		wantReworded bool
+		wantMinted   int
+	}{
+		{
+			name:         "at the ordinary limit with 300000 removed blocks",
+			liveCount:    limit,
+			removedCount: 300000,
+			nextCount:    limit,
+			reviveAt:     -1,
+			changeAt:     []int{1, limit - 2},
+			wantReworded: true,
+			wantMinted:   0,
+		},
+		{
+			name:         "stored live blocks past the ordinary limit",
+			liveCount:    limit + 1,
+			removedCount: 1,
+			nextCount:    limit,
+			reviveAt:     2,
+			changeAt:     []int{1, limit - 2},
+			wantReworded: false,
+			wantMinted:   2,
+		},
+		{
+			name:         "next blocks past the ordinary limit",
+			liveCount:    limit,
+			removedCount: 1,
+			nextCount:    limit + 1,
+			reviveAt:     -1,
+			changeAt:     []int{1, limit - 2},
+			wantReworded: false,
+			wantMinted:   3,
+		},
+		{
+			name:         "both sides past the ordinary limit",
+			liveCount:    limit + 1,
+			removedCount: 1,
+			nextCount:    limit + 1,
+			reviveAt:     2,
+			changeAt:     []int{1, limit - 2},
+			wantReworded: false,
+			wantMinted:   2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored, next := build(tc.liveCount, tc.removedCount, tc.nextCount, tc.reviveAt, tc.changeAt...)
+			liveBlocks := liveStored(stored)
+			if len(liveBlocks) != tc.liveCount {
+				t.Fatalf("liveStored returned %d blocks, want only the %d live blocks", len(liveBlocks), tc.liveCount)
+			}
+			for _, block := range liveBlocks {
+				if block.position < 0 {
+					t.Fatalf("liveStored included removed block %+v", block)
+				}
+			}
+			startCounter := limit + 100
+			ids, counter := Align(stored, next, startCounter, nil)
+			if tc.removedCount > 1 {
+				withoutRemoved, _ := build(tc.liveCount, 0, tc.nextCount, tc.reviveAt, tc.changeAt...)
+				plainIDs, plainCounter := Align(withoutRemoved, next, startCounter, nil)
+				if !slices.Equal(ids, plainIDs) || counter != plainCounter {
+					t.Fatalf("removed blocks changed Align ids or counter (%d vs %d)", counter, plainCounter)
+				}
+			}
+			if len(ids) != tc.nextCount {
+				t.Fatalf("Align returned %d ids, want %d", len(ids), tc.nextCount)
+			}
+			if counter != startCounter+tc.wantMinted {
+				t.Errorf("counter = %d, want %d", counter, startCounter+tc.wantMinted)
+			}
+			if tc.reviveAt >= 0 && ids[tc.reviveAt] != "b-removed" {
+				t.Errorf("revived block at %d = %q, want b-removed", tc.reviveAt, ids[tc.reviveAt])
+			}
+			for _, at := range tc.changeAt {
+				oldID := "b" + strconv.Itoa(at+1)
+				if tc.wantReworded && ids[at] != oldID {
+					t.Errorf("changed block at %d = %q, want reworded %q", at, ids[at], oldID)
+				}
+				if !tc.wantReworded && ids[at] == oldID {
+					t.Errorf("changed block at %d kept %q, want a newly minted id past %d live blocks", at, ids[at], limit)
+				}
+			}
+			changed := map[int]bool{}
+			for _, at := range tc.changeAt {
+				changed[at] = true
+			}
+			for i := range min(tc.liveCount, tc.nextCount) {
+				if changed[i] || i == tc.reviveAt {
+					continue
+				}
+				if want := "b" + strconv.Itoa(i+1); ids[i] != want {
+					t.Fatalf("equal block at %d = %q, want %q", i, ids[i], want)
+				}
+			}
+		})
 	}
 }

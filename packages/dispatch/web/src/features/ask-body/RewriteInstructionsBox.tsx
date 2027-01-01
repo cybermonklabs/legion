@@ -1,3 +1,4 @@
+import { GrowingTextarea, PaletteScope } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -11,22 +12,16 @@ import {
 import { Chip } from "../../components/Chip";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  focusBorder,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { pageFailedText, pageHairBorder } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  inputClasses,
-  pageInkText,
   pageMutedText,
+  pressClearanceCompact,
   surfaceMutedBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { held } from "../shell/typing-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
 export const INSTRUCTIONS_MAX = 2_000;
@@ -36,7 +31,6 @@ export const BlockInstructionsSlot = createContext<HTMLElement | null>(null);
 
 const ON_PAGE = {
   failed: pageFailedText,
-  field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   frame: `${pageHairBorder} bg-page-question-tint`,
   muted: pageMutedText,
 } as const;
@@ -66,7 +60,7 @@ export function RewriteInstructionsBox({
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
-    if (node === null) return;
+    if (node === null || held()) return;
     node.focus();
     if (openedSelected.current) node.select();
     else node.setSelectionRange(node.value.length, node.value.length);
@@ -114,22 +108,23 @@ export function RewriteInstructionsBox({
         {REWRITE_INSTRUCTIONS_WORDS.label}
       </label>
       {}
-      <textarea
-        aria-describedby={notice === null ? undefined : `${id}-refusal`}
-        className={`block max-h-[40vh] min-h-11 w-full resize-none rounded-lg border px-3 py-2 text-sm font-normal outline-none field-sizing-content ${tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field}`}
-        data-rewrite-instructions-field=""
-        id={`${id}-field`}
-        onChange={(event) => {
-          setRefusal(null);
-          onTextChange(event.target.value);
-        }}
-        onKeyDown={keyDown}
-        placeholder={REWRITE_INSTRUCTIONS_WORDS.placeholder}
-        ref={field}
-        rows={1}
-        value={text}
-      />
-      <div className="flex flex-wrap items-center gap-2">
+      <PaletteScope name={tooltips ? null : "page"}>
+        <GrowingTextarea
+          aria-describedby={notice === null ? undefined : `${id}-refusal`}
+          aria-invalid={(!running && refusal !== null) || undefined}
+          data-rewrite-instructions-field=""
+          id={`${id}-field`}
+          onChange={(event) => {
+            setRefusal(null);
+            onTextChange(event.target.value);
+          }}
+          onKeyDown={keyDown}
+          placeholder={REWRITE_INSTRUCTIONS_WORDS.placeholder}
+          ref={field}
+          value={text}
+        />
+      </PaletteScope>
+      <div className={`flex flex-wrap items-center gap-2 ${pressClearanceCompact}`}>
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
             hooks={{ "data-rewrite-instructions-choice": choice.id }}

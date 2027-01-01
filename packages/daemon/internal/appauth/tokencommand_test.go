@@ -239,8 +239,8 @@ func TestTokenModeMintsTheOwnersEntryAndRefreshes(t *testing.T) {
 			users++
 		}
 	}
-	if viewers != 3 || apps != 3 || users != 1 {
-		t.Fatalf("GitHub was asked %v, want the App checked for each of the three releases and the bot user read once", github.asked)
+	if viewers != 3 || apps != 1 || users != 1 {
+		t.Fatalf("GitHub was asked %v, want the viewer read for each of the three releases, and the App's id and its bot user read once", github.asked)
 	}
 }
 
@@ -1284,5 +1284,38 @@ func TestTokenModeAnEnrollmentPendingLimitIsTransient(t *testing.T) {
 	_, err := tokens.Token(t.Context(), Implement, "acme")
 	if !errors.As(err, &transient) || !errors.Is(err, ErrApprovalPending) || !Pending(err) {
 		t.Fatalf("Token on PENDING_REQUEST_LIMIT = %v, want a transient approval wait", err)
+	}
+}
+
+func TestRepositoryTokenRejectsACommandThatIgnoresItsTarget(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	github := &fakeTokenGitHub{slug: "implement", appID: "12345", repos: []string{"acme/source", "acme/other"}}
+	server := github.serve(t)
+	for _, row := range []struct {
+		name  string
+		repos []string
+	}{
+		{"installation-wide result", []string{"acme/source", "acme/other"}},
+		{"source-only result", []string{"acme/source"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			github.mu.Lock()
+			github.repos = row.repos
+			github.mu.Unlock()
+			command := fmt.Sprintf(`test "$LEGION_GITHUB_OWNER" = acme/source && test "$LEGION_GITHUB_ROLE" = implementer && printf '%%s' '{"installations":{"acme":{"installation_id":77,"token":"ghs_fixture","expires_at":%q}}}'`, now.Add(time.Hour).Format(time.RFC3339))
+			manager := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: command}}, Options{
+				BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now },
+			})
+			defer manager.Close()
+			lease, err := manager.RepositoryToken(t.Context(), RepositoryLeaseRole{App: Implement, Profile: "implementer"}, ghrepo.MustParse("acme/source"))
+			if len(row.repos) == 1 {
+				if err != nil || lease.Token == "" {
+					t.Fatalf("the command did not release the exact repository: %v", err)
+				}
+			} else if err == nil || lease.Token != "" {
+				t.Fatal("the installation-wide command result reached the worker")
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func JSONKeys(t reflect.Type) []string {
@@ -111,27 +113,33 @@ func EncodeKeeping(value any, unknown map[string]json.RawMessage) ([]byte, error
 }
 
 type Registry struct {
-	requestWait           time.Duration
-	kvMu                  sync.RWMutex
-	roleKV                bus.KeyValue
-	log                   *slog.Logger
-	now                   func() time.Time
-	epochNow              func() time.Time
-	openedAt              time.Time
-	restoredRoleRevisions map[string]uint64
-	mu                    sync.RWMutex
-	cache                 kvwatch.Copy[storedRow]
-	chunks                *kvchunk.Chunks
-	index                 *subjectIndex
-	watcher               *kvwatch.Watcher
-	roleWatcher           *kvwatch.Watcher
-	holdersMu             sync.RWMutex
-	roleHolders           kvwatch.Copy[string]
-	roleRepair            roleClaimRepair
-	renewalFailures       renewalFailures
-	legacySubjects        LegacySubjectCounter
-	timers                clock.Clock
-	reaperCounters        ReaperCounters
+	requestWait     time.Duration
+	rewatchMu       sync.Mutex
+	kvMu            sync.RWMutex
+	roleKV          bus.KeyValue
+	interestReadKV  atomic.Pointer[bus.KeyValue]
+	log             *slog.Logger
+	now             func() time.Time
+	epochNow        func() time.Time
+	started         time.Time
+	serviceSince    func() time.Time
+	mu              sync.RWMutex
+	cache           kvwatch.Copy[storedRow]
+	unanswered      map[string]unansweredRemoval
+	chunks          *kvchunk.Chunks
+	index           *subjectIndex
+	watcher         *kvwatch.Watcher
+	roleWatcher     *kvwatch.Watcher
+	holdersMu       sync.RWMutex
+	roleHolders     kvwatch.Copy[string]
+	roleRepair      roleClaimRepair
+	renewalFailures renewalFailures
+	sharedFailures  *sharedRenewalFailures
+	removals        openRemovals
+	legacySubjects  LegacySubjectCounter
+	timers          clock.Clock
+	reaperCounters  ReaperCounters
+	subjectGuard    bus.JetStreamAPI
 }
 
 type OpenOption func(*openOpts)
@@ -142,14 +150,16 @@ type openOpts struct {
 	epochNow       func() time.Time
 	timers         clock.Clock
 	log            *slog.Logger
+	serviceSince   func() time.Time
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
 	reaperCounters ReaperCounters
-	bucketWrap     func(bus.KeyValue) bus.KeyValue
-	roleScan       roleScanSeams
+	bucketWrap     bus.KeyValueWrap
 	requestWait    time.Duration
 	staleBound     time.Duration
+	unreadable     *metrics.Counter
 	scanIdle       time.Duration
+	sharedFailures string
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -172,6 +182,17 @@ func WithClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.now = now }
 }
 
+// WithServiceSince sets where the registry reads the machine's service start for a role claim's
+// grace (releaseReadExpiredRoleClaim): since a time from which this machine's listener pods have
+// served without a gap. The listener passes its delivery lease's service_since, which every pod of
+// the machine reads from one record, so every pod gives a claim the same grace. since answers the
+// zero time while there is no record to read it from (a standby that has not read the record yet),
+// and without this option it is never set: the registry then takes its own start as the service
+// start.
+func WithServiceSince(since func() time.Time) OpenOption {
+	return func(o *openOpts) { o.serviceSince = since }
+}
+
 func WithEpochClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.epochNow = now }
 }
@@ -186,10 +207,6 @@ type ReaperCounters struct {
 
 func WithReaperCounters(counters ReaperCounters) OpenOption {
 	return func(o *openOpts) { o.reaperCounters = counters }
-}
-
-func WithBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) OpenOption {
-	return func(o *openOpts) { o.bucketWrap = wrap }
 }
 
 func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
@@ -230,6 +247,14 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 	return func(o *openOpts) { o.legacySubjects = counter }
 }
 
+// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects), which a role claim's write over no entry counts on through its
+// guard (SetRoleWithPrevious), under the writer role_claim. Open exports that series at 0. A
+// registry opened without it counts nothing.
+func WithUnreadableSubjects(counter *metrics.Counter) OpenOption {
+	return func(o *openOpts) { o.unreadable = counter }
+}
+
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
 	opts := newOpenOpts(options)
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
@@ -240,30 +265,26 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	if opts.bucketWrap != nil {
-		kv = opts.bucketWrap(kv)
-	}
+	kv = opts.bucketWrap.Apply(kv)
 	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
 	if err != nil {
 		return nil, err
 	}
-	restoredRoleRevisions, err := scanRoleClaims(conn, roleKV, kvwatch.ScanIdleTimeout, opts.log, opts.roleScan)
-	if err != nil {
-		return nil, err
-	}
 	r := &Registry{
-		requestWait:           opts.requestWait,
-		roleKV:                roleKV,
-		log:                   opts.log,
-		index:                 newSubjectIndex(),
-		now:                   opts.now,
-		epochNow:              opts.epochNow,
-		timers:                opts.timers,
-		openedAt:              opts.now(),
-		restoredRoleRevisions: restoredRoleRevisions,
-		legacySubjects:        opts.legacySubjects,
-		reaperCounters:        opts.reaperCounters,
+		requestWait:    opts.requestWait,
+		roleKV:         roleKV,
+		log:            opts.log,
+		index:          newSubjectIndex(),
+		now:            opts.now,
+		epochNow:       opts.epochNow,
+		timers:         opts.timers,
+		started:        opts.now(),
+		serviceSince:   opts.serviceSince,
+		legacySubjects: opts.legacySubjects,
+		reaperCounters: opts.reaperCounters,
 	}
+	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}, Unreadable: opts.unreadable}
+	r.subjectGuard.RegisterUnreadableSeries(roleClaimStream(roleKV), roleClaimWriter)
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
@@ -276,9 +297,21 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	}
 	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
+	if opts.sharedFailures != "" {
+		r.sharedFailures = newSharedRenewalFailures(r, conn, opts.sharedFailures)
+	}
 	r.watcher.Start()
 	r.roleWatcher.Start()
 	return r, nil
+}
+
+func (r *Registry) serviceStart() time.Time {
+	if r.serviceSince != nil {
+		if since := r.serviceSince(); !since.IsZero() {
+			return since
+		}
+	}
+	return r.started
 }
 
 func (r *Registry) newRoleWatcher(kv bus.KeyValue, options ...kvwatch.Option) *kvwatch.Watcher {
@@ -328,6 +361,7 @@ func (r *Registry) ReadErr() error {
 func (r *Registry) StopWatch() {
 	r.watcher.Stop()
 	r.roleWatcher.Stop()
+	r.sharedFailures.close()
 }
 
 func (r *Registry) EndWatch(ctx context.Context) {
@@ -362,21 +396,44 @@ func (r *Registry) roles() bus.KeyValue {
 	return r.roleKV
 }
 
-func (r *Registry) Rewatch(ctx context.Context, conn *nats.Conn) error {
+func (r *Registry) rewatchInterest(ctx context.Context, conn *nats.Conn, rolesRequired bool) error {
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(r.requestWait))
 	if err != nil {
-		return fmt.Errorf("open role registry JetStream: %w", err)
+		return fmt.Errorf("open interest registry JetStream: %w", err)
 	}
-	roleKV, err := bus.OpenKeyValue(ctx, conn, js, r.roles().Bucket())
+	var roleKV bus.KeyValue
+	if rolesRequired {
+		roleKV, err = bus.OpenKeyValue(ctx, conn, js, r.roles().Bucket())
+		if err != nil {
+			return fmt.Errorf("open role KV bucket: %w", err)
+		}
+	}
+	interestKV, err := bus.OpenKeyValue(ctx, conn, js, r.interests().Bucket())
 	if err != nil {
-		return fmt.Errorf("open role KV bucket: %w", err)
+		return fmt.Errorf("open interest registry KV bucket: %w", err)
 	}
-	if err := r.watcher.Rewatch(ctx, conn); err != nil {
+	if rolesRequired {
+		r.kvMu.Lock()
+		r.roleKV = roleKV
+		r.kvMu.Unlock()
+	}
+	r.interestReadKV.Store(&interestKV)
+	err = r.watcher.Rewatch(ctx, conn)
+	if err == nil || conn.IsClosed() {
+		r.interestReadKV.Store(nil)
+	}
+	return err
+}
+
+func (r *Registry) Rewatch(ctx context.Context, conn *nats.Conn) error {
+	r.rewatchMu.Lock()
+	defer r.rewatchMu.Unlock()
+	if conn.IsClosed() {
+		return nats.ErrConnectionClosed
+	}
+	if err := r.rewatchInterest(ctx, conn, true); err != nil {
 		return err
 	}
-	r.kvMu.Lock()
-	r.roleKV = roleKV
-	r.kvMu.Unlock()
 	return r.roleWatcher.Rewatch(ctx, conn)
 }
 
@@ -418,8 +475,13 @@ func (c WatcherCache) StopWatch() { c.watcher().Stop() }
 func (c WatcherCache) EndWatch(ctx context.Context) { c.watcher().End(ctx) }
 
 func (c WatcherCache) Rewatch(ctx context.Context, conn *nats.Conn) error {
+	c.r.rewatchMu.Lock()
+	defer c.r.rewatchMu.Unlock()
+	if conn.IsClosed() {
+		return nats.ErrConnectionClosed
+	}
 	if !c.roles {
-		return c.r.watcher.Rewatch(ctx, conn)
+		return c.r.rewatchInterest(ctx, conn, false)
 	}
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(10*time.Second))
 	if err != nil {

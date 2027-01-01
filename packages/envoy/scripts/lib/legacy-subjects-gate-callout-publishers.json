@@ -1,10 +1,18 @@
 {
   "kinds": {
+    "audit-drill": false,
+    "audit-drill-control": false,
+    "audit-read": false,
+    "broker-wake": true,
     "capture-read": false,
+    "catchup-answer": false,
+    "catchup-store": true,
+    "connection-cut": false,
     "consumer-age": false,
     "consumer-drill": false,
     "daemon": false,
     "dispatch": true,
+    "dispatch-listener": true,
     "edge-listener": true,
     "intake-receiver": false,
     "jsread": false,
@@ -15,6 +23,9 @@
     "ossv-find-consumers": false,
     "probe": false,
     "proof-frontier": false,
+    "role-service": false,
+    "role-storage": true,
+    "session-move": false,
     "stepdown": false,
     "topology": false,
     "webhook-listener": true

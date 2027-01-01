@@ -110,6 +110,33 @@ func TestStandInDefinitionsReadBackAsTheLabelsTheyStandFor(t *testing.T) {
 	}
 }
 
+func TestStandInDefinitionBudgetCountsEscapedLabelsBeforeConstruction(t *testing.T) {
+	t.Parallel()
+	const markdown = "Read the indexed note."
+	labels := []string{"a]b", "a b", "a\tb", "a\u2003b", "&amp;", "\\", "\xff"}
+	const want = markdown + "\n\n[^a\\]b]: x\n\n[^a&#32;b]: x\n\n[^a&#9;b]: x\n\n[^a&#8195;b]: x\n\n[^\\&amp;]: x\n\n[^\\\\]: x\n\n[^�]: x"
+	size, fits := standInDefinitionsSize(markdown, labels)
+	if !fits || size != len(want) {
+		t.Fatalf("temporary definition budget = %d, fits %v; want %d", size, fits, len(want))
+	}
+	if got := WithStandInDefinitions(markdown, labels); got != want {
+		t.Fatalf("stand-ins = %q; want %q", got, want)
+	}
+	left := len(`a&#8195;b`)
+	var escaped strings.Builder
+	if !writeEscapedFootnoteLabel(&escaped, "a\u2003b", &left) || left != 0 || escaped.String() != "a&#8195;b" {
+		t.Fatalf("exact escaped label = %q, bytes left %d", escaped.String(), left)
+	}
+	left = len(`a&#8195;b`) - 1
+	if writeEscapedFootnoteLabel(nil, "a\u2003b", &left) {
+		t.Fatal("the escaped label fits a budget one byte short")
+	}
+	left = 1
+	if writeEscapedFootnoteLabel(nil, "\u2003", &left) {
+		t.Fatal("an expanding label crossed the remaining integer allowance")
+	}
+}
+
 func TestATextWritesTheDefinedLabelsItsCallsHoldUpToCase(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{
@@ -174,6 +201,41 @@ func TestABlocksCallsCostNothingForEachLabelItsDocumentDefines(t *testing.T) {
 	alonetest.Measured(t, "%v allocations against the keys of 9 labels, %v against those of 9,000, for a block of %d bytes", fewAllocs, manyAllocs, len(block))
 	if manyAllocs > fewAllocs {
 		t.Errorf("the reading of a block of %d bytes makes %v allocations against the keys of 9,000 labels and %v against those of 9; want no more against more labels", len(block), manyAllocs, fewAllocs)
+	}
+}
+
+const blockTextAllocsChildEnv = "ENVOY_TEST_BLOCK_TEXT_ALLOCS_CHILD"
+
+//nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
+func TestABlocksTextIsNotCopiedForEachPieceOfIt(t *testing.T) {
+	if !alonetest.Child(blockTextAllocsChildEnv) {
+		alonetest.Run(t, blockTextAllocsChildEnv, 1)
+		return
+	}
+	inPieces := func(pieces int) *Node {
+		tree, err := Parse(strings.Repeat("`a` b ", pieces/2) + "`end`")
+		if err != nil {
+			t.Fatal(err)
+		}
+		EnsureBlockIDs(tree)
+		if len(tree.Children) != 1 || len(tree.Children[0].Children) != pieces+1 {
+			t.Fatalf("the fixture is no single block of %d pieces", pieces+1)
+		}
+		return tree
+	}
+	few, many := inPieces(10), inPieces(4000)
+	reading := func(tree *Node) float64 { return testing.AllocsPerRun(10, func() { BlockText(tree) }) }
+	comparing := func(tree *Node) float64 {
+		prior := BlockText(tree)
+		return testing.AllocsPerRun(10, func() { BlocksGainingText(prior, tree) })
+	}
+	fewAllocs, manyAllocs, compared := reading(few), reading(many), comparing(many)
+	alonetest.Measured(t, "%v allocations for the text of a block in 11 pieces, %v for one in 4,001, and %v to compare that one with the same text", fewAllocs, manyAllocs, compared)
+	if manyAllocs > fewAllocs {
+		t.Errorf("the text of a block in 4,001 pieces takes %v allocations and that of one in 11 pieces %v; want no more for more pieces", manyAllocs, fewAllocs)
+	}
+	if compared > manyAllocs {
+		t.Errorf("the comparison of an unchanged text takes %v allocations and its reading alone %v; want no more", compared, manyAllocs)
 	}
 }
 

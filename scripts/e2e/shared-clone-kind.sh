@@ -29,10 +29,20 @@ lines_in() { printf '%s\n' "$1" | sed '/^$/d' | wc -l; }
 
 cleanup() {
   local status=$? ended
+  trap '' INT TERM
   ended=$(run_status "$status")
-  docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
-  kind_sandbox_teardown "$ended" "$evidence"
-  rm -rf "$work"
+  if ! kind_sandbox_remove_container "$cluster-driver" && run_passed "$status"; then
+    check="the removal of container $cluster-driver"
+    status=1
+  fi
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "shared clone kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "shared clone kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -41,13 +51,14 @@ trap cleanup EXIT
 
 worker_image() {
   if [ -n "${LEGION_E2E_IMAGE:-}" ]; then
-    echo "$LEGION_E2E_IMAGE"
+    image=$LEGION_E2E_IMAGE
     return
   fi
   local head
   head=$(git -C "$root" rev-parse HEAD)
-  kind_sandbox_worker_image "$head" ||
+  kind_sandbox_worker_image "$head" >/dev/null ||
     fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
 }
 
 begin prerequisites
@@ -62,13 +73,13 @@ else
 fi
 note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_image}"
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
-image=$(worker_image)
+worker_image
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>)"
 note "worker image $image, for $(git -C "$root" rev-parse HEAD)"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/shared-clone.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/shared-clone.test" ./internal/daemon
 pass
 
 begin cluster
@@ -165,16 +176,22 @@ for digit in {0..9}; do
 done
 fetch_specs=$(in_pod git -C "$clone" config --get-all remote.origin.fetch) || true
 tag_opt=$(in_pod git -C "$clone" config --get remote.origin.tagOpt) || true
-gc_auto=$(in_pod git -C "$clone" config --get gc.auto) || true
-maintenance_auto=$(in_pod git -C "$clone" config --get maintenance.auto) || true
 fetch_tags=$(in_pod env XDG_CONFIG_HOME=/var/run/legion/home/.config jj -R "$clone" --ignore-working-copy config get remotes.origin.fetch-tags) || true
 [ "$fetch_specs" = "$expected_fetch" ] || fail "remote.origin.fetch is $(printf %q "$fetch_specs"), want $(printf %q "$expected_fetch")"
 [ "$tag_opt" = --no-tags ] || fail "remote.origin.tagOpt is $tag_opt, want --no-tags"
-[ "$gc_auto" = 0 ] || fail "gc.auto is $gc_auto, want 0"
-[ "$maintenance_auto" = false ] || fail "maintenance.auto is $maintenance_auto, want false"
+for proof_pod in "$pod" "$second"; do
+  for key in gc.auto maintenance.auto; do
+    kind_k -n legion exec "$proof_pod" -c "$container" -- sh -c '
+      status=0
+      git -C "$1" config --local --no-includes --get-all "$2" || status=$?
+      test "$status" = 1
+    ' sh "$clone" "$key" || fail "pod $proof_pod did not confirm absence of direct local $key"
+  done
+done
 [ "$fetch_tags" = '~*' ] || fail "jj remotes.origin.fetch-tags is $fetch_tags, want ~*"
 note "remote.origin.fetch: $(tr '\n' ' ' <<<"$fetch_specs")"
-note "remote.origin.tagOpt=$tag_opt gc.auto=$gc_auto maintenance.auto=$maintenance_auto remotes.origin.fetch-tags=$fetch_tags"
+note "remote.origin.tagOpt=$tag_opt remotes.origin.fetch-tags=$fetch_tags"
+note "both fresh clones leave gc.auto and maintenance.auto to Git's normal configuration"
 pass
 
 begin fsck

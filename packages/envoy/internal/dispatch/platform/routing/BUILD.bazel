@@ -1,13 +1,22 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "routing",
     srcs = [
+        "answer_writer.go",
+        "body_checks.go",
         "compare.go",
+        "doc.go",
         "mount.go",
+        "mount_nohooks.go",
+        "mount_testhooks.go",
+        "query.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/dispatchwire"],
 )
 
 go_test(

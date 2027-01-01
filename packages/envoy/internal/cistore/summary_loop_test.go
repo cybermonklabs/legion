@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -40,6 +42,7 @@ func predicatesAt(st State, now int64, debounce time.Duration) predicates {
 
 // If this test fails because it is brittle, delete it.
 func TestScheduleMatchesThePredicates(t *testing.T) {
+	t.Parallel()
 	const last = int64(10_000_000)
 	grace := handoverGrace.Milliseconds()
 	ready := func(edits ...func(*State)) State {
@@ -270,6 +273,7 @@ const (
 var loopStart = time.Date(2026, 9, 7, 3, 0, 0, 0, time.UTC)
 
 func TestARecordFallingDueSettlesWithNoOtherChange(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := clocktest.New(loopStart)
@@ -315,6 +319,7 @@ func TestARecordFallingDueSettlesWithNoOtherChange(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestASummaryLoopStartedAfterThePreviousOneIsDoneTakesOverTheStore(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -342,8 +347,9 @@ func TestASummaryLoopStartedAfterThePreviousOneIsDoneTakesOverTheStore(t *testin
 	cancel()
 	// A loop that let go of the store before its pass returned could close done late, past any
 	// span, so the row reads the state that says it, the store's change feed, once the span has
-	// given such a loop the time to let go.
-	testwait.Quiet(t, "the channel the first loop closes once it is done", done, 200*time.Millisecond,
+	// given such a loop the time to let go. The span is 1 s because other tests run beside this one:
+	// a loop that let go after 170 ms of work outlasted a span of 200 ms in 2 of 10 runs.
+	testwait.Quiet(t, "the channel the first loop closes once it is done", done, time.Second,
 		"a loop that lets go of the store before its pass returns does so on no step the row can wait for, and synctest.Wait does not reach a loop on a real NATS connection")
 	store.mu.RLock()
 	attached := store.feedAttached
@@ -370,6 +376,7 @@ func TestASummaryLoopStartedAfterThePreviousOneIsDoneTakesOverTheStore(t *testin
 
 // If this test fails because it is brittle, delete it.
 func TestAPassPastItsInstantLooksAgainAtTheNextOne(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := clocktest.New(loopStart)
@@ -417,6 +424,7 @@ func TestAPassPastItsInstantLooksAgainAtTheNextOne(t *testing.T) {
 }
 
 func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := clocktest.New(loopStart)
@@ -471,6 +479,7 @@ func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := clocktest.New(loopStart)
@@ -510,6 +519,7 @@ func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
@@ -605,6 +615,7 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAFailingPublisherIsRetriedOncePerTick(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -646,6 +657,7 @@ func TestAFailingPublisherIsRetriedOncePerTick(t *testing.T) {
 }
 
 func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)

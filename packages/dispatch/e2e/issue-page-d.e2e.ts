@@ -7,6 +7,7 @@ import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
+  createComment,
   createIssue,
   createIssueArtifact,
   createProject,
@@ -39,10 +40,13 @@ import {
   presetToolbar,
   viewportAt,
 } from "./issue-page";
-import { expectOpeningLanded, expectViewTookFocus, focusThePage } from "./issue-page-g";
+import { expectOpeningLanded, expectViewTookFocus, focusThePage, tree } from "./issue-page-g";
+import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
-import { expect, type Locator, type Page, type Route, test } from "./test";
+import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
+import { settingsDrawn } from "./settings-drawn";
+import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -106,54 +110,60 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
-    await gotoIssue(page, `/issues/${key}/conversation`);
+    const inbox = await holdRouteCode(page);
+    await inbox.whileHeld(async () => {
+      await gotoIssue(page, `/issues/${key}/conversation`);
 
-    await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
-    await expect
-      .poll(
-        async () =>
-          (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
-        { message: "the rail's second link is not the Inbox with its count" }
-      )
-      .toMatch(/^Inbox [1-9]\d*$/);
-    const links = await iconRail(page)
-      .getByRole("link")
-      .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
-    expect(
-      [links[0], ...links.slice(2)],
-      "the rail's links are not Dispatch, Inbox, Agents, Priorities, the project and Settings"
-    ).toEqual(["Dispatch", "Agents", "Priorities", "FRM", "Settings"]);
-    await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(0);
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "the new page draws the sidebar beside its rail"
-    ).toHaveCount(0);
-    await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
-    const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
-    await expect(navigation, "the rail's foot opens no navigation").toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(navigation).toBeHidden();
-    await focusThePage(page);
-    await page.keyboard.press("Shift+S");
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "Shift+S drew the sidebar in the frame"
-    ).toHaveCount(0);
-    await expect(iconRail(page), "Shift+S took the rail away").toHaveCount(1);
-    await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "Shift+S in the frame folded the sidebar of today's pages"
-    ).toBeVisible();
-    await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
-    await page.goBack();
-    await expect(page).toHaveURL(addressOf(key, "conversation"));
-    await issueRead(page);
-    await expectOpeningLanded(page);
+      await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
+      await expect
+        .poll(
+          async () =>
+            (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
+          { message: "the rail's second link is not the Inbox with its count" }
+        )
+        .toMatch(/^Inbox [1-9]\d*$/);
+      const links = await iconRail(page)
+        .getByRole("link")
+        .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
+      expect(
+        [links[0], ...links.slice(2)],
+        "the rail's links are not Dispatch, Inbox, Agents, Priorities, the project and Settings"
+      ).toEqual(["Dispatch", "Agents", "Priorities", "FRM", "Settings"]);
+      await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
+        "aria-current",
+        "true"
+      );
+      expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(
+        0
+      );
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "the new page draws the sidebar beside its rail"
+      ).toHaveCount(0);
+      await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
+      const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+      await expect(navigation, "the rail's foot opens no navigation").toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(navigation).toBeHidden();
+      await focusThePage(page);
+      await page.keyboard.press("Shift+S");
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "Shift+S drew the sidebar in the frame"
+      ).toHaveCount(0);
+      await expect(iconRail(page), "Shift+S took the rail away").toHaveCount(1);
+      await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "Shift+S in the frame folded the sidebar of today's pages"
+      ).toBeVisible();
+      await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
+      await inbox.expectFallback();
+      await page.goBack();
+      await expect(page).toHaveURL(addressOf(key, "conversation"));
+      await issueRead(page);
+      await expectOpeningLanded(page, { timeout: 15_000 });
+    });
 
     const columnWidth = (await boxOf(issuePage(page), "the page")).width;
 
@@ -338,6 +348,138 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       }
     }
   });
+});
+
+const INBOX_CODE = "**/assets/inbox-surface-*.js";
+
+async function holdRouteCode(page: Page, pattern = INBOX_CODE, name = "Inbox") {
+  const code = Promise.withResolvers<void>();
+  const calls: Promise<void>[] = [];
+  let request: Request | undefined;
+  let continueFailure: { error: unknown } | undefined;
+  const hold = (route: Route) => {
+    request ??= route.request();
+    const call = code.promise
+      .then(() => route.continue())
+      .catch((error: unknown) => {
+        continueFailure ??= { error };
+      });
+    calls.push(call);
+    return call;
+  };
+  async function release(): Promise<void> {
+    code.resolve();
+    await Promise.all(calls);
+    await page.unrouteAll({ behavior: "wait" });
+    if (continueFailure !== undefined) throw continueFailure.error;
+  }
+
+  await page.route(pattern, hold);
+  return {
+    async expectFallback() {
+      await expect
+        .poll(() => request !== undefined, { message: `${name} code was not held` })
+        .toBe(true);
+      await expect(
+        page.getByTestId("main-content").locator('[aria-busy="true"]'),
+        `the shell did not show its fallback while the ${name} code was held`
+      ).toBeVisible();
+    },
+    async whileHeld(assertions: () => Promise<void>) {
+      try {
+        await assertions();
+      } catch (error) {
+        await release().catch(() => {});
+        throw error;
+      }
+      await release();
+    },
+    async expectLoaded() {
+      const response = await request?.response();
+      expect(response?.ok(), `the released ${name} code did not respond`).toBe(true);
+      expect(await response?.finished(), `the released ${name} response did not finish`).toBeNull();
+      const url = request?.url();
+      if (url === undefined) throw new Error(`${name} code was not held`);
+      await page.evaluate(async (module) => {
+        await import(module);
+      }, url);
+    },
+  };
+}
+
+// SLOW(>=2s): a signed-in page on a real stack, two navigations and the held Inbox code's release.
+test("Back from the loading Inbox refocuses the addressed comment @phone", async ({
+  browser,
+}, info) => {
+  const widths = info.project.name === "iphone" ? [390] : [390, 1440];
+  for (const width of widths) {
+    await test.step(`${width} px`, async () => {
+      await phase(
+        browser,
+        async () => {
+          await createProject({ key: "FRM", name: "Frame" });
+          const { key } = await createIssue({
+            project: "FRM",
+            title: "A conversation to return to",
+          });
+          await createComment(key, { body: "The first comment." });
+          const comment = await createComment(key, { body: "The comment to return to." });
+          return { key, commentId: comment.id };
+        },
+        async (page, { key, commentId }) => {
+          await page.setViewportSize(viewportAt(width));
+          const inbox = await holdRouteCode(page);
+          await inbox.whileHeld(async () => {
+            await gotoIssue(page, `${presetPath(key, "conversation")}?comment=${commentId}`);
+            expect(await page.evaluate(() => window.innerWidth)).toBe(width);
+            await expect.poll(() => focusedNodeId(page)).toBe(commentId);
+            const issueUrl = page.url();
+            await tree(page).evaluate((outline) =>
+              Reflect.set(window, "outlineBeforeBack", outline)
+            );
+
+            if (width === 390) {
+              await page
+                .locator("[data-issue-header]")
+                .getByRole("button", { exact: true, name: "Open navigation" })
+                .click();
+            }
+            const navigation =
+              width === 390
+                ? page.getByRole("dialog", { exact: true, name: "Navigation" })
+                : iconRail(page);
+            await navigation.getByRole("link", { exact: true, name: "Dispatch" }).click();
+            await expect(page).toHaveURL((url) => url.pathname === "/");
+            await inbox.expectFallback();
+            await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
+
+            await page.goBack();
+            await expect(page).toHaveURL(issueUrl);
+            await issueRead(page);
+            expect(
+              await tree(page).evaluate(
+                (outline) => Reflect.get(window, "outlineBeforeBack") === outline
+              ),
+              "Back drew the issue page again rather than revealing the one the shell kept"
+            ).toBe(true);
+            await expect
+              .poll(() => focusedNodeId(page), {
+                message: "Back did not return focus to the addressed comment",
+                timeout: 15_000,
+              })
+              .toBe(commentId);
+          });
+          await inbox.expectLoaded();
+          await nextFrames(page);
+          expect(await focusedNodeId(page), "the released Inbox code took the issue's focus").toBe(
+            commentId
+          );
+          await page.keyboard.press("Shift");
+          await focusThePage(page, commentId);
+        }
+      );
+    });
+  }
 });
 
 function addressOf(key: string, view: Preset): RegExp {
@@ -719,6 +861,10 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
+    await expect(
+      page.locator('[data-node-row][data-node-id="spec#b-r1"]'),
+      "the rows are not in their last order: the first one has no focus"
+    ).toBeFocused();
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect
       .poll(() => page.evaluate(() => window.scrollY), {
@@ -1076,6 +1222,7 @@ test("another tab's issue.page choice closes phone Details on the body without s
     ).toHaveCount(requirements.length);
     const second = await page.context().newPage();
     await second.goto("/settings");
+    await settingsDrawn(second);
     const choice = second
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" });
@@ -1117,4 +1264,121 @@ test("another tab's issue.page choice closes phone Details on the body without s
       "another tab replaced the open phone margin host"
     );
   });
+});
+
+// SLOW(>=2s): signed-in visits on a real stack with the destination code held for Back.
+test("Back restores Open navigation when it was the only control focused @phone", async ({
+  browser,
+}, info) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "FRM", name: "Frame" });
+      return createIssue({ project: "FRM", title: "An empty issue" });
+    },
+    async (page, { key }) => {
+      await page.setViewportSize(viewportAt(390));
+      const inbox = await holdRouteCode(page);
+      await inbox.whileHeld(async () => {
+        await gotoIssue(page, presetPath(key, "conversation"));
+        const issueUrl = page.url();
+        const opener = page
+          .locator("[data-issue-header]")
+          .getByRole("button", { exact: true, name: "Open navigation" });
+        const drawer = page.getByRole("dialog", { exact: true, name: "Navigation" });
+        for (const activation of ["pointer", "keyboard"]) {
+          await test.step(`empty issue, ${activation}`, async () => {
+            if (activation === "keyboard") {
+              await opener.press("Enter");
+            } else if (info.project.name === "iphone") {
+              await opener.tap();
+            } else {
+              await opener.click();
+            }
+            await drawer.getByRole("link", { exact: true, name: "Dispatch" }).click();
+            await expect(page).toHaveURL((url) => url.pathname === "/");
+            await inbox.expectFallback();
+            await page.goBack();
+            await expect(page).toHaveURL(issueUrl);
+            await expect
+              .soft(opener, "Back to the empty issue did not refocus Open navigation")
+              .toBeFocused({ timeout: 5_000 });
+          });
+        }
+      });
+    }
+  );
+  await test.step("phone Inbox", async () => {
+    await phase(
+      browser,
+      async () => undefined,
+      async (page) => {
+        await page.setViewportSize(viewportAt(390));
+        const settings = await holdRouteCode(page, "**/assets/SettingsPage-*.js", "Settings");
+        await settings.whileHeld(async () => {
+          await page.goto("/");
+          const inboxUrl = page.url();
+          const opener = page
+            .getByTestId("main-content")
+            .getByRole("button", { exact: true, name: "Open navigation" });
+          await opener.click();
+          await page
+            .getByRole("dialog", { exact: true, name: "Navigation" })
+            .getByRole("link", { exact: true, name: "Settings" })
+            .click();
+          await expect(page).toHaveURL((url) => url.pathname === "/settings");
+          await settings.expectFallback();
+          await page.goBack();
+          await expect(page).toHaveURL(inboxUrl);
+          await expect(
+            opener,
+            "Back to the phone Inbox did not refocus Open navigation"
+          ).toBeFocused({ timeout: 5_000 });
+        });
+      }
+    );
+  });
+});
+
+// SLOW(>=2s): a signed-in issue with a retained composer and the Inbox code held for Back.
+test("Back after the Inbox shortcut restores Open navigation without focusing the message box @phone", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "FRM", name: "Frame" });
+      return createIssue({ project: "FRM", title: "An unsent new thread" });
+    },
+    async (page, { key }) => {
+      await page.setViewportSize(viewportAt(390));
+      const inbox = await holdRouteCode(page);
+      await inbox.whileHeld(async () => {
+        await gotoIssue(page, threadsPath(key));
+        const issueUrl = page.url();
+        await page.getByRole("button", { exact: true, name: NEW_THREAD }).click();
+        const box = newThreadPanel(page).getByRole("textbox", {
+          exact: true,
+          name: NEW_THREAD_BOX,
+        });
+        await expect(box).toBeFocused();
+        const opener = page
+          .locator("[data-issue-header]")
+          .getByRole("button", { exact: true, name: "Open navigation" });
+        await opener.focus();
+        await expect(opener).toBeFocused();
+        await expect(opener).toHaveAttribute("aria-expanded", "false");
+        await page.keyboard.press("g");
+        await page.keyboard.press("i");
+        await expect(page).toHaveURL((url) => url.pathname === "/");
+        await inbox.expectFallback();
+        await page.goBack();
+        await expect(page).toHaveURL(issueUrl);
+        await expect(box, "Back removed the open composer").toBeVisible();
+        await expect(opener, "Back sent keyboard focus away from Open navigation").toBeFocused({
+          timeout: 5_000,
+        });
+      });
+    }
+  );
 });

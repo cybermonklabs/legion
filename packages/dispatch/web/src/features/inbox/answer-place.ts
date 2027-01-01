@@ -1,4 +1,5 @@
-import { moveTheBox, scrollportHeight, scrollportTop } from "../doc/readers-place";
+import { firstFocusableIn } from "../../components/focus-place";
+import { moveTheBox, placeInView, scrollportHeight, scrollportTop } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
@@ -6,6 +7,7 @@ const ASK_HEADER_SELECTOR = "[data-ask-header]";
 const ASK_TURN_SELECTOR = "[data-ask-turn-region]";
 const ASK_THREAD_SELECTOR = "[data-ask-answer-thread]";
 const ASK_FORM_SELECTOR = "[data-ask-answer-form]";
+const ASK_OPTION_SELECTOR = "[data-ask-option]";
 
 export interface AnswerRoom {
   readonly above: HTMLElement;
@@ -18,6 +20,32 @@ export function theAnswerKeeperMovedIt(scroller: HTMLElement): boolean {
   const left = keeperLeftAt.get(scroller);
   keeperLeftAt.delete(scroller);
   return left === scroller.scrollTop;
+}
+
+export function keepAnswerVisible(field: HTMLElement): void {
+  const scroller = field.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
+  const before = scroller?.scrollTop;
+  placeInView(field, { block: "nearest" });
+  if (scroller !== null && scroller.scrollTop !== before) {
+    keeperLeftAt.set(scroller, scroller.scrollTop);
+  }
+}
+
+export function focusAnswerField(field: HTMLElement | null | undefined): void {
+  if (field == null) return;
+  field.focus({ preventScroll: true });
+  keepAnswerVisible(field);
+}
+
+export function focusChangeForm(form: HTMLElement): void {
+  const choice = form.ownerDocument.querySelector<HTMLElement>(
+    `${ASK_OPTION_SELECTOR}[form="${CSS.escape(form.id)}"]`
+  );
+  (choice ?? firstFocusableIn(form, () => true))?.focus();
+}
+
+export function changeFormIn(place: HTMLElement | null, askId: string): HTMLElement | null {
+  return place?.querySelector<HTMLElement>(`[data-ask-answer-form="${CSS.escape(askId)}"]`) ?? null;
 }
 
 function heightOf(room: HTMLElement): number {

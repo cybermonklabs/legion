@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -76,9 +75,6 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 	if line[by] != true || line["round"] != podUpdateRound || line["pod"] != podUpdatePod || line["atTheBound"] != bounded {
 		t.Errorf("the replacement's line is %+v, want round %s of pod %s replaced with %s, atTheBound=%t", line, podUpdateRound, podUpdatePod, by, bounded)
 	}
-	if line["workspaceRead"] != "found no work" || line["workspaceReadBy"] != "launcher" {
-		t.Errorf("the replacement's line names the read %+v, want the pod's launcher's read that found no work", line)
-	}
 	wantField(t, line, "unansweredMembers", lost...)
 	members, _ := line["unansweredMembers"].([]any)
 	for _, role := range answered {
@@ -89,8 +85,8 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 	if bound := loggedLines(t, rig.logs.String(), podUpdateBoundLine); bounded != (len(bound) == 1) || len(bound) > 1 {
 		t.Errorf("the replacement was logged at the bound %d times, want the bound's line %t: %+v", len(bound), bounded, bound)
 	}
-	if messages, told := rig.messages(), rig.architectNotices(record.WorkspaceTakenNotice); len(messages) != 0 || len(told) != 0 {
-		t.Fatalf("the issue was written %q and the architect told %+v, want nothing: the read before the replacement found nothing", messages, told)
+	if messages := rig.messages(); len(messages) != 0 {
+		t.Fatalf("the issue received an unexpected message after replacement: %q", messages)
 	}
 }
 
@@ -151,8 +147,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 				if messages := rig.messages(); len(messages) != 0 {
 					t.Errorf("the issue was written %q of a pod that is kept", messages)
 				}
-				if notices := rig.notices(); len(notices) != 0 {
-					t.Errorf("the controller was told %+v, want nothing", notices)
+				if notices := rig.stallNotices(); len(notices) != 0 {
+					t.Errorf("the issue's architect was told %+v, want nothing", notices)
 				}
 				return
 			}
@@ -168,8 +164,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			if calls := rig.replacements(); len(calls) != 0 {
 				t.Errorf("ReplacePod called %+v, want no replacement through a process: none runs in the pod", calls)
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round its replacement by issue ended", notices)
+			if notices := rig.stallNotices(); len(notices) != 0 {
+				t.Errorf("the issue's architect was told %+v of a round its replacement by issue ended", notices)
 			}
 
 			rig.tick()
@@ -177,8 +173,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			if calls := rig.issueReplacements(); len(calls) != 1 {
 				t.Errorf("the pod was replaced by issue %d times after two more sweeps, want the one", len(calls))
 			}
-			if messages, told := rig.messages(), rig.architectNotices(record.WorkspaceTakenNotice); len(messages) != 0 || len(told) != 0 {
-				t.Errorf("the issue was written %q and the architect told %+v after two more sweeps, want nothing", messages, told)
+			if messages := rig.messages(); len(messages) != 0 {
+				t.Errorf("the issue received an unexpected message after two more sweeps: %q", messages)
 			}
 		})
 	}
@@ -493,8 +489,8 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 				by = "byIssue"
 			}
 			wantRoundPodEnd(t, rig, by, tc.bounded, tc.lost, tc.answered...)
-			if lines := loggedLines(t, rig.logs.String(), "supervise: the pod of an open update round is gone"); len(lines) != 0 {
-				t.Errorf("the sweep ended the round as a pod that went without it %+v, want the replacement the round made", lines)
+			if gone := len(loggedLines(t, rig.logs.String(), podWentOverLine)) + len(loggedLines(t, rig.logs.String(), podNotThereOverLine)); gone != 0 {
+				t.Errorf("the sweep logged %d pod disappearances, want the replacement the round made", gone)
 			}
 			atLaunch := rig.rt.CallsOf("ReplaceRoundPodAtLaunch")
 			if want := map[bool]int{true: 0, false: 1}[tc.byIssue]; len(atLaunch) != want {
@@ -514,8 +510,8 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 					t.Errorf("the %s records pod %q after the round's end, want the pod %s it was launched into", role, podOf(c.Locator), pods[i])
 				}
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round the replacement ended", notices)
+			if notices := rig.stallNotices(); len(notices) != 0 {
+				t.Errorf("the issue's architect was told %+v of a round the replacement ended", notices)
 			}
 		})
 	}

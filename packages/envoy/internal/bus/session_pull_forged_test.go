@@ -13,9 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsconn"
 )
-
-const pullDroppedLine = "session consumer pull dropped a message its consumer did not deliver: its reply is not the consumer's acknowledgement subject"
 
 type forger struct{ conn *nats.Conn }
 
@@ -41,10 +40,7 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
-	if _, bounded := t.Deadline(); bounded {
-		return testwait.Context(t)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin()))
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -95,27 +91,19 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 			t.Fatalf("ack message %d: %v", stored, err)
 		}
 	}
-	droppedHeld := func() int {
-		pull.mu.Lock()
-		defer pull.mu.Unlock()
-		return pull.droppedHeld
-	}
 
 	forgeThenStore("_INBOX.forged", "stored", false)
-	requireOneLine(t, logs, "WARN", pullDroppedLine, session, map[string]any{
+	requireOneLine(t, logs, "WARN", natsconn.ForeignDeliveryLine, session, map[string]any{
 		"consumer": "s-" + session, "reply": "_INBOX.forged", "held": uint64(0),
 	})
 
 	forgeThenStore("_INBOX.forged.again", "stored again", false)
-	if held := droppedHeld(); held != 1 {
-		t.Fatalf("after a second drop within the minute the pull holds %d back from its line, want 1", held)
-	}
-	if lines := sessionLines(t, logs, pullDroppedLine, session); len(lines) != 1 {
+	if lines := sessionLines(t, logs, natsconn.ForeignDeliveryLine, session); len(lines) != 1 {
 		t.Fatalf("the pull logged %d drops for 2 within a minute, want the first alone: %v", len(lines), lines)
 	}
-	pullClock.Advance(sessionPullDroppedLogEvery)
+	pullClock.Advance(time.Minute)
 	forgeThenStore("_INBOX.forged.third", "stored third", true)
-	lines := sessionLines(t, logs, pullDroppedLine, session)
+	lines := sessionLines(t, logs, natsconn.ForeignDeliveryLine, session)
 	if len(lines) != 2 || lines[1]["reply"] != "_INBOX.forged.third" || lines[1]["held"] != json.Number("1") {
 		t.Fatalf("once a minute had passed the pull logged %v, want a second line for _INBOX.forged.third holding 1", lines)
 	}
@@ -186,7 +174,7 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 	pull.receive(&nats.Msg{Subject: pull.inbox, Reply: ack, Data: []byte("forged"), Sub: pull.sub})
 	requireMarkerFirst("handed to the pull's inbox")
 	requireHeld("handed to the pull's inbox")
-	requireOneLine(t, logs, "WARN", pullDroppedLine, one, map[string]any{"consumer": "s-" + one, "reply": ack})
+	requireOneLine(t, logs, "WARN", natsconn.ForeignDeliveryLine, one, map[string]any{"consumer": "s-" + one, "reply": ack})
 }
 
 func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {

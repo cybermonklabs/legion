@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/load.go b/packages/envoy/internal/fanout/fanouttest/load.go
+--- a/packages/envoy/internal/fanout/fanouttest/load.go
++++ b/packages/envoy/internal/fanout/fanouttest/load.go
+@@ -68,9 +68,6 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if err := awaitLists(ctx, js); err != nil {
+-		return nil, err
+-	}
+ 	info, err := log.Info(ctx)
+ 	if err != nil {
+ 		return nil, err

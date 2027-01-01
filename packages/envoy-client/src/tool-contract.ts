@@ -25,13 +25,23 @@ import {
 } from "./transport";
 import { realZodSchemaApi } from "./zod-schema-api";
 
+export const heldRoleText = (role: string, released: string | undefined): string =>
+  released === undefined
+    ? `Now holding role: ${role}`
+    : `Now holding role: ${role} (released role ${released})`;
+
+export const lostRoleText = (role: string, holder: string): string =>
+  `This session no longer has the role ${role}: ${holder} holds it.`;
+
+export const legionRoleStaysText = (role: string): string =>
+  `Legion gave this agent the role ${role}, and it stays`;
+
 const SESSION_STATE_GUIDE =
   `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
   "It is then `unresponsive` through one hour after `last_seen`. " +
   `It is \`gone\` after more than an hour or if it has no registration. ${UNRESPONSIVE_RULE}`;
 
-const DELIVERY_CONTRACT =
-  "Ignore repeated deliveries only when they share a known `id`. Use `at` for freshness, not to order deliveries across topics.";
+const DELIVERY_CONTRACT = "Use `at` for freshness, not to order deliveries across topics.";
 
 const PUBLISH_COUNTS =
   "`recipients` counts other subscribed sessions, including stopped sessions. " +
@@ -51,9 +61,10 @@ const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"]
 export const PUBLISHED_DELIVERY =
   "Use `envoy_send` to message a session directly. " +
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
-  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
-  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
-  "`notifications.envoy.brokerwake.` and `notifications.envoy.notice.` prefixes. " +
+  "It refuses `notifications.team.program.`, which is kept for programs. " +
+  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake`, `notifications.legion.<project>.reports` " +
+  "and `notifications.legion.<project>.input.v1.`. " +
+  "It refuses every topic under `notifications.envoy.`, where Envoy's own programs write. " +
   "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",
@@ -71,7 +82,7 @@ const TOPIC_GUIDE =
   "Use a literal first token. Patterns that reach private topics you cannot read may stay local without a warning. " +
   "A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`.\n" +
   "- Team: subscribe to `notifications.team.<name>.>` before the publish. " +
-  "Use `agent.<session_id>` only for your own inbox. To receive `notifications.role.<role>` messages, claim the role with `envoy_role_set`.\n" +
+  "Use `agent.<session_id>` only for your own inbox. Messages on `notifications.role.<role>` are routed to the role holder, set with `envoy_role_set`.\n" +
   "- GitHub: replace dots with `_` in owner, repository, branch, tag and workflow file names. " +
   "For example, use `github.acme.site_io` for `acme/site.io`.\n" +
   "- Pull request: subscribe to `github.<owner>.<repo>.pr.<n>.>`. " +
@@ -89,9 +100,9 @@ const TOPIC_GUIDE =
   "Read `head_sha` and `base_ref` to identify the conflict.\n" +
   "- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +
   "`push.branch.<name>`, `push.tag.<name>` or `workflow.<file>.<action>`. Pull-request runs normally appear in checks instead. " +
-  "`ci-results.yaml` and `ci-results-push.yaml` also get workflow events for pull-request runs. " +
-  "If the listener publishes raw CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
-  "The last token is the action, or the state for a `status` event. A repository-wide wildcard alone does not receive raw CI copies.\n" +
+  "If the listener publishes CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
+  "The last token is the action, or the state for a `status` event. A copy holds only the body fields Dispatch's CI intake reads. " +
+  "A repository-wide wildcard alone does not receive CI copies.\n" +
   "- Dispatch: use `dispatch.issue.<PROJECT>.<KEY>.>` for issue events, `dispatch.document.<PROJECT>.<slug>.>` " +
   "for document events and `dispatch.project.<PROJECT>.>` for project events. " +
   "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded` and `step.recorded`, not issue events. " +
@@ -216,8 +227,9 @@ export const envoyToolSpecs = [
   {
     name: "envoy_subscribe",
     description:
-      "Subscribe this session to Envoy topics. Read warnings and refusals. A registered topic receives nothing until a stream captures it. " +
-      "On a returned `registrationError`, the session retries registration for topics it still follows. A project refusal removes only the refused topics. " +
+      "Subscribe this session to Envoy topics. The result lists the topics as `added`, `already` followed, or `refused` with a reason. Read the refusals and `warnings`. " +
+      "A registered topic receives nothing until a stream captures it. " +
+      "On a returned `registration_error`, the session retries registration for topics it still follows. A project refusal removes only the refused topics. " +
       "If registration throws in an Oh My Pi task subagent, the tool drops its new follows. " +
       "A thrown error does not confirm a follow. " +
       "A local follow is not proof of registration. " +
@@ -231,7 +243,10 @@ export const envoyToolSpecs = [
     name: "envoy_unsubscribe",
     description:
       "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
-      "Omit `topics` to remove all subscriptions you can remove. The result lists subscriptions held by another plugin as `kept`.",
+      "Removing `<subject>.>` also removes `<subject>`, unless you subscribed to `<subject>` by its own name. " +
+      "Omit `topics` to remove all subscriptions you can remove. " +
+      "The result lists the topics as `removed` or `kept`. The session's own inbox and the topics of its role are `kept`. " +
+      "On a returned `registration_error`, the removal is saved and the session retries it.",
     arguments: (schema) => ({ topics: schema.array(schema.string()).optional() }),
     operation: EnvoyToolOperation.unsubscribe,
   },
@@ -299,6 +314,7 @@ export const envoyToolSpecs = [
     name: "envoy_role_set",
     description:
       "Claim a named role for this session. Envoy routes `notifications.role.<role>` messages to the holder. " +
+      "A session holds one role: a new role gives the older one back, and a role that Legion gave stays. " +
       "Envoy refuses a role change if another plugin holds subscriptions that depend on the current role.",
     arguments: (schema) => ({ role: schema.string() }),
     operation: EnvoyToolOperation.setRole,
@@ -336,17 +352,22 @@ export const envoyToolSpecs = [
   {
     name: "slack_post",
     description:
-      "Post as the Legion Slack app. This tool and its bot token serve Legion's controller and worker pods. " +
-      "In other sessions, use the Slack tool and secret your deployment's instructions name. " +
-      "The tool requests the app's bot token from the secrets broker. The session never receives the token. " +
+      "Post to Slack as the bot whose token is the secrets broker secret that `SLACK_POST_SECRET_NAME` names. The session's deployment sets that variable. " +
+      "Where it is unset, empty or not an uppercase broker secret name, the tool posts nothing and asks the broker nothing; post with the Slack tool your deployment's instructions name. " +
+      "The tool requests the token from the secrets broker. The session never receives the token. " +
+      "The tool posts only in Slack channels and never sends a person a direct message. " +
+      "`channel` must be a channel ID that starts with `C`. A direct message (`D...`), person (`U...` or `W...`) or `G...` ID is refused before anything is sent. " +
+      "So is a conversation that Slack's `conversations.info` calls a direct message or a group direct message. " +
       "Slack returns the new message's `ts`. A Slack refusal includes its error code. " +
-      "If Slack returns `not_in_channel`, get the app added to the channel before you retry. " +
+      "If Slack returns `not_in_channel`, get that bot added to the channel before you retry. " +
       "If Envoy reports a credential refusal, nothing was posted. Read the reason and the broker's state, such as waiting for approval or denied. " +
       "Envoy makes one post attempt. If Slack does not answer, it may have posted the message. Check the channel or thread instead of retrying.",
     arguments: (schema) => ({
       channel: schema
         .string({ min: 1 })
-        .describe("Slack channel ID, such as `C0123ABCD`. Use `channel_id` from a mention."),
+        .describe(
+          "Slack channel ID that starts with `C`, such as `C0123ABCD`. Use `channel_id` from a mention. Never a direct message (`D...`), person (`U...`, `W...`) or `G...` ID."
+        ),
       thread_ts: schema
         .string({ min: 1 })
         .optional()
@@ -518,6 +539,21 @@ const envoyToolSchemas = new Map<EnvoyToolOperation, z.ZodType>();
 
 const SEND_IDEMPOTENCY_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+const EXPECTS_REPLY_SPELLINGS: ReadonlyMap<unknown, ExpectsReply> = new Map<unknown, ExpectsReply>([
+  ["false", false],
+  ["none", false],
+  [true, "required"],
+  ["true", "required"],
+]);
+
+export function withSpelledExpectsReply(parameters: unknown): unknown {
+  if (typeof parameters !== "object" || parameters === null || !("expects_reply" in parameters)) {
+    return parameters;
+  }
+  const value = EXPECTS_REPLY_SPELLINGS.get(parameters.expects_reply);
+  return value === undefined ? parameters : { ...parameters, expects_reply: value };
+}
+
 export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
   operation: Operation,
   parameters: Record<string, unknown>
@@ -529,7 +565,7 @@ export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
     schema = z.object(spec.arguments(realZodSchemaApi) as z.ZodRawShape).strict();
     envoyToolSchemas.set(operation, schema);
   }
-  const parsed = schema.safeParse(parameters, { reportInput: true });
+  const parsed = schema.safeParse(withSpelledExpectsReply(parameters), { reportInput: true });
   if (!parsed.success) {
     throw new ToolInputError(spec.name, formatZodIssues(parsed.error.issues, schema, spec.name));
   }

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 func (r *projectReleaser) readAll(ctx context.Context, run *releaseRun, pods []*releasePod) []releaseRead {
@@ -59,6 +60,9 @@ func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
 	var work runtime.UnpushedWork
 	if err == nil {
 		work, err = r.pods.ReadUnpushed(ctx, request, picked.Token)
+	}
+	if errors.Is(err, taskway.ErrLauncherReadsWorkspace) {
+		return releaseRead{}
 	}
 	if err != nil {
 		return releaseRead{read: true, refusal: r.keepWhole(err.Error(), "issue", issue, "claim", picked.Token, "role", picked.Role)}
@@ -257,7 +261,7 @@ func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *rel
 		return false, nil
 	}
 	round := projectReleaseRound(run.id)
-	text := supervise.ReleaseTask(round, pod.sandbox.Issue, run.bound)
+	text := supervise.ReleaseTask(round, run.bound)
 	rows := make([]record.OutboxPayload, len(running))
 	for i, c := range running {
 		named, err := record.SuperviseClaimNamed(r.project, pod.sandbox.Issue, c.Role, c.Token)
@@ -376,8 +380,12 @@ func (run *releaseRun) passBound(pod *releasePod) (dropped []claim.Token, kept b
 
 func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, pod *releasePod, last releaseRead) {
 	tokens := releaseStopTokens(pod.stop)
-	pending := r.stopClaims(ctx, run, tokens, "the project release stops it to delete its pod")
+	pending, err := r.stopClaims(ctx, run, pod.sandbox.Issue, tokens, "the project release stops it to delete its pod")
 	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		r.recordLeftPod(ctx, run, pod, r.keepWhole(err.Error(), "release", run.id, "sandbox", pod.sandbox.Name))
 		return
 	}
 	if len(pending) > 0 {
@@ -388,7 +396,7 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		last = r.launcherRead(ctx, pod.sandbox.Issue)
 	}
 	authorized, unsettled := false, ""
-	err := r.pods.SuspendIssue(ctx, pod.sandbox.Issue, pod.sandbox.Tree, func(context.Context) (bool, error) {
+	err = r.pods.SuspendIssue(ctx, pod.sandbox.Issue, pod.sandbox.Tree, func(context.Context) (bool, error) {
 		authorized = ctx.Err() == nil && !r.mark.finished()
 		return authorized, nil
 	}, func(ctx context.Context, read runtime.ActRead) error {
@@ -490,10 +498,34 @@ func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *relea
 			others = append(others, v.Token)
 		}
 	}
-	unended := r.hold(ctx, run, held, others, "the project release leaves its pod: "+kept)
+	r.cutStartsShort(run, held, "the project release leaves its pod: "+kept)
+	var unended []string
+	err := r.inTaskIssueOrder(ctx, pod.sandbox.Issue, func(ctx context.Context) error {
+		var closed closedProjectTasks
+		if len(held) > 0 {
+			var err error
+			closed, err = r.closeIssueTasks(ctx, run, pod.sandbox.Issue)
+			if err != nil {
+				return err
+			}
+		}
+		unended = r.hold(ctx, run, held, others, "the project release leaves its pod: "+kept)
+		if len(closed.tasks) > 0 {
+			run.mu.Lock()
+			run.heldTasks = append(run.heldTasks, heldTaskRelease{pod: pod, custody: closed})
+			run.mu.Unlock()
+		}
+		return nil
+	})
+	if err != nil {
+		unended = append(unended, r.keepWhole(err.Error(), "release", run.id, "sandbox", pod.sandbox.Name))
+	}
+	r.recordLeftPod(ctx, run, pod, strings.Join(append([]string{kept}, unended...), reasonSeparator))
+}
+
+func (r *projectReleaser) recordLeftPod(ctx context.Context, run *releaseRun, pod *releasePod, reason string) {
 	run.mu.Lock()
 	line := &run.result.Sandboxes[pod.line]
-	reason := strings.Join(append([]string{kept}, unended...), reasonSeparator)
 	line.Outcome, line.Reason = api.ReleaseLeft, reason
 	run.mu.Unlock()
 	r.log.Warn("project release: left an issue pod and its disk", "release", run.id, "sandbox", pod.sandbox.Name, "reason", reason)
@@ -529,7 +561,14 @@ func (r *projectReleaser) hold(ctx context.Context, run *releaseRun, held, other
 			defer wg.Done()
 			ctx := pg.Worker(ctx, pg.ClassSupervise)
 			if holds {
-				r.stopHeld(ctx, m, token, run.heldRefused)
+				if why := m.UnprovenLaunch(ctx); why != "" {
+					r.log.Warn("project release: does not stop a claim of a Sandbox it leaves, since a process of its launch could run there",
+						"release", run.id, "claim", token, "detail", why)
+					run.heldRefused.set(token, why)
+					add(string(token) + ": " + why)
+				} else {
+					r.stopHeld(ctx, m, token, run.heldRefused)
+				}
 			}
 			if round := m.View().UpdateRound; round != "" {
 				if err := m.Handle(ctx, supervise.PodUpdateEnded{Claim: token, Round: round}); err != nil {
@@ -578,4 +617,18 @@ func (r *projectReleaser) storedRound(ctx context.Context, token claim.Token, re
 func unendedRound(token claim.Token, round, why string) string {
 	return fmt.Sprintf("%s is still in pod update round %s, which the release could not end: %s",
 		token, round, storetext.FarSideError(why))
+}
+
+func readWithMergedHeads(ctx context.Context, st interface {
+	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
+}, project, issue string, read func(heads []string) (runtime.WorkspaceWork, error)) (runtime.WorkspaceWork, error) {
+	heads, err := st.MergedHeads(ctx, project, issue)
+	if err != nil {
+		return runtime.WorkspaceWork{}, fmt.Errorf("the merged heads the record of %s names could not be read, so no read of its workspace was made: %w", issue, err)
+	}
+	work, err := read(heads)
+	if err == nil && work.MergedHeads == nil {
+		work.MergedHeads = heads
+	}
+	return work, err
 }

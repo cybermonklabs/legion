@@ -22,6 +22,7 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 	}{
 		{"hello", `{"type":"hello","bootToken":"boot-1"}`, Hello{BootToken: "boot-1"}},
 		{"hello_ack", `{"type":"hello_ack"}`, HelloAck{}},
+		{"hello_ack of a daemon that acknowledges turn ends", `{"type":"hello_ack","turnEndAcks":true}`, HelloAck{TurnEndAcks: true}},
 		{
 			"negotiate_protocol",
 			`{"type":"negotiate_protocol","id":"r1","protocolVersion":2}`,
@@ -86,6 +87,9 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{"agent_start", `{"type":"agent_start"}`, AgentStart{}},
 		{"replayed agent_start", `{"type":"agent_start","deliveryId":"d1"}`, AgentStart{DeliveryID: "d1"}},
 		{"agent_end", `{"type":"agent_end"}`, AgentEnd{}},
+		{"numbered agent_end", `{"type":"agent_end","turnEnd":3}`, AgentEnd{TurnEnd: 3}},
+		{"agent_end the agent goes on from", `{"type":"agent_end","isTerminal":false,"yielded":false}`, AgentEnd{IsTerminal: new(false), Yielded: new(false)}},
+		{"turn_end_ack", `{"type":"turn_end_ack","turnEnd":3}`, TurnEndAck{TurnEnd: 3}},
 		{
 			"prompt_result",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true}`,
@@ -571,6 +575,21 @@ func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
 				t.Fatalf("a start naming session %s with %s validated as %v, want ErrMalformedFrame naming resumeSession", session, name, err)
 			}
 		})
+	}
+}
+
+func TestALauncherStartFileIsAPathUnderTheGenerationsDirectory(t *testing.T) {
+	for _, name := range []string{"LEGION_BOOT_TOKEN", "omp-rules/rules/github-api-budget.md"} {
+		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Files: map[string]string{name: "text"}}
+		if err := start.Validate(); err != nil {
+			t.Errorf("a start writing the file %q was refused: %v", name, err)
+		}
+	}
+	for _, name := range []string{"", ".", "..", "../out", "/abs", "omp-rules//rules", "omp-rules/../out", "omp-rules/./rules", "omp-rules/", "omp\x00rules"} {
+		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Files: map[string]string{name: "text"}}
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("a start writing the file %q validated as %v, want ErrMalformedFrame", name, err)
+		}
 	}
 }
 

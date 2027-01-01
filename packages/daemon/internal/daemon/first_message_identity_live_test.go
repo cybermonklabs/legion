@@ -29,11 +29,12 @@ func startFirstMessageRig(t *testing.T, script, name string, more func(*rigOptio
 		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
 		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}}
+	opts.withoutDesignGate = true
 	if more != nil {
 		more(&opts)
 	}
 	r := startRig(t, opts)
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": name}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": name}, nil)
 	return r
 }
 

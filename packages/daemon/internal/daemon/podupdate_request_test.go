@@ -14,12 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -311,6 +314,130 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}
 }
 
+func keepPodUpdateCodexAdmission(t *testing.T, s *supervision, issue string) {
+	t.Helper()
+	ctx := t.Context()
+	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().MarkProcessed(ctx, tx, CodexAdmissionSource(s.cfg.Project), issue)
+		return err
+	}); err != nil {
+		t.Fatalf("record scoped Codex admission for %s: %v", issue, err)
+	}
+}
+
+func setPodUpdateCodexIssues(t *testing.T, s *supervision, issues ...string) {
+	t.Helper()
+	s.cfg.CodexIssues = issues
+	policy, err := readCodexIssuePolicy(t.Context(), s.cfg, s.supervisor.store.Pool())
+	if err != nil {
+		t.Fatalf("read scoped Codex admissions: %v", err)
+	}
+	s.plan.codexIssues = policy
+}
+
+func TestPodUpdateControllerListedIssueWithoutAClaim(t *testing.T) {
+	t.Parallel()
+	const listed = "LEGION-599"
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+			Key: listed, Project: rig.s.cfg.Project, Seq: 1, Status: record.Carry("triage"),
+		})
+	}); err != nil {
+		t.Fatalf("record the Dispatch issue in triage: %v", err)
+	}
+	setPodUpdateCodexIssues(t, rig.s, listed)
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+
+	route.refused("LEGION-598", http.StatusNotFound, "NO_CLAIM")
+	route.refused(listed, http.StatusNotFound, "NO_CLAIM")
+	rig.wantNoRequestedPodUpdate()
+}
+
+func TestPodUpdateControllerScopedIssueWithoutAPod(t *testing.T) {
+	t.Parallel()
+	role := readyWorker(claim.RoleImplementer)
+	role.inPod = false
+	role.state = supervise.StateQueued
+	rig := newPodUpdateRig(t, role)
+	keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
+	setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+
+	route.refused(podUpdateIssue, http.StatusNotFound, "NO_POD")
+	rig.wantNoRequestedPodUpdate()
+}
+
+func TestPodUpdateControllerScopedAdmissionConflict(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		admitted bool
+		guidance string
+	}{
+		{name: "listed after admission", guidance: "remove its key"},
+		{name: "removed after scoped admission", admitted: true, guidance: "restore its key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+			if tc.admitted {
+				keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
+				setPodUpdateCodexIssues(t, rig.s)
+			} else {
+				setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
+			}
+			route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+
+			detail := route.refused(podUpdateIssue, http.StatusConflict, "POD_UPDATE_ADMISSION_CONFLICT")
+			if !strings.Contains(detail, "codex_issues") || !strings.Contains(detail, tc.guidance) {
+				t.Errorf("the scoped admission refusal says %q, want it to say to %s in codex_issues", detail, tc.guidance)
+			}
+			rig.wantNoRequestedPodUpdate()
+		})
+	}
+}
+
+func TestPodUpdateControllerScopedReadFailure(t *testing.T) {
+	t.Parallel()
+	for _, table := range []string{"processed_events", "claims"} {
+		t.Run(table, func(t *testing.T) {
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+			setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
+			keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
+			t.Run("unreadable", func(t *testing.T) {
+				if _, err := rig.pool.Exec(rig.ctx, "alter table "+table+" rename to "+table+"_unreadable"); err != nil {
+					t.Fatalf("hide the test's %s table: %v", table, err)
+				}
+				t.Cleanup(func() {
+					if _, err := rig.pool.Exec(rig.ctx, "alter table "+table+"_unreadable rename to "+table); err != nil {
+						t.Fatalf("restore the test's %s table: %v", table, err)
+					}
+				})
+				route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+				if detail := route.refused(podUpdateIssue, http.StatusInternalServerError, "POD_UPDATE_FAILED"); !strings.Contains(detail, `"`+table+`"`) {
+					t.Errorf("the server failure says %q, want a read error naming %s", detail, table)
+				}
+			})
+			rig.wantNoRequestedPodUpdate()
+
+			route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+			route.answered(podUpdateIssue, requestedRound)
+		})
+	}
+}
+
+func (r *podUpdateRig) wantNoRequestedPodUpdate() {
+	r.t.Helper()
+	if opened, inFlight := charged(r.s); !opened.IsZero() || len(inFlight) != 0 {
+		r.t.Errorf("the failed request charged an opening at %v, in flight %v, want nothing charged", opened, inFlight)
+	}
+	for _, c := range r.snapshot() {
+		if c.UpdateRound != "" {
+			r.t.Errorf("the failed request left claim %s in round %s, want no round", c.Token, c.UpdateRound)
+		}
+	}
+}
+
 const podUpdatePostedLine = "supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted"
 
 func TestPodUpdateTheControllerAsksForOpensTheRoundOverThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
@@ -388,7 +515,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStill
 	}
 }
 
-func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondLostWorkMessage(t *testing.T) {
+func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnDoesNotEndTheOldRoundTwice(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
@@ -402,13 +529,7 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
 	release := rig.holdRelaunch(claim.RoleImplementer, false, podUpdateReplacementPod)
 	rig.tick()
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the sweep that ended the round wrote on the issue %d times, want once for the pod that went: %q", len(messages), messages)
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) || strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message does not name the implementer alone, the one member that had not answered: %s", messages[0])
-	}
+	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 	rig.awaitClaim(claim.RoleTester, "the end of the round to reach the tester",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
 
@@ -433,8 +554,9 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 
 	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
 
-	if messages := rig.messages(); len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times, want once for the pod that went: the walk after the request ended again the round this daemon had ended: %q", len(messages), messages)
+	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
+	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != next {
+		t.Fatalf("the stale sweep left the tester in round %q, want %q", c.UpdateRound, next)
 	}
 }
 
@@ -612,19 +734,12 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	}
 }
 
-func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t *testing.T) {
+func TestAnExplicitUpdateRequestReplacesAPodWhoseDriftAloneOpensNoRound(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-
-	rig.answerControllersRound(roles...)
-	rig.roundEndsKept("over a workspace that holds an unpushed commit", roles...)
-	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
-		t.Fatalf("the decline row reads %q of pod %q, want unpushed_work of the round's pod %s", reason, pod, podUpdatePod)
-	}
 	rig.driftsBy(runtime.DriftReason{Kind: runtime.DriftImage, Text: imageDrift})
-	rig.noRoundOver("by the walk over the kept pod, whose drift only drains", roles...)
+	rig.noRoundOver("with only image drift", roles...)
 
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 	route.answered(podUpdateIssue, requestedRound)
@@ -638,11 +753,9 @@ func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t 
 	}
 	rig.settleAll()
 
-	rig.roundEndsKept("over a kept pod whose workspace still holds the unpushed commit", roles...)
-	if reads := rig.workspaceReads(); reads != 2 {
-		t.Fatalf("the workspace was read %d times, want once before each round's replacement", reads)
+	replaced := rig.awaitReplacement(1, "of the explicitly requested pod")
+	if got := podOf(replaced[0].Pod.Locator); len(replaced) != 1 || got != podUpdatePod {
+		t.Fatalf("replacement calls = %+v, want one for pod %s", replaced, podUpdatePod)
 	}
-	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
-		t.Fatalf("the decline row reads %q of pod %q after the requested round, want unpushed_work of the kept pod %s", reason, pod, podUpdatePod)
-	}
+	rig.wantRoundEnded()
 }

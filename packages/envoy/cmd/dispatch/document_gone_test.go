@@ -1,4 +1,4 @@
-//go:build basebuild
+//go:build basebuild && testhooks
 
 package main
 
@@ -14,12 +14,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -72,7 +73,6 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
 		"DISPATCH_NATS_DISABLED":            "1",
 		"DISPATCH_SIGNING_KEY":              previousBuildSigningKey,
-		"DISPATCH_TEST_HOOKS":               "1",
 		"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1",
 		"DISPATCH_TEST_SETTLE_DELAY":        oneAnswerSettleDelay.String(),
 	})))
@@ -92,19 +92,22 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	var waitRoutes func()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		if err := documents.Shutdown(testwait.Context(t)); err != nil {
-			t.Errorf("shut down the held candidate's document service: %v", err)
-		}
-		if waitRoutes != nil {
-			testwait.Returns(t, "the held candidate's route work to finish", waitRoutes)
-		}
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			if err := documents.Shutdown(testwait.Context(t)); err != nil {
+				t.Errorf("shut down the held candidate's document service: %v", err)
+			}
+			if waitRoutes != nil {
+				testwait.Returns(t, "the held candidate's route work to finish", waitRoutes)
+			}
+		})
+	}
 	t.Cleanup(stop)
 	step := docs.NewDecisionStep(database, headBuildStamp, nil)
 	if err := releasePasses[decisionsReleasePass].run(ctx, releasePassEnv{
-		Database: database, Build: headBuildStamp, DecisionStep: step, HoldDecisionsStep: boot.HoldDecisionsStep,
+		Database: database, Build: headBuildStamp, DecisionStep: step, DecisionsStepHold: boot.DecisionsStepHold,
 	}); err != nil {
 		t.Fatalf("run the held candidate's decisions release pass: %v", err)
 	}
@@ -117,7 +120,7 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	if err != nil {
 		t.Fatalf("build the held candidate's routes: %v", err)
 	}
-	router, background := routes.New(app, roles.All)
+	router, background := routes.New(app, dispatchapp.MountAPI, roles.All)
 	waitRoutes = background.Wait
 	handler := goneHandler{dispatchHandler(router, metrics.New(), database, nil, clock.Deadline{},
 		natsHealth{}, nil, nil, headBuildStamp, nil, step, issuers{}, nil)}
@@ -246,6 +249,34 @@ func keepAnswer(t *testing.T, p goneRequests, document, block, sum string) httpA
 	return p.send(t, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep", string(body), asUser(dispatchTestLogin))
 }
 
+// The base release is older than every baseline, so from an empty database it and this build would
+// apply the whole migration history one file at a time. It serves this baseline's schema as well.
+const baseReleaseSchema = 20261222175100
+
+func migrateToBaseline(t *testing.T, ctx context.Context, database *store.Store, version int) {
+	t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatalf("read this build's migrations: %v", err)
+	}
+	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version && m.Baseline != nil })
+	if at < 0 {
+		t.Fatalf("this build holds no baseline %d", version)
+	}
+	var versions []int
+	for _, m := range migrations[:at+1] {
+		if m.Baseline != nil {
+			versions = append(versions, m.Version)
+		}
+	}
+	for _, covered := range migrations[at].Baseline.Covers {
+		versions = append(versions, covered.Version)
+	}
+	if _, err := storetest.MigrateVersions(ctx, database, versions); err != nil {
+		t.Fatalf("apply the baseline %d: %v", version, err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	ctx := context.Background()
@@ -257,8 +288,15 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	defer database.Close(ctx)
+	migrated, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open the run's database: %v", err)
+	}
+	storetest.WithTestDeadline(t, migrated)
+	t.Cleanup(migrated.Pool.Close)
+	migrateToBaseline(t, ctx, migrated, baseReleaseSchema)
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, EarlierBuild: true, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
 	baseCommit := announcedBaseCommit(t, ctx, database)
 	for _, project := range []string{"GONE", "GSA", "GSB"} {
@@ -282,12 +320,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if _, err := database.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, decisions); err != nil {
 		t.Fatalf("clear the decisions document's role: %v", err)
 	}
-	migrated, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open the run's database: %v", err)
-	}
-	storetest.WithTestDeadline(t, migrated)
-	t.Cleanup(migrated.Pool.Close)
 	if err := migrated.Migrate(ctx); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)
 	}
@@ -363,7 +395,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{
-			"DISPATCH_TEST_HOOKS":                   "1",
 			"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms",
 			"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
 		}})
@@ -503,13 +534,14 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		{"the check on projects.gated_steps", `update projects set gated_steps = '{decisions}' where key = 'GSA'`},
 		{"the check on design_gates.step", `insert into design_gates (issue, step, artifact_id) values ('` + issue + `', 'decisions', '` + decisions + `')`},
 	} {
-		if _, err := tx.Exec(ctx, "savepoint probe"); err != nil {
+		probe, err := tx.Begin(ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, write.statement); err != nil {
+		if _, err := probe.Exec(ctx, write.statement); err != nil {
 			t.Errorf("%s refuses decisions (%v), want it still admitted for one release", write.what, err)
 		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint probe"); err != nil {
+		if err := probe.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -521,21 +553,5 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		     + (select count(*) from design_gates where step = 'decisions')
 	`).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("%d rows hold decisions after this head's routes ran (%v), want none: no route stores it", stored, err)
-	}
-}
-
-func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
-	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
-		var live int
-		if err := database.QueryRow(ctx, `select count(*) from server_processes where heartbeat_at > now() - interval '15 seconds'`).Scan(&live); err != nil {
-			t.Fatalf("read the live processes: %v", err)
-		}
-		if live == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d processes still read live", live)
-		}
 	}
 }

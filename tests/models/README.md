@@ -48,11 +48,11 @@ The validator refuses unknown fields.
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool preparation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the Bazel model leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
-| `depths.<depth>.legs` | Optional groups that run side by side. A Quint depth names at least two legs with unique lowercase names. Each stage appears in one leg, except `typecheck` may repeat and deep property partitions may repeat search stages. Stages that decide a property or check its planted faults belong together. The depth's `limit` applies to each leg. At `ci`, each leg has its own Bazel target. A Go-only leg may use the target that builds and runs its Go tests, such as `//packages/envoy/internal/ciphertoken:ciphertoken_revocation_test`. |
-| `depths.ci.legs[].part` | Alternative to `stages` for a simulate-only Quint CI depth. Use `scripted` once for typecheck, scripted tests and their faults; `inductive` for one full proof or separate proof obligations; `witness` for sample shards, or `hold` for them where the model has no witness; and `faults` for groups of search patches. This form does not combine with stage legs, Go tests, exhaustive checks, fault modules or inductive fault checks. |
+| `depths.<depth>.legs` | Optional groups that run side by side. A Quint depth names at least two legs with unique lowercase names. Each stage appears in one leg, except `typecheck` may repeat and deep property partitions may repeat search stages. Stages that decide a property belong together. A fault with `tests` runs in the leg that runs `test`, and every other fault in the leg that decides its property. The depth's `limit` applies to each leg. At `ci`, each leg has its own Bazel target. A Go-only leg may use the target that builds and runs its Go tests, such as `//packages/envoy/internal/ciphertoken:ciphertoken_revocation_test`. |
+| `depths.ci.legs[].part` | Alternative to `stages` for a simulate-only Quint CI depth. Use `scripted` for typecheck, scripted tests and their faults, once, or more than once where each part names the faults that it runs; `inductive` for one full proof or separate proof obligations; `witness` for sample shards, or `hold` for them where the model has no witness; and `faults` for groups of search patches. This form does not combine with stage legs, Go tests, exhaustive checks, fault modules or inductive fault checks. |
 | `depths.ci.legs[].obligation` | Optional on an inductive part. Use one `init`, one `false-init` control, one or more `preserve` parts, and `implies` parts that together list every inductive hold exactly once. All use the same invariant, module and checker bounds as the full proof. The model defines `proofAssume` as the invariant. For `agentsession`, `//tests/models:agentsession_steps` fails unless the preservation selectors cover each branch of the proved step exactly once. A depth cannot combine a full proof with separate obligations. |
 | `depths.ci.legs[].step` | Required only on a `preserve` part. The name of the action this part takes from a state satisfying `proofAssume`. |
-| `depths.ci.legs[].members` | For `implies`, a nonempty list of holds to prove from the invariant. For `witness`, the witnesses this shard must reach; all witness shards evaluate all witnesses and every simulated `hold`, and each witness must be required in exactly one shard. For `faults`, a nonempty list of search patches of inductive holds, each assigned exactly once. |
+| `depths.ci.legs[].members` | For `implies`, a nonempty list of holds to prove from the invariant. For `witness`, the witnesses this shard must reach; all witness shards evaluate all witnesses and every simulated `hold`, and each witness must be required in exactly one shard. For `faults`, a nonempty list of search patches of inductive holds, each assigned exactly once. For `scripted`, where more than one part runs the scripted tests, a nonempty list of their faults, each assigned exactly once. |
 | `depths.deep.legs[].properties` | Optional partition of the deep properties. Either every leg lists its properties or none does. When they list properties, each deep property appears exactly once, and `simulate` and `exhaustive` may run in more than one leg. A leg checks only its own properties and their faults. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. At `ci`, optional `sharded_samples` is the number of samples that the depth's sample shards divide, in place of `samples`, which still bounds the scripted tests and the fault searches. Optional `timeout` bounds each simulator command with a positive Go duration, in place of the default of ten minutes; the depth's `limit` still binds the whole run. |
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults, the searches of the faults of `inductive` holds, and the witness run's check of those holds. Other holds keep the stage's `module`. |
@@ -67,6 +67,8 @@ The validator refuses unknown fields.
 | `inputs` | Additional inputs with `path`, `depth` (`ci` or `deep`) and `use` (`quint-test`, `go-test-data`, `lean-source` or `tlc-main`). `quint-test` needs a file and a Quint model. `lean-source` needs a file and a Lean model. `tlc-main` needs a family. A Quint model that imports a Quint file outside its `dir`, directly or through such a file, names each of those files here; validation refuses one that no input names, and every scratch tree of the model holds them, at every depth. |
 | `inputs[].family` | A unique name for a Quint `tlc-main` input at `deep`. Set `shards` to a positive count and `path` to a file template with exactly one `{shard}`. Set `timeout` to a positive Go duration. The generator and TLC share that time limit. |
 | `inputs[].generate` | Optional generator command. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. It must not contain `{shard}`. Exactly one argument after the program contains one `{shard}`, which the runner replaces with the shard number. The runner executes the command without a shell from the scratch tree root. |
+
+For a pinned `go` generator, `go run` names the generator's files, not a package import path, directory or `...` pattern: the family scratch tree holds no Go module.
 
 For a depth with `part` legs, the `hold` legs divide the original sample budget among themselves, and the `witness` legs divide it again for the witness batch.
 The parts of each batch start at the configured seed plus their zero-based index times `2^40`, without wrapping; an uneven budget gives the first parts one extra sample each.
@@ -140,6 +142,8 @@ Run model checks through Bazel so the declared tools are available:
 bazel test --config=ci \
   //tests/models:formal_models_validate \
   //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch \
+  //packages/envoy/modelreplay/roleservice:formal_model_role_service_searches \
+  //packages/envoy/modelreplay/roleservice:formal_model_role_service_tests \
   //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
 ```
 
@@ -163,6 +167,7 @@ Name one or more models, or use `--all`.
 Use `--depth ci` or `--depth deep` to choose a manifest profile.
 Both profiles use `ci` inputs. The `deep` profile also uses `deep` inputs.
 Use `--depth sim --seed S --samples N` to run only `simulate` on Quint models.
+Keep the seeds of separate runs `2^40` apart: the generator counts on from the seed with each draw, so runs whose seeds lie side by side soon go through the same orders.
 With `--all --depth sim`, the runner selects only Quint models.
 Set `--steps K` to override the model's `ci` step count. Without that count, the default is 20.
 The CI leg passes `--enforce-limit` to apply each model's limit separately.
@@ -207,6 +212,8 @@ The runner copies only the selected depth's Lean inputs, with their in-repositor
 A planted fault that changes an inactive Lean source is refused at that depth.
 When `lean.cgo` is true, Lake must create `.lake/build/cgo/` with the headers and libraries its Go checks need.
 The runner makes this directory available at the same path in each Go check's scratch tree, including patched and fuzz checks.
+It adds the full path of each `lib<name>.a` at the top of the directory to `CGO_LDFLAGS`, between `-Wl,--start-group` and `-Wl,--end-group` so their order does not matter.
+Name none of these libraries, and no `-L` for the directory, in the model's own `#cgo LDFLAGS` lines: Go reads the libraries that those lines reach and refuses one that is a linker script.
 In that copy, each `.a` file at the top of the directory, a link to one included, and each archive that a linker script there names by its absolute path, has its LLVM dependent-library sections retyped to plain data.
 The Lean toolchain's `libc++.a`, `libc++abi.a` and `libunwind.a` hold such sections, which name `pthread`, `rt` and `dl`.
 `ld.lld` looks each name up on its library search path, and the Zig C compiler that CI's Bazel tests use gives it none, so the unchanged sections fail the link.
@@ -227,20 +234,21 @@ It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE`
 Ordinary Go tests of different packages run side by side, up to `--jobs`, and their rows come in manifest order.
 The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of one package, compiled side by side from a cold cache, can take CI's four CPUs past a five-minute limit.
 An entry whose test executable is declared (below) builds nothing, so it keeps a slot of its own.
-By default each check invokes `go test` in that tree.
-The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
+By default each check invokes `go test` in that tree, with the flags of the checkout's `packages/envoy/scripts/nats-server-stamp.sh`, since some of these tests link nats-server.
+The Bazel stall-notice, role-epoch, dispatch-fence and airlock targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.
-Patched, tagged and fuzz tests use the source build.
+A Go fault of a Quint model that the `faults` object of that declaration (`MODELS_GO_TEST_BINARY`) names runs the executable the object gives it in the same way, in the checkout's package directory rather than a patched tree, so its patch reaches the run only through that executable's build; other patched and fuzz tests, a test whose tags are not the declaration's `tags`, and the tests of a linked Lean model, use the source build.
+The object maps each such fault's name to its executable's path relative to `TEST_SRCDIR`, and the runner refuses, with `NORESULT` for each Go test its `go-tests` stage checks, whatever that test's tags, fuzz target or `run`, a declaration that does not decode as JSON into its fields, a name that is no fault of a property a Go test of the declared package checks, a path that is absolute or leaves `TEST_SRCDIR`, an object that leaves out such a fault, and an object in a declaration whose model, module and package name no Go test of the model it runs.
 Fuzz targets run serially, each with `-parallel` and `GOMAXPROCS` set to the CPUs the runner may use, so the fuzzer starts one worker for each; they never receive the entry's optional subtest `parallel` setting.
 The CPUs the runner may use are the fewest of Go's own count (`GOMAXPROCS`, at most the CPUs the affinity mask allows) and the CPU quota of each cgroup from the process's own up to the root of the cgroup mount, rounded up to whole CPUs: cgroup v2's `cpu.max`, and cgroup v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`. `go -C tools run ./models/cmd/models cpus` prints the count.
 Go itself reads the quota of the process's own cgroup alone. On a box whose cgroup root grants 8 of 288 CPUs to the cgroups below it, the airlock's two-minute fuzz with no count, in a scope capped at 24 GiB, started 288 workers, each with its own model process: it reached that cap and its fuzz stage used 797 s of CPU, where 8 workers peaked at 2.6 GB and used 348 s.
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
-`build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath` and `-count=1`, and starts the test binary with `-run '^$'`, so it runs no test. It starts the binary rather than writing it with `-c`: `go test` compiles the test main of a binary it runs without DWARF, and that of a binary `-c` writes with it, and the compile's action ID hashes that choice (`cmd/go/internal/test/test.go` and `cmd/go/internal/work/exec.go` at go1.27.3), so after a `-c` fill every check would compile its test main again. The binary's `TestMain` runs, so `build-go` fails, naming the entry and the binary's output, where a `TestMain` cannot start with what the fill gives it.
+`build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath`, `-count=1` and the same nats-server stamp flags, and starts the test binary with `-run '^$'`, so it runs no test. It starts the binary rather than writing it with `-c`: `go test` compiles the test main of a binary it runs without DWARF, and that of a binary `-c` writes with it, and the compile's action ID hashes that choice (`cmd/go/internal/test/test.go` and `cmd/go/internal/work/exec.go` at go1.27.3), so after a `-c` fill every check would compile its test main again. The binary's `TestMain` runs, so `build-go` fails, naming the entry and the binary's output, where a `TestMain` cannot start with what the fill gives it.
 The build uses the deep depth's workspace, inputs, seeds and case count, and its own trace cache.
 It starts from the caller's environment, without the run's color settings or pinned Quint tools.
 For `lean.cgo` entries, `build-go` runs Lake first, then uses its executable and links its libraries as `run` does.
-Go may recompile the bridge package where a cgo directive expands `${SRCDIR}` to a new scratch path.
+Go compiles the cgo packages of such a build again in each scratch tree, because the libraries' paths are among their flags.
 It builds identical module, package and tag combinations once per linked Lean model, or once in total without a link.
 It builds no fuzz binary: `-fuzz` instruments the build, so its objects are cache entries of their own.
 It prints one line per build, `models: built <module> <package> in <seconds>s`, with `(tags <a,b>)` after the package for an entry with tags.
@@ -323,10 +331,10 @@ The call starts before the property checks, but the stage records it after them,
 A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 `--depth sim` takes no fault module, so it runs the faults as patches.
 
-A fault with `tests` runs in the `test` stage, after the model's test files: for a path that random simulation cannot be relied on to reach, a scripted run that the patch breaks is its check.
+A fault with `tests` runs in the `test` stage, at `ci` beside the model's test files and at `deep` or with `--jobs 1` after them: for a path that random simulation cannot be relied on to reach, a scripted run that the patch breaks is its check.
 The runner applies its patch in a scratch tree of its own and reruns each of the model's test files that declares one of its tests, with `--match` selecting those tests alone, at the test stage's seed and samples.
 The fault is caught (`PASS`) when quint test reports one of its tests failed, escaped (`FAIL`) when the run passed, and has no result when a file it reruns did not pass unpatched, or Quint reported something else.
-Such a fault runs wherever the `test` stage runs with its property selected: at `ci` and `deep` where the depth checks the property, in the leg that decides the property, and not at `--depth sim`, which runs only `simulate`, nor under a `--stage` or `--property` selection that leaves out `test` or its property.
+Such a fault runs wherever the `test` stage runs with its property selected: at `ci` and `deep` where the depth checks the property, in the leg that runs `test`, and not at `--depth sim`, which runs only `simulate`, nor under a `--stage` or `--property` selection that leaves out `test` or its property.
 No search stage or fault module counts it.
 
 A planted fault of an `inductive` hold is checked as follows.
@@ -345,7 +353,8 @@ At a depth in stage legs, the stages that search a fault of an `inductive` hold 
 `--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, an inductive check, a Go test) takes one; a checker waits until its slots are free, in arrival order.
 Each TLC check always gets its declared worker count, even when that exceeds `--jobs`. For example, `--jobs 1` with three workers runs one check at a time with all three workers; it does not make TLC single-threaded.
-A Quint model runs `typecheck` first. Its `test`, `inductive`, `simulate`, `exhaustive` (with its families), `go-tests` and fault stages then run side by side on the pool.
+When selected, a Quint model's `typecheck` stage runs first.
+Its `test`, `inductive`, `simulate`, `exhaustive` (with its families), `go-tests` and fault stages then run side by side on the pool.
 A patched Quint fault starts once each stage that checks its property has decided that property's unpatched row, `simulate` and `exhaustive` both where both check it, beside the checks of other properties still running; so a fault never starts on a sampled miss that TLC may still overturn, as it also waits for TLC's row. Where a passing simulated trace decides the property, so that TLC runs no check of it, the fault starts once that simulated row is decided, whatever else either stage still runs. A Go fault starts once the `go-tests` stage has ended. The `faults` stage starts with the first fault that is ready. With `--jobs 1` the faults start after both search stages, in manifest order, as each checker runs alone.
 The rows still come in stage order: the faults' after the Go tests'.
 An exhaustive check that a simulated trace in the same main file and module can decide waits for its own property's simulated row, not for the rest of `simulate`, and enters the stage's pool only once that row is decided, so it holds none of the stage's workers while it waits; the stage's other checks start at once.
@@ -383,6 +392,7 @@ Its other rows, including its fault rows, are model events. Its summary lists on
 A terminal event's `Elapsed` matches the printed time: two decimal places for a property and three for a model.
 The model's `FAIL` output is a frame. Its `ok` output is plain. Output events have no `Elapsed`.
 Where the target gives the runner a Go case wrapper (`LEGION_MODELS_GO_EXEC`), `run` also writes the target's `test.xml`: the cases of each run of the test binary that the target declares in `MODELS_GO_TEST_BINARY`, one run for each Go test of the model, as the binary reports them.
+Each of those runs has a directory of its own in the target's undeclared outputs, so that no two write one file.
 It leaves the report to Bazel, whose one case fails with the target, where a Go check left no report, or where the run failed and no Go case did.
 The manifest selects the Go tests. A target whose binary holds others too repeats the selection as the declaration's `run`, a `-test.run` pattern. The runner does not read it: it tells a reader of the build graph, such as `tools/inventory`, which tests to expect of the target, and a run that differs from it does not pass there.
 
@@ -521,6 +531,7 @@ For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
 See the [role epoch replay](../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go) for a Go comparison.
+[`modelreplay/waya`](../../packages/envoy/modelreplay/waya/trace.go) gives each variable of the module `wayA` of the [way-a](way-a/) model a Go type, and can share the steps of one trace between several parts of the code; none is attached yet.
 Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
 The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
 A file of the root package needs neither: the root `BUILD.bazel` exports every file of its own to every package.

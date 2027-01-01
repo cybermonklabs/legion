@@ -3,7 +3,7 @@
 Legion runs Oh My Pi coding agents on issues tracked in Dispatch and brings each one back as a pull request.
 The Go daemon (`packages/daemon`) admits issues and runs an architect for each issue tree and the phase workers (planner, implementer, tester, reviewer, merger), in tmux panes or in one Agent Sandbox pod per issue.
 Issues live in Dispatch, never in GitHub issues; Dispatch's server and Envoy, the event bus over NATS JetStream, are in `packages/envoy`.
-`README.md` describes each part and has the commands that build and test the repository.
+`README.md` has the commands that build and test the repository.
 
 ## Architecture
 
@@ -17,10 +17,10 @@ Change it in the same pull request when one of those changes, never for a new fi
 ## Layout
 
 Each directory below that is marked "guide" has an `AGENTS.md` of its own.
-Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
+Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
 
 - `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`);
-  `docs/deployment.md` and `docs/kubernetes.md` say how it runs.
+  `docs/kubernetes.md` says how it runs.
 
 - `packages/envoy/` (guide): the Envoy listener, Dispatch's server and the secrets broker, in Go;
   `cmd/dispatch/` has a guide, and so does `infra/`, the Pulumi components.
@@ -33,22 +33,24 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `packages/pi-envoy/` (guide): the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
 
-- `packages/pi-legion/` (guide): the Oh My Pi plugin a Legion pane loads beside it, with the Legion tool and the agents Legion's workers run.
+- `plugins/pi-dispatch/`: the Oh My Pi plugin for Dispatch, with the `dispatch` command and the Dispatch skills; it is not on npm, no installer installs it, and no pod loads the copy the worker image carries.
 
-- `packages/pi-shared/` (guide): the private package both plugins bundle.
+- `packages/pi-legion/` (guide): the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the Legion tool and the agents Legion's workers run.
+
+- `packages/pi-shared/` (guide): the private package pi-envoy and pi-legion bundle.
 
 - `packages/claude-envoy/` (guide): the Claude Code plugin, and the Codex CLI plugin `@sjawhar/codex-envoy` built from the same source.
 
 - `skills/` (guide): the skills Legion's agents load.
 
-- `scripts/e2e/`: the end-to-end tests; each script and shared helper has a document in `scripts/e2e/docs/`.
+- `scripts/e2e/`: the end-to-end tests.
 
 - `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
   `tools/moves/README.md` says how to make a move and how to carry a branch.
 
 - `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
-- Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
+- Use the daemon Go build Job to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
 
 ## Pull requests and merging
 
@@ -71,7 +73,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
   In Go, it keeps the doc comment of the package and of each exported function, method, type, constant and variable, and it removes the doc comment of a struct field or an interface method, outside the few paths that `tools/uncomment/policy.go` names.
   In each file it reads, it keeps a license header, a tool directive such as `@ts-expect-error`, `biome-ignore` or `//go:build`, a generated-file header, and markers such as `// Not parallel: <reason>` in Go, `// SLOW(>=2s): <why>` in TypeScript and the `@stack` header of an `.e2e.ts` file; `tools/uncomment` holds the whole list.
   In a file it does not read, such as YAML, SQL or Python, add only a comment that a guide or a test asks for, a documentation comment on an exported name, or a tool directive.
-  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
+  A document says what is true now, with no history and no Dispatch issue.
   A changelog fragment says what changed.
   A commit message says what changed and why.
 
@@ -84,17 +86,14 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 - Guides and `ARCHITECTURE.md` files keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a file and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
 
-- A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: `//:gazelle_test` refuses any `BUILD.bazel` that is not the one Gazelle writes (`docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md`).
+- A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: `//:gazelle_test` refuses any `BUILD.bazel` that is not the one Gazelle writes.
 
 - Version control is jj (Jujutsu).
 
 ## Documentation
 
-- `docs/testing.md`: the rules a test must follow that the code does not show.
+- `skills/dispatch-writing-specs/references/anti-patterns.md`: the rules a spec, a requirement and a check follow, and the patterns to keep out of them.
 
 - `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and the production check.
 
 - `STRATEGY.md`: what Legion and Dispatch are for.
-
-- `docs/plans/` and `docs/solutions/` are history:
-  no Legion role writes there, and a page marked `[HISTORICAL]` describes the code before the TypeScript rewrite.

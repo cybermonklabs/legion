@@ -1,23 +1,46 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	neturl "net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store, url := migratedToOne(t)
-	if _, err := store.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set jit = on', current_database()); end $$`); err != nil {
-		t.Fatalf("make jit = on the database's own default: %v", err)
+	ctx := testwait.Context(t)
+	fixture, url := migratedToOne(t)
+	for _, setting := range []string{
+		"jit = on",
+		"datestyle = 'German, DMY'",
+		"intervalstyle = sql_standard",
+		"bytea_output = escape",
+		"extra_float_digits = -12",
+		"timezone = 'Pacific/Auckland'",
+		"application_name = 'dispatch-text-database'",
+		"lock_timeout = '123ms'",
+	} {
+		if _, err := fixture.Pool.Exec(ctx, "alter database "+pgx.Identifier{fixture.Pool.Config().ConnConfig.Database}.Sanitize()+" set "+setting); err != nil {
+			t.Fatalf("set the isolated database's default %s: %v", setting, err)
+		}
+	}
+	isolatedURL := IsolatedSessionURLForTest(t, url)
+	store := storeWithPool(t, isolatedURL, func(config *pgxpool.Config) {
+		RemoveEmptySessionParamsForTest(config.ConnConfig)
+	})
+	inherited := sessionTextContext{
+		zone: "Pacific/Auckland", application: "dispatch-text-database", lockTimeout: "123ms",
+		local: time.Date(2026, 11, 11, 12, 45, 12, 345678000, time.UTC),
 	}
 	read := func(t *testing.T, name, want string, query sessionQuery) {
 		t.Helper()
@@ -30,12 +53,19 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		}
 	}
 
-	plain, err := pgx.Connect(ctx, url)
+	plainConfig, err := pgx.ParseConfig(isolatedURL)
+	if err != nil {
+		t.Fatalf("control: parse the isolated configuration: %v", err)
+	}
+	RemoveEmptySessionParamsForTest(plainConfig)
+	plain, err := pgx.ConnectConfig(ctx, plainConfig)
 	if err != nil {
 		t.Fatalf("control: connect without Dispatch's settings: %v", err)
 	}
 	t.Cleanup(func() { plain.Close(context.Background()) })
 	read(t, "control: a plain connection to the database", "on", plain.QueryRow)
+	readSessionOutputSettings(t, ctx, plain.QueryRow, [4]string{"German, DMY", "sql_standard", "escape", "-12"})
+	readSessionTextValues(t, ctx, "plain cached binary control", plain.QueryRow, inherited, pgx.QueryExecModeCacheStatement)
 	if t.Failed() {
 		t.FailNow()
 	}
@@ -43,6 +73,10 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	eachSessionDispatchOpens(t, ctx, store, func(name string, query sessionQuery) {
 		t.Helper()
 		read(t, name, "off", query)
+		want := inherited
+		want.application = ""
+		want.dateStyle = "ISO"
+		readSessionTextValues(t, ctx, name, query, want, pgx.QueryExecModeExec)
 	})
 
 	swap := []string{
@@ -79,29 +113,194 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		}
 	}
 
-	asking, err := neturl.Parse(url)
+	for _, tc := range []struct {
+		name       string
+		keys       []string
+		duplicates bool
+		options    string
+	}{
+		{name: "lowercase", keys: []string{"jit", "datestyle", "intervalstyle", "bytea_output", "extra_float_digits"}},
+		{name: "mixed case", keys: []string{"JiT", "DateStyle", "IntervalStyle", "BYTEA_OUTPUT", "Extra_Float_Digits"}},
+		{name: "duplicate case", keys: []string{"jit", "datestyle", "intervalstyle", "bytea_output", "extra_float_digits"}, duplicates: true},
+		{name: "options short", options: "-c jit=on -c DateStyle=SQL,DMY -c IntervalStyle=iso_8601 -c bytea_output=escape -c extra_float_digits=-15 -c TimeZone=Asia/Kathmandu -c application_name=dispatch-text-dsn -c lock_timeout=321ms"},
+		{name: "options long", options: "--jit=on --DateStyle=SQL,DMY --IntervalStyle=iso_8601 --bytea_output=escape --extra_float_digits=-15 --TimeZone=Asia/Kathmandu --application_name=dispatch-text-dsn --lock_timeout=321ms"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asking, err := neturl.Parse(isolatedURL)
+			if err != nil {
+				t.Fatal("parse the isolated database's URL")
+			}
+			params := neturl.Values{}
+			if tc.options != "" {
+				params.Set("options", tc.options)
+			} else {
+				values := []string{"on", "SQL,DMY", "iso_8601", "escape", "-15"}
+				for i, name := range tc.keys {
+					params.Set(name, values[i])
+					if tc.duplicates {
+						params.Set(strings.ToUpper(name), values[i])
+					}
+				}
+				params.Set("TimeZone", "Asia/Kathmandu")
+				params.Set("application_name", "dispatch-text-dsn")
+				params.Set("lock_timeout", "321ms")
+			}
+			asking.RawQuery = strings.Trim(asking.RawQuery+"&"+strings.ReplaceAll(params.Encode(), "+", "%20"), "&")
+			want := sessionTextContext{
+				zone: "Asia/Kathmandu", application: "dispatch-text-dsn", lockTimeout: "321ms",
+				local: time.Date(2026, 11, 11, 5, 30, 12, 345678000, time.UTC),
+			}
+			controlConfig, err := pgx.ParseConfig(asking.String())
+			if err != nil {
+				t.Fatalf("parse the unnormalized control: %v", err)
+			}
+			RemoveEmptySessionParamsForTest(controlConfig)
+			control, err := pgx.ConnectConfig(ctx, controlConfig)
+			if err != nil {
+				t.Fatalf("connect the unnormalized control: %v", err)
+			}
+			defer func() {
+				if err := control.Close(ctx); err != nil {
+					t.Errorf("close the unnormalized control: %v", err)
+				}
+			}()
+			read(t, "unnormalized DSN control", "on", control.QueryRow)
+			readSessionOutputSettings(t, ctx, control.QueryRow, [4]string{"SQL, DMY", "iso_8601", "escape", "-15"})
+			readSessionTextValues(t, ctx, "unnormalized DSN cached binary control", control.QueryRow, want, pgx.QueryExecModeCacheStatement)
+			want.dateStyle = "ISO"
+			if tc.options != "" {
+				want.dateStyle = "ISO, DMY"
+			}
+
+			direct, err := ConnConfig(asking.String())
+			if err != nil {
+				t.Fatalf("construct the direct configuration: %v", err)
+			}
+			RemoveEmptySessionParamsForTest(direct)
+			readCanonicalSessionKeys(t, direct)
+			conn, err := pgx.ConnectConfig(ctx, direct)
+			if err != nil {
+				t.Fatalf("connect with the direct configuration: %v", err)
+			}
+			defer func() {
+				if err := conn.Close(ctx); err != nil {
+					t.Errorf("close the direct connection: %v", err)
+				}
+			}()
+			read(t, "direct connection", "off", conn.QueryRow)
+			readSessionTextValues(t, ctx, "direct connection", conn.QueryRow, want, pgx.QueryExecModeExec)
+			if err := pgmigrate.ResetSession(ctx, conn); err != nil {
+				t.Fatalf("reset the direct connection: %v", err)
+			}
+			readSessionTextValues(t, ctx, "direct connection after discard all", conn.QueryRow, want, pgx.QueryExecModeExec)
+
+			pooled, err := PoolConfig(asking.String())
+			if err != nil {
+				t.Fatalf("construct the pooled configuration: %v", err)
+			}
+			RemoveEmptySessionParamsForTest(pooled.ConnConfig)
+			readCanonicalSessionKeys(t, pooled.ConnConfig)
+			pooled.MaxConns, pooled.MinConns, pooled.MinIdleConns = 1, 0, 0
+			pool, err := pgxpool.NewWithConfig(ctx, pooled)
+			if err != nil {
+				t.Fatalf("open the configured pool: %v", err)
+			}
+			defer pool.Close()
+			held, err := pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("acquire the configured connection: %v", err)
+			}
+			defer held.Release()
+			read(t, "pooled connection", "off", held.QueryRow)
+			readSessionTextValues(t, ctx, "pooled connection", held.QueryRow, want, pgx.QueryExecModeExec)
+			if err := pgmigrate.ResetSession(ctx, held.Conn()); err != nil {
+				t.Fatalf("reset the pooled connection: %v", err)
+			}
+			readSessionTextValues(t, ctx, "pooled connection after discard all", held.QueryRow, want, pgx.QueryExecModeExec)
+		})
+	}
+}
+
+// IsolatedSessionURLForTest suppresses inherited startup settings without changing transport or authentication options.
+func IsolatedSessionURLForTest(t *testing.T, databaseURL string) string {
+	t.Helper()
+	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
-		t.Fatalf("parse the database's URL: %v", err)
+		t.Fatalf("parse the database configuration: %v", err)
 	}
-	query := asking.Query()
-	query.Set("jit", "on")
-	asking.RawQuery = query.Encode()
-	asked, err := ConnConfig(asking.String())
+	parsed, err := neturl.Parse(databaseURL)
 	if err != nil {
-		t.Fatalf("ConnConfig of a connection string asking jit = on: %v", err)
+		t.Fatal("parse the isolated database URL")
 	}
-	if got := asked.RuntimeParams["jit"]; got != "off" {
-		t.Errorf("a connection string asking jit = on leaves %q in the startup parameters, want off", got)
+	cleared := neturl.Values{}
+	for name := range config.RuntimeParams {
+		if !strings.HasPrefix(name, "pool_") {
+			cleared.Set(name, "")
+		}
 	}
+	parsed.RawQuery = strings.Trim(parsed.RawQuery+"&"+strings.ReplaceAll(cleared.Encode(), "+", "%20"), "&")
+	return parsed.String()
+}
+
+// RemoveEmptySessionParamsForTest removes suppressed settings after production configuration applies its defaults.
+func RemoveEmptySessionParamsForTest(config *pgx.ConnConfig) {
+	for name, value := range config.RuntimeParams {
+		if value == "" {
+			delete(config.RuntimeParams, name)
+		}
+	}
+}
+
+func TestEverySessionDispatchOpensBoundsAnIdleTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, url := migratedToOne(t)
+	store := openStoreAt(t, url)
+	const setting = "idle_in_transaction_session_timeout"
+	execScript(t, ctx, store, "make 1h the database's own default", `do $$ begin execute format('alter database %I set `+setting+` = ''1h''', current_database()); end $$`)
+	read := func(t *testing.T, name string, want time.Duration, query sessionQuery) {
+		t.Helper()
+		var bound int64
+		if err := query(ctx, `select setting::bigint from pg_settings where name = '`+setting+`'`).Scan(&bound); err != nil {
+			t.Fatalf("%s: read %s: %v", name, setting, err)
+		}
+		if got := time.Duration(bound) * time.Millisecond; got != want {
+			t.Errorf("%s ends an idle transaction after %s, want %s", name, got, want)
+		}
+	}
+	plain, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("control: connect without Dispatch's settings: %v", err)
+	}
+	t.Cleanup(func() { plain.Close(context.Background()) })
+	read(t, "control: a plain connection to the database", time.Hour, plain.QueryRow)
+	eachSessionDispatchOpens(t, ctx, store, func(name string, query sessionQuery) {
+		t.Helper()
+		read(t, name, IdleTransactionTimeout, query)
+	})
+	config, err := ConnConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect with ConnConfig: %v", err)
+	}
+	t.Cleanup(func() { direct.Close(context.Background()) })
+	read(t, "a connection of ConnConfig", IdleTransactionTimeout, direct.QueryRow)
+	connected, err := Connect(ctx, url, "idle-bound")
+	if err != nil {
+		t.Fatalf("connect with Connect: %v", err)
+	}
+	t.Cleanup(func() { connected.Close(context.Background()) })
+	read(t, "a connection of Connect", IdleTransactionTimeout, connected.QueryRow)
 }
 
 func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	first, url := migratedToOne(t)
-	if _, err := first.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set default_transaction_isolation = ''repeatable read''', current_database()); end $$`); err != nil {
-		t.Fatalf("make repeatable read the database's own default: %v", err)
-	}
+	execScript(t, ctx, first, "make repeatable read the database's own default", `do $$ begin execute format('alter database %I set default_transaction_isolation = ''repeatable read''', current_database()); end $$`)
 	read := func(t *testing.T, name, want string, query sessionQuery) {
 		t.Helper()
 		var isolation string
@@ -193,6 +392,83 @@ func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t
 
 type sessionQuery func(ctx context.Context, sql string, args ...any) pgx.Row
 
+type sessionTextContext struct {
+	zone, application, lockTimeout, dateStyle string
+	local                                     time.Time
+}
+
+func readSessionOutputSettings(t *testing.T, ctx context.Context, query sessionQuery, want [4]string) {
+	t.Helper()
+	var got [4]string
+	if err := query(ctx, `select current_setting('datestyle'), current_setting('intervalstyle'),
+		current_setting('bytea_output'), current_setting('extra_float_digits')`).Scan(&got[0], &got[1], &got[2], &got[3]); err != nil {
+		t.Fatalf("read the unnormalized control's output settings: %v", err)
+	}
+	if got != want {
+		t.Fatalf("unnormalized control output settings = %q, want %q", got, want)
+	}
+}
+
+func readCanonicalSessionKeys(t *testing.T, config *pgx.ConnConfig) {
+	t.Helper()
+	for _, name := range []string{"jit", "datestyle", "intervalstyle", "bytea_output", "extra_float_digits"} {
+		count := 0
+		for key := range config.RuntimeParams {
+			if strings.EqualFold(key, name) {
+				count++
+				if key != name {
+					t.Errorf("configuration sends noncanonical startup key %q", key)
+				}
+			}
+		}
+		if count != 1 {
+			t.Errorf("configuration sends %d case-insensitive copies of %s, want one", count, name)
+		}
+	}
+}
+
+func readSessionTextValues(t *testing.T, ctx context.Context, name string, query sessionQuery, want sessionTextContext, args ...any) {
+	t.Helper()
+	var stamp, local time.Time
+	var date, ambiguous pgtype.Date
+	var interval pgtype.Interval
+	var data []byte
+	var float4 float32
+	var float8 float64
+	var zone, application, lockTimeout, dateStyle string
+	if err := query(ctx, `select timestamptz '2026-11-10 23:45:12.345678+00', make_date(2026, 11, 10),
+		make_interval(years => 1, months => 2, days => -3, hours => -4, mins => -5, secs => -6.000007),
+		decode('00275c80ff', 'hex'), 1.2345678::float4, 1.2345678901234567::float8,
+		timestamptz '2026-11-10 23:45:12.345678+00'::timestamp,
+		current_setting('TimeZone'), current_setting('application_name'), current_setting('lock_timeout'),
+		current_setting('datestyle'), date '10/11/2026'`, args...).Scan(
+		&stamp, &date, &interval, &data, &float4, &float8, &local, &zone, &application, &lockTimeout, &dateStyle, &ambiguous,
+	); err != nil {
+		t.Fatalf("%s: decode scalar results: %v", name, err)
+	}
+	if want := time.Date(2026, 11, 10, 23, 45, 12, 345678000, time.UTC); !stamp.Equal(want) {
+		t.Errorf("%s: timestamptz = %s, want %s", name, stamp, want)
+	}
+	if want := (pgtype.Date{Time: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC), Valid: true}); date != want {
+		t.Errorf("%s: date = %+v, want %+v", name, date, want)
+	}
+	if want := (pgtype.Interval{Months: 14, Days: -3, Microseconds: -14706000007, Valid: true}); interval != want {
+		t.Errorf("%s: interval = %+v, want %+v", name, interval, want)
+	}
+	if !bytes.Equal(data, []byte{0, 39, 92, 128, 255}) || float4 != float32(1.2345678) || float8 != 1.2345678901234567 {
+		t.Errorf("%s: bytea = %x, float4 = %.9g, float8 = %.17g, want 00275c80ff, 1.2345678, 1.2345678901234567", name, data, float4, float8)
+	}
+	if !local.Equal(want.local) || zone != want.zone || (want.application != "" && application != want.application) || lockTimeout != want.lockTimeout {
+		t.Errorf("%s: local timestamp = %s, zone = %q, application = %q, lock timeout = %q, want %+v", name, local, zone, application, lockTimeout, want)
+	}
+	if want.dateStyle != "" && strings.Split(dateStyle, ",")[0] != "ISO" {
+		t.Errorf("%s: output DateStyle = %q, want ISO style", name, dateStyle)
+	}
+	if want.dateStyle == "ISO, DMY" && (dateStyle != want.dateStyle || ambiguous != date) {
+		t.Errorf("%s: DateOrder changed: DateStyle = %q, ambiguous date = %+v, want ISO, DMY and %+v", name, dateStyle, ambiguous, date)
+	}
+}
+
 func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read func(name string, query sessionQuery)) {
 	t.Helper()
 	separate := func(name string, open func() (*pgxpool.Pool, error)) {
@@ -222,11 +498,15 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	t.Cleanup(func() { watch.Close(context.Background()) })
 	read("a connection opened from a pooled connection's configuration", watch.QueryRow)
 
-	separate("document rooms", s.Pool.Rooms)
+	separate("document rooms", func() (*pgxpool.Pool, error) { return separateTestPgx(s.Pool.Rooms) })
+	separate("document checks", func() (*pgxpool.Pool, error) { return separateTestPgx(s.Pool.DocumentChecks) })
 	separate("document room appends", s.Pool.RoomAppends)
-	separate("document compaction", s.Pool.Compaction)
+	separate("document compaction", func() (*pgxpool.Pool, error) { return separateTestPgx(s.Pool.Compaction) })
+	separate("background index builds", s.Pool.IndexBuilds)
 	separate("event horizon", s.Pool.Horizon)
 	separate("health", s.Pool.healthPool)
+	separate("GitHub targeted GraphQL", func() (*pgxpool.Pool, error) { return s.Pool.githubGraphQLPool(false) })
+	separate("GitHub bulk GraphQL", func() (*pgxpool.Pool, error) { return s.Pool.githubGraphQLPool(true) })
 	separate("loop leases", func() (*pgxpool.Pool, error) {
 		leases, err := s.Pool.Leases()
 		if err != nil {

@@ -11,3 +11,7 @@ export function messageDeliveryFields(): Pick<
     requested_by: null,
   };
 }
+
+export function momentOnPage(at: string): string {
+  return new Date(at).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+}

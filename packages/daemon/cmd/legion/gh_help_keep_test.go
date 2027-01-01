@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -66,7 +67,8 @@ func readHelps(t *testing.T, gh, roleState string, env map[string]string) []stri
 	for name, value := range env {
 		caller = append(caller, name+"="+value)
 	}
-	keep := newGhHelpKeep(context.Background(), gh, roleState, env, ghChildEnviron(caller, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
+	keepsEnv := ghChildEnviron(caller, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]})
+	keep := newGhHelpKeep(helpFrom(gh, keepsEnv), gh, roleState, env, keepsEnv)
 	var helps []string
 	for _, path := range [][]string{nil, {"api"}} {
 		help, err := keep.read(path)
@@ -76,6 +78,10 @@ func readHelps(t *testing.T, gh, roleState string, env map[string]string) []stri
 		helps = append(helps, help)
 	}
 	return helps
+}
+
+func helpFrom(gh string, env []string) func(path []string) (string, error) {
+	return func(path []string) (string, error) { return ghroute.ReadHelp(context.Background(), gh, env, path) }
 }
 
 func ghTargetOfKept(t *testing.T, argv []string, env map[string]string, help func([]string) (string, error), remotes func() ([]ghroute.Remote, error), dirFor func(owner, name string) (string, error)) (ghroute.Target, error) {
@@ -88,7 +94,7 @@ func ghTargetOfKept(t *testing.T, argv []string, env map[string]string, help fun
 	keepEnv, roleState := helpKeepEnv(t)
 	refused := map[string]bool{}
 	for _, call := range []string{"the call that keeps gh's help", "the call that reads the kept copies"} {
-		keep := newGhHelpKeep(context.Background(), gh, roleState, keepEnv, nil)
+		keep := newGhHelpKeep(nil, gh, roleState, keepEnv, nil)
 		if keep.dir == "" {
 			t.Fatalf("a keep for %s keeps nothing", gh)
 		}
@@ -193,7 +199,7 @@ func readThroughBothKeeps(t *testing.T, what string, paths [][]string, files int
 	env, roleState := helpKeepEnv(t)
 	const first = "the keep that keeps each help it reads"
 	for _, keeper := range []string{first, "the keep that reads the kept copies"} {
-		keep := newGhHelpKeep(context.Background(), gh, roleState, env, nil)
+		keep := newGhHelpKeep(nil, gh, roleState, env, nil)
 		if keep.dir == "" {
 			t.Fatalf("a keep for %s keeps nothing", gh)
 		}
@@ -336,7 +342,7 @@ func TestTheGhHelpCacheFallsBackToHomeLocalState(t *testing.T) {
 	}
 	relative := maps.Clone(env)
 	relative["XDG_STATE_HOME"] = "relative/state"
-	if keep := newGhHelpKeep(context.Background(), stub, none, relative, nil); keep.dir != dir {
+	if keep := newGhHelpKeep(nil, stub, none, relative, nil); keep.dir != dir {
 		t.Errorf("a call told the relative XDG_STATE_HOME %q keeps its helps in %q, want %s", relative["XDG_STATE_HOME"], keep.dir, dir)
 	}
 
@@ -515,8 +521,8 @@ func TestGhHelpKeepReadsAgainAfterItsInputsChange(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"an alias added", func(t *testing.T, _ string, env map[string]string) {
-			if err := os.WriteFile(filepath.Join(env["GH_CONFIG_DIR"], "config.yml"), []byte("aliases:\n    pv: pr view\n"), 0o600); err != nil {
+		{"gh's default alias written", func(t *testing.T, _ string, env map[string]string) {
+			if err := os.WriteFile(filepath.Join(env["GH_CONFIG_DIR"], "config.yml"), []byte("version: \"1\"\naliases:\n    co: pr checkout\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -662,16 +668,6 @@ func TestGhHelpKeepIgnoresACopyThatIsNotTheUsersAlone(t *testing.T) {
 			}
 		}, true},
 		{"a keep another user owns", func(_ *testing.T, _ string, keep *ghHelpKeep) { keep.uid = os.Getuid() + 1 }, false},
-		{"a copy alone another user owns", func(t *testing.T, dir string, _ *ghHelpKeep) {
-			if os.Geteuid() != 0 {
-				t.Skip("only root gives a file to another user")
-			}
-			for _, name := range copyNames(t, dir) {
-				if err := os.Lchown(filepath.Join(dir, name), os.Getuid()+1, -1); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}, true},
 		{"a link in the copy's place", func(t *testing.T, dir string, _ *ghHelpKeep) {
 			elsewhere := t.TempDir()
 			for _, name := range copyNames(t, dir) {
@@ -697,13 +693,13 @@ func TestGhHelpKeepIgnoresACopyThatIsNotTheUsersAlone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stub, log := loggingGh(t)
 			env, roleState := helpKeepEnv(t)
-			want, err := newGhHelpKeep(context.Background(), stub, roleState, env, os.Environ()).read(nil)
+			want, err := newGhHelpKeep(helpFrom(stub, os.Environ()), stub, roleState, env, os.Environ()).read(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			processes(t, log)
 			dir := filepath.Join(roleState, "legion-gh", "help")
-			keep := newGhHelpKeep(context.Background(), stub, roleState, env, os.Environ())
+			keep := newGhHelpKeep(helpFrom(stub, os.Environ()), stub, roleState, env, os.Environ())
 			tc.tamper(t, dir, keep)
 			got, err := keep.read(nil)
 			if err != nil || got != want {
@@ -790,25 +786,38 @@ func TestGhPrivateIsTheUsersAlone(t *testing.T) {
 	if err := execfile.Write(path, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	self := os.Getuid()
 	for _, tc := range []struct {
-		name string
-		uid  int
-		perm os.FileMode
-		want bool
+		name        string
+		owner, asks int
+		perm        os.FileMode
+		want        bool
 	}{
-		{"the user's own copy", os.Getuid(), 0o600, true},
-		{"the user's own copy, read only", os.Getuid(), 0o400, true},
-		{"another user's copy", os.Getuid() + 1, 0o600, false},
-		{"a copy its group may read", os.Getuid(), 0o640, false},
-		{"a copy others may write", os.Getuid(), 0o602, false},
+		{"the user's own copy", self, self, 0o600, true},
+		{"the user's own copy, read only", self, self, 0o400, true},
+		{"the user's copy, for another user", self, self + 1, 0o600, false},
+		{"another user's copy", self + 1, self, 0o600, false},
+		{"a copy its group may read", self, self, 0o640, false},
+		{"a copy others may write", self, self, 0o602, false},
 	} {
 		if err := os.Chmod(path, tc.perm); err != nil {
 			t.Fatal(err)
 		}
-		if got := ghPrivate(stat(t, path), tc.uid); got != tc.want {
+		if got := ghPrivate(ownedBy{stat(t, path), tc.owner}, tc.asks); got != tc.want {
 			t.Errorf("ghPrivate(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+}
+
+type ownedBy struct {
+	os.FileInfo
+	uid int
+}
+
+func (o ownedBy) Sys() any {
+	stat := *o.FileInfo.Sys().(*syscall.Stat_t)
+	stat.Uid = uint32(o.uid)
+	return &stat
 }
 
 func copyNames(t *testing.T, dir string) []string {

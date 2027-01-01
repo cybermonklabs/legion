@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -61,6 +63,7 @@ type repositoryStandIn struct {
 	outage  *unreadablekeysettest.Answer
 	calls   atomic.Int64
 	bearers []string
+	held    chan struct{}
 }
 
 func newRepositoryStandIn(t *testing.T, serves []string, answers map[string][]string) *repositoryStandIn {
@@ -73,8 +76,14 @@ func newRepositoryStandIn(t *testing.T, serves []string, answers map[string][]st
 		}
 		stand.calls.Add(1)
 		stand.mu.Lock()
+		held := stand.held
+		stand.mu.Unlock()
+		if held != nil {
+			<-held
+		}
+		stand.mu.Lock()
 		stand.bearers = append(stand.bearers, r.Header.Get("Authorization"))
-		status, outage, answers := stand.status, stand.outage, stand.answers
+		status, outage, answers, serves := stand.status, stand.outage, stand.answers, stand.serves
 		stand.mu.Unlock()
 		project := r.URL.Query().Get("project")
 		if outage != nil {
@@ -86,7 +95,7 @@ func newRepositoryStandIn(t *testing.T, serves []string, answers map[string][]st
 		case status != 0:
 			w.WriteHeader(status)
 			_, _ = fmt.Fprintf(w, `{"code":"REPOSITORIES_UNKNOWN","error":"the stand-in answers %d"}`, status)
-		case !slices.Contains(stand.serves, project):
+		case !slices.Contains(serves, project):
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"code":"PROJECT_NOT_LISTED","error":"the caller's edge-listener entry does not list this project"}`))
 		default:
@@ -112,10 +121,29 @@ func (s *repositoryStandIn) answer(project string, repositories ...string) {
 	s.answers = answers
 }
 
+func (s *repositoryStandIn) serve(projects ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.serves = projects
+}
+
 func (s *repositoryStandIn) failWith(status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.status = status
+}
+
+func (s *repositoryStandIn) hold() (release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := make(chan struct{})
+	s.held = held
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		s.held = nil
+		s.mu.Unlock()
+		close(held)
+	})
 }
 
 func (s *repositoryStandIn) replay(outage *unreadablekeysettest.Answer) {
@@ -245,10 +273,15 @@ func (r *edgeRig) personToken(session string, projects ...string) string {
 }
 
 func (r *edgeRig) namedToken(session, project string) string {
+	return r.namedTokenAt(session, time.Now().UnixMilli(), project)
+}
+
+func (r *edgeRig) namedTokenAt(session string, checked int64, project string) string {
 	token := "named-token-of-" + session
 	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
 	answer.ProjectScope = ciphertoken.ProjectScopeNamed
 	answer.Projects = []string{project}
+	answer.ProjectsCheckedAt = checked
 	r.broker.Says(token, answer)
 	return token
 }
@@ -258,6 +291,19 @@ func (r *edgeRig) call(t *testing.T, method, token, path, body string) *httptest
 	recorder := httptest.NewRecorder()
 	r.handler.ServeHTTP(recorder, brokerTokenRequest(t, r.caller, method, path, token, body))
 	return recorder
+}
+
+func (r *edgeRig) callBesideStall(t *testing.T, began *testwait.Stream[stalledRead], method, token, path, body string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	request := brokerTokenRequest(t, r.caller, method, path, token, body)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		r.handler.ServeHTTP(recorder, request)
+		answered <- recorder
+		began.Add(stalledRead{})
+	}()
+	return answered
 }
 
 func (r *edgeRig) subscribe(t *testing.T, token, session string, topics ...string) *httptest.ResponseRecorder {
@@ -286,6 +332,10 @@ func (r *edgeRig) placeElsewhereFollowing(t *testing.T, sessionID string, projec
 	}
 }
 
+func leaderReadUnanswered(sessionID string) error {
+	return fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, errors.New("nats: no responders available for request"))
+}
+
 func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contracts.Envelope {
 	t.Helper()
 	owner, name, _ := strings.Cut(repository, "/")
@@ -302,6 +352,26 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 func (r *edgeRig) withheld(t *testing.T, reason string) int64 {
 	t.Helper()
 	return withheldOn(t, r.met, reason)
+}
+
+func (r *edgeRig) awaitWithheld(t *testing.T, reason string, want int64, what string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("envoy_edge_github_withheld_total{reason=%q} to read %d: %s", reason, want, what), func() (int64, bool) {
+		got := r.withheld(t, reason)
+		return got, got == want
+	})
+}
+
+func (r *edgeRig) copyReachesEveryMessage(t *testing.T) {
+	t.Helper()
+	streamID, err := r.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	entries := r.relays.entries
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+	entries.through = storedMessagePlace{streamID: streamID, seq: math.MaxUint64}
 }
 
 func withheldOn(t *testing.T, met *metrics.Registry, reason string) int64 {

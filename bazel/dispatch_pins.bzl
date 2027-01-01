@@ -28,7 +28,9 @@ def read_dispatch_pins(ctx, path):
     return pins
 
 def _dispatch_build_pins_impl(rctx):
-    path = rctx.attr.pins
+    # This is a file read, not a target exported to other repositories.
+    # Bazel-diff propagates label attributes through repository mappings.
+    path = Label("//packages/envoy/scripts:dispatch-build-pins.txt")
     pins = read_dispatch_pins(rctx, path)
     rctx.file("BUILD.bazel", "")
     overridden = bool(rctx.getenv("TWO_BUILDS_PREVIOUS", ""))
@@ -40,8 +42,5 @@ def _dispatch_build_pins_impl(rctx):
 
 dispatch_build_pins = repository_rule(
     implementation = _dispatch_build_pins_impl,
-    attrs = {
-        "pins": attr.label(allow_single_file = True, mandatory = True, doc = "The pins file: //packages/envoy/scripts:dispatch-build-pins.txt."),
-    },
     doc = "pins.bzl, with checked-in pins and a previous release override from TWO_BUILDS_PREVIOUS.",
 )

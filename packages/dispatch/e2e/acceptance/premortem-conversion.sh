@@ -8,7 +8,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
          STORE_DSN=postgres://…/premortem?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] premortem-conversion.sh
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] premortem-conversion.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; STORE_DSN names
        the database the server at DISPATCH_URL serves, which the command writes and psql reads)
 USAGE
@@ -27,7 +27,7 @@ readonly base="${DISPATCH_URL%/}"
 readonly project="$PROJECT"
 readonly database_url="$STORE_DSN"
 # shellcheck disable=SC2031 # the TMPDIR lib.sh's `cli` exports is its own; this one is the caller's
-server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/envoy-dispatch}"
+server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/dispatchd-test}"
 [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
 readonly server_bin
 [[ -x "$server_bin" ]] || {
@@ -48,14 +48,13 @@ readonly seeded_kinds='["best-practice","boring-solution","botec","conway","firs
 readonly lens_kind=dispatch://lens_kind/pre-mortem
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 keys=()
 cleanup() {
   local code=$?
   local key
   for key in "${keys[@]}"; do
-    send PATCH "/api/v1/issues/$key" "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
+    send PATCH "/api/v2/issues/$key" "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
     [[ "$status" == 200 ]] ||
       printf '%s: could not close %s: HTTP %s: %s\n' "$driver" "$key" "$status" "$(body)" >&2
   done
@@ -69,8 +68,8 @@ trap 'exit 143' TERM
 send() {
   local -a data=()
   [[ $# -lt 3 ]] || data=(-H 'Content-Type: application/json' --data-binary "$3")
-  status="$(curl -sS --max-time 60 -X "$1" -o "$work/body" -w '%{http_code}' -H "@$work/auth" "${data[@]}" \
-    "$base$2" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  status="$(curl -sS --max-time 60 -X "$1" -o "$work/body" -w '%{http_code}' -H @- "${data[@]}" \
+    "$base$2" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
@@ -118,7 +117,7 @@ upload() {
 }
 
 create_issue() {
-  send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg t "$3" --rawfile s "$4" --argjson a "$(actor)" \
+  send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg t "$3" --rawfile s "$4" --argjson a "$(actor)" \
     '{project: $p, title: $t, spec: $s, force: true, actor: $a}')"
   want_status 201 "$1" "$2"
   key="$(jq -er '.key' "$work/body")" || fail "$1" "$2" "no key: $(body)"

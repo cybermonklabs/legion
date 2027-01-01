@@ -23,7 +23,7 @@ insert into claim_launches (claim, generation, role_profile) values
 	('legion-legion-legion-1001-tester', 2, 'next'),
 	('legion-other-other-1-implementer', 2, 'next'),
 	('legion-other-other-2-implementer', 2, 'next');
-insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, started_at, run, record, entry, branch, role)
 	select issue, 1, 'a', 'step', 1, 1, claim, timestamptz '2026-12-09T10:00:00Z', run,
 		jsonb_build_object('task', 'a', 'kind', 'step', 'step', 1, 'generation', 1), 0, 'legion/' || issue, role
 	from (values

@@ -210,6 +210,11 @@ function parseStartBody(
       refusal: `POST ${pathname} field binary must be an absolute path, not ${JSON.stringify(binary)}.`,
     };
   }
+  if (binary !== undefined && harnessProcessCount === 1) {
+    return {
+      refusal: `POST ${pathname} field binary requires DISPATCH_E2E_PROCESSES=2; a one-server restart keeps its original binary.`,
+    };
+  }
   if (
     settleDelayMs !== undefined &&
     (typeof settleDelayMs !== "number" ||
@@ -295,6 +300,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
       .finally(() => inFlight.delete(operation));
     inFlight.add(operation);
   });
+  server.keepAliveTimeout = 0;
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
@@ -464,7 +470,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     }
     const givenBus = (env.DISPATCH_E2E_NATS_URLS ?? "").trim();
     const bus =
-      options.bus === true && !(count === 1 && givenBus !== "")
+      (options.bus === true || harnessProcessCount === 2) && !(count === 1 && givenBus !== "")
         ? stackBus({ dir: runDir, env })
         : undefined;
     const startStack = async (index: number): Promise<void> => {

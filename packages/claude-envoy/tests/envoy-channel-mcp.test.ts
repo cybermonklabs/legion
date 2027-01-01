@@ -152,9 +152,7 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
     } finally {
       await mod.stop()
     }
-    const instructions = client.getInstructions() ?? ""
-    expect(instructions).toContain("run `dispatch` in Bash")
-    expect(instructions).not.toContain("Dispatch tools")
+    expect(client.getInstructions()).toContain("`dispatch`")
 
     await expect(
       toolAnswer(client, "the server's answer to dispatch_ask", {
@@ -162,7 +160,11 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
         arguments: { issue: "DSP-3", question: "Ship?" },
       }),
     ).rejects.toThrow("Unsupported Envoy tool: dispatch_ask")
-    expect(dispatchRequests).toEqual([])
+    expect(
+      dispatchRequests.filter(
+        (request) => request !== "GET /api/v2/agents/ses_mcp/unsubscribe-requests",
+      ),
+    ).toEqual([])
   } finally {
     await client.close().catch(() => undefined)
     dispatch.stop(true)

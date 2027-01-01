@@ -12,6 +12,7 @@ import {
   API_ROUTE_PATTERN,
   DISPATCH_API_METHODS,
   isSessionMoveAPIPath,
+  isSessionMoveRoute,
 } from "@legion/contracts/dispatch-tools";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { brokerTokenFor } from "./broker-credential";
@@ -20,6 +21,7 @@ import type { ActiveDispatchConfig } from "./dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS, tokenNotLive } from "./dispatch-http";
 import { proxyExitLine } from "./dispatch-proxy-command";
 import { hasErrnoCode, messageFor } from "./errors";
+import { tradeFailureReason } from "./trade-failure";
 
 export interface DispatchProxyRun {
   readonly socket: string;
@@ -51,7 +53,7 @@ const TRADE_REFUSED = { status: 502, code: "PROXY_TRADE_REFUSED" } as const;
 const DISPATCH_UNREACHABLE = { status: 502, code: "PROXY_DISPATCH_UNREACHABLE" } as const;
 
 const SENDS =
-  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, and a POST to /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
+  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, and a POST to /api/v2/issues/<key>/comments or /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -75,7 +77,7 @@ const NOT_COPIED = new Set([
   "content-length",
 ]);
 
-const COMMENT_PATH = /^\/api\/v1\/issues\/[^/]+\/comments$/;
+const COMMENT_PATH = /^\/api\/v[12]\/issues\/[^/]+\/comments$/;
 
 class Tally {
   requests = 0;
@@ -140,7 +142,7 @@ export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
     } catch (error) {
       if (caught !== undefined) return endedBySignal(caught);
       say(
-        `dispatch proxy: the secrets broker gave session ${run.sessionId} no Dispatch token, so the proxy starts no command: ${messageFor(error)}`
+        `dispatch proxy: the secrets broker gave session ${run.sessionId} no Dispatch token, so the proxy starts no command: ${tradeFailureReason(error)}`
       );
       return CANNOT_START;
     }
@@ -171,7 +173,9 @@ export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
     child = started;
     const exited = await started.exited;
     const signal = started.signalCode;
-    return signal === null ? (started.exitCode ?? exited) : 128 + constants.signals[signal];
+    return signal === null
+      ? (started.exitCode ?? exited)
+      : 128 + (typeof signal === "number" ? signal : constants.signals[signal]);
   } finally {
     for (const [signal, handler] of handlers) process.off(signal, handler);
     if (made) {
@@ -288,7 +292,7 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if (method === "GET") {
     return sendsTo(path)
       ? undefined
-      : `${SENDS} ${quoted} is neither under /api/ nor exactly /metrics. Read a route of /api/v1 with dispatch api --path <path>.`;
+      : `${SENDS} ${quoted} is neither under /api/ nor exactly /metrics. Read a route of /api/v1 or /api/v2 with dispatch api --path <path>.`;
   }
   if (method === "POST" && COMMENT_PATH.test(path)) {
     return (key ?? "").trim() !== ""
@@ -298,15 +302,23 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if ((DISPATCH_API_METHODS as readonly string[]).includes(method)) {
     const row = writeRoute(method, path);
     if (row !== undefined) {
-      return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}.`;
+      const choices = row.showAllProxyCommands ? row.commands : row.commands.slice(0, 1);
+      const commands = choices.map((command) => `dispatch ${command}`).join(" or ");
+      const unwritten = row.fieldsNoCommandWrites ?? [];
+      const except =
+        unwritten.length === 0 ? "" : `, which does not write ${unwritten.join(" or ")}`;
+      return `${SENDS} ${method} ${quoted} is another write. Send it with ${commands}${except}.`;
     }
     if (method === "POST" && isSessionMoveAPIPath(path)) {
       return `${SENDS} Send this session move directly with dispatch api --method POST --path ${path} --body-file -.`;
     }
-    if (!API_ROUTE_PATTERN.test(path)) {
-      return `${SENDS} ${method} ${quoted} is another write, outside /api/v1, and no dispatch command sends it.`;
+    if (!API_ROUTE_PATTERN.test(path) || isSessionMoveRoute(path)) {
+      return `${SENDS} ${method} ${quoted} is another write, and no dispatch command sends it.`;
     }
-    return `${SENDS} ${method} ${quoted} is another write, and no named dispatch command sends it. Send it with dispatch api --method ${method} --path <path>.`;
+    if (path.startsWith("/api/v2")) {
+      return `${SENDS} ${method} ${quoted} is another write. Send it with its own dispatch command, if dispatch --help lists one, or with dispatch api --method ${method} --path <path>, which does not repeat a write after a lost answer.`;
+    }
+    return `${SENDS} ${method} ${quoted} is another write. If a dispatch command does it (dispatch --help lists them), use that command. If none does, send it with dispatch api --method ${method} --path <path>.`;
   }
   return `${SENDS} ${method} is no method it sends. Read the route with a GET, or with dispatch api.`;
 }
@@ -438,7 +450,7 @@ async function serve(
         AbortSignal.any([AbortSignal.timeout(DISPATCH_TOOL_DEADLINE_MS), upstream.signal])
       );
     } catch (error) {
-      throw new TradeRefused(messageFor(error));
+      throw new TradeRefused(tradeFailureReason(error));
     }
     const token = (presented.Authorization ?? "").replace(/^DPoP /, "");
     const fresh = !tally.tokens.has(token);
@@ -448,6 +460,7 @@ async function serve(
       headers: { ...headers, ...presented },
       ...(body === undefined ? {} : { body }),
       redirect: "manual",
+      keepalive: false,
       decompress: false,
       signal: upstream.signal,
     });

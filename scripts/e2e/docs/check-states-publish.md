@@ -2,10 +2,10 @@
 
 - `check-states-publish.sh`
 
-  Dispatch publishes one `check.state_changed` event for each change of the state of a `before_merge` check at an open head of a pull request and at a head an open pull request left, and stores each state with the seq of the event that carried it; it publishes a stored state that names no event with no mark; and a `test` handoff waits for no check state and stores no check states serial, driven through the real `envoy-dispatch` and the real `dispatch` command against a loopback PostgreSQL the caller names, a NATS of the run's own and the e2e harness's fake GitHub, reading the stored states off the database and the events off the bus:
+  Dispatch publishes one `check.state_changed` event for each change of the state of a `before_merge` check, or of the results that decide it, at an open head of a pull request and at a head an open pull request left, and stores each state with the seq of the event that carried it; it publishes a stored state that names no event with no mark; and a `test` handoff waits for no check state and stores no check states serial, driven through the real `envoy-dispatch` and the real `dispatch` command against a loopback PostgreSQL the caller names, a NATS of the run's own and the e2e harness's fake GitHub, reading the stored states off the database and the events off the bus:
   a fail at a new head publishes its state;
   a pass at the head a push left publishes its state there;
-  the same pass again publishes nothing;
+  a second pass of the same check publishes the same state with the new result;
   a `test` handoff after a fail answers within 20 s, its serial unset, and the fail's state is then published;
   a `test` handoff whose states cannot settle is recorded within 20 s, its serial unset, while the state stays as it was and its mark is owed;
   and the states a settle that withholds the event stored, naming no event, with no mark owed, are published by the settler's next pass once the issue's lease is free.
@@ -19,8 +19,8 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)) — no Docker.
-It proves the check states settler (`packages/envoy/internal/dispatch/api/check_states.go`) and a `test` handoff (`recordHandoff` in `api/handoffs.go`) on the wire:
-the real `envoy-dispatch` computes the state of each `before_merge` check of an issue at each head of its pull request, appends one `check.state_changed` event for each change of a state, in the transaction that stores the state in `check_states` with that event's seq (`event_seq`) and deletes the marks of `check_states_owed` it settled, and the run reads each event's envelope on the run's own NATS, where the Legion daemon reads it.
+It proves the check states settler (`packages/envoy/internal/dispatch/api/delivery/check_states.go`) and a `test` handoff (`recordHandoff` in `api/issues/handoffs.go`) on the wire:
+the real `envoy-dispatch` computes the state of each `before_merge` check of an issue at each head of its pull request, appends one `check.state_changed` event for each change of a state or of its result references, in the transaction that stores the state in `check_states` with that event's seq (`event_seq`), and deletes the marks of `check_states_owed` it settled in the settle's last transaction, and the run reads each event's envelope on the run's own NATS, where the Legion daemon reads it.
 A row of `check_states` or `check_state_sets` whose `event_seq` is 0, as a release that withholds the event stores it, is published by the settler's next pass, which finds the issue by that row with no mark.
 
 Each item below names an input and its default, then what it means.
@@ -47,7 +47,8 @@ The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` 
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
 Every one of them serves on a port the kernel picks.
 NATS (`-p -1`) listens on a loopback address natsd claims for itself, never 127.0.0.1 on Linux, and logs that address and its port, which the script reads back and dials with [`lib/rig.sh`](./lib/rig.md#librigsh)'s `report_address`.
-Dispatch makes no stream and no listener makes a bucket it copies, so the run's own server is provisioned as a deployment's is: natsd makes `ENVOY_NOTIFICATIONS` (`-envoy-stream`), and `internal/testnats/cmd/fixturebuckets` makes the buckets a listener copies, among them the CI record's bucket the check states settler reads.
+The rig runs `natsd -envoy-stream` to create `ENVOY_NOTIFICATIONS` for Dispatch.
+`internal/testnats/cmd/fixturebuckets` provisions the operator-managed buckets on that server, including the CI record bucket that the check states settler reads.
 The two fakes, whose `FAKE_ENVOY_PORT` and `FAKE_GITHUB_PORT` the sweep above drops, bind port 0 on 127.0.0.1 themselves and log the port they got, which the script reads back with `report_port`.
 The server serves on a socket the script holds from the kernel's pick until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
 The App key is what makes the delivery intake run at all, and every GitHub call the server makes goes to the fake.
@@ -68,10 +69,9 @@ A state is "stored" when the row of `check_states` of the check at the head hold
 
 A case reads the envelopes a write caused in a window that ends at the envelope of a later event of `ACME-1`: a comment the driver posts once it has read the state stored (the sentinel).
 A state event commits in the transaction that stores the state, so its id is below the sentinel's.
-The outbox sends an issue's events to the issue's topic family one at a time in id order (`planChains`' chain of `ownerTopicKey`, and `sendChains`, in `packages/envoy/internal/dispatch/outbox/batch.go`), so the state envelope comes before the sentinel's, whatever the timing.
+The outbox sends an issue's events to the issue's topic family in id order (`planChains`' chain of `ownerTopicKey` in `packages/envoy/internal/dispatch/outbox/plan_chains.go`, and `sendChains` in `batch.go` beside it), so the state envelope comes before the sentinel's, whatever the timing.
 The sentinel's envelope has 30 s to come; a window it does not end within them fails the case, since such a window shows nothing.
 "One envelope" of a check at a head is exactly one `check.state_changed` envelope in the window, of that check at that head: the schema reads its payload, which carries the state stored (its state, reason and roles, the pull requests `[70]` and the repository `acme/app`) and the head's set of checks, `k1` and `k2`; it names the system actor `dispatch-check-states`; and its event's seq in the issue's log, read from `events` by the event's id and carried by the envelope too, is the stored row's `event_seq`.
-"No envelope" is no `check.state_changed` envelope in the window.
 
 An envelope, `event_seq` or serial assertion that fails does not stop its case: the case goes on through the retractions that leave the issue as the next case needs it, and its FAIL line names each such failure.
 So a build that withholds the event fails every case on its first envelope assertion, or, for `withheld-row` and `withheld-set` after the others, on rows that never name an event, and on no state an earlier case left.
@@ -87,17 +87,19 @@ Each item below names a case and how it is driven, then what must hold for it to
 
   `k1` at H1 stored `yes` from the tester, naming `[70]`, and one envelope of it
 
-- `no-change` — a pass of `k2` at H2, then the same pass again
+- `new-result` — a pass of `k2` at H2, then a second pass of it
 
-  `k2` at H2 stored `yes` from the tester after the first, and one envelope of it; after the second, its mark settled, `k2` at H2 stored as it was and still naming the first pass's event, and no envelope.
-  The case then retracts the two passes, so that the fail `test-handoff` records at H2 counts there alone: `k2` at H2 stored `no` for `no_result`, and one envelope of it
+  `k2` at H2 stored `yes` from the tester after the first, and one envelope of it; after the second, stored `yes` again, naming a later event, and one envelope of that.
+  The case then retracts the two passes, the older one first, so that the fail `test-handoff` records at H2 counts there alone.
+  In the other order, a settle between the two would find another deciding result and publish one more event.
+  After both: `k2` at H2 stored `no` for `no_result`, and one envelope of it
 
 - `test-handoff` — a fail of `k2` at H2, then at once `dispatch handoff-write --issue ACME-1 --phase test --body-file -`
 
-  the command exits 0 within 20 s (the time the command waits on a silent write before it asks again), and the issue holds exactly one new `test` handoff, whose `check_states_serial` is unset: the stored column is null, and `GET /api/v1/handoffs/{id}`, read with the agent token, has no `check_states_serial` member;
+  the command exits 0 within 20 s (the time the command waits on a silent write before it asks again), and the issue holds exactly one new `test` handoff, whose `check_states_serial` is unset: the stored column is null, and `GET /api/v2/handoffs/{id}`, read with the agent token, has no `check_states_serial` member;
   then `k2` at H2 stored `no` for `fail`, and one envelope of it
 
-- `test-handoff-unsettled` — the settler's lease of `ACME-1` held on a `psql` session of the driver's own, as another process's settle would hold it: `select pg_advisory_lock(1280266064, hashtext('check-states:ACME-1'))`, the waiting form of the two-key lock `duty.Exclusive` tries (`internal/dispatch/duty/exclusive.go`, the namespace `LOOP`, and the lease name `check-states:<issue>` of `api/check_states.go`), so a settle running at that moment ends first; the driver reads that its session holds the lock from `pg_locks`, by the session's `application_name`.
+- `test-handoff-unsettled` — the settler's lease of `ACME-1` held on a `psql` session of the driver's own, as another process's settle would hold it: `select pg_advisory_lock(1280266064, hashtext('check-states:ACME-1'))`, the waiting form of the two-key lock `duty.Exclusive` tries (`internal/dispatch/duty/exclusive.go`, the namespace `LOOP`, and the lease name `check-states:<issue>` of `api/delivery/check_states.go`), so a settle running at that moment ends first; the driver reads that its session holds the lock from `pg_locks`, by the session's `application_name`.
   Then a pass of `k1` at H2 and `dispatch handoff-write --issue ACME-1 --phase test --body-file -`; then the lease let go
 
   the command exits 0 within 20 s, and the issue holds exactly one new `test` handoff, its `check_states_serial` unset as in `test-handoff`, while `k1` at H2 is stored as it was before the pass and `ACME-1` still owes the pass's mark: the handoff waited for no state.
@@ -132,7 +134,7 @@ Built from main at `c508a7cd4444f`, whose server withholds `check.state_changed`
 git -C <checkout> worktree add --detach "$TMPDIR/<withholding tree>" c508a7cd4444f
 go -C "$TMPDIR/<withholding tree>/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-withholds" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-withholds" bash scripts/e2e/check-states-publish.sh
-# → FAIL open-head, FAIL former-head, FAIL no-change, FAIL test-handoff,
+# → FAIL open-head, FAIL former-head, FAIL new-result, FAIL test-handoff,
 #   FAIL test-handoff-unsettled, FAIL withheld-row and FAIL withheld-set, each on "0
 #   check.state_changed envelope(s) of ACME-1 came after …" or, for the last two, on rows that
 #   still name no event;

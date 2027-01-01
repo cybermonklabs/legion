@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -362,7 +363,7 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 }
 
 func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, error) {
-	batch, err := applyBatch(newBatchTree(tree), []model.EditOp{op}, nil, "")
+	batch, err := applyBatch(newBatchTree(tree), []model.EditOp{op}, nil, "", notInTransaction)
 	if err != nil {
 		return nil, EditOutcome{}, err
 	}
@@ -409,4 +410,13 @@ func typedBlockShape(t *testing.T, tree *pmdoc.Node, name string) []string {
 	}
 	t.Fatalf("the document holds no %s block", name)
 	return nil
+}
+
+func installedSchema(t *testing.T) pmdoc.BlockSchema {
+	t.Helper()
+	var value pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &value); err != nil {
+		t.Fatalf("decode the installed schema: %v", err)
+	}
+	return value
 }

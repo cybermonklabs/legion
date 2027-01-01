@@ -1,34 +1,30 @@
 import { afterEach, expect } from "bun:test";
-import { randomUUID } from "node:crypto";
 import { symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { roleTopic } from "@legion/contracts";
 import { LEGION_PHASES, type LegionOwed, type LegionPhase } from "@legion/contracts/legion-api";
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder";
 import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
 import {
   type Block,
   type Cleanup,
-  deleteRelayCapturingStreams,
+  isSelfCheck,
   type LegionPane,
   type LegionPaneOptions,
   type LegionPaneProgress,
+  messageStream,
   ompNatsGuard,
   type PaneStep,
-  type RelayConnection,
   type Reply,
   type Request,
-  roleLaneEnvelope,
   runLegionPane,
-  sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { inSendOrder } from "@legion/pi-shared/test/standin-send-order";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
-import { span } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { settled, span, timeLeft } from "@legion/test-fixtures/wait";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
+import { roleCards } from "./role-card";
 
 export const QUICK_LIMITS = {
   LEGION_STALL_REMINDER_MS: "600000",
@@ -431,16 +427,6 @@ interface StallScene {
 
 type StallStep = (scene: StallScene) => Promise<void>;
 
-function sessionOf(requests: readonly Request[]): string {
-  const named = requests
-    .filter((request) => request.path === "/v1/interests/subscribe")
-    .map((request) => request.body.session_id)
-    .filter((id): id is string => typeof id === "string" && id !== "")
-    .at(-1);
-  if (named === undefined) throw new Error("the pane has not registered with the listener");
-  return named;
-}
-
 export const COLD_PANE_GUARD_MS = 300_000;
 
 /**
@@ -449,6 +435,20 @@ export const COLD_PANE_GUARD_MS = 300_000;
  * by name 3 s before it, far inside bun_test_plugin's 300 s Bazel deadline.
  */
 export const PANE_ROW_GUARD_MS = 60_000;
+
+const NOTICE_BY_MS = 30_000;
+
+const SPAN_SLACK_MS = 1_000;
+
+async function heldUntilNotice(notice: Promise<void>): Promise<void> {
+  if (timeLeft() < NOTICE_BY_MS + SPAN_SLACK_MS) {
+    return settled("the notice that releases the held reply", notice);
+  }
+  return Promise.race([
+    notice,
+    span(NOTICE_BY_MS, "a notice that never comes must fail the row's count and not its guard"),
+  ]);
+}
 
 export function usePhaseStallPane() {
   const { skip, setup } = ompNatsGuard();
@@ -508,7 +508,7 @@ export function legionToolDescription(request: Request): string {
 interface PaneOptions
   extends Pick<
     LegionPaneOptions,
-    "legion" | "settledWhen" | "selfCheck" | "onFrame" | "env" | "answer"
+    "legion" | "settledWhen" | "selfCheck" | "config" | "onFrame" | "env" | "answer"
   > {
   readonly openAsks?: number;
   readonly openAskQuestions?: readonly string[];
@@ -516,6 +516,7 @@ interface PaneOptions
   readonly record?: StallRecord;
   readonly complete?: (record: StallRecord) => Response;
   readonly slowRecord?: boolean;
+  readonly repliesAfterNotice?: readonly number[];
   readonly prompt?: string | readonly (string | StallStep)[];
 }
 
@@ -545,8 +546,8 @@ async function stallPane(
       head: pushedTip,
     });
   const counted =
-    (reply: Reply): Reply =>
-    (request) => {
+    (reply: Reply) =>
+    (request: Request): readonly Block[] => {
       const blocks = (typeof reply === "function" ? reply(request) : reply).map(
         (block): Block =>
           block.type === "tool_use" &&
@@ -558,29 +559,27 @@ async function stallPane(
       explained += recordReadsOf(blocks);
       return blocks;
     };
-  let connection: RelayConnection | undefined;
-  let relayed = 0;
-  const topic = roleTopic(`legion-stall-stall-2-${role}`);
-  const roleMessage = async (requests: readonly Request[], summary: string): Promise<void> => {
-    if (connection === undefined) {
-      const opened = await connect({ servers: run.nats });
-      cleanup.push(() => opened.close());
-      await deleteRelayCapturingStreams(opened);
-      connection = opened;
-    }
-    relayed += 1;
-    const sessionID = sessionOf(requests);
-    await sendRelayFrame({
-      connection,
-      newHeaders: headers,
-      sessionID,
-      subject: `notifications.agent.${sessionID}`,
-      seq: relayed,
-      payload: StringCodec().encode(
-        roleLaneEnvelope(topic, summary, `stall-${relayed}-${randomUUID()}`)
-      ),
-    });
+  const scripted = replies.map(counted);
+  const held = options.repliesAfterNotice ?? [];
+  const notices = held.map(() => Promise.withResolvers<void>());
+  let noticed = 0;
+  let asked = 0;
+  const heldReply = (url: URL, body: Record<string, unknown>): Promise<Response> | undefined => {
+    const request: Request = { path: url.pathname, body };
+    if (url.pathname !== "/anthropic/v1/messages" || isSelfCheck(request)) return undefined;
+    const turn = asked;
+    asked += 1;
+    const reply = scripted[turn];
+    const notice = notices[held.indexOf(turn)];
+    if (reply === undefined || notice === undefined) return undefined;
+    return heldUntilNotice(notice.promise).then(
+      () =>
+        new Response(messageStream(reply(request), `msg_held_${turn}`), {
+          headers: { "content-type": "text/event-stream" },
+        })
+    );
   };
+  const roleMessage = roleCards(cleanup, run.nats, `legion-stall-stall-2-${role}`);
   const stepsOf = (
     prompt: string | readonly (string | StallStep)[]
   ): string | readonly (string | PaneStep)[] =>
@@ -594,7 +593,7 @@ async function stallPane(
         );
   const pane = await runLegionPane(
     run.binary,
-    replies.map(counted),
+    scripted.filter((_, turn) => !held.includes(turn)),
     {
       name: "stall",
       nats: run.nats,
@@ -605,7 +604,9 @@ async function stallPane(
       dispatch: true,
       legion: options.legion,
       settledWhen: options.settledWhen,
+      ...(held.length === 0 ? {} : { standinIdleTimeout: 0 }),
       selfCheck: options.selfCheck,
+      config: options.config,
       onFrame: options.onFrame,
       env: {
         ...PANE_IDENTITY,
@@ -637,7 +638,11 @@ async function stallPane(
       },
       answer: (url, body) => {
         if (url.pathname === ASKS_ROUTE) askQueries.push(url.searchParams);
-        const own = options.answer?.(url, body);
+        if (url.pathname === "/v1/messages/publish") {
+          notices[noticed]?.resolve();
+          noticed += 1;
+        }
+        const own = options.answer?.(url, body) ?? heldReply(url, body);
         if (own !== undefined) return own;
         if (url.pathname === ACTIVITY_ROUTE) return new Response(null, { status: 204 });
         if (url.pathname === "/legion/v1/issues/STALL-2/record") {

@@ -6,16 +6,16 @@
 #
 #   .github/scripts/release-check-packed-repository.sh <package-dir>
 #
-# <package-dir> is the package's directory from the repository root, where the step "Pack
-# extension" left the one tarball, <package-dir>/*.tgz. It asks .github/scripts/repo-paths.sh for
+# <package-dir> is the package's directory from the repository root, where the job's pack step
+# left the one tarball, <package-dir>/*.tgz. It asks .github/scripts/repo-paths.sh for
 # this repository's url, which that script derives from $GITHUB_REPOSITORY, and names it by its
 # path from the repository root, so that is the working directory. jq -e prints whether the url
 # matches, and the script fails when it does not or the tarball cannot be read.
 #
 # Run from the repository root: .github/scripts/release-check-packed-repository.sh packages/pi-envoy
-# CI runs it in release.yaml's pi_envoy_build job over packages/pi-envoy and its pi_legion_build
-# job over packages/pi-legion, each at the step "Check the packed tarball names the publishing
-# repository".
+# CI runs it in release.yaml's pi_envoy_build job over packages/pi-envoy, its pi_legion_build job
+# over packages/pi-legion and its pi_dispatch_build job over plugins/pi-dispatch, each at the step
+# "Check the packed tarball names the publishing repository".
 set -euo pipefail
 
 if [ $# -ne 1 ]; then

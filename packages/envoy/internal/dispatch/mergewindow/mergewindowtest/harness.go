@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -37,6 +38,18 @@ import (
 
 // Repo is the repository the harness's window judges: the origin fixture's, o/r.
 const Repo = "o/r"
+
+// RepositoryID is GitHub's id of Repo as the fake GitHub answers it: in its repository read
+// (GET /repos/o/r), as the base repository of each pull request read, and as the id Issue
+// records for each project that names Repo, as Dispatch records it from that repository read
+// (project_repository_ids). It is crc32.ChecksumIEEE(Repo)+1, the id the api tests' fixtures
+// (testPullIDs) give a repository, so the head rows of Repo they write agree with the harness.
+const RepositoryID int64 = 282951027
+
+// PullRequestID is GitHub's id of Repo's pull request number as the fake GitHub answers it and
+// the head rows the harness writes carry it: RepositoryID*1_000_000_000+number, as the api tests'
+// fixtures (testPullID) give it.
+func PullRequestID(number int) int64 { return RepositoryID*1_000_000_000 + int64(number) }
 
 // Review is one reviewer's latest opinion of a pull request as the fake GitHub holds it: the
 // reviewer, the commit it was given on, and WriteAccess, whether the reviewer can write to Repo. A
@@ -84,6 +97,7 @@ type Pull struct {
 	Approvals                           []Review
 	MoreReviewPages                     bool
 	Mergeable                           string
+	ReviewDecision                      string
 	ChangedFiles                        *int
 	UpdatedAt, LastEditedAt             time.Time
 	HeadRepoDeleted                     bool
@@ -140,10 +154,12 @@ type GitHub struct {
 	checkMintStatus, checkMintFailures             int
 	checkMintRetryAfter                            time.Duration
 	checkMints                                     map[string]int
+	tokenNow                                       func() time.Time
 	installations                                  map[string]int64
 	approvalCheck                                  mergewindow.ApprovalCheck
 
 	requiredChecks []string
+	checkApps      map[string]int64
 	codeOwners     string
 	changedFiles   func(base, head string) ([]string, error)
 	counter        *githubtest.Counter
@@ -299,6 +315,18 @@ func (g *GitHub) RefuseCheckMintsAfter(repo string, status int, wait time.Durati
 	g.checkMintRepo, g.checkMintStatus, g.checkMintRetryAfter, g.checkMintFailures = repo, status, wait, count
 }
 
+// DateTokensOn has the fake end each token it mints an hour after now, such as a test's fake
+// clock, in place of an hour after the wall clock.
+func (g *GitHub) DateTokensOn(now func() time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.tokenNow = now
+}
+
+func (g *GitHub) installationAnswer(id int64) map[string]any {
+	return map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}}
+}
+
 // Attempts counts writes received, including refused writes.
 func (g *GitHub) Attempts() int {
 	g.mu.Lock()
@@ -371,7 +399,9 @@ type PullRead struct{ Path, Token string }
 // commits, as GitHub does, where it answers 404 otherwise: the one read of a pull request
 // Dispatch's attribution makes (delivery.Attributor.RefreshPullRequestHead). The pull request is
 // open at the head it holds, its head repository Repo unless it is a fork's, its title Title, its
-// body Body and its commits' messages Commits. A number the fake does not hold is 404.
+// body Body and its commits' messages Commits, with GitHub's ids, as GitHub always answers them:
+// its own (PullRequestID) and its base repository's, Repo's (RepositoryID). A number the fake does
+// not hold is 404.
 func (g *GitHub) ServePullReads() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -517,24 +547,32 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 			updated = p.UpdatedAt.UTC().Format(time.RFC3339)
 		}
 		g.encode(w, http.StatusOK, map[string]any{
-			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
+			"id": PullRequestID(n), "number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
 			"state": "open", "merged": false, "updated_at": updated,
 			"changed_files": changed,
 			"head":          map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": headRepo},
-			"base":          map[string]any{"ref": p.BaseRef},
+			"base":          map[string]any{"ref": p.BaseRef, "repo": map[string]any{"id": RepositoryID, "full_name": Repo}},
 		})
 	}
 }
 
-// CIRecords is the harness's fake of Dispatch's CI record (cievents.Reader). A head has no record
-// until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that record. Each
-// run Failed, Running and Lacks give is GitHub Actions', in one check suite.
+// CIRecords is the harness's fake of Dispatch's CI record (cievents.HeadsReader). A head has no
+// record until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that
+// record. Each run Failed, Running and Lacks give is GitHub Actions', in one check suite.
 type CIRecords struct {
 	mu      sync.Mutex
 	heads   map[string]cievents.Head
 	nextRun int64
 	absent  map[string]bool
 	refused map[string]bool
+}
+
+func (c *CIRecords) Replace(head string, record cievents.Head) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	record.Generation = c.heads[head].Generation + 1
+	record.Known = true
+	c.heads[head], c.absent[head], c.refused[head] = record, false, false
 }
 
 // Failed gives head's record the failed checks names, a record present again. Every other check
@@ -615,6 +653,30 @@ func (c *CIRecords) Refuse(head string) {
 func (c *CIRecords) Read(_ context.Context, _, sha string) (cievents.Head, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.read(sha)
+}
+
+// ReadHeads answers the record of each of refs, in their order, as Read does, all from one view of
+// the records, as cievents.StoreReader reads them in one snapshot. Where the read of any head fails,
+// it answers no head and that failure, as a failed statement of the store's leaves every head unread.
+func (c *CIRecords) ReadHeads(_ context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		head, err := c.read(ref.SHA)
+		if err != nil {
+			return nil, err
+		}
+		heads[i] = head
+	}
+	return heads, nil
+}
+
+func (c *CIRecords) read(sha string) (cievents.Head, error) {
 	switch {
 	case c.refused[sha]:
 		return cievents.Head{}, fmt.Errorf("the CI record of %s cannot be read", sha)
@@ -654,6 +716,7 @@ type Harness struct {
 	approvalCheck mergewindow.ApprovalCheck
 	Counter       *githubtest.Counter
 	reader        cievents.Reader
+	readsOnClock  bool
 	readsHeads    bool
 	mergeBot      bool
 }
@@ -688,6 +751,8 @@ func WithCIReader(reader cievents.Reader) Option {
 	return func(h *Harness) { h.reader = reader }
 }
 
+func (h *Harness) ReadOnClock() { h.readsOnClock = true }
+
 // ReadsHeads has the reconcile write the head rows it reads through Attributor, which serves
 // Repo's merge window (WindowReconcile.WithHeads, Attributor.WithMergeWindow), as Dispatch's
 // reconcile does. With mergeBot, Repo is a repository whose merge bot is on, as Dispatch configures
@@ -698,11 +763,12 @@ func ReadsHeads(mergeBot bool) Option {
 	return func(h *Harness) { h.readsHeads, h.mergeBot = true, mergeBot }
 }
 
-// NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
-func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
+// NewPublicationGitHub serves check writes without setting up a conflict-worker repository, and
+// answers a client of it with options.
+func NewPublicationGitHub(t *testing.T, options ...githubapp.Option) (*GitHub, *githubapp.Client) {
 	t.Helper()
 	gh := &GitHub{t: t, checks: "write", nextRun: 1000, runs: map[int64]string{}}
-	return gh, appClient(t, gh)
+	return gh, appClient(t, gh, options...)
 }
 
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
@@ -765,6 +831,27 @@ func (h *Harness) RequireChecks(names ...string) {
 	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
 }
 
+func (h *Harness) PinChecks(app int64, names ...string) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	if h.GitHub.checkApps == nil {
+		h.GitHub.checkApps = map[string]int64{}
+	}
+	for _, name := range names {
+		h.GitHub.checkApps[name] = app
+	}
+	pins := make(map[string][]int64, len(h.GitHub.checkApps))
+	for name, pinned := range h.GitHub.checkApps {
+		pins[name] = []int64{pinned}
+	}
+	h.GitHub.mu.Unlock()
+	encoded, err := json.Marshal(pins)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.Exec(`update merge_window_repositories set required_check_apps = $2::jsonb, merge_queue = false where repo = $1`, Repo, string(encoded))
+}
+
 // RequireCodeOwnerReview makes the fake GitHub's rules require one approving review and a code
 // owner's review, as cybermonklabs/legion's main ruleset does, with codeOwners the base's
 // .github/CODEOWNERS at every commit. It also makes the fake answer the REST read of each pull
@@ -787,7 +874,9 @@ func (h *Harness) RequireCodeOwnerReview(codeOwners string) {
 // rank rank, as a new issue or over the one there. The window ranks it by that board rank, then
 // its creation time, then its key; its priority orders nothing. A project Issue makes has Repo as
 // its default repository, so the issue is one of Repo's, which a pull request's claim or key must
-// name; a project the test made before keeps its own.
+// name; a project the test made before keeps its own. Issue records RepositoryID for each project
+// that names Repo (recordRepositoryID), as Dispatch records it when a project's default
+// repository is written, so a pull request of Repo credits the issue.
 func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.t.Helper()
 	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
@@ -803,6 +892,19 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
 		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, stored, rank)
+	h.recordRepositoryID()
+}
+
+// recordRepositoryID records RepositoryID, GitHub's id of Repo, for each project that names Repo
+// as its default repository or as an issue's own, by the statement Dispatch records it with from
+// GitHub's repository read (delivery's recordProjectRepositoryIDs): a recorded id never changes.
+func (h *Harness) recordRepositoryID() {
+	h.t.Helper()
+	h.Exec(`insert into project_repository_ids (project, repo, repository_id)
+		select n.project, lower($1), nullif($2::bigint, 0) from (select key from projects where lower(default_repo) = lower($1)
+			union select project_key from issues where lower(repo) = lower($1)) n(project)
+		on conflict (project, repo) do update set repository_id = excluded.repository_id
+		where project_repository_ids.repository_id is null and excluded.repository_id is not null`, Repo, RepositoryID)
 }
 
 // SetPrivate makes Repo private, or public, as the fake answers the read of its queue and as the
@@ -832,10 +934,10 @@ func (h *Harness) Done(key string) {
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
 // deliveryrank.MaxClosure the window reads no rank of issue. Production writes one issue in a
-// statement, so these writes run without its statement_timeout and queue no search work. The
-// harness lifts the timeout itself, since a non-test file may not import storetest (textcheck).
-// PostgreSQL refuses to switch a trigger while the transaction's inserts still owe
-// task_progress_owe_issues, so the switches stand outside it.
+// statement, so these writes run without its statement_timeout, and with the triggers
+// issues_embeddings_enqueue and search_coverage_issues_rows switched off. PostgreSQL refuses to
+// switch a trigger while the transaction's inserts still owe task_progress_owe_issues, so the
+// switches stand outside it.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
@@ -862,9 +964,10 @@ func (h *Harness) Dependents(issue, project string, n int) {
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
-// pull request's head row (UpsertPullRequestHead), linked to the issue its harness-only field
-// issue_key names, a read that found none where that is ""; then the payload goes through
-// delivery.RecordWindowEnvelope.
+// pull request's head row (UpsertPullRequestHead) with GitHub's ids of it (RepositoryID,
+// PullRequestID), as the listener's envelope of every pull request event carries them, linked to
+// the issue its harness-only field issue_key names, a read that found none where that is ""; then
+// the payload goes through delivery's RecordEnvelope.
 func (h *Harness) Deliver(payload map[string]any) {
 	h.t.Helper()
 	ctx := h.t.Context()
@@ -874,7 +977,8 @@ func (h *Harness) Deliver(payload map[string]any) {
 		head := delivery.PullRequestHead{
 			Repo: Repo, Number: number, HeadSHA: fmt.Sprint(payload["head_sha"]), HeadRef: fmt.Sprint(payload["head_ref"]),
 			BaseRef: fmt.Sprint(payload["base_ref"]), State: "open", Title: fmt.Sprint(payload["title"]),
-			URL: fmt.Sprintf("https://github.com/%s/pull/%d", Repo, number),
+			URL:              fmt.Sprintf("https://github.com/%s/pull/%d", Repo, number),
+			PullRepositoryID: RepositoryID, PullRequestID: PullRequestID(number),
 		}
 		now := time.Now()
 		head.CheckedAt, head.AttributionComplete = &now, true
@@ -889,7 +993,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if _, err := delivery.RecordWindowEnvelope(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
+	if _, err := h.forTest(h.windowReconcile()).RecordEnvelope(ctx, string(encoded)); err != nil {
 		h.t.Fatalf("record %s: %v", encoded, err)
 	}
 }
@@ -1137,7 +1241,11 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
 	window := delivery.CIWindow{Repos: []string{Repo}, ApprovalCheck: h.approvalCheck}
-	if err := window.RecordHead(h.t.Context(), h.Store.Pool, h.CI, Repo, head); err != nil {
+	ctx := h.t.Context()
+	if h.readsOnClock {
+		ctx = h.forTest(h.windowReconcile()).ReadAt(ctx)
+	}
+	if err := window.RecordHead(ctx, h.Store.Pool, h.CI, Repo, head); err != nil {
 		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
 	}
 }
@@ -1208,8 +1316,33 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
+type testWindow interface {
+	WithClock(clock.Clock) *delivery.WindowReconcile
+	ReadAt(context.Context) context.Context
+	RecordEnvelope(ctx context.Context, payload string) (bool, error)
+	CaughtUp() *delivery.WindowReconcile
+}
+
+func (h *Harness) forTest(reconcile *delivery.WindowReconcile) testWindow {
+	h.t.Helper()
+	window, ok := any(reconcile).(testWindow)
+	if !ok {
+		h.t.Fatal("this harness calls methods that only a build with -tags testhooks has")
+	}
+	return window
+}
+
+// CaughtUp gives reconcile a feed whose events are all applied.
+func (h *Harness) CaughtUp(reconcile *delivery.WindowReconcile) *delivery.WindowReconcile {
+	h.t.Helper()
+	return h.forTest(reconcile).CaughtUp()
+}
+
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
+	if h.readsOnClock {
+		h.forTest(reconcile).WithClock(h.Clock)
+	}
 	if h.readsHeads {
 		reconcile.WithHeads(h.Attributor, nil)
 	}
@@ -1223,7 +1356,8 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return h.reconcile().Repair(h.t.Context())
+	_, err := h.reconcile().Sweep(h.t.Context(), false)
+	return err
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
@@ -1239,7 +1373,7 @@ func (h *Harness) reconcile() *delivery.WindowReconcile {
 	if _, err := h.Store.Pool.Exec(h.t.Context(), `update merge_window_repositories set complete_read_at = null where repo = $1`, Repo); err != nil {
 		h.t.Fatalf("have %s owe a complete read: %v", Repo, err)
 	}
-	return h.windowReconcile().WithEventFeed(delivery.CaughtUpWindowEventFeed())
+	return h.CaughtUp(h.windowReconcile())
 }
 
 func (h *Harness) refresh() {
@@ -1252,7 +1386,7 @@ func (h *Harness) refresh() {
 // Pass runs one pass of the evaluator and answers when it says the next is due.
 func (h *Harness) Pass() time.Time {
 	h.t.Helper()
-	return h.Evaluator.Pass(h.t.Context())
+	return h.Evaluator.PassUnder(h.t.Context(), h.Evaluator.Pool, 2*time.Second)
 }
 
 // Posted is every create and patch the fake GitHub took, in order.
@@ -1432,18 +1566,20 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if id == 0 {
 			id = 1
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}})
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/") && strings.Count(path, "/") == 3:
 		repo := strings.TrimPrefix(path, "/repos/")
-		index := slices.Index(g.scopedRepos, repo)
-		if index < 0 {
-			index = len(g.scopedRepos)
-			g.scopedRepos = append(g.scopedRepos, repo)
+		g.encode(w, http.StatusOK, map[string]any{"id": g.repositoryID(repo), "full_name": repo})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/app/installations/") && strings.Count(path, "/") == 3:
+		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/app/installations/"), 10, 64)
+		if err != nil || id <= 0 {
+			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+			return
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": index + 1, "full_name": repo})
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
 		var grant struct {
-			RepositoryIDs []int             `json:"repository_ids"`
+			RepositoryIDs []int64           `json:"repository_ids"`
 			Permissions   map[string]string `json:"permissions"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&grant); err != nil || len(grant.Permissions) == 0 {
@@ -1462,12 +1598,13 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var scope []map[string]any
 		if len(grant.RepositoryIDs) > 0 {
 			id := grant.RepositoryIDs[0]
-			if len(grant.RepositoryIDs) != 1 || id <= 0 || id > len(g.scopedRepos) || len(grant.Permissions) != 1 {
+			name, known := g.scopedRepo(id)
+			if len(grant.RepositoryIDs) != 1 || !known || len(grant.Permissions) != 1 {
 				g.t.Errorf("invalid scoped mint: %+v", grant)
 				g.encode(w, http.StatusUnprocessableEntity, map[string]any{"message": "token must be scoped"})
 				return
 			}
-			scope = []map[string]any{{"id": id, "full_name": g.scopedRepos[id-1]}}
+			scope = []map[string]any{{"id": id, "full_name": name}}
 		}
 		switch {
 		case grant.Permissions["checks"] == "write":
@@ -1500,13 +1637,21 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.minted = map[string]bool{}
 		}
 		g.minted[token] = true
-		g.encode(w, http.StatusCreated, map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": grant.Permissions, "repositories": scope})
+		minted := time.Now()
+		if g.tokenNow != nil {
+			minted = g.tokenNow()
+		}
+		g.encode(w, http.StatusCreated, map[string]any{"token": token, "expires_at": minted.Add(time.Hour).Format(time.RFC3339), "permissions": grant.Permissions, "repositories": scope})
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):
-		checks := make([]map[string]string, 0, len(g.requiredChecks))
+		checks := make([]map[string]any, 0, len(g.requiredChecks))
 		for _, name := range g.requiredChecks {
-			checks = append(checks, map[string]string{"context": name})
+			check := map[string]any{"context": name}
+			if app, pinned := g.checkApps[name]; pinned {
+				check["integration_id"] = app
+			}
+			checks = append(checks, check)
 		}
 		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
 		if g.codeOwners != "" {
@@ -1515,6 +1660,11 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
 		}
 		g.encode(w, http.StatusOK, rules)
+	case r.Method == http.MethodGet && path == "/repos/"+Repo+"/git/ref/heads/main" && commitid.Valid(g.base):
+		g.encode(w, http.StatusOK, map[string]any{
+			"ref":    "refs/heads/main",
+			"object": map[string]string{"sha": g.base, "type": "commit"},
+		})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/compare/"):
 		g.compareAnswer(w, path)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
@@ -1588,6 +1738,33 @@ func (g *GitHub) latestCheckName(id int64) string {
 	return ""
 }
 
+// repositoryID is GitHub's id of repo as the fake answers its repository read: RepositoryID for
+// Repo, and for another repository its place among the others the fake was asked of, from 1. The
+// caller holds g.mu.
+func (g *GitHub) repositoryID(repo string) int64 {
+	if strings.EqualFold(repo, Repo) {
+		return RepositoryID
+	}
+	index := slices.Index(g.scopedRepos, repo)
+	if index < 0 {
+		index = len(g.scopedRepos)
+		g.scopedRepos = append(g.scopedRepos, repo)
+	}
+	return int64(index + 1)
+}
+
+// scopedRepo is the repository whose repository read answered id (repositoryID), which a token
+// mint scoped to id covers. The caller holds g.mu.
+func (g *GitHub) scopedRepo(id int64) (string, bool) {
+	switch {
+	case id == RepositoryID:
+		return Repo, true
+	case id > 0 && id <= int64(len(g.scopedRepos)):
+		return g.scopedRepos[id-1], true
+	}
+	return "", false
+}
+
 func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
@@ -1630,6 +1807,9 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if p.Mergeable != "" {
 		node["mergeable"] = p.Mergeable
+	}
+	if p.ReviewDecision != "" {
+		node["reviewDecision"] = p.ReviewDecision
 	}
 	if !p.UpdatedAt.IsZero() {
 		node["updatedAt"] = p.UpdatedAt.UTC().Format(time.RFC3339)

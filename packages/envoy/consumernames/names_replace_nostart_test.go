@@ -20,7 +20,7 @@ func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 		h.store.put(key, Record{Key: key, Current: "session~A", Start: 7})
 		stopping := h.names("p1")
 		stopped := errors.New("the process stopped after the reservation")
-		stopping.cfg.Reserved = func(context.Context, string, Op) error { return stopped }
+		stopping.cfg.Server = infoFails{h.server, stopped}
 		sel, err := stopping.Resolve(ctx, key)
 		if err != nil {
 			t.Fatal(err)
@@ -36,7 +36,7 @@ func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := newHarness()
 			reserveAndStop(t, h)
-			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p2").Cleanup(ctx, key); err != nil {
 				t.Fatalf("Cleanup over the open replace = %v", err)
 			}
 			rec := h.store.record(t, key)

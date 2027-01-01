@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -46,7 +47,8 @@ func (e *UnansweredWrite) Error() string { return e.Err.Error() }
 func (e *UnansweredWrite) Unwrap() error { return e.Err }
 
 func unansweredWrite(err error, changes ...Change) error {
-	if isAPIError(err, ErrCodeTemporarilyUnavailable) {
+	var answer *APIError
+	if errors.As(err, &answer) && answer.momentary() {
 		return &UnansweredWrite{Changes: changes, Err: err}
 	}
 	return err
@@ -65,6 +67,22 @@ func unansweredWrite(err error, changes ...Change) error {
 // subject transform, a mirror and each metadata key the row does not declare but the server's own.
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
+//
+// A store that carries an identity (topology.Store.CarriesStreamID) is made with a new random one.
+// Apply keeps the identity such a store holds and its metadata keys that start
+// topology.RecoveryMetadataPrefix. To such a store that holds no identity it gives a new random one, in
+// place, which the change it returns calls a fresh identity: one derived from the store could be the
+// one an operator's recovery replaced. Where two calls give one at the same time, the later update
+// stands. Where another call made such a store after the read, Apply reads it again and keeps the
+// identity it holds. No other store needs that: the server answers a second create of the same
+// configuration as it answered the first, and two random identities never make the same one.
+//
+// Of a store that carries an identity Apply takes the configuration from the stream's leader alone
+// (bus.AnsweredByLeader): any other member can answer with the configuration from before the identity
+// was given or replaced, and the update would send that one back. A member that has just come back can
+// lead the stream before it knows what the cluster decided meanwhile, so Apply updates such a store
+// only where its leader has led for settledTerm, by the time in the same answer. Until then the error
+// is momentary (IsMomentary). Where nothing differs, it doesn't wait.
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
@@ -87,8 +105,12 @@ func unansweredWrite(err error, changes ...Change) error {
 // the read found missing with the create action, which nats-server refuses where a consumer of
 // another configuration took the name meanwhile.
 //
-// A create or an update the hub answers ErrCodeTemporarilyUnavailable ends Apply with an
-// UnansweredWrite naming the changes that write carried, since the hub may have made it.
+// A create or an update the hub answers ErrCodeTemporarilyUnavailable, or ErrCodeNoSuitablePeers
+// for a peer offline, ends Apply with an UnansweredWrite naming the changes that write carried,
+// since the hub may have made it: each member keeps the requests it takes in a queue with no age
+// limit and checks that it leads the meta group only when it handles one, so a member that leads
+// by then can make the request after another member answered it (nats-server v2.15.4,
+// server/jetstream_api.go: processJSAPIRoutedRequests, and each create and update handler).
 func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Change, error) {
 	var changes []Change
 	var refusals []error
@@ -105,23 +127,33 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Chan
 
 func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Change, []error, error) {
 	name := store.Name()
-	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+	held, found, code, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+	eventline.APIErrorCode("applyStore", "STREAM.INFO", code)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	if !found {
-		if err := makeStream(ctx, conn, store.Config()); err != nil {
+		err := makeStream(ctx, conn, newStream(store))
+		switch {
+		case err == nil:
+			changes := []Change{{Stream: name}}
+			for _, consumer := range store.Consumers {
+				change, err := makeConsumer(ctx, conn, name, consumer)
+				if err != nil {
+					return changes, nil, unansweredWrite(err, Change{Stream: name, Consumer: consumer.Config.Durable})
+				}
+				changes = append(changes, change)
+			}
+			return changes, nil, nil
+		case store.CarriesStreamID() && isAPIError(err, errCodeStreamNameExists):
+			held, _, code, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err)
+			eventline.APIErrorCode("applyStore", "STREAM.INFO", code)
+			if err != nil {
+				return nil, nil, err
+			}
+		default:
 			return nil, nil, unansweredWrite(err, Change{Stream: name})
 		}
-		changes := []Change{{Stream: name}}
-		for _, consumer := range store.Consumers {
-			change, err := makeConsumer(ctx, conn, name, consumer)
-			if err != nil {
-				return changes, nil, unansweredWrite(err, Change{Stream: name, Consumer: consumer.Config.Durable})
-			}
-			changes = append(changes, change)
-		}
-		return changes, nil, nil
 	}
 	compared, err := compareStream(store, held)
 	if err != nil {
@@ -132,9 +164,13 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
 	}
 	if len(changes) > 0 {
+		if store.CarriesStreamID() && !held.fromSettledLeader() {
+			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), errUnsettledLeader)
+		}
 		body, err := json.Marshal(update.held)
 		if err == nil {
 			err = write(ctx, conn, streamUpdateSubject(name), body)
+			eventline.APIErrorCode("applyStore", "STREAM.UPDATE", answerCode(err))
 		}
 		if err != nil {
 			return nil, refusals, unansweredWrite(fmt.Errorf("update %s: %w", named(name, ""), err), changes...)
@@ -153,7 +189,8 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 
 func applyConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
-	held, found, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
+	held, found, code, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
+	eventline.APIErrorCode("applyConsumer", "CONSUMER.INFO", code)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
 	}
@@ -176,6 +213,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 		body, err := json.Marshal(consumerRequest{Stream: stream, Config: update.held, Action: "update"})
 		if err == nil {
 			err = write(ctx, conn, consumerCreateSubject(stream, durable, update.legacy), body)
+			eventline.APIErrorCode("applyConsumer", "CONSUMER.CREATE", answerCode(err))
 		}
 		if isAPIError(err, errCodeConsumerDoesNotExist) {
 			return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
@@ -191,6 +229,7 @@ func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) e
 	body, err := json.Marshal(config)
 	if err == nil {
 		err = write(ctx, conn, streamCreateSubject(config.Name), body)
+		eventline.APIErrorCode("makeStream", "STREAM.CREATE", answerCode(err))
 	}
 	if err != nil {
 		return fmt.Errorf("make %s: %w", named(config.Name, ""), err)
@@ -203,6 +242,7 @@ func makeConsumer(ctx context.Context, conn Requester, stream string, consumer t
 	body, err := json.Marshal(consumerRequest{Stream: stream, Config: config, Action: "create"})
 	if err == nil {
 		err = write(ctx, conn, consumerCreateSubject(stream, config.Durable, config), body)
+		eventline.APIErrorCode("makeConsumer", "CONSUMER.CREATE", answerCode(err))
 	}
 	if err != nil {
 		return Change{}, fmt.Errorf("make %s: %w", named(stream, config.Durable), err)

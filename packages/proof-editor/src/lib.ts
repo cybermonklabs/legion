@@ -2,6 +2,7 @@ import {
   defaultValueCtx,
   Editor,
   editorViewCtx,
+  editorViewOptionsCtx,
   parserCtx,
   prosePluginsCtx,
   remarkCtx,
@@ -12,6 +13,7 @@ import {
 } from "@milkdown/core";
 import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { clipboard } from "@milkdown/plugin-clipboard";
 import {
@@ -41,7 +43,6 @@ import {
   agentCursorCtx,
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
-import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
 import {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -52,8 +53,6 @@ import {
   heatmapCtx,
   heatmapPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
-import { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-popover";
-import { markdownLinkClickPlugin } from "proof-sdk-upstream/src/editor/plugins/markdown-link-click";
 import {
   applyRemoteMarks as applyRemoteMarksMutation,
   marksPlugins,
@@ -73,12 +72,15 @@ import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
 import { autolinkHandlers } from "./autolink-address";
+import { findBlock } from "./block-pointers";
 import {
   assertCreatable,
   type BlockSchema,
   creatableDomParser,
   type HostBlockRenderer,
+  writingClipboardMarkdown,
 } from "./block-schema";
+import { breakBeforeTheLastKeymap } from "./break-before-the-last";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
@@ -88,7 +90,9 @@ import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
+import { compositionPastePlugin } from "./composition-paste";
 import { copySelectionPlugin } from "./copy-selection";
+import { type CursorPlace, type CursorReturn, cursorPlace, returnCursor } from "./cursor-place";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -96,16 +100,22 @@ import {
   dispatchActionBarPlugin,
   setAccess,
 } from "./dispatch-action-bar";
+import {
+  dispatchLinkOpenPlugin,
+  linkAtCaret,
+  type OpenLink,
+  openLinkAtCaret,
+} from "./dispatch-link-open";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 import { dispatchMarkHandler } from "./dispatch-marks";
-import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
-import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import type { NativeLinkPath } from "./editor/schema/linked-image";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
@@ -145,6 +155,8 @@ import {
   configureDispatchLinks,
   dispatchMarkPlugins,
   frontmatterSchema,
+  linkedImagePastePlugin,
+  linkedImageSchemas,
   milkdownRemarkPlugins,
   proofMarkPlugins,
   sublistOnMarkerLineSchema,
@@ -161,16 +173,20 @@ import {
   readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
+import { quotePosition } from "./quote-anchor";
+import { copiedText, recordMarkCopiesPlugin } from "./record-mark-copies";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
   remarkRecordMark,
   removeRecordMark,
+  resolveRecordMarkRange,
   retypeMark as retypeRecordMark,
 } from "./record-mark-retype";
 import {
   setReferences as applyReferences,
   referenceDecorationsPlugin,
+  updateReferenceTabStops,
 } from "./reference-decorations";
 import type { EditorReferencePicker, ReferenceInsertion } from "./reference-picker";
 import {
@@ -190,6 +206,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { tabStaysPlugin } from "./tab-stays";
 import {
   liveTableCellSchemas,
   noneInHeaderCells,
@@ -200,6 +217,7 @@ import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
+import { transfersPlugin } from "./transfers";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
 import { wholeTextInputPlugin } from "./whole-text-input";
@@ -222,10 +240,11 @@ export type {
   HostBlockRenderer,
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
+export type { CursorPlace, CursorReturn } from "./cursor-place";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
+export type { OpenLink } from "./dispatch-link-open";
 export type {
   MarkAction,
-  PopoverActionKind,
   RecordMarkPlacement,
   SelectionBarActionKind,
 } from "./dispatch-marks";
@@ -315,6 +334,10 @@ export interface CreateProofEditorOptions {
   drawMermaid?: MermaidDrawer;
   highlightCode?: CodeHighlighter;
   drawLinkPreview?: LinkPreviewDrawer;
+  openLink?: OpenLink;
+  caretShortcutInHost?: boolean;
+  nativeLinkPath?: NativeLinkPath;
+  webLinkReference?: (href: string) => string | undefined;
   beforeBuild?: (view: EditorView) => void;
   onBatch?: (building: readonly string[]) => (() => void) | undefined;
   betweenBatches?: (batchesDone: number) => Promise<void>;
@@ -341,10 +364,18 @@ export interface ProofEditorHandle extends TypedBlockCommands {
     markId: string,
     kind: SelectionBarActionKind,
     quote: string,
-    placement: RecordMarkPlacement | null
+    placement: RecordMarkPlacement | "apart" | null
   ): RemarkOutcome;
   commentOnSelection(): boolean;
   defineSelection(): boolean;
+  linkAtCaret(): string | null;
+  openLinkAtCaret(): boolean;
+  focusComment(anchor: {
+    mark_id?: string;
+    occurrence?: number;
+    placement?: RecordMarkPlacement | "apart";
+    quote: string;
+  }): void;
   focusMark(markId: string, options?: { reveal?: boolean }): boolean;
   focusBlock(blockId: string, options?: { reveal?: boolean }): boolean;
   setActiveMarks(markIds: readonly string[]): void;
@@ -359,6 +390,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
+  returnCursor(place: CursorPlace, options: { readonly reveal: boolean }): CursorReturn;
   reveal(): void;
   destroy(): Promise<void>;
 }
@@ -416,6 +448,12 @@ function cssEscapeAttrValue(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
 }
 
+function drawnBlock(view: EditorView, blockId: string): HTMLElement | null {
+  const found = findBlock(view.state.doc, blockId);
+  const dom = found === null ? null : view.nodeDOM(found.pos);
+  return dom?.nodeType === 1 ? (dom as HTMLElement) : null;
+}
+
 function installSelfHealingParser(ctx: Ctx): void {
   const schema = ctx.get(schemaCtx);
   const remark = ctx.get(remarkCtx);
@@ -446,11 +484,13 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
 export interface ProofEditorConstruction {
   bind(): Promise<ProofEditorHandle>;
   setAccess(access: ProofEditorAccess): void;
+  cursorPlace(): CursorPlace | undefined;
+  returnCursor: ProofEditorHandle["returnCursor"];
   destroy(): Promise<void>;
   /** Has the editor take the input its page holds that it has not read yet, an open
-   *  composition's text among it, and answers once `saved` says that input is a saved row
-   *  (`./flush-input.ts`). A host calls it before it tears the editor down: the teardown would
-   *  lose that input. */
+   *  composition's text and a paste put off past it among it, and answers once `saved` says that
+   *  input is a saved row (`./flush-input.ts`). A host calls it before it tears the editor down:
+   *  the teardown would lose that input. */
   saveInputBeforeTeardown(saved: () => Promise<void>): Promise<void>;
   readonly view: EditorView;
 }
@@ -521,12 +561,13 @@ async function theConstruction(
     .config((ctx) => {
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, "");
-      configureDispatchLinks(ctx);
+      configureDispatchLinks(ctx, opts.webLinkReference);
       configureListTab(ctx);
     })
     .config(nord)
     .use(linkSchema)
     .use(commonmarkPreset)
+    .use(linkedImageSchemas(opts.nativeLinkPath))
     .use(clipboardPastePlugin)
     .use(gfmPreset)
     .use(
@@ -545,6 +586,9 @@ async function theConstruction(
         ? blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef)
         : []
     )
+    // Before the block-id plugins and every later plugin, so its paste and drop handlers decide how
+    // each transfer came before any other reads it (./transfers.ts).
+    .use(transfersPlugin)
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
     .use(liveTableCellSchemas)
@@ -554,6 +598,7 @@ async function theConstruction(
     .use(collab)
     .use(cursor)
     .use(clipboard)
+    .use(linkedImagePastePlugin)
     .use(proofMarkPlugins)
     .use(dispatchMarkPlugins)
     .use(heatmapCtx)
@@ -563,13 +608,12 @@ async function theConstruction(
     .use(agentCursorPlugin)
     .use(suggestionsPlugins);
 
-  const marginMode = Boolean(opts.onMarkClick || opts.onMarkHover);
-  if (marginMode) {
+  if (opts.openLink !== undefined)
+    builder.use(dispatchLinkOpenPlugin(opts.openLink, opts.caretShortcutInHost === true));
+  if (opts.onMarkClick || opts.onMarkHover) {
     builder.use(
       dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
     );
-  } else if (proofMarks) {
-    builder.use(markPopoverPlugin).use(arrowCommentPlugin);
   }
   if (proofMarks)
     builder.use(
@@ -590,7 +634,6 @@ async function theConstruction(
     .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
-    .use(markdownLinkClickPlugin)
     .use(marksPlugins)
     .use(tableKeyboardPlugin)
     .use(wholeTextInputPlugin)
@@ -599,12 +642,18 @@ async function theConstruction(
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     .use(caretBeforeEnterPlugin)
     .use(caretOnFocusPlugin)
+    .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
+    // ./record-mark-copies.ts decides whether a pasted or dropped copy of a record's marked words
+    // brings its mark, and a paste during a composition goes in once it ends (./composition-paste.ts)
+    .use(recordMarkCopiesPlugin)
+    .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(tabStaysPlugin)
     .use(outlinerFoldsPlugin)
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
@@ -631,6 +680,18 @@ async function theConstruction(
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
+      // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes the
+      // id each typed block of the copy holds and no record mark (./record-mark-copies.ts).
+      const typedBlocks = new Set(opts.blockSchema?.types.map((type) => type.name));
+      ctx.update(editorViewOptionsCtx, (prev) => ({
+        ...prev,
+        clipboardTextSerializer: (slice) =>
+          writingClipboardMarkdown(() =>
+            copiedText(slice, ctx.get(schemaCtx), ctx.get(serializerCtx), (node) =>
+              typedBlocks.has(node.type.name)
+            )
+          ),
+      }));
     })
     .create();
 
@@ -656,11 +717,11 @@ async function theConstruction(
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
     setAccess(view, access);
+    const editable = view.editable;
     view.setProps({ editable: () => access === "edit" });
+    if (view.editable !== editable) updateReferenceTabStops(view);
   };
   applyAccess(currentAccess);
-
-  opts.beforeBuild?.(view);
 
   const collabService = editor.ctx.get(collabServiceCtx);
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
@@ -669,8 +730,6 @@ async function theConstruction(
   collabService.mergeOptions({
     yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
   });
-  const unregisterPopoverHook =
-    marginMode || !proofMarks ? () => {} : registerPopoverHookInstance(view, opts.onMarkAction);
 
   const typedBlockCommands = createTypedBlockCommands({
     blockSchema: opts.blockSchema,
@@ -765,7 +824,7 @@ async function theConstruction(
       markId: string,
       kind: SelectionBarActionKind,
       quote: string,
-      placement: RecordMarkPlacement | null
+      placement: RecordMarkPlacement | "apart" | null
     ): RemarkOutcome {
       if (view.isDestroyed) return { refused: "gone" };
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
@@ -778,6 +837,34 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       return defineSelection(view);
     },
+    linkAtCaret() {
+      return view.isDestroyed || !view.editable ? null : (linkAtCaret(view) ?? null);
+    },
+    openLinkAtCaret() {
+      return opts.openLink !== undefined && openLinkAtCaret(view, opts.openLink);
+    },
+    focusComment({ mark_id: markId, occurrence, placement, quote }) {
+      if (view.isDestroyed) return;
+      const { state } = view;
+      const marked =
+        markId === undefined
+          ? undefined
+          : resolveRecordMarkRange(state, markId, quote, placement ?? null);
+      const position =
+        marked !== undefined && !("refused" in marked)
+          ? marked[0].from
+          : occurrence === undefined
+            ? undefined
+            : quotePosition(state.doc, { occurrence, quote });
+      if (position !== undefined) {
+        view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(position))));
+      }
+      if (!view.editable) {
+        if (!view.dom.hasAttribute("tabindex")) view.dom.tabIndex = -1;
+        view.dom.focus({ preventScroll: true });
+      }
+      view.focus();
+    },
     focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
@@ -789,8 +876,8 @@ async function theConstruction(
       return true;
     },
     focusBlock(blockId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
-      const escaped = cssEscapeAttrValue(blockId);
-      const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
+      if (view.isDestroyed) return false;
+      const element = drawnBlock(view, blockId);
       if (element === null) return false;
       if (reveal) revealFoldsAt(view, element);
       // The editor's own focus scroll again, for a block, at its fold where one still hides it.
@@ -843,6 +930,7 @@ async function theConstruction(
       }
       return null;
     },
+    returnCursor: (place, options) => returnCursor(view, place, options),
     reveal(): void {
       if (holdsRoot(root, claim)) show(root);
     },
@@ -854,7 +942,6 @@ async function theConstruction(
         show(root);
         delete root.dataset.writePath;
       }
-      unregisterPopoverHook();
       editor.action((ctx) => {
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
@@ -865,6 +952,13 @@ async function theConstruction(
       return torndown;
     },
   };
+
+  try {
+    opts.beforeBuild?.(view);
+  } catch (error) {
+    void handle.destroy();
+    throw error;
+  }
 
   const bind = async (): Promise<ProofEditorHandle> => {
     const fragment = opts.ydoc.getXmlFragment("prosemirror");
@@ -911,7 +1005,9 @@ async function theConstruction(
 
   return {
     bind,
+    cursorPlace: () => cursorPlace(view),
     destroy: () => handle.destroy(),
+    returnCursor: handle.returnCursor,
     saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     setAccess: (access) => handle.setAccess(access),
     view,

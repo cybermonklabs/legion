@@ -22,7 +22,7 @@ var (
 	visibilities = [...]string{VisibilityProject, VisibilityAuthor}
 )
 
-func NodeStates() []string { return slices.Clone(nodeStates[:]) }
+func Visibilities() []string { return slices.Clone(visibilities[:]) }
 
 const KindValue = "value"
 

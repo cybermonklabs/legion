@@ -2,15 +2,26 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/indexretirement"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -19,6 +30,22 @@ const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; t
 const textTreeFillStartLine = "dispatch: starting the display tree fill"
 
 const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
+
+var keywordPauseLines = textversions.PauseLines{
+	Paused:    "dispatch: the keyword fill paused: database load reached the bound",
+	Continues: "dispatch: the keyword fill continues: database load fell below the bound",
+	ReadError: "dispatch: the keyword fill could not read database load",
+}
+
+var bm25CountsPauseLines = textversions.PauseLines{
+	Paused:    "dispatch: BM25 count fill paused: database load reached the bound",
+	Continues: "dispatch: BM25 count fill continues: database load fell below the bound",
+	ReadError: "dispatch: BM25 count fill could not read database load",
+}
+
+func (startup *startupState) fillPause(database store.Queryer, lines textversions.PauseLines) func(context.Context) error {
+	return textversions.NewPause(textversions.NewLoadSignal(database), startup.boot.TextFillPauseBackends, clock.Real(), slog.Default(), lines)
+}
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
@@ -40,24 +67,48 @@ func (startup *startupState) startStoreLoops() {
 			},
 		}).Run(poolguard.WithTransactionTracking(ctx))
 	})
+	sampler := store.NewDBSampler(database.Pool, startup.met, cmp.Or(boot.DBSampleInterval, store.DBSampleInterval), cievents.ReadCIReceipts)
+	runner.startJob(jobDatabaseSampler, func() { sampler.Run(ctx) })
+	if runner.allows(jobTableSizes) {
+		sizes := store.NewDBSizes(database.Pool, startup.met, cmp.Or(boot.DBSizeInterval, store.DBSizeInterval))
+		runner.startJob(jobTableSizes, func() { sizes.Run(ctx, boot.DBSizeRetry) })
+	}
+	runner.startJob(jobKeyFill, func() {
+		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
+	})
+	runner.startJob(jobSessionTuples, func() { api.RunSessionTuples(ctx, database) })
 	runner.startJob(jobMeaningVectorsFill, func() {
-		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
+		search.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
 	}
-	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
-	runner.startJob(jobFileTextExtractor, func() { api.RunFileTextExtractor(ctx, database, startup.fileStore) })
-	runner.startJob(jobSearchWordCountsWalk, func() {
-		api.RunSearchWordCountsFill(ctx, database, leases.jobs[jobSearchWordCountsWalk], boot.LeaseInterval)
+	if startup.embedder != nil {
+		runner.startJob(jobMeaningVectorPrewarm, func() {
+			core.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
+		})
+	}
+	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsQueue) })
+	runner.startJob(jobFileTextExtractor, func() {
+		// kept for one release: file-search-roll-repair
+		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)
 	})
-	runner.startJob(jobBM25CountsFill, func() {
-		api.RunBM25CountsFill(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
+	runner.startJob(jobSearchCounts, func() {
+		api.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)
+	})
+	runner.startJob(jobAnchorArtifactSpellingFill, func() {
+		api.RunAnchorArtifactSpellingFill(ctx, documentService, leases.jobs[jobAnchorArtifactSpellingFill], boot.LeaseInterval)
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
-		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
+		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
 	})
+	if !boot.skipsOwedIndexBuild() {
+		runner.startJob(jobOwedIndexBuild, func() {
+			platform.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, platform.OwedIndexBuildRetry), startup.serving)
+		})
+	}
+	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
@@ -68,7 +119,7 @@ func (startup *startupState) startStoreLoops() {
 	}
 	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
 	runner.startJob(jobTermStatisticsRefresh, func() {
-		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, api.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
+		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, core.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
 	runner.startJob(jobTaskProgressReconciliation, func() {
 		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
@@ -86,6 +137,7 @@ func (startup *startupState) startStoreLoops() {
 			startup.startTextTreeFill()
 		}
 	}
+	startup.startVersionPass()
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 			Every: boot.HNSWFreezeInterval}).Run(ctx, leases.jobs[jobHNSWFreeze])
@@ -94,17 +146,15 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)
 	})
 	runner.startJob(jobBlockIndexReconciliation, func() {
-		if wakes.blockIndexTest == nil {
+		if !wakes.blockIndexTest.run(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
 			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], boot.LeaseInterval)
-		} else {
-			documentService.RunBlockIndexReconciliationOnWake(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.blockIndexTest)
 		}
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
 	// kept for one release: decisions-step
-	if !boot.MigrateStep && !boot.HoldDecisionsStep {
+	if !boot.MigrateStep && !boot.DecisionsStepHeld() {
 		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 	}
 }
@@ -124,13 +174,12 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 		return
 	}
 	slog.Info(meaningVectorIndexBuildStartLine)
-	startup.runner.startJob(jobMeaningVectorIndexBuild, func() { api.RunMeaningVectorIndexBuild(startup.ctx, startup.database) })
+	startup.runner.startJob(jobMeaningVectorIndexBuild, func() {
+		search.RunMeaningVectorIndexBuild(startup.ctx, startup.database, startup.boot.MeaningGraphBuild)
+	})
 }
 
 // kept for one release: decisions-step
 func decisionsStepInterval(boot bootConfig) time.Duration {
-	if boot.DecisionsStepInterval > 0 {
-		return boot.DecisionsStepInterval
-	}
-	return docs.BlockIndexReconcileInterval
+	return cmp.Or(boot.DecisionsStepInterval, docs.BlockIndexReconcileInterval)
 }

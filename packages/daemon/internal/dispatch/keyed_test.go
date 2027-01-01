@@ -28,9 +28,6 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 		{name: "a 502", status: 502, echoed: true, want: Unsettled},
 		{name: "a 503 naming no key", status: 503, want: Unsettled},
 		{name: "a 503 of another code naming the key", status: 503, code: "DATABASE_UNAVAILABLE", echoed: true, want: Unsettled},
-		{name: "a 503 CHECK_STATES_UNSETTLED naming the key", status: 503, code: "CHECK_STATES_UNSETTLED", echoed: true, want: Refused},
-		{name: "a replayed 503 CHECK_STATES_UNSETTLED", status: 503, code: "CHECK_STATES_UNSETTLED", echoed: true, replayed: true, want: Refused},
-		{name: "a 503 CHECK_STATES_UNSETTLED naming no key", status: 503, code: "CHECK_STATES_UNSETTLED", want: Unsettled},
 		{name: "a 408", status: 408, echoed: true, want: Unsettled},
 		{name: "a 429", status: 429, echoed: true, want: Unsettled},
 		{name: "a key in flight", status: 409, code: IdempotencyKeyInFlight, echoed: true, want: Unsettled},
@@ -38,7 +35,7 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 		{name: "a key committed naming no key", status: 409, code: IdempotencyKeyCommitted, want: Unsettled},
 		{name: "a key reused", status: 422, code: IdempotencyKeyReused, echoed: true, want: Refused},
 		{name: "a handler's ISSUE_CHANGED", status: 409, code: "ISSUE_CHANGED", echoed: true, want: Refused},
-		{name: "a replayed FOREIGN_CHILD_OPEN", status: 409, code: ForeignChildOpen, echoed: true, replayed: true, want: Refused},
+		{name: "a replayed ISSUE_CHANGED", status: 409, code: "ISSUE_CHANGED", echoed: true, replayed: true, want: Refused},
 		{name: "a 403 from a layer before the key", status: 403, code: "PROJECT_SCOPE", want: Unsettled},
 		{name: "a 403 the handler stored", status: 403, code: "PROJECT_SCOPE", echoed: true, want: Refused},
 	} {
@@ -48,7 +45,17 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 	}
 }
 
-func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
+// The agents' client reads a fresh 409 STALE_EPOCH that names its key as Dispatch's verdict. The
+// daemon does not: Dispatch keeps no such answer, and the next leader sends the write again under
+// the same key.
+func TestAFreshStaleEpochNamingItsKeyIsUnsettledForTheDaemon(t *testing.T) {
+	t.Parallel()
+	if got := KeyedVerdict(http.StatusConflict, StaleEpochCode, true, false); got != Unsettled {
+		t.Errorf("KeyedVerdict of a fresh 409 %s naming its key = %d, want %d", StaleEpochCode, got, Unsettled)
+	}
+}
+
+func TestUnlandedIsACodedRefusalThatNoRetryChanges(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -61,8 +68,7 @@ func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
 		{"unauthorized", http.StatusUnauthorized, "UNAUTHORIZED", false},
 		{"timeout", http.StatusRequestTimeout, "TIMEOUT", false},
 		{"rate limit", http.StatusTooManyRequests, "RATE_LIMIT", false},
-		{"stored keyed 503", http.StatusServiceUnavailable, CheckStatesUnsettled, false},
-		{"other 503", http.StatusServiceUnavailable, "UNAVAILABLE", false},
+		{"unavailable", http.StatusServiceUnavailable, "UNAVAILABLE", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Unlanded(&Error{Status: tc.status, Code: tc.code}); got != tc.want {
@@ -72,7 +78,7 @@ func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
 	}
 }
 
-func TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho(t *testing.T) {
+func TestSetStatusAtKeyedSendsItsKeyAndReadsItsEcho(t *testing.T) {
 	t.Parallel()
 	var echo, replay bool
 	var status int
@@ -95,19 +101,19 @@ func TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	write := AcceptanceWrite{Key: "legion:close_root:LEGION-4:k1", Issue: "LEGION-4", Status: "done", Sequence: 12}
+	read, key := Issue{Key: "LEGION-4", Status: "in_progress", LastSeq: 12}, "legion:set_status:LEGION-4:k1"
 
 	echo, status = true, http.StatusOK
-	written, err := client.SetAcceptanceStatus(context.Background(), write)
-	if err != nil || written.Status != "done" || sent != write.Key || VerdictOf(err) != Landed {
-		t.Fatalf("the answer naming the key = %#v, %v, sent key %q; want done, landed, under %q", written, err, sent, write.Key)
+	written, err := client.SetStatusAtKeyed(context.Background(), read, "done", key)
+	if err != nil || written.Status != "done" || sent != key+":v2" || VerdictOf(err) != Landed {
+		t.Fatalf("the answer naming the key = %#v, %v, sent key %q; want done, landed, under %q", written, err, sent, key+":v2")
 	}
 	echo = false
-	if _, err = client.SetAcceptanceStatus(context.Background(), write); VerdictOf(err) != Unsettled {
+	if _, err = client.SetStatusAtKeyed(context.Background(), read, "done", key); VerdictOf(err) != Unsettled {
 		t.Fatalf("a 200 naming no key = %v, verdict %d; want it unsettled", err, VerdictOf(err))
 	}
 	echo, replay, status = true, true, http.StatusConflict
-	_, err = client.SetAcceptanceStatus(context.Background(), write)
+	_, err = client.SetStatusAtKeyed(context.Background(), read, "done", key)
 	var refusal *Error
 	if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || !refusal.Replayed || VerdictOf(err) != Refused {
 		t.Fatalf("a replayed refusal = %#v; want ISSUE_CHANGED, echoed and replayed, refused", err)

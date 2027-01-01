@@ -7,8 +7,8 @@
 # The stack runs in the pod, every part of it built from a checkout, by this script or, for a part
 # one of the prebuilt inputs below names, by its caller: natsd
 # (packages/envoy/internal/testnats/cmd/natsd, JetStream on a store directory of the run's own),
-# fixturebuckets (packages/envoy/internal/testnats/cmd/fixturebuckets, which provisions the buckets
-# a listener copies in that natsd before either listener starts),
+# fixturebuckets (packages/envoy/internal/testnats/cmd/fixturebuckets, which provisions the
+# operator-managed buckets in that natsd before either listener starts),
 # two Envoy listeners (machine id `shared`, where both sessions register, and `dispatch`, the one
 # Dispatch sends through), Dispatch (`envoy-dispatch`) on a database of the run's own in the
 # loopback Postgres LEGION_TEST_PG_DSN names, and two sessions:
@@ -589,7 +589,7 @@ readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_
 readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
-  refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
+  refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database."
 projected_model=""
 if [[ -n "$native_attachments" ]]; then
   anthropic_key=synthetic-loopback-only-no-credential
@@ -657,7 +657,7 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/host-tools.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
 . "$repo_root/scripts/e2e/lib/codex-host.sh"
-[ -f "$repo_root/scripts/node_modules/nats/package.json" ] || refuse "$repo_root/scripts/node_modules has no nats package: run bun install in the checkout"
+[ -f "$repo_root/scripts/node_modules/@nats-io/transport-node/package.json" ] || refuse "$repo_root/scripts/node_modules has no @nats-io/transport-node package: run bun install in the checkout"
 omp_requested=${SESSION_DELIVERY_OMP:-omp}
 omp_path=$(host_tool "$omp_requested" 2>/dev/null || true)
 if [ -z "$omp_path" ] && [ -z "${SESSION_DELIVERY_OMP:-}" ] && [ -x /opt/omp/bin/omp ]; then
@@ -775,8 +775,8 @@ cc_runtime_dir=$(umask 077 && mktemp -d /tmp/envoy-cc.XXXXXXXX) ||
 readonly cc_runtime_dir
 
 if selected codex; then
-  codex_private_dir=$(umask 077 && mktemp -d /tmp/envoy-codex.XXXXXXXX) ||
-    fail "could not create a private Codex directory in /tmp"
+  codex_private_dir=$(umask 077 && mktemp -d -p /dev/shm envoy-codex.XXXXXXXX) ||
+    fail "could not create a private Codex directory in /dev/shm"
 fi
 readonly codex_private_dir
 
@@ -954,8 +954,8 @@ legion_bin=${prebuilt_legion:-$work/bin/legion}
 readonly natsd_bin fixturebuckets_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
 if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
   (cd "$repo_root/packages/envoy" &&
-    { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
-    { [[ -n "$prebuilt_fixturebuckets" ]] || go build -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
+    { [[ -n "$prebuilt_natsd" ]] || go build $(scripts/nats-server-stamp.sh) -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
+    { [[ -n "$prebuilt_fixturebuckets" ]] || go build $(scripts/nats-server-stamp.sh) -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
     { [[ -n "$prebuilt_dispatch" ]] || go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch; } &&
     { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
     fail "natsd, fixturebuckets, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
@@ -1094,9 +1094,13 @@ if [[ -n "$resume_plugins_from" ]]; then
   upgrade_label="pi-envoy $(jq -r .version "$work/pi-envoy-before/package.json") and claude-envoy $(jq -r .version "$claude_plugin_before/package.json") from ${before_rev:0:12} until the resume of window a, then this run's"
 fi
 replay_flag=()
+snapshot_flag=()
 for argv_source in packages/daemon/internal/claudelaunch/claudelaunch.go packages/daemon/internal/runtime/tmux/claude.go; do
   if [ -r "$tree/$argv_source" ] && grep -q -- '--replay-user-messages' "$tree/$argv_source"; then
     replay_flag=(--replay-user-messages)
+  fi
+  if [ -r "$tree/$argv_source" ] && grep -q -- '--system-prompt-snapshot' "$tree/$argv_source"; then
+    snapshot_flag=(--system-prompt-snapshot off)
   fi
 done
 use_plugins "$pi_plugin" "$claude_plugin"
@@ -1248,7 +1252,7 @@ start_dispatch() {
       DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
       DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
       ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${rum_env[@]}" \
-      ENVOY_ACCOUNT_TOKEN_FILE="$identity_token_file" -- \
+      ENVOY_MACHINE_ID=dispatch-local ENVOY_ACCOUNT_TOKEN_FILE="$identity_token_file" -- \
       python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$dispatch_bin"
   ) \
     >>"$work/logs/dispatch.log" 2>&1 &
@@ -1272,7 +1276,7 @@ dispatch_agent() {
 answer_ok() { [[ "${1##*$'\n'}" == 2?? ]]; }
 answer_body() { printf '%s' "${1%$'\n'*}"; }
 
-answer=$(dispatch_user POST /api/v1/projects '{"key":"LIVE","name":"Live delivery"}')
+answer=$(dispatch_user POST /api/v2/projects '{"key":"LIVE","name":"Live delivery"}')
 answer_ok "$answer" || fail "Dispatch refused the project: $answer"
 answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The followed issue"}')
 answer_ok "$answer" || fail "Dispatch refused the followed issue: $answer"
@@ -1414,7 +1418,7 @@ start_pi() {
     args+=(--skills=conversation-test-fixture --tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
       --config "${home[pi]}/config/settings.yaml")
   else
-    args+=(--no-skills --no-tools)
+    args+=(--no-skills --tools=)
   fi
   [[ -z "$resume" ]] || args+=(--resume "$resume")
   (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
@@ -1463,7 +1467,7 @@ start_cc() {
     LEGION_ISSUE="$followed_issue" ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- \
     setsid "$legion_bin" claude-bridge -- env TMPDIR="${home[cc]}/tmp" \
     "$work/bin/claude" -p --input-format stream-json --output-format stream-json \
-    --verbose "${replay_flag[@]}" --thinking-display summarized \
+    --verbose "${replay_flag[@]}" "${snapshot_flag[@]}" --thinking-display summarized \
     --permission-mode "$permission" "${runtime_args[@]}" \
     --strict-mcp-config --mcp-config "${home[cc]}/config/mcp.json" "${plugin_dirs[@]}" \
     "$flag" "${sid[cc]}" --model "$model" --append-system-prompt "$cc_note") \
@@ -1853,10 +1857,10 @@ listener_post() {
   fi
 }
 readonly core_publish_js='
-import { connect, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
 const { LIVE_NATS_URL, LIVE_SUBJECT, LIVE_ENVELOPE } = process.env;
 const nc = await connect({ servers: LIVE_NATS_URL, name: "envoy-session-delivery-publisher", timeout: 5000 });
-nc.publish(LIVE_SUBJECT, StringCodec().encode(LIVE_ENVELOPE));
+nc.publish(LIVE_SUBJECT, LIVE_ENVELOPE);
 await nc.flush();
 await nc.close();
 console.log("published");
@@ -1873,14 +1877,15 @@ core_publish() {
 }
 text_for() { printf 'live delivery event %s (disruption %s, %s via %s)' "$marker" "$1" "$2" "$3"; }
 readonly stored_js='
-import { connect, StringCodec } from "nats";
+import { jetstream } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 const { LIVE_NATS_URL, LIVE_SUBJECT } = process.env;
 const nc = await connect({ servers: LIVE_NATS_URL, name: "envoy-session-delivery-reader", timeout: 5000 });
-const consumer = await nc.jetstream().consumers.get("ENVOY_NOTIFICATIONS", { filterSubjects: [LIVE_SUBJECT] });
+const consumer = await jetstream(nc).consumers.get("ENVOY_NOTIFICATIONS", { filter_subjects: [LIVE_SUBJECT] });
 const messages = await consumer.fetch({ max_messages: 1000, expires: 3000 });
 for await (const m of messages) {
-  const marker = (StringCodec().decode(m.data).match(/LDT[0-9a-f]+-[0-9]{3}Z/) ?? [""])[0];
-  const stored = new Date(Math.floor(m.info.timestampNanos / 1e6)).toISOString();
+  const marker = (m.string().match(/LDT[0-9a-f]+-[0-9]{3}Z/) ?? [""])[0];
+  const stored = m.timestamp;
   console.log(JSON.stringify({ seq: m.seq, stored, marker }));
   if (m.info.pending === 0) break;
 }

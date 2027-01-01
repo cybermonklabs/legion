@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -55,8 +54,8 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("implementer = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("implementer = %s, want exhausted", got)
 	}
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
@@ -76,8 +75,8 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	}
 
 	for _, observed := range []intake.DispatchIssue{
-		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U"},
-		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: "U", HandedOver: true},
+		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", StatusChanged: true, Title: root.Title, Rank: "U"},
+		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: root.Title, Rank: "U", HandedOver: true},
 	} {
 		if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-"+observed.Status, observed, handlers...); err != nil {
 			t.Fatalf("%s: %v", observed.Status, err)
@@ -127,8 +126,8 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("implementer = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("implementer = %s, want exhausted", got)
 	}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now,
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -136,8 +135,8 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	if err := runner.execute(ctx, suspend); err != nil {
 		t.Fatalf("suspend a failed claim = %v, want done", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("implementer = %s after the suspend, want still failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("implementer = %s after the suspend, want still exhausted", got)
 	}
 }
 
@@ -502,6 +501,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 
 func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing.T) {
 	t.Parallel()
+	var logs syncBuffer
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -514,7 +514,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, jsonLogger(&logs), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
 	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
@@ -567,48 +567,14 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("after its relaunches ran out the planner is %s, want failed", failed.State)
+	if failed.State != supervise.StateExhausted {
+		t.Fatalf("after its relaunches ran out the planner is %s, want exhausted", failed.State)
 	}
-	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
-		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
-		Failure: &record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: failed.Failure,
-			LaunchFailures: record.FailureBudget{Count: 2, Limit: 2}, Deaths: record.FailureBudget{Limit: 2},
-			PromptFailures: record.FailureBudget{Limit: 2}, PromptRetires: record.FailureBudget{Limit: 2},
-			Death: failed.LastDeathCause, StartFailure: failed.LastStartFailure}}
 	if failed.LastDeathCause == "" || failed.LastStartFailure == "" {
-		t.Fatalf("the failed planner recorded death %q and start failure %q; want both, since the record below is what carries them to the architect",
+		t.Fatalf("the failed planner recorded death %q and start failure %q; want both, since its claim is where they can be read",
 			failed.LastDeathCause, failed.LastStartFailure)
 	}
-	var notices []record.OutboxPayload
-	testwait.Eventually(t, "the architect to be told of the finished planner's failure", func() bool {
-		notices = nil
-		rows, err := pool.Query(ctx, "select id, kind, issue, payload from outbox where kind in ('notice', 'controller_notice') order by id")
-		if err != nil {
-			t.Fatalf("read the notice rows: %v", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var row record.OutboxRow
-			if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-				t.Fatalf("scan a notice row: %v", err)
-			}
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("decode notice row %d: %v", row.ID, err)
-			}
-			notices = append(notices, payload)
-		}
-		return len(notices) > 0
-	})
-	if len(notices) != 1 || !reflect.DeepEqual(notices[0], record.OutboxPayload(died)) {
-		var got *record.NoticeFailure
-		if notice, ok := notices[0].(record.Notice); ok && len(notices) == 1 {
-			got = notice.Failure
-		}
-		t.Fatalf("notices = %+v with failure %+v, want the one worker-died %+v with failure %+v",
-			notices, got, died, died.Failure)
-	}
+	wantFailureOnlyLogged(t, pool, &logs, claim.RolePlanner, supervise.CauseDied)
 	var current phase.Phase
 	var held bool
 	if err := pool.QueryRow(ctx, "select phase, held_from is not null from issues where key = $1", issue.Key).Scan(&current, &held); err != nil {
@@ -616,6 +582,26 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	}
 	if current != phase.Implementing || held {
 		t.Fatalf("after the finished planner failed the issue is in %s, held %t; want implementing and not held", current, held)
+	}
+}
+
+// wantFailureOnlyLogged waits until the engine applied the failure of a claim that holds nothing, and wants a log
+// line of it and no notice to anyone.
+func wantFailureOnlyLogged(t *testing.T, pool *store.Pool, logs *syncBuffer, role claim.Role, cause supervise.FailureCause) {
+	t.Helper()
+	const line = "workflow: a claim that does not work the issue's phase failed; nothing is held"
+	testwait.Eventually(t, "the failure of the finished "+string(role)+" to be applied", func() bool {
+		return len(loggedMessages(t, logs.String(), line)) > 0
+	})
+	if said := loggedMessages(t, logs.String(), line); len(said) != 1 || said[0]["role"] != string(role) || said[0]["cause"] != string(cause) {
+		t.Fatalf("the log says %v, want one line of the %s's failure for %s", said, role, cause)
+	}
+	var notices int
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind in ('notice', 'controller_notice')").Scan(&notices); err != nil {
+		t.Fatalf("count the notice rows: %v", err)
+	}
+	if notices != 0 {
+		t.Fatalf("the failure of a claim that holds nothing queued %d notices, want none", notices)
 	}
 }
 
@@ -655,13 +641,18 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		id   string
 		fact intake.Fact
 	}{
-		{"backlog", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U"}},
-		{"todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: "U", HandedOver: true}},
+		{"backlog", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", StatusChanged: true, Title: root.Title, Rank: "U"}},
+		{"todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: root.Title, Rank: "U", HandedOver: true}},
 		{"gate", intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 2}},
 		{"approve", intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 2, Actor: dispatch.Actor{Kind: "user", ID: "alice"}}},
+		{"first phase", nil},
 		{"plan", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: mustClaimToken(t, key, claim.RolePlanner), Summary: "plan", HandoffRecord: "plan-1", HandoffVersion: 1}},
 		{"implement", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "impl", Commit: "impl-1", HandoffRecord: "implement-1", HandoffVersion: 1}},
 	} {
+		if step.fact == nil {
+			startFirstPhaseOf(t, pool, engine, key)
+			continue
+		}
 		if completion, ok := step.fact.(intake.HandoffComplete); ok {
 			applyCompletion(t, pool, step.id, completion, engine, admission)
 			continue
@@ -912,8 +903,8 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	if p := machine.Claim().Pending; p == nil || p.Task != "plan it again" {
 		t.Fatalf("pending after the retried stop = %+v, want the new run's task kept", p)
 	}
-	if suspends := len(rt.CallsOf("Stop")); suspends != 1 {
-		t.Errorf("Stop calls = %d, want the one refused attempt", suspends)
+	if suspends, releases := len(rt.CallsOf("Stop")), len(rt.CallsOf("Release")); suspends != 1 || releases != 0 {
+		t.Errorf("Stop calls = %d and Release calls = %d, want the one refused Stop attempt and no release", suspends, releases)
 	}
 
 	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 1 || resumes != 0 {
@@ -995,10 +986,13 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 		name      string
 		status    string
 		movesRoot bool
+		person    bool
 	}{
 		{name: "the root moves to backlog", status: "backlog", movesRoot: true},
 		{name: "the child moves to backlog", status: "backlog"},
 		{name: "the child moves to icebox", status: "icebox"},
+		{name: "a person stops the root", status: "backlog", movesRoot: true, person: true},
+		{name: "a person stops the child", status: "backlog", person: true},
 	} {
 		movesRoot := tc.movesRoot
 		t.Run(tc.name, func(t *testing.T) {
@@ -1052,9 +1046,26 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 			}
 			rootToken, rootWorker := inTurn(root.Key)
 			childToken, childWorker := inTurn(child.Key)
+			var staleStart int64
+			if movesRoot {
+				row, err := record.NewOutboxRow(child.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
+					Generation: child.Generation}, time.Now().Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					staleStart, err = records.EnqueueID(ctx, tx, row)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			moved := intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: root.Title, Rank: "U"}
 			if !movesRoot {
 				moved = intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: child.Title, Parent: parent, Rank: "U"}
+			}
+			if tc.person {
+				moved.PersonActor, moved.StatusChanged = "smoke", true
 			}
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
@@ -1080,15 +1091,388 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 					t.Fatalf("%s after the backlog's end is %s on %q with process %+v and ended work %+v, want queued at once with its session kept, no process and its turn cut",
 						token, got.State, got.Session, got.Locator, got.EndedWork)
 				}
-				stops := 0
+				stops, releases := 0, 0
 				for _, call := range rt.CallsOf("Stop") {
 					if call.Locator.Claim == token {
 						stops++
 					}
 				}
-				if stops != 1 {
-					t.Fatalf("%s's process was stopped %d times, want once", token, stops)
+				for _, call := range rt.CallsOf("Release") {
+					if call.Released.Claim == token {
+						releases++
+					}
 				}
+				if stops != 0 || releases != 1 {
+					t.Fatalf("%s's runtime calls: Stop=%d Release=%d, want Stop=0 Release=1", token, stops, releases)
+				}
+			}
+			if !movesRoot {
+				return
+			}
+			kept := childWorker.Claim()
+			called := len(rt.Calls())
+			if tag, err := pool.Exec(ctx, `update outbox set next_at = now() where id = $1`, staleStart); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("bring the child's start queued before its parent's move due: %d rows, %v; want the one queued row", tag.RowsAffected(), err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the child's start queued before its parent's move: %v", err)
+			}
+			var queued int
+			if err := pool.QueryRow(ctx, `select count(*) from outbox where id = $1`, staleStart).Scan(&queued); err != nil {
+				t.Fatal(err)
+			}
+			if launches := launchesSince(rt, childToken, called); len(launches) != 0 || queued != 0 {
+				t.Fatalf("the child's start queued before its parent's move launched %+v and left %d rows, want it refused with no launch", launches, queued)
+			}
+			after, issue := childWorker.Claim(), readIssue(t, pool, child.Key)
+			if after.State != supervise.StateQueued || after.Session != kept.Session || after.SessionFile != kept.SessionFile || issue.Generation != child.Generation {
+				t.Fatalf("the child after its refused start is %s on %q (%q) at generation %d, want it queued on its kept session %q (%q) at generation %d",
+					after.State, after.Session, after.SessionFile, issue.Generation, kept.Session, kept.SessionFile, child.Generation)
+			}
+		})
+	}
+}
+
+type heldShutdown struct {
+	*fake.Runtime
+	entered chan claim.Token
+	let     chan struct{}
+}
+
+func newHeldShutdown(rt *fake.Runtime) *heldShutdown {
+	return &heldShutdown{Runtime: rt, entered: make(chan claim.Token, 16), let: make(chan struct{})}
+}
+
+func (r *heldShutdown) Stop(ctx context.Context, loc runtime.Locator) error {
+	r.entered <- loc.Claim
+	<-r.let
+	return r.Runtime.Stop(ctx, loc)
+}
+
+func (r *heldShutdown) Release(ctx context.Context, known runtime.Known) error {
+	r.entered <- known.Claim
+	<-r.let
+	return r.Runtime.Release(ctx, known)
+}
+
+func (r *heldShutdown) first(t *testing.T, ran <-chan error) claim.Token {
+	t.Helper()
+	select {
+	case got := <-r.entered:
+		return got
+	case err := <-ran:
+		t.Fatalf("the outbox run ended (%v) with no shutdown reaching the launcher", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("no shutdown reached the launcher")
+	}
+	return ""
+}
+
+func shutdownsOf(rt *fake.Runtime, token claim.Token) int {
+	shutdowns := 0
+	for _, call := range rt.CallsOf("Stop") {
+		if call.Locator.Claim == token {
+			shutdowns++
+		}
+	}
+	for _, call := range rt.CallsOf("Release") {
+		if call.Released.Claim == token {
+			shutdowns++
+		}
+	}
+	return shutdowns
+}
+
+func superviseRowsNamed(t *testing.T, pool *store.Pool, issue string, op record.SuperviseOp, role claim.Role) []record.OutboxRow {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = $2 and payload->>'role' = $3 order by id`, issue, string(op), string(role))
+	if err != nil {
+		t.Fatalf("read the %s rows of %s: %v", op, issue, err)
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var got record.OutboxRow
+		err := row.Scan(&got.ID, &got.Kind, &got.Issue, &got.Payload)
+		return got, err
+	})
+	if err != nil {
+		t.Fatalf("read the %s rows of %s: %v", op, issue, err)
+	}
+	return found
+}
+
+type issueStop struct {
+	by, actor string
+	seq       int64
+}
+
+func issueStopOf(t *testing.T, pool *store.Pool, issue string) issueStop {
+	t.Helper()
+	var stop issueStop
+	if err := pool.QueryRow(context.Background(), `select stopped_by, stop_actor, stop_seq from issues where key = $1`, issue).
+		Scan(&stop.by, &stop.actor, &stop.seq); err != nil {
+		t.Fatalf("read the stop of %s: %v", issue, err)
+	}
+	return stop
+}
+
+// TestAPersonsBacklogMoveDeliveredAgainWhileItsReleaseIsHeldEndsTheAgentOnce delivers a person's backlog move of an
+// issue whose implementer is in a turn, holds the launcher's release, and delivers the move again before the release
+// and after the launch ends, with the outbox's end row run again: the stop is recorded once, the launcher releases the
+// agent once, and nothing launches it again.
+func TestAPersonsBacklogMoveDeliveredAgainWhileItsReleaseIsHeldEndsTheAgentOnce(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	ctx := context.Background()
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+	putOutboxIssue(t, pool, records, root)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	held := newHeldShutdown(rt)
+	sup.deps.Runtime = held
+	token, err := claim.NewToken("legion", root.Key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: root.Key, Role: claim.RoleImplementer, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatal(err)
+	}
+	generation := machine.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: token, Generation: generation},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-impl"},
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+		t.Fatalf("start the implementer's turn: %v", err)
+	}
+	if got := machine.Claim().State; got != supervise.StateWorking {
+		t.Fatalf("the implementer is %s before the move, want working", got)
+	}
+	moved := intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U",
+		PersonActor: "smoke", StatusChanged: true}
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	deliver := func(ids ...string) error {
+		for _, id := range ids {
+			if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, moved, engine); err != nil {
+				return fmt.Errorf("deliver %s: %w", id, err)
+			}
+		}
+		return nil
+	}
+
+	if err := deliver("ev-backlog"); err != nil {
+		t.Fatal(err)
+	}
+	stop := issueStopOf(t, pool, root.Key)
+	ends := superviseRowsNamed(t, pool, root.Key, "end_session", claim.RoleImplementer)
+	if stop.by != root.Key || len(ends) != 1 {
+		t.Fatalf("the backlog move recorded the stop %+v and the implementer's end rows %+v, want %s stopped by its own move and one end row", stop, ends, root.Key)
+	}
+	ran := make(chan error, 1)
+	go func() { ran <- runner.RunOnce(ctx) }()
+	if got := held.first(t, ran); got != token {
+		t.Fatalf("the launcher's first shutdown names %s, want the implementer %s", got, token)
+	}
+	retried := make(chan error, 1)
+	go func() { retried <- deliver("ev-backlog", "ev-backlog-retried") }()
+	retryTaken := testwait.Holds(time.Second, testwait.Poll, func() bool { return len(retried) == 0 })
+	close(held.let)
+	if err := testwait.Receive(t, "the outbox run to end", ran); err != nil {
+		t.Fatalf("run the backlog's end row: %v", err)
+	}
+	if err := testwait.Receive(t, "the retried move to be delivered", retried); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the retried move waited for the release: %t", retryTaken)
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Locator != nil {
+		t.Fatalf("the implementer after the release is %s with process %+v, want queued with no process", got.State, got.Locator)
+	}
+
+	if err := deliver("ev-backlog", "ev-backlog-replayed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.execute(ctx, ends[0]); err != nil {
+		t.Fatalf("run the backlog's end row again: %v", err)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outbox after the replay: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+
+	if got := issueStopOf(t, pool, root.Key); got != stop {
+		t.Errorf("the stop after the repeats is %+v, want the first move's %+v", got, stop)
+	}
+	if left := superviseRowsNamed(t, pool, root.Key, "end_session", claim.RoleImplementer); len(left) != 0 {
+		t.Errorf("the implementer's end rows left after the repeats: %+v, want none", left)
+	}
+	if got := shutdownsOf(rt, token); got != 1 {
+		t.Errorf("the launcher shut the implementer down %d times, want once", got)
+	}
+	if got := len(launchesOf(rt, token)); got != 1 {
+		t.Errorf("the implementer was launched %d times, want only its first launch", got)
+	}
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Generation != generation {
+		t.Errorf("the implementer after the repeats is %s at launch %d, want queued at launch %d", got.State, got.Generation, generation)
+	}
+}
+
+// TestAStopTaskRetriedWhileItsWorkersShutdownIsHeldShutsTheWorkerDownOnce stops a plan task whose implementer runs,
+// holds the launcher's shutdown of that worker, and sends the owner's stop again before the shutdown and after the
+// launch ends, with the outbox's step stop run again: each stop is taken, and the launcher shuts the worker down once.
+func TestAStopTaskRetriedWhileItsWorkersShutdownIsHeldShutsTheWorkerDownOnce(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	start := time.Now().UTC().Truncate(time.Second)
+	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: "LEGION",
+		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1}
+	owner := mustClaimToken(t, key, claim.RoleArchitect)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: owner, GivenAt: start.Add(-time.Hour)}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+		}
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the issue with its plan: %v", err)
+	}
+	trees := outboxTreeStore(t, pool, key)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Store = trees
+	held := newHeldShutdown(rt)
+	sup.deps.Runtime = held
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 2, "legion", quietLogger())
+	runner := &outbox{
+		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "in_progress", HandedOver: true, Labels: []string{"legion"}}},
+		handlers: []intake.Handler{engine, admission}, now: time.Now,
+		log: quietLogger(),
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
+		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+	}
+	implementer := launchedClaim(t, sup, key, key, claim.RoleImplementer)
+	machine, _ := sup.Machine(implementer)
+	launch := machine.Claim().Generation
+	stop := intake.TaskStopped{Issue: key, Task: "a", By: owner, Generation: 1}
+	ask := func(id string) error {
+		result, err := intake.ApplyFact(ctx, pool, "api", id, stop, engine, admission)
+		if err != nil || result.Refusal != nil {
+			return fmt.Errorf("the owner's stop %s = %+v, %v; want it taken", id, result.Refusal, err)
+		}
+		return nil
+	}
+
+	if err := ask("stop-task"); err != nil {
+		t.Fatal(err)
+	}
+	stops := superviseRowsNamed(t, pool, key, "step_stop", claim.RoleImplementer)
+	if len(stops) != 1 {
+		t.Fatalf("the owner's stop queued the step stops %+v, want one", stops)
+	}
+	ran := make(chan error, 1)
+	go func() { ran <- runner.RunOnce(ctx) }()
+	if got := held.first(t, ran); got != implementer {
+		t.Fatalf("the launcher's first shutdown names %s, want the implementer %s", got, implementer)
+	}
+	retried := make(chan error, 1)
+	go func() { retried <- ask("stop-task-retried") }()
+	retryTaken := testwait.Holds(time.Second, testwait.Poll, func() bool { return len(retried) == 0 })
+	close(held.let)
+	if err := testwait.Receive(t, "the outbox run to end", ran); err != nil {
+		t.Fatalf("run the step stop: %v", err)
+	}
+	if err := testwait.Receive(t, "the retried stop to be taken", retried); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the retried stop waited for the shutdown: %t", retryTaken)
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Locator != nil {
+		t.Fatalf("the implementer after the shutdown is %s with process %+v, want queued with no process", got.State, got.Locator)
+	}
+
+	if err := ask("stop-task-replayed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.execute(ctx, stops[0]); err != nil {
+		t.Fatalf("run the step stop again: %v", err)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outbox after the replay: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+
+	if left := superviseRowsNamed(t, pool, key, "step_stop", claim.RoleImplementer); len(left) != 0 {
+		t.Errorf("step stops left after the repeats: %+v, want none", left)
+	}
+	if got := shutdownsOf(rt, implementer); got != 1 {
+		t.Errorf("the launcher shut the stopped task's implementer down %d times, want once", got)
+	}
+	if got := len(launchesOf(rt, implementer)); got != 1 {
+		t.Errorf("the implementer was launched %d times, want only its first launch", got)
+	}
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Generation != launch {
+		t.Errorf("the implementer after the repeats is %s at launch %d, want queued at launch %d", got.State, got.Generation, launch)
+	}
+}
+
+// TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherCall gives the outbox an end or a step stop
+// that names a claim with no machine and no stored claim: the row finishes and the launcher is not called.
+func TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherCall(t *testing.T) {
+	t.Parallel()
+	for _, op := range []record.SuperviseOp{"end_session", "step_stop"} {
+		t.Run(string(op), func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+			putOutboxIssue(t, pool, records, issue)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			trees := outboxTreeStore(t, pool, issue.Tree)
+			sup.deps.Store = trees
+			now := time.Now().UTC()
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: trees, project: "legion", log: quietLogger(),
+				now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Reason: "an obsolete stop"}, now)
+			row.ID = 41
+
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatalf("the obsolete %s = %v, want it finished", op, err)
+			}
+			if calls := rt.Methods(); len(calls) != 0 {
+				t.Fatalf("the obsolete %s called the launcher: %v, want no call", op, calls)
 			}
 		})
 	}

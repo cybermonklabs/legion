@@ -35,7 +35,7 @@ const (
 	askAnsweredLine     = "outbox update ask finished without a publish: the role has answered its round"
 )
 
-func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
+func askRunner(t *testing.T, publisher notify.Roles, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	for role, round := range rounds {
@@ -104,7 +104,7 @@ type updateAskKeyObserver struct {
 	atPublish func(context.Context, string)
 }
 
-func (p *updateAskKeyObserver) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+func (p *updateAskKeyObserver) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	p.atPublish(ctx, key)
 	return p.outboxPublisher.Publish(ctx, topic, message, payload, key)
 }
@@ -383,7 +383,7 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
 	row := askRow(t, runner, claim.RoleImplementer)
 	for _, cause := range []error{
-		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
+		notify.ErrNotDelivered{Reason: notify.ReasonDeliveryFailed, Holder: "ses_i"},
 		notify.ErrRefusedByHolder{Holder: "ses_i"},
 		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
 	} {

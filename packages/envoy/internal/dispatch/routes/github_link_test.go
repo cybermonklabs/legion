@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"testing"
 	"time"
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -20,6 +25,7 @@ import (
 type linkPrincipals struct {
 	email, run string
 	principal  auth.Principal
+	err        error
 }
 
 func (s linkPrincipals) SignInPrincipal(context.Context, string, string, string, auth.Principal) (string, error) {
@@ -31,6 +37,9 @@ func (s linkPrincipals) SignInSubjectPrincipal(context.Context, string, string, 
 }
 
 func (s linkPrincipals) BoundPrincipal(_ context.Context, email, run string) (auth.Principal, bool, error) {
+	if s.err != nil {
+		return auth.Principal{}, false, s.err
+	}
 	if email != s.email || run != s.run {
 		return auth.Principal{}, false, nil
 	}
@@ -68,7 +77,7 @@ func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, signedInAt(t, linkGeneration)
 }
@@ -98,6 +107,31 @@ func flowCookieOf(response *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
+var (
+	onwardRefresh = regexp.MustCompile(`<meta http-equiv="refresh" content="0; url=([^"]+)">`)
+	onwardLink    = regexp.MustCompile(`<a href="([^"]+)">`)
+)
+
+func onwardAddress(t *testing.T, start *httptest.ResponseRecorder, host string) *url.URL {
+	t.Helper()
+	requirePageHeaders(t, "the link start's page", host, start, framedByNoSite)
+	return onwardDestination(t, start)
+}
+
+func onwardDestination(t *testing.T, start *httptest.ResponseRecorder) *url.URL {
+	t.Helper()
+	refresh, link := onwardRefresh.FindStringSubmatch(start.Body.String()), onwardLink.FindStringSubmatch(start.Body.String())
+	if start.Code != http.StatusOK || start.Header().Get("Referrer-Policy") != "no-referrer" || start.Header().Get("Cache-Control") != "no-store" ||
+		refresh == nil || link == nil || refresh[1] != link[1] {
+		t.Fatalf("the link start: %d %v %s, want 200 with a page that goes on to the address it links, not stored, sending no referrer", start.Code, start.Header(), start.Body.String())
+	}
+	address, err := url.Parse(html.UnescapeString(link[1]))
+	if err != nil {
+		t.Fatalf("the link start sends the browser to %q: %v", link[1], err)
+	}
+	return address
+}
+
 var linkSettings = GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin, CallbackURL: linkCallback}
 
 func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipal(t *testing.T) {
@@ -106,12 +140,9 @@ func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipa
 	before := time.Now()
 	start := startLink(handler, http.MethodPost, linkOrigin, cookies, nil)
 	after := time.Now()
-	if start.Code != http.StatusSeeOther {
-		t.Fatalf("the link start: %d %s, want 303 to GitHub's authorization", start.Code, start.Body.String())
-	}
-	location, err := url.Parse(start.Header().Get("Location"))
-	if err != nil || location.Scheme+"://"+location.Host != linkGitHubOrigin || location.Path != "/login/oauth/authorize" {
-		t.Fatalf("the link start sent the browser to %q, want %s/login/oauth/authorize", start.Header().Get("Location"), linkGitHubOrigin)
+	location := onwardAddress(t, start, "dispatch.example")
+	if location.Scheme+"://"+location.Host != linkGitHubOrigin || location.Path != "/login/oauth/authorize" {
+		t.Fatalf("the link start sent the browser to %q, want %s/login/oauth/authorize", location, linkGitHubOrigin)
 	}
 	query := location.Query()
 	if query.Get("client_id") != linkClientID || query.Get("redirect_uri") != linkCallback || query.Get("code_challenge_method") != "S256" {
@@ -198,15 +229,15 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 			tc.status != 0 && (response.Code != tc.status || tc.code != "" && errorCodeOf(t, response) != tc.code) {
 			t.Errorf("%s: %d %s, want %d %s", name, response.Code, response.Body.String(), tc.status, tc.code)
 		}
-		if flowCookieOf(response) != nil || response.Header().Get("Location") != "" {
-			t.Errorf("%s started a link: flow cookie %v, Location %q", name, flowCookieOf(response), response.Header().Get("Location"))
+		if flowCookieOf(response) != nil || onwardLink.MatchString(response.Body.String()) {
+			t.Errorf("%s started a link: flow cookie %v, %s", name, flowCookieOf(response), response.Body.String())
 		}
 	}
 
 	unconfigured, cookies := linkRouter(t, GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin})
 	response := startLink(unconfigured, http.MethodPost, linkOrigin, cookies, nil)
-	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured || flowCookieOf(response) != nil {
-		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() || flowCookieOf(response) != nil {
+		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
 	}
 }
 
@@ -228,7 +259,7 @@ func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 			t.Fatal(err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, roles.All)
+		handler, background := New(ctx, api.Register, roles.All)
 		cleanupRouterBackground(t, background)
 		request := httptest.NewRequest(http.MethodGet, linkOrigin+"/auth/whoami", nil)
 		session, binding := auth.IssuePrincipalSession(linkEmail, linkGeneration, linkRun, testSigningKey, true)
@@ -278,10 +309,36 @@ func TestBrowserPrincipalTheLinkStartNeedsTheClientSecret(t *testing.T) {
 	link.ClientSecret = ""
 	handler, cookies := linkRouter(t, link)
 	response := startLink(handler, http.MethodPost, linkOrigin, cookies, nil)
-	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured {
-		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != apicode.GitHubLinkUnconfigured.ServerName() {
+		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), apicode.GitHubLinkUnconfigured.ServerName())
 	}
-	if response.Header().Get("Location") != "" || flowCookieOf(response) != nil {
-		t.Errorf("a start without the client secret started a link: Location %q, flow cookie %v", response.Header().Get("Location"), flowCookieOf(response))
+	if onwardLink.MatchString(response.Body.String()) || flowCookieOf(response) != nil {
+		t.Errorf("a start without the client secret started a link: %s, flow cookie %v", response.Body.String(), flowCookieOf(response))
+	}
+}
+
+func TestGitHubLinkPrincipalFailureKeepsTheSignedInCaller(t *testing.T) {
+	t.Parallel()
+	rig := newLinkCompletionRigOn(t, &linkGitHub{}, nil, errors.New("the principal store is unavailable"))
+	for _, path := range []string{githubLinkStartPath, githubLinkCompletePath} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, linkOrigin+path, nil)
+			request.Header.Set("Origin", linkOrigin)
+			for _, cookie := range rig.cookies {
+				request.AddCookie(cookie)
+			}
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			if response.Code != http.StatusInternalServerError || errorCodeOf(t, response) != "IDENTITY_ERROR" {
+				t.Fatalf("the principal lookup failure answered %d %s, want 500 IDENTITY_ERROR", response.Code, response.Body.String())
+			}
+			want := map[string]any{
+				"kind": "user", "person": linkEmail, "scopes": []any{"person", "approve", "p0", "settings", "issue-create"},
+				"sign_in_required": false,
+			}
+			if problem := callerheadertest.Difference(response.Header().Values(callerheadertest.Header), want); problem != "" {
+				t.Error(problem)
+			}
+		})
 	}
 }

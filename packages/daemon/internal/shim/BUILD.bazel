@@ -47,6 +47,7 @@ go_test(
         "session_id_test.go",
         "shim_test.go",
         "stop_test.go",
+        "task_delivery_test.go",
         "totals_test.go",
         "unpushed_read_test.go",
         "unpushed_test.go",
@@ -67,6 +68,7 @@ go_test(
         "jj",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",

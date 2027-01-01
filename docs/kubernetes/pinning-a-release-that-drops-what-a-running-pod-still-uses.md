@@ -32,12 +32,9 @@ The daemon can end the pod once its roles have answered and stopped their turns 
 An unavailable repository cache holds the replacement even past that bound if the new pod needs it.
 A turn still running when the daemon replaces the pod ends with it.
 A role's own push is what keeps its work, and work a role did not push before the pod goes is lost with the disk, a failed claim's and a passed-over claim's included, unless the disk is a kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)); an operator who wants such work kept runs [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) before the roll.
-Before every replacement the daemon reads the issue's workspace, through a role whose process runs in the pod, or through the pod's launcher where none does, as where the pod is replaced through a role whose relaunch waits on it.
-Where the read finds work that no branch or tag on origin holds, or fails, a round that does not break the pod keeps it and ends with no replacement: the round the project's controller asks for (below), or one that opens for a role that waits because the pod lacks its slot or its review commits (the `roles` kind).
-A kept volume that the issue's next pod mounts is no exception: the round keeps such a pod as it keeps any other.
-Where the pod also differs in a way that breaks it, the daemon replaces the pod whatever the ordinary read finds, and tells the issue's architect what the read found and whether the work is on a kept volume; the read pushes and saves nothing ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-The project's controller opens the same round over one issue's pod with its `legion` tool's `replace_pod` (`POST /legion/v1/issues/pod-update`), under the same limits (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`), and the round runs as one for a waiting role does, except that it never breaks the pod: it replaces the pod only over a clean read of its workspace, and keeps it where the read finds work that origin does not hold, or fails.
-The request opens its round over a pod an earlier round kept as well, and that round's own read keeps the pod again where it still finds work that origin does not hold, or fails.
+The daemon reads no workspace before the replacement.
+No round looks for work that origin does not hold, and no round keeps a pod because of such work.
+The project's controller opens the same round over one issue's pod with its `legion` tool's `replace_pod` (`POST /legion/v1/issues/pod-update`), under the same limits (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`), and the round runs as one for a waiting role does.
 A deployment may grant the controller the exec into its own project's issue pods, which gives it every role's credentials in them and, under `writer_audience`, the session writer token ([Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod)).
 It may also grant it the delete of its own project's Sandboxes, but a Sandbox delete takes the pod's disk with it, unpushed work included.
 A role whose plugin predates `ready_for_update` still gets a message asking it to push its work and finish its turn.
@@ -46,7 +43,7 @@ After replacement the role resumes in its own session on the new image.
 A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made ([Contract discipline](contract-discipline.md#contract-discipline)).
 A needed cache that is not ready, a refused replacement, or an unreadable pod can hold a round past its role wait bound.
 The round can also wait while the daemon is still deciding a claim, no role has a process in the pod, or claims record two pods.
-The daemon reports such a round to the controller once as `update-stalled`.
+The daemon tells the issue's architect of such a round once, and the controller gets no notice of it.
 
 The daemon-launched controller's pod is in scope for the warning and in no round:
 it has no issue workspace and nothing to push, so `PodDrift` answers nothing for it (`internal/runtime/sandbox/drift.go`).
@@ -67,7 +64,6 @@ Everything else a running pod cannot be changed to carry
 — its image, its pod kind's reservation, the roles it was built with, the operator's volumes and mounts, the disk size, its sandbox, a role's overlays, the leak check digest it records, a GitHub owner it lacks, the secrets broker's enrollment, the exchange identity, the session store, a daemon contract below the floor, the repository it was built from once the issue's record names another, and the ServiceAccount it runs as wherever a round covers the pod
 — is drift, which no launch replaces the pod for:
 the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), unless a role waits for a new pod (below) or the repository is what differs.
-A round that opens for such a role over drift of a kind that breaks replaces the pod whatever the ordinary read of the issue's workspace finds (`roundKeeps`).
 The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
 every role the pod was built with keeps working in it, and the pod keeps working until it ends.
 When a claim or start needs a role that the pod was built without (`waitingStartDrift`, `rolesDrift`), it waits for a round.
@@ -75,23 +71,13 @@ The round opens when the limits allow and any cache the replacement needs is rea
 A launch of such a claim with no start row, an operator's spawn, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
 it is charged nothing and tried again every minute, the claim keeps the pod it waits on, and the round reads the pod's drift through that claim for its own role.
 That pod is kept in memory only, so after a restart the first sweep can end such a round as one over drift that drains before the claim's next try records the pod again;
-the sweep after that try opens the round again.
-That round's reasons carry no breaking mark, so it asks each role to push and replaces the pod only where the read of the workspace finds nothing that origin does not hold;
-where the read finds such work or fails, the round keeps the pod.
-A decline of the pod on record — that keep or the decline of a left pod's close, which write the issue's one row
-— holds the round back only where its read came after the oldest start or claim that waits on the pod began to wait;
-a decline read before every such wait began opens the round, whose own read keeps the pod again or replaces it (`podKeepStands`, `waitBegan`).
-A start's wait begins, by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
+the walk of the pod updates that the refused try asks for, or else the next sweep, opens the round again.
+That round asks each role to push, and then replaces the pod without a read of its workspace.
+A start's wait begins (`waitBegan`), by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
 a later try of the same wait keeps that moment, a try that ends another way clears it, and a start written over a waiting row carries none of that row's wait, whichever role it starts (`record.Store.EnqueueStart`).
-While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (`pods.IdleDecline.Stands`), and the sweep tells the project's controller once what each waiting role, a start's or a claim's, waits on and what ends the wait (a `pod-wait-held` notice, `tellWaitHeld`).
-For a decline of a pod no path can read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, and of a pod a round is open over, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
-Where no claim records the pod and no round is open over it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice), where the decline of the pod on record holds it by the rule for a pod no role runs in, over the facts it reads (`podlessWaitNotice`, `workflow.NoRoleDiskHold`); otherwise nothing is told, and the start waits until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
-That rule keeps the pod after a read that found work that origin does not hold, until a claim of the issue, a stopped claim included, starts or runs a turn after that read, or the pod moves, whatever read failed after it;
-after a read that failed, it keeps the pod while that decline stands, an hour at most (`pods.DeclineUnreadRetry`).
-For the no-reader result and the retained-volume exception, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-A read or a write of that telling that fails is logged and leaves the wait untold: the row stays a start that waits for its pod, its wait keeps its date, and its next try asks again.
-A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is told to the controller once for the issue too (`tellLimitHeldWait`).
+The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, and of a pod a round is open over (`walkOwnsPod`).
+Where no claim records the pod and no round is open over it, no round can open and nobody is told: the start waits until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
+A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is logged once for each wait, with the issue, the round, the limit and what waits on the round, and nobody is told (`logLimitHeldWait`).
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:
@@ -111,10 +97,10 @@ A role recorded in that pod and checked after the replacement finds no pod of it
 The record is keyed by the pod's uid, so it says nothing of a role recorded in a later pod, and it lives on the Sandbox, so a restarted daemon reads it too; a Sandbox a migrating launch deletes and creates again does not carry it over.
 
 A route change the plugin calls adds a contract entry (`CONTRIBUTING.md`), so the release that carries it speaks a new contract number, and since LEGION-164 a new contract number is brought in place at the daemon's first boot on it, with no issue pod replaced and no runbook step:
-the boot pass ([Contract discipline](contract-discipline.md#contract-discipline)) brings every registered claim whose recorded contract differs from the daemon's onto the current plugin, and the relaunched role loads the release's published plugins installed in its pod:
+the stale-plugin lane ([Contract discipline](contract-discipline.md#contract-discipline)) brings a registered claim whose recorded contract differs from the daemon's onto the current plugin when the claim owes a task its process has not taken, and the relaunched role loads the release's published plugins installed in its pod:
 every such claim is asked nothing and is relaunched through the moved-address relaunch path, logging `supervise: the process speaks another plugin contract; relaunching it onto the current plugin` once per claim, and the relaunch keeps an issue pod and its disk.
-A worker loses no turn, because the relaunch of a worker in a turn waits until that turn ends ([Contract discipline](contract-discipline.md#contract-discipline)).
-Only the controller's relaunch can cut a turn, since the daemon does not wait for the controller's turn.
+A claim that owes no task keeps its process on the earlier plugin until a task arrives for it.
+No role loses a turn, because the relaunch of a claim in a turn, the controller's included, waits until that turn ends ([Contract discipline](contract-discipline.md#contract-discipline)).
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image until it is next made, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](contract-discipline.md#contract-discipline))
 — and the daemon keeps each issue pod below the floor, so each of those issues goes to `backlog` before the project takes the release and to `todo` after it, once its old pod is gone (above).
@@ -163,7 +149,8 @@ Re-pinning alone boots neither:
 **Every issue pod ends in this rollback, and its disk with it; push first.**
 An issue's disk is a generic ephemeral volume its pod owns, not its Sandbox ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), so step 4 below, which suspends each issue Sandbox to rewrite its template, ends each pod and deletes each disk, and whatever a workspace held that was not pushed is gone.
 A kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)) is no exception: a release before `keep_volume` replaces the Sandbox of a kept volume at the issue's next launch, and deletes the volume.
-Nothing else is lost: every session is a row in the session database, which the rollback does not touch and both releases read, and the earlier release's next launch of each issue provisions its workspace from the issue's pushed branch, as every new pod does.
+Nothing else is lost: every Oh My Pi or Claude Code session is a row in the session database, which the rollback does not touch and both releases read, and the earlier release's next launch of each issue provisions its workspace from the issue's pushed branch, as every new pod does.
+A Codex role's session home is on the issue's disk, so it goes with that disk.
 
 Do not restore a dump taken before the upgrade.
 The restored record would be behind Dispatch and behind the Sandboxes:
@@ -281,7 +268,7 @@ Those old trees ran with no memory, the setting having not existed then, so the 
 A child handed over out of a tree nothing ever opened keeps the column's default, false, and is drawn at its own first open like any other new tree.
 
 To roll this release back to contract 48, put `legion.yaml` back without `projects.<KEY>.memory`, which the earlier release refuses as a key it does not know, and re-pin it.
-A rollback past 48 also crosses idle release, whose own steps come first ([Rolling back idle release](../rollbacks/20261120210000_issue_release_committed.md#rolling-back-idle-release)).
+A rollback past 48 also crosses idle release, whose own steps come first.
 There is no SQL to run and no column to drop:
 the earlier release names every column it reads and writes on `issues` (`issueColumns` and `PutIssue` in `internal/record/store.go`), so it boots with the three in place, reads none of them and writes none of them, and an upgrade back to this release reads the draws it left.
 What the rollback costs is the draws it does not make:
@@ -365,7 +352,7 @@ The daemon reads three arms for each root and lists them in `architectStalls`; i
 The daemon reads the three arms on every admission pass, and its sweep of each minute runs while the slow-before-gate arm holds for a root whose architect has not been told in that run, so the architect hears within a minute of the arm holding, whether or not a controller is registered.
 Each tree root of `GET /legion/v1/state` carries `architectStalls`, the arms that hold for its architect at that read (`took-nothing`, `claim-unreachable`, `slow-before-gate`).
 The daemon reads them by the same rules on every pass, and the plain `legion state` prints them, with each arm's words, on the line of each root an arm holds for.
-Before rolling back to a release without the `design-gate-overdue` notice, take the step in [Rolling back the release that reminds architects of an overdue design gate](../rollbacks/sections/rolling-back-the-release-that-reminds-architects-of-an-overdue-design-gate.md#rolling-back-the-release-that-reminds-architects-of-an-overdue-design-gate).
+Before rolling back to a release without the `design-gate-overdue` notice, take the step in rolling back the release that reminds architects of an overdue design gate.
 While the project is paused the daemon reads no arm, and after a pause each arm counts its time from no earlier than the end of the latest pause ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 With or without a pause, the first arm counts no time in which the architect's launch waits in the wake pacing; the third counts such time only while no turn of the architect has confirmed its entry's task, and after a pause none before the architect's agent is up again.
 
@@ -381,9 +368,9 @@ every row it finds takes the default, false, which the sweep derives again.
 The same mark keeps a root that the answer's own admission pass promoted past `admitted` in the sweep's reach until its architect's claim is given that entry, so a start of the resume that reaches no claim is written again.
 The release that adds the contract entry 20261125181104 replaces that mark with `phases.entry_awaiting`, the wait the resume answered, from which the sweep renders the entry's task again when it sends it, and drops `phases.entry_verbatim` (store migration 20261118073048_phase_entry_awaiting, under contract entry 20261125181104 below).
 
-To roll a release at contract 146 back to contract 87, run the ways back that [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) prints, in that order, with every daemon of the database stopped.
+To roll a release at contract 146 back to contract 87, run the ways back, with every daemon of the database stopped.
 Before them, take the non-SQL steps of every release the rollback crosses, including removing keys an earlier loader refuses and draining work that requires a running daemon.
-Contract 144, cybermonklabs/legion#4021, is the release just before this one, and its own section, [Rolling back below the release that guards an issue pod's memory](../rollbacks/sections/rolling-back-below-the-release-that-guards-an-issue-pods-memory.md#rolling-back-below-the-release-that-guards-an-issue-pods-memory), gives its way back: take `runtime.kubernetes.memory_guard` out of `legion.yaml` before the earlier image is pinned, since a release before it refuses the key by name, and run no SQL.
+Contract 144, cybermonklabs/legion#4021, is the release just before this one, and its own section, rolling back below the release that guards an issue pod's memory, gives its way back: take `runtime.kubernetes.memory_guard` out of `legion.yaml` before the earlier image is pinned, since a release before it refuses the key by name, and run no SQL.
 It adds no store migration, and the note its guard sends is a `role_message` outbox row, a kind a release before it already decodes.
 No release declares 142 or 143: the contract went from 141 to 144 in that one change, so a rollback from 144 to 141 crosses no other contract.
 Contract 141, cybermonklabs/legion#3575, has its own section below, which gives its way back: put `legion.yaml` back without `projects.<KEY>.experiments`, which a release before it refuses as a key it does not know, and run no SQL.
@@ -401,11 +388,6 @@ The phase entry's way back is the last paragraph of the header of `2026111122555
 It restores the assignment columns the earlier release reads, strips the entry keys that release refuses, drops the entry columns and deletes its own version row so the roll forward fills the entries again.
 The header of `20261114061900_phase_entry_verbatim.up.sql` carries the shared way back for that migration and `20261113181500_architect_stalled_notices`, `20261113182000_architect_entry_upgrade` and `20261114020537_claim_entry_handshake`; their headers explain what the rollback loses and what their re-armed migrations reconstruct at the roll forward.
 To roll contract 146 back to contract 144, run only the ways back printed for that target: it keeps the phase entry.
-
-**Rolling back or recovering controller publication.**
-
-See [roll back controller publication](../rollbacks/20261201022639_project_controller_publish.md#roll-back-controller-publication).
-See [recover a controller publication revision](../rollbacks/20261201022640_controller_publication_revision.md#recover-a-controller-publication-revision) after a reset or restore.
 
 **Each issue's experiment assignments in the state (daemon API contract 141).**
 A release at contract 141 carries, on every issue of `GET /legion/v1/state`, `assignments`:
@@ -478,14 +460,15 @@ Each pair is present or absent together, and an issue no correction has reached 
 The issue's `pullRequest` is read beside them and takes no new key: a correction moves the issue's record alone, so `pullRequest.repo` is the repository the pull request was opened on, and an issue whose `repo` and `pullRequest.repo` name two repositories has open work on a repository it has left, which the daemon applies no GitHub event of to the issue any more.
 From the release of migration `20261204192929_pull_requests_by_repository_and_number`, the state serves such a pull request in no view, neither as the issue's `pullRequest` nor in its `pullRequests`, and the issue's next task names it.
 A caller below that entry's number is served every issue with the four stripped (`withoutRepositoryCorrection`), so a pod of the release before this one reads the state as it always did.
-The daemon places a plugin that states its contract in the `Legion-Plugin-Contract` header by that contract, as every plugin from contract 193 on does, and one that states none by the claims of its pod.
+The daemon serves a plugin by the contract it states in the `Legion-Plugin-Contract` header, as every plugin from contract 193 on does, and serves a caller that states none the answer as the daemon's own contract writes it.
 
 The second is a claim route, `POST /legion/v1/claims/owed`.
 It takes the claim token, session and secret that `claims/activity` takes, and answers `{"owes": <bool>, "work": <string>, "architect": <claim token>}`:
 whether the claim owes work now, read from the issue's record, what that work is called (`the testing phase of LEGION-208`, `the production check of LEGION-208`), empty when nothing is owed, and the architect claim that owns the claim now.
 That architect is the issue's own architect while its claim holds its role, else the nearest architect above the issue whose claim holds its role, else the tree root's, which is the architect the daemon's own notices of the issue reach.
 `architect` is present for a phase worker on an issue the daemon records, whether or not the claim owes work, and absent for an architect, the controller, a failed claim and an issue the daemon does not record.
-The reminder's architect notice and the stall watch's notice of a stuck call go to the architect it names.
+Phase reminders use the architect named in the response.
+Older plugins also use it for notices about stuck tool calls.
 The claim owes work only while the record holds that work open for the claim's role, and only where the completion route would take the claim's completion of it (`owedBy`, `packages/daemon/internal/api/owed.go`).
 So a role whose completion stands owes nothing.
 A conflict does not remove a tester's or reviewer's duty to report.
@@ -531,7 +514,7 @@ So after a correction of the issue's repository the line names the workspace of 
 A role launched into a live pod of the repository the issue left is told that pod's workspace, which is the clone it works.
 The name is null for a claim that records no process and for every row already there, and such a claim's tasks keep the line they were composed with until this release launches it.
 Every row already there takes each column's default.
-The migration alters `issues` and `claims` and nothing else, so it applies whether it runs before or after [20261123050533_idle_release_keeps_no_workspace](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace): a store that ran that migration before this release reached it applies this lower version late, as the store applies every missing lower version.
+The migration alters `issues` and `claims` and nothing else, so it applies whether it runs before or after 20261123050533_idle_release_keeps_no_workspace: a store that ran that migration before this release reached it applies this lower version late, as the store applies every missing lower version.
 Store migration 20261112215432_delivery_resume adds `pending_task_deliveries.resume`, null for every delivery but a resume task's, and `parked_decisions.seq`, Dispatch's sequence of the review a kept spec decision records, so the daemon orders it against the gate's approval by Dispatch's order and not by two clocks.
 A design decision's notice now carries where Dispatch recorded the review (`review`, `record.Notice.Review`), and a kept spec decision takes its time and sequence from it.
 It carries the document reviewed too (`artifact`, `record.Notice.Artifact`), and the parked-decision `controller_notice` that relays one carries both as the notice did, so the publish of a relayed changes request asks whether the person's approval followed that review of that document, and the approval of a document the step's gate has moved to answers no review of the one it left.
@@ -568,7 +551,7 @@ To roll this release back, re-pin the earlier image: the release before this cha
 The rollback image speaks contract 287, the contract of cybermonklabs/legion#4432, the release whose daemon publishes its state changes as events and whose Dispatch takes them in place of a minute poll.
 `legion version --contracts` of that image prints its entries.
 It loses the end of the waits on an accepted parent's request: a release at contract 287 writes `in_progress` over the parent's accepted status and ends nothing there, so such a wait can outlive the parent's acceptance.
-#4432 adds the store migration `20261126163320_state_events` and no `legion.yaml` key, so a rollback to contract 287 takes no step for it, and a rollback below it takes the steps of its own section, [Rolling out and rolling back the release that publishes the daemon's state events](../rollbacks/20261126163320_state_events.md#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events).
+#4432 adds the store migration `20261126163320_state_events` and no `legion.yaml` key, so a rollback to contract 287 takes no step for it, and a rollback below it takes the steps of its own section, rolling out and rolling back the release that publishes the daemon's state events.
 Every image at contract 287 comes after cybermonklabs/legion#5332, the release at contract 286 whose state fixtures are the daemon's composition over a seeded database and whose plugin state schema drops two keys no daemon serves, which this release carries too.
 #5332 adds no store migration and no `legion.yaml` key, so a rollback to contract 286 or below takes no step for it.
 Every image at contract 286 comes after cybermonklabs/legion#5646, the release at contract 285 in which an issue pod holds one clone of the default branch and its own branches, with no feed, which this release carries too.
@@ -583,15 +566,15 @@ The rollback image carries cybermonklabs/legion#5487 too, the release in which t
 A rollback to an image that carries #5487 keeps that migration and those keys; a rollback to an image before it, the #5488 image and every image below contract 283 among them, takes no step for the migration, which carries no way back either, and takes both keys out of `legion.yaml` before that image is pinned, as the keys below say.
 Every image at contract 283 comes after cybermonklabs/legion#4065, the release at contract 282 whose controller acts on agents and whose daemon tells a held role of a merge hold, which this release carries too.
 #4065 adds the store migrations `20261115060739_claim_suspended_by_controller`, `20261115121838_drop_controller_wakes_for_nothing` and `20261126110259_merge_holds_changed` and the `legion.yaml` key `runtime.kubernetes.pod.controller_service_account`.
-A rollback to contract 282 keeps those migrations and that key; a rollback below it takes the steps of [Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold](../rollbacks/20261115060739_claim_suspended_by_controller.md#rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold), in the order below.
+A rollback to contract 282 keeps those migrations and that key; a rollback below it takes the steps of rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold, in the order below.
 Every image at contract 282 comes after cybermonklabs/legion#4592, the release at contract 281 that holds a parent's start while a child of it is open, which this release carries too.
 #4592 adds the gate-basis and parent-wait migrations and no `legion.yaml` key.
 A rollback to contract 281 keeps those migrations.
-A rollback below it also takes the steps in [Rolling back the release that holds a parent's start while a child of it is open](../rollbacks/20261114064234_design_gate_basis.md#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open).
+A rollback below it also takes the steps in rolling back the release that holds a parent's start while a child of it is open.
 Drain the waits as that section directs while the daemon still runs.
 Run its statements after this release's own block restores `phases.entry_verbatim` and before the earlier image is pinned.
-#5285 adds the store migrations [`20261125023041_idle_release_declines_told_pod`](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) and `20261125023100_pod_replacements` and no `legion.yaml` key.
-A rollback to contract 280 keeps those migrations; a rollback below it takes the steps for those two in [Rolling back the release that keeps no saved workspace](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace).
+#5285 adds the store migrations `20261125023041_idle_release_declines_told_pod` and `20261125023100_pod_replacements` and no `legion.yaml` key.
+A rollback to contract 280 keeps those migrations; a rollback below it takes the steps for those two in rolling back the release that keeps no saved workspace.
 #5505 adds the store migration `20261125223008_claim_held_for` and no `legion.yaml` key.
 A rollback to contract 279 keeps `claims.held_for` and the supervise outbox key `decided`.
 A rollback below contract 279 leaves that column in place, and the way back in the header of `20261125223008_claim_held_for.up.sql` takes the outbox key off.
@@ -599,7 +582,7 @@ Every image at contract 279 comes after cybermonklabs/legion#5566, the release a
 #5566 adds the store migration `20261125163328_message_wake_pacing` and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it runs the way back in that migration's header first, with every daemon of the database stopped.
 Every image at contract 278 comes after cybermonklabs/legion#5463, the release at contract 277 whose check report names its check, and after cybermonklabs/legion#5571, the release whose issue pod reserves 2 CPU and 8Gi by default, which merged after #5463 at that contract, and this release carries both.
 #5571 adds no store migration and no `legion.yaml` key.
-#5463 adds no store migration and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it runs the kept-look reset of [Rolling back the release whose check report names its check](../rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md#rolling-back-the-release-whose-check-report-names-its-check) first, with this release's daemon stopped.
+#5463 adds no store migration and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it runs the kept-look reset of rolling back the release whose check report names its check first, with this release's daemon stopped.
 Every image at contract 277 comes after cybermonklabs/legion#4580, the release at contract 276 that tells each role's process the git identity of every role of its issue (the paragraph above that opens **The identities of an issue's roles in each role's process**), which this release carries too.
 #4580 adds no store migration and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it takes the one step its paragraph names, the delete of `<state_dir>/bin/jj` under `runtime: tmux`, before the earlier image's panes start.
 Every image at contract 276 comes after cybermonklabs/legion#4392, the release at contract 275 in which a Legion daemon on Kubernetes writes to Dispatch as itself under `dispatch_token_broker`, which this release carries too.
@@ -609,7 +592,7 @@ Every image at contract 275 comes after cybermonklabs/legion#5349, the release a
 Every image at contract 256 comes after cybermonklabs/legion#5365, the release at contract 250 that orders the admission waiting line by priority first, which this release carries too.
 #5365 adds the store migration `20261124060500_issue_priority` and no `legion.yaml` key.
 Every image at contract 250 comes after cybermonklabs/legion#4960, the release at contract 246 that names each idle pod's standing hold, and after cybermonklabs/legion#4869, the release that keeps no saved workspace, which merged after #4960 at that contract, and this release carries both.
-#4960 adds no store migration, #4869 adds [`20261123050533_idle_release_keeps_no_workspace`](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace), and neither adds a `legion.yaml` key.
+#4960 adds no store migration, #4869 adds `20261123050533_idle_release_keeps_no_workspace`, and neither adds a `legion.yaml` key.
 Every image at contract 246 comes after cybermonklabs/legion#5271, the release at contract 232 in which a run of turns the provider refused fails no claim (dispatch://INFRA-4508), and after cybermonklabs/legion#5303, the release that brings a re-admitted tree's members back the first time it runs, which merged after #5271 at that contract, and this release carries both.
 #5271 adds no store migration, #5303 adds `20261123224717_members_owed`, and neither adds a `legion.yaml` key.
 Every image at contract 232 comes after cybermonklabs/legion#4590, the release at contract 228 that gives up on an intake message whose handling keeps failing, which this release carries too.
@@ -620,13 +603,13 @@ Every image at contract 220 comes after the two releases that hold contract 219,
 Every image at contract 219 comes after cybermonklabs/legion#4273, the release at contract 217 that guards the controller's pod's memory and runs that pod in the project's sandbox, and after four releases that merged before #4611 as well, each named below: cybermonklabs/legion#4903, cybermonklabs/legion#3995, cybermonklabs/legion#4979 and cybermonklabs/legion#4550.
 So a rollback to a contract 287 image takes the steps of none of #4432, #5332, #5646, #5482, #5487, #5488, #4065, #4592, #5285, #5505, #5566, #5571, #5463, #4580, #4392, #5372, #5349, #5365, #4869, #4960, #5303, #5271, #4590, #4930, #5278, #4611, #5161, #4273 or those four.
 The paragraphs below that name them are for a rollback below the contract each of them holds.
-#4273 adds no store migration, and its own section, [Rolling back below the release that guards the controller's pod's memory](../rollbacks/sections/rolling-back-below-the-release-that-guards-the-controllers-pods-memory.md#rolling-back-below-the-release-that-guards-the-controllers-pods-memory), is for a rollback below it.
+#4273 adds no store migration.
 Take the steps in this order.
 First, while this release still runs, take the steps each crossed release asks for before a rollback: let tasks in an unsupported order finish or change their plans, park trees whose criteria the earlier release would not gate, and resume a paused project.
-Where the rollback crosses the release that keeps no saved workspace, drain its outbox as [its rollback page](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) says before the four reads below, and read that drain count inside their loop too.
+Where the rollback crosses the release that keeps no saved workspace, drain its outbox before the four reads below, and read that drain count inside their loop too.
 Then run the four reads of the first item below until none returns a row, which leaves this release's daemon stopped.
 Each restart in that loop can queue rows again, so no way back runs before the loop ends.
-Stop every other daemon of the database, then run the ways back [the command prints](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), in that order, including this release's own ways back.
+Stop every other daemon of the database, then run the ways back, including this release's own ways back.
 Take the supplemental steps of each crossed release's rollback page too, such as deleting hook prompts whose move the earlier release refuses and clearing controller publication's binding.
 Make `legion.yaml` one the earlier image takes, as the keys below say, and re-pin that image last for every daemon of the database.
 A rollback past the controller memory guard also takes `controller_pod` out of `legion.yaml`; a microVM controller pod returns to gVisor at that image's first launch that replaces it ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
@@ -642,10 +625,10 @@ cybermonklabs/legion#5294, the release that reads the merge state of a base push
 A rollback below contract 220 takes `plan` out of every arm of `legion.yaml` that names it before its earlier image is pinned, as #4930's section says, since a release before 220 refuses the key by name.
 A rollback below contract 219 takes `projects.<KEY>.default_steps` out of `legion.yaml` before its earlier image is pinned, as #4611's section says, since a release before 219 refuses the key by name.
 A rollback below contract 213 takes `capabilities.decided.repository-cache-room` out of `legion.yaml` after the steps here, before its earlier image is pinned, since a release before 213 refuses at load a decided name that is not one of its four ([The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report)).
-A rollback to contract 287 needs none of the steps of [Rolling back the release that lets the owning architect's status stand](../rollbacks/20261120012547_set_back_observed_seq.md#rolling-back-the-release-that-lets-the-owning-architects-status-stand), since that image carries that release, contract 205, which decodes the set-backs this one queues.
+A rollback to contract 287 needs none of the steps of the release that lets the owning architect's status stand, since that image carries that release, contract 205, which decodes the set-backs this one queues.
 A rollback below contract 205 takes them after the steps here, before its earlier image is pinned.
 That image runs the same Oh My Pi, so the session store's leases and the busy code are as they were, and the rollback asks nothing of the pods for them.
-The release at contract 287 keeps the project pause, which contract 178 added, so a rollback to it takes none of the steps of [Rolling back the project pause](../rollbacks/20261115194357_project_pause.md#rolling-back-the-project-pause).
+The release at contract 287 keeps the project pause, which contract 178 added, so a rollback to it takes none of the steps of rolling back the project pause.
 A rollback below contract 178 takes them after the steps here.
 Every image at contract 219 comes after cybermonklabs/legion#4550, which added `runtime.kubernetes.sandbox.microvm.keep_volume` and left the contract at 178, so only a rollback below contract 219 can meet an image without it.
 A rollback below contract 219 to an image before cybermonklabs/legion#4550 also takes the steps of the kept volume's **Rolling back** ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)), the first of which takes the key out of `legion.yaml`, since that image refuses it at load.

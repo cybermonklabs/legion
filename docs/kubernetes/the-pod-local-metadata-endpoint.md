@@ -20,11 +20,8 @@ It exposes only the minted token; a refused mint does not expose the federated c
 With the block the daemon adds two things to each microVM pod, an issue pod or the controller's (`workloadIdentityVolumes`, `manifest.go`, and the `launcherContainer` of `issuePod` and of `controllerPod`, `podkind.go`):
 
 - a projected ServiceAccount token volume, `workload-identity-token`, for the audience `workload_pool`, with `expirationSeconds: 3600` and mode 0440, mounted read-only in a directory where the token is the file `token`.
-  An issue pod mounts it at `/var/run/legion/roles/workload-identity` (`WorkloadIdentityDir`, `names.go`).
+  Both mount it at `/var/run/legion/roles/workload-identity` (`WorkloadIdentityDir`, `names.go`).
   That directory is under `/var/run/legion/roles`, which every role's namespace covers, so no role's process reads the token.
-  In the controller's single-role form the pod mounts it at `/var/run/legion/workload-identity` (`ControllerWorkloadIdentityDir`, `names.go`), its launcher reads the token at `/var/run/legion/workload-identity/token`, and the controller's agent can read the token too.
-  Where `session_database.writer_audience` is set, the launcher runs the roles-dir form and the pod mounts it at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it.
-  In the single-role form, the controller can also exchange the projection directly.
   Do not grant that federated principal access you intend to reserve for another workload.
   The kubelet writes a fresh token before the old one expires, and the launcher reads the file again at each exchange.
 

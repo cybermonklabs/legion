@@ -27,10 +27,9 @@ import (
 )
 
 type wireListener struct {
-	mu               sync.Mutex
-	maybeStored      int
-	receiptTimeoutAt int
-	sent             []wireEnvelope
+	mu          sync.Mutex
+	maybeStored int
+	sent        []wireEnvelope
 }
 
 type wireEnvelope struct {
@@ -55,12 +54,6 @@ func (l *wireListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeMaybeStored,
 			Error: "envoy: the message bus did not acknowledge the publish; it may have been stored"})
-		return
-	}
-	if len(l.sent) == l.receiptTimeoutAt {
-		w.WriteHeader(http.StatusGatewayTimeout)
-		_ = json.NewEncoder(w).Encode(listenerwire.RoleSendFailure{Error: "event was not confirmed by its holder (receipt_timeout)",
-			Reason: notify.ReasonReceiptTimeout, DedupeKey: request.DedupeKey, Holder: "ses_architect"})
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -200,79 +193,6 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 			})
 		}
 	}
-	t.Run("a merge-queue removal whose guidance changed between its attempts", func(t *testing.T) {
-		t.Parallel()
-		row := refusalRow{kind: record.OutboxKindMergeQueueRemoval, queue: queueMergeQueueRemoval, heldMessage: true}
-		listener := newListenerStandIn(t, 0, "")
-		service := listener.answersAsRoleService(answeredMaybe)
-		runner, id, topic := row.queue(t, listener)
-		var createdAt time.Time
-		if err := runner.pool.QueryRow(t.Context(), `select created_at from outbox where id = $1`, id).Scan(&createdAt); err != nil {
-			t.Fatal(err)
-		}
-		key := fmt.Sprintf("legion-outbox:%d:%d", id, createdAt.UnixMicro())
-		attempt := func(commentReviews bool, wantKey string) wireEnvelope {
-			t.Helper()
-			before := len(listener.publishes())
-			runner = restarted(runner)
-			runner.supervisor.deps.CommentReviews = commentReviews
-			runRowAt(t, runner, id, 5*time.Minute)
-			published := listener.publishes()
-			if len(published) != before+1 {
-				t.Fatalf("the attempt made %d publishes, want one", len(published)-before)
-			}
-			sent := published[before]
-			if sent.Topic != topic || sent.DedupeKey != wantKey || sent.Payload == nil {
-				t.Fatalf("the attempt published to %s under %s, payload present %t; want a payload to %s under %s",
-					sent.Topic, sent.DedupeKey, sent.Payload != nil, topic, wantKey)
-			}
-			return wireEnvelope{topic: sent.Topic, message: sent.Message, payload: *sent.Payload, key: sent.DedupeKey}
-		}
-		wantSaved := func(sent *wireEnvelope, refusals int) {
-			t.Helper()
-			var saved []byte
-			var counted int
-			if err := runner.pool.QueryRow(t.Context(), `select first_publish, refusals from outbox where id = $1`, id).Scan(&saved, &counted); err != nil {
-				t.Fatal(err)
-			}
-			if counted != refusals || (saved != nil) != (sent != nil) {
-				t.Fatalf("row %d counts %d refusals and saved %s; want %d refusals and a saved publication %t", id, counted, saved, refusals, sent != nil)
-			}
-			if sent == nil {
-				return
-			}
-			var pin record.FirstPublish
-			if err := json.Unmarshal(saved, &pin); err != nil {
-				t.Fatal(err)
-			}
-			if want := (record.FirstPublish{Message: sent.message, Payload: sent.payload, DedupeKey: sent.key}); pin != want {
-				t.Fatalf("row %d saved %+v, want the publication the listener was sent, %+v", id, pin, want)
-			}
-		}
-
-		first := attempt(false, key)
-		wantSaved(&first, 0)
-
-		service.answer(refusedUnclaimed)
-		sameEnvelopeAgain(t, "the removal whose answer was unknown", []wireEnvelope{first, attempt(true, key)})
-		wantSaved(nil, 1)
-
-		role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
-		listener.holds(role, launchSession(t, runner, role))
-		service.answer(answeredUnreadTake)
-		fresh := attempt(true, key+":r1")
-		if fresh.message == first.message || fresh.payload == first.payload {
-			t.Fatalf("the attempt after the refusal sent summary %q and payload %s, want both composed under the changed guidance", fresh.message, fresh.payload)
-		}
-		wantSaved(&fresh, 1)
-
-		service.holderTakes()
-		sameEnvelopeAgain(t, "the removal whose take was not answered", []wireEnvelope{fresh, attempt(false, key+":r1")})
-		if taken := service.takenKeys(); len(taken) != 1 || taken[0] != key+":r1" {
-			t.Fatalf("the merger took %v, want the removal once, under %s", taken, key+":r1")
-		}
-		wantHeldDeliveryFinished(t, service, runner, row, topic, key+":r1")
-	})
 	const was, given = "Accept the widget as the spec says.", "Accept the widget once its benchmark passes."
 	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
 	givePlan := func(version int, text string) { giveOwnerStepPlan(t, c, version, text) }
@@ -361,69 +281,14 @@ func TestAnOwnerStepFirstPublishedAfterALaterVersionSendsTheTextInForce(t *testi
 	}
 }
 
-func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
+func TestANoticeTriesItsSavedPublicationAgainUnderTheKeyItKept(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	d := newCatchUpDelivery(t)
-	d.putSpecGate(t, "artifact-spec", 6)
-	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
-	d.putSpecGate(t, "artifact-spec", 7)
-	listener := &wireListener{maybeStored: 1, receiptTimeoutAt: 2}
-	server := httptest.NewServer(listener)
-	t.Cleanup(server.Close)
-	d.runner.notices = notify.New(server.URL, "")
-
-	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
-	failed := d.runner.notice(ctx, leased, queued)
-	if failed == nil {
-		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
-	}
-	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
-	})
-	d.putSpecGate(t, "artifact-spec", 8)
-	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
-	if err := d.runner.notice(ctx, leased, queued); err != nil {
-		t.Fatalf("retry the catch-up: %v", err)
-	}
-
-	sent := listener.envelopes()
-	if len(sent) != 2 || !strings.Contains(sent[0].payload, `"artifact":"artifact-spec","version":7`) {
-		t.Fatalf("UNKNOWN: the publishes %+v are not the two of version 7 this test needs", sent)
-	}
-	var copied *record.Notice
-	for _, row := range catchUpRows(t, d.pool, "LEGION-1") {
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			t.Fatalf("decode catch-up row %d: %v", row.ID, err)
-		}
-		notice, ok := payload.(record.Notice)
-		if ok && notice.ResendOf == leased.ID {
-			copied = &notice
-		}
-	}
-	if copied == nil {
-		t.Fatalf("no copy of row %d was queued after the receipt_timeout: this test proves nothing", leased.ID)
-	}
-	encoded, err := json.Marshal(copied.CatchUp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(encoded), `"artifact":"artifact-spec","version":7`) ||
-		strings.Contains(string(encoded), `"version":8`) || strings.Contains(string(encoded), `"version":6`) {
-		t.Fatalf("the copy carries the catch-up %s, want the one the row sent, version 7", encoded)
-	}
-}
-
-func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
 	for _, callerHasPin := range []bool{false, true} {
 		t.Run("a saved publication with another key, caller has pin "+fmt.Sprint(callerHasPin), func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			listener := newListenerStandIn(t, 0, "")
-			service := listener.answersAsRoleService(answeredUnconfirmed)
+			service := listener.answersAsRoleService(answeredUnsent)
 			runner, id, _ := queueWorkingArchitectsNotice(t, listener)
 			row := claimedRow(t, runner, id)
 			decoded, err := record.DecodeOutboxPayload(row)
@@ -447,111 +312,27 @@ func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T
 			if callerHasPin {
 				row.FirstPublish = &first
 			}
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("publish the saved attempt and re-hold its receipt timeout: %v", err)
+			answered := runner.execute(ctx, row)
+			var notDelivered notify.ErrNotDelivered
+			if !errors.As(answered, &notDelivered) {
+				t.Fatalf("publish the saved attempt that the listener could not deliver: %v, want that answer as a failure", answered)
 			}
-			runner.settle(ctx, row, nil)
-			sent := listener.publishes()
-			if len(sent) != 1 || sent[0].DedupeKey != key || sent[0].Message != first.Message || sent[0].Payload == nil ||
-				*sent[0].Payload != first.Payload {
-				t.Fatalf("HTTP publications %+v, want the saved complete publication %+v", sent, first)
-			}
+			runner.settle(ctx, row, answered)
 			if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, key); err != nil || !kept {
 				t.Fatalf("the actual delivery key %s was retained: %t (%v)", key, kept, err)
 			}
-			copied := noticeRowID(t, runner.pool)
-			var payload []byte
-			var count int
-			var at time.Time
-			if err := runner.pool.QueryRow(ctx, `select payload, refusals, created_at from outbox where id = $1`, copied).Scan(&payload, &count, &at); err != nil {
-				t.Fatal(err)
-			}
-			var reheld record.Notice
-			if err := json.Unmarshal(payload, &reheld); err != nil || reheld.Reason != notice.Reason || reheld.ResendOf != id ||
-				count != 2 || !at.Equal(row.CreatedAt.Add(-time.Hour)) {
-				t.Fatalf("re-held payload %s, refusals %d, created_at %s (%v), want the saved instructions and saved attempt identity", payload, count, at, err)
-			}
 			service.holderTakes()
-			runRowAt(t, restarted(runner), copied, 5*time.Minute)
-			sent = listener.publishes()
-			if len(sent) != 2 || sent[1].DedupeKey != key {
-				t.Fatalf("re-held HTTP publications %+v, want the saved key %s again", sent, key)
+			runRowAt(t, restarted(runner), id, 5*time.Minute)
+			sent := listener.publishes()
+			if len(sent) != 2 {
+				t.Fatalf("HTTP publications %+v, want the saved publication and its retry", sent)
+			}
+			for _, attempt := range sent {
+				if attempt.DedupeKey != key || attempt.Message != first.Message || attempt.Payload == nil || *attempt.Payload != first.Payload {
+					t.Fatalf("HTTP publications %+v, want the saved complete publication %+v at each attempt", sent, first)
+				}
 			}
 		})
-	}
-	d := newCatchUpDelivery(t)
-	d.putSpecGate(t, "artifact-spec", 7)
-	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
-	listener := &wireListener{maybeStored: 1, receiptTimeoutAt: 2}
-	server := httptest.NewServer(listener)
-	t.Cleanup(server.Close)
-	d.runner.notices = notify.New(server.URL, "")
-
-	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
-	failed := d.runner.notice(ctx, leased, queued)
-	if failed == nil {
-		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
-	}
-	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
-	})
-	d.write(t, "make the queued payload name what the kept bytes do not", func(ctx context.Context, tx pgx.Tx) error {
-		var encoded []byte
-		if err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1`, leased.ID).Scan(&encoded); err != nil {
-			return err
-		}
-		var first record.FirstPublish
-		if err := json.Unmarshal(encoded, &first); err != nil {
-			return err
-		}
-		var sent record.Notice
-		if err := json.Unmarshal([]byte(first.Payload), &sent); err != nil || sent.CatchUp == nil {
-			return fmt.Errorf("UNKNOWN: the kept bytes %q hold no catch-up (%v)", first.Payload, err)
-		}
-		sent.Reason, sent.CatchUp.Decided, sent.CatchUp.Kept = "", "", nil
-		payload, err := json.Marshal(sent)
-		if err != nil {
-			return err
-		}
-		first.Payload = string(payload)
-		kept, err := json.Marshal(first)
-		if err != nil {
-			return err
-		}
-		queued.Reason = "the reason the row was queued with"
-		queued.CatchUp.Decided = "the decision the row was queued with"
-		queued.CatchUp.Kept = &record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec",
-			Approved: 6, Latest: 7}}
-		stated, err := json.Marshal(queued)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `update outbox set first_publish = $2::jsonb, payload = $3::jsonb where id = $1`, leased.ID, string(kept), string(stated))
-		return err
-	})
-	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
-	if queued.Reason == "" || queued.CatchUp.Decided == "" || queued.CatchUp.Kept == nil {
-		t.Fatalf("UNKNOWN: the queued payload %+v does not name a reason, a decision and a kept approval", queued)
-	}
-	if err := d.runner.notice(ctx, leased, queued); err != nil {
-		t.Fatalf("retry the catch-up: %v", err)
-	}
-	var copied *record.Notice
-	for _, row := range catchUpRows(t, d.pool, "LEGION-1") {
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			t.Fatalf("decode catch-up row %d: %v", row.ID, err)
-		}
-		if notice, ok := payload.(record.Notice); ok && notice.ResendOf == leased.ID {
-			copied = &notice
-		}
-	}
-	if copied == nil || copied.CatchUp == nil {
-		t.Fatalf("no copy of row %d was queued after the receipt_timeout: this test proves nothing", leased.ID)
-	}
-	if copied.Reason != "" || copied.CatchUp.Decided != "" || copied.CatchUp.Kept != nil {
-		t.Fatalf("the copy carries reason %q, decided %q and kept %+v from the queued payload, want none: the kept bytes name none",
-			copied.Reason, copied.CatchUp.Decided, copied.CatchUp.Kept)
 	}
 }
 
@@ -649,7 +430,8 @@ func TestAPublishLetsGoOfItsLockedRowWithinItsWriteBound(t *testing.T) {
 			done := make(chan error, 1)
 			began := time.Now()
 			go func() {
-				done <- runner.publish(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head")
+				_, err := runner.publishTo(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head")
+				done <- err
 			}()
 			bound := firstPublishWrite + pg.CommitSettleBound + 5*time.Second
 			select {

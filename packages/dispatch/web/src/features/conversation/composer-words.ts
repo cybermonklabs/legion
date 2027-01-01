@@ -1,4 +1,3 @@
-import { STOPPED_UPLOAD_WORDS } from "../artifacts/upload-words";
 import { KEYED_SEND_LATE_TEXT, notSentText } from "../writes/write-words";
 
 type WordsLike<T> = { readonly [K in keyof T]: T[K] extends string ? string : WordsLike<T[K]> };
@@ -39,7 +38,6 @@ export const COMPOSER_WORDS = {
     emptyQuestion: "Type the question first.",
   },
   refused: { before: "Couldn't send — ", unanswered: "network error" },
-  stoppedUpload: STOPPED_UPLOAD_WORDS,
 } as const;
 
 export type ComposerWords = WordsLike<typeof COMPOSER_WORDS>;
@@ -86,6 +84,8 @@ export const OFFER_LABELS = {
   takeEdit: "Use my edit",
   takeHere: "Use it here",
 } as const;
+
+export const OFFER_REFUSAL = "Use your draft or discard it before you send.";
 
 export const CHANGED_EDIT_LEAD =
   "This comment changed since you wrote your edit. The field shows the comment as it reads now. Your edit is kept here:";

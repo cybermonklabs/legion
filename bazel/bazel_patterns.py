@@ -3,9 +3,9 @@
 query_lines and query run `bazel query`, QueryFailed says why one gave no answer, expression writes
 ordered target patterns as one query, path_of reads a source label as a file's path, bazel_args
 tokenizes a rule's args with Bazel's Bourne-shell quoting, flag_value reads a scalar flag of a
-test's args, Graph reads target patterns against labels already queried, values reads a rule's
-attribute as RuleGraph's query prints it, and RuleGraph reads what reaches
-what in the main repository from one query of every rule.
+test's args, named_test_args reads the one test a wrapper's `--test` names, Graph reads target
+patterns against labels already queried, values reads a rule's attribute as RuleGraph's query prints
+it, and RuleGraph reads what reaches what in the main repository from one query of every rule.
 """
 
 import json
@@ -195,6 +195,14 @@ def flag_value(args, flag):
     return value
 
 
+def named_test_args(before):
+    """The arguments a wrapper gives its inner Go test for the `--test NAME` in the words before it:
+    packages/envoy/scripts/dispatch-build-test.sh runs that one test. They go ahead of the inner's
+    own, so a -test.run of the inner replaces them. [] where the words name no test."""
+    name = flag_value(before, "--test")
+    return ["-test.run", f"^{name}$"] if name else []
+
+
 class Graph:
     """Labels of the main repository, indexed by package, so a target pattern is read against them
     rather than asked of Bazel once a pattern: each `bazel query` costs a second or two of its own
@@ -263,6 +271,22 @@ def values(attribute):
     return tuple(attribute.get("stringListValue", ()))
 
 
+# What a flattened query prints for the gotags that bazel/go/defs.bzl's _module_gotags gives a test
+# with no tags of its own, in a package whose tests compile with testhooks: a select() of testhooks
+# beside each .bazelrc configuration's tag, printed as the values of every branch, testhooks once for
+# each branch. No list written out names testhooks twice (_module_gotags adds it only where it is missing).
+BUILT_GOTAGS_SELECT_MARK = "testhooks"
+
+
+def built_gotags(gotags):
+    """A go_test's gotags, as a flattened query prints them, read as the build outside a --config
+    run compiles them: the default branch, testhooks alone, for the select() of
+    BUILT_GOTAGS_SELECT_MARK; else the list as written. A run under a configuration adds that
+    configuration's tag, as rules_go then compiles the select()'s branch of it."""
+    gotags = tuple(gotags)
+    return (BUILT_GOTAGS_SELECT_MARK,) if gotags.count(BUILT_GOTAGS_SELECT_MARK) > 1 else gotags
+
+
 Rule = namedtuple("Rule", "kind attrs line")
 
 
@@ -296,7 +320,7 @@ class RuleGraph:
 
     QUERY = "//..."
     ATTRIBUTES = ("srcs", "tags", "target_compatible_with", "env", "env_inherit", "args", "data", "size", "timeout",
-                  "test", "service", "services", "race", "binaries", "gotags", "gc_goopts", "x_defs", "importpath",
+                  "test", "service", "services", "race", "gotags", "gc_goopts", "x_defs", "importpath",
                   "embedsrcs", "shard_count", "embed")
     FLAGS = ("--noproto:locations", "--proto:rule_inputs_and_outputs", "--proto:flatten_selects",
              f"--proto:output_rule_attrs={','.join(ATTRIBUTES)}")

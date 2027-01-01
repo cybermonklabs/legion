@@ -2,14 +2,12 @@ package api
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 const nulText = "a\x00b"
@@ -63,37 +61,10 @@ func TestTheBodyDecoderRefusesAStringHoldingANul(t *testing.T) {
 	}
 }
 
-func TestACompletionSummaryWithANulIsRefusedAsInput(t *testing.T) {
-	t.Parallel()
-	github := newHandoffGitHub(t)
-	h := newWorkflowHandoffHarness(t, github, io.Discard)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.report("implement", 1)
-	complete := func(summary string) *httptest.ResponseRecorder {
-		t.Helper()
-		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: summary, Commit: headSHA, Report: written})
-	}
-
-	wantRefusal(t, complete("implemented"+nulText), http.StatusBadRequest, "invalid request body: "+nulError("summary", 13))
-	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
-		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
-	}
-	if served := github.serves(); len(served) != 0 {
-		t.Fatalf("GitHub was asked for %v for a completion refused for its body, want nothing", served)
-	}
-
-	completion(t, complete("implemented"))
-	if at, row, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.Summary != "implemented" {
-		t.Fatalf("after the corrected completion LEGION-208 is in %s with implementer row %+v, want testing with the summary recorded", at, row)
-	}
-}
-
 func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Retro)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	implementer, run := newRetroAfterCloseClaim(t, h)
 
 	for _, tc := range []struct {
 		name, commit, members, place string
@@ -111,10 +82,12 @@ func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
 		})
 	}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: "c0ffee01",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done",
 		PlanRating: new(4), PlanReason: new("fit")}))
-	if fact := lastCompletion(t, facts); fact.Summary != "retro done" || !ratedAs(fact, 4, "fit") {
-		t.Fatalf("the corrected completion's fact = %+v, want its summary and reason as sent", fact)
+	want := ratedReport(implementer.issue, implementer.token, run)
+	want.PlanRating.Reason = "fit"
+	if got := facts.recorded(); !oneRetroReport(got, want) {
+		t.Fatalf("the corrected retro reached intake as %+v, want the one authorized rating %+v", got, want)
 	}
 }
 
@@ -158,9 +131,10 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/controller/github-credential":           reads("secret"),
 		"POST /legion/v1/handoff/complete":                       reads("summary"),
 		"POST /legion/v1/reviews/submit":                         reads("body"),
-		"POST /legion/v1/issues/status":                          reads("status"),
+		"POST /legion/v1/issues/status":                          noBody,
 		"POST /legion/v1/claims/fresh-session":                   reads("issue"),
 		"POST /legion/v1/claims/compact":                         reads("issue"),
+		"POST " + cancelTurnPath:                                 reads("turn"),
 		"POST /legion/v1/agents/stop":                            reads("issue"),
 		"POST /legion/v1/agents/retry":                           reads("issue"),
 		"POST /legion/v1/agents/suspend":                         noBody,
@@ -170,10 +144,12 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/project/resume":                         reads("grantId"),
 		"POST /legion/v1/project/p0-bound":                       reads("reason"),
 		"POST /legion/v1/project/p0-bound/clear":                 reads("reason"),
+		"POST " + checkRescheduleRoute:                           reads("issue"),
 		"POST /legion/v1/gates/register":                         reads("artifactId"),
 		"POST /legion/v1/plans/register":                         reads("artifactId"),
-		"POST /legion/v1/tasks/stop":                             reads("task"),
-		"POST /legion/v1/waves/release":                          {map[string]any{"issues": []string{nulText}}, nulError("issues[0]", 2)},
+		"POST /legion/v1/tasks/take":                             reads("task"),
+		"POST /legion/v1/tasks/stop":                             noBody,
+		"POST /legion/v1/waves/release":                          noBody,
 		"POST /legion/v1/phase/backward":                         reads("reason"),
 		"POST /legion/v1/phase/retry":                            noBody,
 		"POST /legion/v1/escalations":                            reads("reason"),
@@ -183,7 +159,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/defects/report":                         reads("defect"),
 		"POST /legion/v1/defects/withdraw":                       reads("reason"),
 		"POST /legion/v1/children/park":                          noBody,
-		"POST /legion/v1/children/rerun":                         reads("issue"),
+		"POST /legion/v1/children/rerun":                         noBody,
 		"POST /legion/v1/reviews/assign":                         reads("repo"),
 		"POST /legion/v1/intake/replay":                          reads("consumer"),
 		"POST /legion/v1/intake/discard":                         reads("reason"),
@@ -206,11 +182,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"GET /legion/v1/operator/project/release":                noBody,
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
-
-		"POST /legion/v1/issues/pod-release-confirmation":          reads("podUid"),
-		"GET /legion/v1/issues/pod-release-records":                noBody,
-		"POST /legion/v1/operator/issues/pod-release-confirmation": reads("reason"),
-		"GET /legion/v1/operator/issues/pod-release-records":       noBody,
+		"POST " + OperatorCheckRescheduleRoute:                   reads("issue"),
 	}
 
 	served := (&server{}).routes()

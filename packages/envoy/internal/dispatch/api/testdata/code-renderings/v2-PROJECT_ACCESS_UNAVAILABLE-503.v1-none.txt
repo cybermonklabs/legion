@@ -1,0 +1,2 @@
+v2 problem v2 PROJECT_ACCESS_UNAVAILABLE 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_access_unavailable","title":"Service Unavailable","status":503,"detail":"m","code":"PROJECT_ACCESS_UNAVAILABLE","error":"m"}
+v2 v2 PROJECT_ACCESS_UNAVAILABLE 503, v1 none	503	application/json	{}	{"code":"PROJECT_ACCESS_UNAVAILABLE","error":"m"}

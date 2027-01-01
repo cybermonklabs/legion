@@ -619,8 +619,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		clockNow = w.defaultBranches.now
 	}
 	w.prepareAtStart(ctx)
+	issuesDone := make(chan struct{})
+	go func() {
+		defer close(issuesDone)
+		w.runIssueReconciliation(pg.ForConcurrentWorker(ctx), clock, clockNow)
+	}()
+	defer func() { <-issuesDone }()
 	retry := w.reads().retry
-	var reread, recovery, heard, live, follow, listedWrites, issueReconcile retrying
+	var reread, recovery, live, follow, listedWrites, reclaim retrying
 	liveFailed := false
 	for {
 		now := clockNow()
@@ -628,19 +634,18 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		reread.stand(len(bad) != 0, now, retry)
 		unread := append(w.recoveringReasons(), w.unreadReasons()...)
 		recovery.stand(len(unread) != 0, now, retry)
-		heard.stand(w.heardPending.Load(), now, retry)
 		live.stand(liveFailed, now, retry)
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
 		listedWrites.stand(w.owesListedWrites(), now, retry)
+		reclaim.stand(w.owesRecoveryReclaim(), now, retry)
 		recoverAt, cut := recovery.due, false
 		if left, due := w.recoveryHoldLeft(); due && !recoverAt.IsZero() && now.Add(left).Before(recoverAt) {
 			recoverAt, cut = now.Add(left), true
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		issueReconcile.stand(w.owesIssueReconcile(), now, retry)
-		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due, issueReconcile.due} {
+		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due, reclaim.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -662,14 +667,10 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		case <-w.heldWake:
 		case <-w.recoverWake:
 			w.recoverRepositories(ctx)
-		case <-w.heardWake:
-			_ = w.republishHeard(ctx)
 		case <-w.liveWake:
 			liveFailed = w.refreshLive(ctx) != nil
 		case <-w.followWake:
 			w.followRecorded(ctx)
-		case <-w.issueReconcileWake:
-			w.reconcileOwed(ctx)
 		case <-timer:
 			now := clockNow()
 			if isDue(reread.due, now) {
@@ -688,10 +689,6 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 					recovery.ran(retry)
 				}
 			}
-			if isDue(heard.due, now) {
-				_ = w.republishHeard(ctx)
-				heard.ran(retry)
-			}
 			if isDue(live.due, now) {
 				liveFailed = w.refreshLive(ctx) != nil
 				live.ran(retry)
@@ -709,9 +706,11 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 				w.retryListedWritesOnce(ctx)
 				listedWrites.ran(retry)
 			}
-			if isDue(issueReconcile.due, now) {
-				w.reconcileOwed(ctx)
-				issueReconcile.ran(retry)
+			if isDue(reclaim.due, now) {
+				w.log.Info("workflow: copying again what a Dispatch recovery generation still holds into its base tables",
+					"waited", reclaim.wait.String())
+				w.retryRecoveryReclaimOnce(ctx)
+				reclaim.ran(retry)
 			}
 		}
 		if armed != nil {
@@ -725,48 +724,6 @@ func (w *workflowRuntime) refresherClock() legionclock.Clock {
 		return legionclock.Real()
 	}
 	return w.refreshClock
-}
-
-func (w *workflowRuntime) republishHeard(ctx context.Context) error {
-	w.heardMu.Lock()
-	defer w.heardMu.Unlock()
-	publish, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	defer cancel()
-	var recorded []ghrepo.Repository
-	err := store.TransactWith(publish, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		recorded, err = w.heardRepositories(ctx, tx)
-		return err
-	})
-	var heard []ghrepo.Repository
-	if err == nil {
-		named := map[string]ghrepo.Repository{}
-		if held := w.heard.Load(); held != nil {
-			for _, repo := range *held {
-				named[strings.ToLower(repo.String())] = repo
-			}
-		}
-		for _, repo := range slices.Concat(w.heardMissed, recorded) {
-			if _, held := named[strings.ToLower(repo.String())]; held && repo.String() == strings.ToLower(repo.String()) {
-				continue
-			}
-			named[strings.ToLower(repo.String())] = repo
-		}
-		heard = sortedRepositories(named)
-		err = w.updateSubscription(publish, heard)
-	}
-	if err != nil {
-		if ctx.Err() == nil {
-			w.log.Warn("workflow: the repositories GitHub intake hears were not published again; publishing them again",
-				"retryIn", w.reads().retry.Initial.String(), "error", err)
-		}
-		return err
-	}
-	w.heard.Store(&heard)
-	w.heardMissed = nil
-	w.heardPending.Store(false)
-	w.log.Info("legion workflow published again the repositories GitHub intake hears", "heard", repositoryNames(heard))
-	return nil
 }
 
 func (w *workflowRuntime) heldDue() time.Time {
@@ -884,15 +841,13 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 		return
 	}
 	names := slices.Sorted(maps.Keys(repos))
-	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	defer cancel()
-	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
+	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	var deferred []dispatch.IssueSummary
 	scopedOn := map[string]string{}
 	var refused []string
 	if err == nil {
 		scope := recoveredOn(repos, silenced, issues)
-		refused, _, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
+		refused, _, err = w.reconcileListingWithOptions(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			repo, in := scope(records, summary)
 			if !in {
 				return false
@@ -903,7 +858,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				return false
 			}
 			return true
-		}, false, nil)
+		}, listingOptions{repositoryRecovery: true})
 	}
 	if err != nil {
 		w.putBackSilenced(taken)
@@ -924,9 +879,12 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 		w.log.Info("workflow: the recovery's listing was older than an issue fact the daemon applied for these issues, so they stay in the scope of its next pass",
 			"issues", refused)
 	}
+	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
 	w.deferUnreadIssues(ctx, attempt, deferred)
 	answered, told, dropped := w.settleRecovery(names, waits, marks)
 	held := w.admission != nil && w.admission.Held()
+	defer w.reclaimRecoveryOrOweIt(ctx)
 	heldBack := false
 	if waiting := waitingLetGo(dropped); len(waiting) != 0 {
 		if held && !w.heldPastBound() {
@@ -1366,85 +1324,19 @@ func (w *workflowRuntime) repositoryUnread(resolved string) bool {
 	return waiting
 }
 
-func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository, error) {
-	var heard []ghrepo.Repository
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if heard, err = w.heardRepositories(ctx, tx); err != nil {
-			return err
-		}
-		return w.refreshCacheRepositories(ctx, tx)
-	})
-	if err != nil {
-		return nil, err
-	}
-	w.heardMu.Lock()
-	defer w.heardMu.Unlock()
-	w.heard.Store(&heard)
-	return heard, nil
-}
-
 func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 	if recorded == "" || !pg.CommitScoped(ctx) {
 		return
 	}
 	repo, err := ghrepo.Parse("GitHub's spelling of the repository an issue was recorded on", recorded)
 	if err != nil {
-		w.log.Warn("workflow: a record names a repository GitHub intake cannot hear", "repo", recorded, "error", err)
+		w.log.Warn("workflow: a record names a repository whose name the daemon cannot read", "repo", recorded, "error", err)
 		return
 	}
 	pg.OnCommit(ctx, func() {
 		w.repositories.addLive(repo)
 		w.cacheRepository(repo)
-		w.hearOrPend(ctx, repo)
 	})
-}
-
-func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository) {
-	if err := w.hearRepository(ctx, repo); err != nil {
-		w.heardMu.Lock()
-		w.heardMissed = append(w.heardMissed, repo)
-		w.heardMu.Unlock()
-		w.heardPending.Store(true)
-		wake(w.heardWake)
-		w.log.Warn("workflow: GitHub intake was not told of a repository the daemon works, so the refresher publishes the whole heard set again",
-			"repo", repo.String(), "error", err)
-	}
-}
-
-func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Repository) error {
-	if heardNames(w.heard.Load(), repo) {
-		return nil
-	}
-	w.heardMu.Lock()
-	defer w.heardMu.Unlock()
-	held := w.heard.Load()
-	if heardNames(held, repo) {
-		return nil
-	}
-	var current []ghrepo.Repository
-	if held != nil {
-		current = *held
-	}
-	heard := append(slices.Clip(current), repo)
-	slices.SortFunc(heard, func(a, b ghrepo.Repository) int {
-		return strings.Compare(strings.ToLower(a.String()), strings.ToLower(b.String()))
-	})
-	update, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.callBounds().attempt)
-	defer cancel()
-	if err := w.updateSubscription(update, heard); err != nil {
-		return err
-	}
-	w.heard.Store(&heard)
-	w.log.Info("legion workflow hears a repository it works", "repo", repo.String(), "heard", repositoryNames(heard))
-	return nil
-}
-
-func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories []ghrepo.Repository) error {
-	if w.setRepositories != nil {
-		return w.setRepositories(ctx, repositories)
-	}
-	return w.consumers.SetRepositories(ctx, repositories)
 }
 
 func heardNames(held *[]ghrepo.Repository, repo ghrepo.Repository) bool {
@@ -1527,69 +1419,24 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 	return repos
 }
 
-func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]ghrepo.Repository, error) {
-	issues, err := w.records.Issues(ctx, tx)
-	if err != nil {
-		return nil, fmt.Errorf("read the repositories the project's records name: %w", err)
-	}
-	heard, err := repositoriesOf(issues)
-	if err != nil {
-		return nil, err
-	}
-	linked, err := w.linkRepositories(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	open, err := w.openPullRequestRepositories(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	for name, repo := range open {
-		if held, seen := linked[name]; !seen || held.String() == strings.ToLower(held.String()) {
-			linked[name] = repo
-		}
-	}
-	for name, repo := range linked {
-		if _, held := heard[name]; !held {
-			heard[name] = repo
-		}
-	}
-	for _, pair := range w.repositories.renames.Pairs() {
-		from, to := strings.ToLower(pair.From.String()), strings.ToLower(pair.To.String())
-		_, heardFrom := heard[from]
-		_, heardTo := heard[to]
-		if heardFrom && !heardTo {
-			heard[to] = pair.To
-		}
-		if heardTo && !heardFrom {
-			heard[from] = pair.From
-		}
-	}
-	return sortedRepositories(heard), nil
-}
-
-func (w *workflowRuntime) openPullRequestRepositories(ctx context.Context, tx pgx.Tx) (map[string]ghrepo.Repository, error) {
-	repos, err := w.records.OpenPullRequestRepositories(ctx, tx, w.dispatchProject)
-	if err != nil {
-		return nil, fmt.Errorf("read the repositories the project's open pull requests name: %w", err)
-	}
-	named := map[string]ghrepo.Repository{}
-	for _, name := range repos {
-		repo, err := ghrepo.Parse("the repository of an open pull request", name)
-		if err != nil {
-			w.log.Warn("workflow: an open pull request names a repository GitHub intake cannot hear", "repo", name, "error", err)
-			continue
-		}
-		key := strings.ToLower(repo.String())
-		if held, seen := named[key]; !seen || held.String() == key {
-			named[key] = repo
-		}
-	}
-	return named, nil
-}
-
 func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string) (launchRepository, error) {
 	return w.repositoryOf(ctx, key, true)
+}
+
+// currentRepository is GitHub's name for repo where repo is a configured rename's old name and the rename pass's own
+// reading confirms the move, and the zero Repository otherwise. An issue's record holds the old name while the runtime
+// keeps the issue's checkout under it, and a task's placement holds it while Dispatch still names it; the launch works
+// that name and its telemetry names this one.
+func (w *workflowRuntime) currentRepository(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository {
+	to, moved := w.renames().MovedTo(repo)
+	if !moved {
+		return ghrepo.Repository{}
+	}
+	current, left := w.renameTransfer(ctx, ghrepo.Rename{From: repo, To: to})
+	if left != "" {
+		return ghrepo.Repository{}
+	}
+	return current
 }
 
 func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
@@ -1624,6 +1471,7 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 		}
 		w.workLaunched(ctx, repo)
 	}
+	read.Current = w.currentRepository(ctx, repo)
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
 		for _, pull := range left {
@@ -1706,7 +1554,6 @@ func (w *workflowRuntime) dropLaunchedRepository(issue string) {
 
 func (w *workflowRuntime) workLaunched(ctx context.Context, repo ghrepo.Repository) {
 	w.cacheRepository(repo)
-	w.hearOrPend(ctx, repo)
 }
 
 func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Issue, error) {
@@ -1726,33 +1573,37 @@ func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.Di
 }
 
 func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
-	return w.prepareIssue(ctx, issue, false)
+	prepared, err := w.prepareIssue(ctx, issue, false)
+	if err != nil {
+		return prepared, err
+	}
+	return w.withOwnParkHistory(ctx, prepared)
+}
+
+func (w *workflowRuntime) withOwnParkHistory(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	own := issue.Delivered
+	if w.taskIssues == nil || own == nil || !own.DaemonActor || own.StatusMoveSeq != own.Seq || !dispatch.Parked(own.Status) {
+		return issue, nil
+	}
+	snapshot := dispatch.WorkflowSnapshot{Issue: own.Key, Project: w.dispatchProject, Status: own.Status, Revision: own.Seq}
+	history, err := w.taskIssues.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, own.Seq)
+	if err != nil || history == nil {
+		return issue, err
+	}
+	event := *own
+	event.TaskRootHistory = history
+	issue.Delivered, issue.TaskRootHistory = &event, history
+	return issue, nil
 }
 
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
 	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
-	var recorded *record.Issue
-	var pending *intake.OwnWritePending
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if recorded, err = w.records.Issue(ctx, tx, issue.Key); err != nil {
-			return err
-		}
-		pending, err = intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
-		return err
-	}); err != nil {
-		return issue, fmt.Errorf("read the record of %s: %w", issue.Key, err)
+	if err := w.catchUpPendingOwnWrite(ctx, issue); err != nil {
+		return issue, err
 	}
-	if pending != nil {
-		if err := w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
-			return intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
-		}); err != nil {
-			return issue, err
-		}
-		var err error
-		if recorded, err = w.recordOf(ctx, issue.Key); err != nil {
-			return issue, err
-		}
+	recorded, err := w.recordOf(ctx, issue.Key)
+	if err != nil {
+		return issue, err
 	}
 	return w.prepareIssueOn(ctx, issue, recorded, observe)
 }
@@ -1760,9 +1611,23 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
+		if !issue.StatusChanged && issue.FoldedCloseSeq == 0 && canReadFold(*recorded, issue.Status) {
+			// A later edit can arrive before the close. Read the status event before
+			// applying the edit so it cannot be mistaken for an ordinary close.
+			change, err := w.listedWrite(ctx, *recorded, issue)
+			if err != nil {
+				return issue, err
+			}
+			if change != nil {
+				issue.FoldedCloseSeq = change.FoldedCloseSeq
+			}
+		}
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
+		}
+		if prepared, err = w.withCurrentAncestors(ctx, *recorded, prepared); err != nil {
+			return prepared, err
 		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
@@ -2059,10 +1924,10 @@ func (w *workflowRuntime) followReasons() []string {
 }
 
 func (w *workflowRuntime) followListing(ctx context.Context, only map[string]bool) (left map[string]bool, err error) {
-	reading, cancelReads := context.WithTimeout(ctx, w.callBounds().attempt)
-	defer cancelReads()
+	stored, cancelStored := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancelStored()
 	var issues []record.Issue
-	if err := store.TransactWith(reading, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(stored, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		issues, err = w.records.Issues(ctx, tx)
 		return err
@@ -2072,10 +1937,12 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	listed, err := w.dispatch.ListIssues(reading, w.dispatchProject, nil)
+	listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list Dispatch issues for the follow of Dispatch's resolution: %w", err)
 	}
+	reading, cancelReads := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancelReads()
 	records := recordsByKey(issues)
 	reads := followReads{}
 	size := len(records)

@@ -32,10 +32,9 @@ func New() (p.Provider, error) {
 			infer.ComponentF(gcp.NewEventStore),
 		).
 		WithFunctions(
-			infer.Function(&ReadLayoutStep{}),
 			infer.Function(&DeclaredGraphDigest{}),
 		).
-		WithResources(infer.Resource(&Gate{})).
+		WithResources(infer.Resource(&Gate{}), infer.Resource(&AccountGate{})).
 		Build()
 	if err != nil {
 		return p.Provider{}, err

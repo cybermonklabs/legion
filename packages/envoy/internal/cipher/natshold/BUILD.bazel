@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/natshold",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/natsgrant",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -21,6 +22,7 @@ go_test(
     size = "small",
     srcs = [
         "export_test.go",
+        "read_bound_test.go",
         "read_test.go",
         "snapshot_test.go",
     ],
@@ -31,9 +33,11 @@ go_test(
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsholdwire",
         "//packages/envoy/testpool",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

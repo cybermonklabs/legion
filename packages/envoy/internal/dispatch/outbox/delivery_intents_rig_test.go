@@ -11,19 +11,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -35,12 +33,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // The rig of dispatch://INFRA-7343's outbox tests of the delivery intents (plan v9, W1, "In
@@ -103,12 +100,13 @@ func relayAPI(
 // through and its relay, the stand-in listener that server reaches, and the publisher an outbox
 // of the rig publishes through.
 type relayRig struct {
-	database  *store.Store
-	broker    *events.Broker
-	handler   http.Handler
-	relay     model.RelayFunc
-	listener  *standInListener
-	published *lanePublisher
+	database   *store.Store
+	broker     *events.Broker
+	handler    http.Handler
+	relay      model.RelayFunc
+	background api.Background
+	listener   *standInListener
+	published  *lanePublisher
 }
 
 // newRelayRig is a rig on a database of its own, whose API server reaches listener and runs with
@@ -120,7 +118,7 @@ func newRelayRig(t *testing.T, listener *standInListener, options ...func(*api.D
 	seedIssue(t, database, relayIssue, nil)
 	handler, background := relayAPI(t, database, broker, listener.url, options...)
 	return &relayRig{
-		database: database, broker: broker, handler: handler, relay: background.RelayIntent,
+		database: database, broker: broker, handler: handler, relay: background.RelayIntent, background: background,
 		listener: listener, published: &lanePublisher{lanes: listener.lanes},
 	}
 }
@@ -130,7 +128,7 @@ func (rig *relayRig) requireRelay(t *testing.T) {
 	t.Helper()
 	if rig.relay == nil {
 		t.Fatalf("the API server's Background has no RelayIntent, so no outbox relays a delivery intent: " +
-			"the relay, (*server).relayIntent, which Register sets, is dispatch://INFRA-7343's W4")
+			"the relay, api/conversations.(*Server).RelayIntent, which Register sets, is dispatch://INFRA-7343's W4")
 	}
 }
 
@@ -140,10 +138,10 @@ func (rig *relayRig) requireRelay(t *testing.T) {
 func (rig *relayRig) deps(t *testing.T) Deps {
 	t.Helper()
 	rig.requireRelay(t)
-	holders := standInRoles{Windows: roles.Windows{Now: roleRigNow}, listener: rig.listener}
+	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: rig.listener}
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders, Intents: rig.relay,
+		RoleClaims: holders, Sessions: holders, Intents: rig.relay, Undelivered: rig.background.Undelivered,
 	}
 }
 
@@ -281,7 +279,9 @@ func readDeliveryIntents(ctx context.Context, database *store.Store, where strin
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, scanIntentRow)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.DeliveryIntent, error) {
+		return scanIntent(row)
+	})
 }
 
 // intentsOfPost is every delivery intent of post, oldest first. A read that fails fails t, naming
@@ -312,12 +312,14 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 	return intents
 }
 
-func ageIntent(t *testing.T, database *store.Store, id string) {
+func ageIntent(t *testing.T, database *store.Store, id string, age time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		update delivery_intents set created_at = created_at - interval '1 day' where id = $1
-	`, id); err != nil {
-		t.Fatalf("move the commit of the delivery intent %s a day back: %v", id, err)
+		update delivery_intents
+		set created_at = created_at - make_interval(secs => $2), first_tried_at = first_tried_at - make_interval(secs => $2)
+		where id = $1
+	`, id, age.Seconds()); err != nil {
+		t.Fatalf("move the commit and the first try of the delivery intent %s %s back: %v", id, age, err)
 	}
 }
 
@@ -449,22 +451,6 @@ func commentReceipts(t *testing.T, database *store.Store, comment, target string
 	return count
 }
 
-// diedOfSIGKILL reports whether the process exit names ended on SIGKILL.
-func diedOfSIGKILL(exit *exec.ExitError) bool {
-	status, ok := exit.Sys().(syscall.WaitStatus)
-	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
-}
-
-// markedLine is the rest of the first line of output that starts with prefix, and whether one does.
-func markedLine(output, prefix string) (string, bool) {
-	for line := range strings.Lines(output) {
-		if rest, ok := strings.CutPrefix(line, prefix); ok {
-			return strings.TrimSuffix(rest, "\n"), true
-		}
-	}
-	return "", false
-}
-
 // agentLanes are the agent subjects of the stand-in's stream: every copy stored on a session's
 // subject, in the order it was stored, one per dedupe key (agent.<session>.<idempotency key> for a
 // listener's send, the envelope's own dedupe key for the outbox's publish), as the stream's
@@ -554,14 +540,14 @@ type lanePublisher struct {
 	note   func(session string, item contracts.Envelope) string
 }
 
-func (p *lanePublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *lanePublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
 // PublishAsync answers a topic the stream does not capture as a window does (bus.ErrNotCaptured).
 func (p *lanePublisher) PublishAsync(item contracts.Envelope) <-chan error {
-	if !bus.StreamCaptures(item.Topic) {
-		return answered(fmt.Errorf("%w: %q", bus.ErrNotCaptured, item.Topic))
+	if !envoybustest.StreamCaptures(item.Topic) {
+		return answered(fmt.Errorf("%w: %q", envoybustest.ErrNotCaptured, item.Topic))
 	}
 	p.mu.Lock()
 	refuse, note := p.refuse, p.note
@@ -616,7 +602,8 @@ const (
 	// words it.
 	answersModeRefused = "mode refused"
 	// answersOutage is 503 "service starting", a listener that is not up: a transport failure.
-	answersOutage = "outage"
+	answersOutage      = "outage"
+	answersMaybeStored = "maybe stored"
 )
 
 // standInLastSeen is the last registration the stand-in listener names for every session.
@@ -660,6 +647,7 @@ const (
 	sendDuplicate   = "duplicate"
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
+	sendMaybeStored = "maybe stored"
 	sendKeptPrefix  = "kept for "
 	// sendHeld is a send that arrived under a key the test holds (hold) and is not answered yet.
 	sendHeld = "held"
@@ -814,6 +802,14 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"service starting"}`))
 		return
+	case answer == answersMaybeStored:
+		taken.answered = sendMaybeStored
+		record(taken)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": "the stream did not acknowledge the publish", "code": listenerwire.CodeMaybeStored,
+		})
+		return
 	case send.Role != "" && held && holder != send.TargetSession:
 		l.lanes.store(holder, contracts.AgentSendDedupeKey(holder, send.IdempotencyKey), sendOf(send.IdempotencyKey), "")
 		taken.answered = sendKeptPrefix + holder
@@ -854,8 +850,9 @@ func (l *standInListener) writePublish(t *testing.T, w http.ResponseWriter, r *h
 	l.envelopes++
 	envelope := fmt.Sprintf("kept-%d", l.envelopes)
 	l.mu.Unlock()
+	role, _ := subjectnames.RoleClaim(publish.Topic)
 	l.record(standInSend{
-		role: strings.TrimPrefix(publish.Topic, contracts.RoleTopicPrefix), key: publish.IdempotencyKey,
+		role: role, key: publish.IdempotencyKey,
 		answered: sendKeptPrefix + publish.Topic,
 	})
 	w.WriteHeader(http.StatusAccepted)
@@ -970,16 +967,16 @@ func sendsAnsweredOtherThan(sends []standInSend, answered string) []standInSend 
 // resolution through the listener names. It judges that session on the package's own windows, as
 // heldRoles does.
 type standInRoles struct {
-	roles.Windows
+	roleresolution.Windows
 	listener *standInListener
 }
 
-func (r standInRoles) RoleClaim(_ context.Context, role string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: r.listener.holderOf(role)}, nil
+func (r standInRoles) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: r.listener.holderOf(role)}, nil
 }
 
-func (r standInRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
+func (r standInRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
 func (standInRoles) LastSeen(string) int64 { return 0 }

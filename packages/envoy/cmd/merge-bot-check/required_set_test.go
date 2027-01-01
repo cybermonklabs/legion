@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -80,7 +81,10 @@ func replayRequiredSetJSON(t *testing.T, b []byte, flags ...string) (int, string
 }
 
 func withCI(text string) func(*requiredSetRecord) {
-	return func(r *requiredSetRecord) { r.CIWorkflow.Text, r.CIWorkflow.SHA = text, gitBlobSHA(text) }
+	return func(r *requiredSetRecord) {
+		r.CIWorkflow.Text = text
+		r.CIWorkflow.SHA = fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(text), text)))
+	}
 }
 
 // withCIJobSteps replaces the ci job's steps with one step, keeping the fixture's triggers and
@@ -310,6 +314,12 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ci-other-path", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Path = ".github/workflows/unrelated.yaml" }, 3, "holds .github/workflows/unrelated.yaml at main, not .github/workflows/ci.yaml at main"},
 		{"ci-other-ref", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Ref = "refs/heads/not-main" }, 3, "holds .github/workflows/ci.yaml at refs/heads/not-main, not .github/workflows/ci.yaml at main"},
 		{"ci-sha-mismatch", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "0000000000000000000000000000000000000001" }, 3, "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha 0000000000000000000000000000000000000001"},
+		{"ci-sha256-repository", "cutover", func(r *requiredSetRecord) {
+			r.CIWorkflow.SHA = "3b8edf27639f1e0493633fa5c3e0839473b2d454a9d6fb97049992bfb9e4266e"
+		}, 0, ""},
+		{"ci-sha256-mismatch", "cutover", func(r *requiredSetRecord) {
+			r.CIWorkflow.SHA = "0000000000000000000000000000000000000000000000000000000000000001"
+		}, 3, "whose git blob hash is 3b8edf27639f1e0493633fa5c3e0839473b2d454a9d6fb97049992bfb9e4266e, not its sha 0000000000000000000000000000000000000000000000000000000000000001"},
 		{"ci-block-scalar", "cutover", withCI("on: |\n  merge_group\njobs: {}"), 3, "names an event as a block scalar"},
 		{"ci-no-triggers", "cutover", withCI("name: ci\njobs: {}"), 3, "has no on: key"},
 		{"ci-not-yaml", "cutover", withCI("on: [pull_request\njobs: {}"), 3, "not YAML"},
@@ -402,8 +412,6 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 	}
 }
 
-// The merge bot judges a staging push's run of ci.yaml by its jobs, and GitHub lists a skipped job
-// too: the workflow runs on pushes to automation/merge-bot/** alone, and ci is its one job.
 func TestRequiredSetRunsCIOnStagingPushes(t *testing.T) {
 	t.Parallel()
 	const workflow = `
@@ -454,16 +462,113 @@ jobs:
 	}
 }
 
-// The repository's own ci.yaml. Any change to it that this check refuses fails here, in the pull
-// request that makes it, and not later in an operator's reading of main: a new job or trigger, needs
-// on a job, a ci job that a ready pull request can skip, rename or never start, or a workflow that no
-// merge bot staging push runs.
+func TestRequiredSetPackageJobs(t *testing.T) {
+	t.Parallel()
+	const prepare = `  prepare-packages:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')
+    runs-on: ubuntu-24.04
+    steps: [{run: 'prepare'}]
+`
+	const worker = `  package-part:
+    needs: prepare-packages
+    if: github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.prepare-packages.outputs.parts) }}
+    runs-on: ubuntu-24.04
+    steps: *checks
+`
+	const workflow = `on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+` + stagingPush + `jobs:
+  ci:
+    name: ` + ciReadyName + `
+    needs: [prepare-packages, package-part]
+    if: (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    steps: &checks
+      - run: 'test'
+` + prepare + worker
+	const (
+		ciNeeds   = "    needs: [prepare-packages, package-part]\n"
+		partNeeds = "    needs: prepare-packages\n"
+		partSteps = "    steps: *checks\n"
+		ignore    = "    continue-on-error: true\n"
+		reuse     = "    uses: ./.github/workflows/shared.yml\n"
+		matrix    = "    strategy: {matrix: {part: [1, 2]}}\n"
+	)
+	for _, tc := range []struct {
+		name, old, replacement string
+		code                   int
+		fault                  string
+	}{
+		{"native jobs with shared steps", "", "", 0, ""},
+		{"only prepare", worker, "", 1, `unexpected job "prepare-packages"`},
+		{"only worker", prepare, "", 1, `unexpected job "package-part"`},
+		{"renamed ci", "  ci:\n", "  other:\n", 1, "has no job ci"},
+		{"renamed worker", "  package-part:\n", "  other:\n", 1, `unexpected job "other"`},
+		{"extra job", worker, worker + "  extra: {if: false}\n", 1, `unexpected job "extra"`},
+		{"named prepare", "  prepare-packages:\n", "  prepare-packages:\n    name: ci\n", 1, `job "prepare-packages" must not set a name`},
+		{"named worker", partNeeds, partNeeds + "    name: package-part\n", 1, `job "package-part" must not set a name`},
+		{"unnamed ci", "    name: " + ciReadyName + "\n", "", 1, `job "ci" must use the name`},
+		{"draft passes as ci", ciReadyName, "ci", 1, `job "ci" must use the name`},
+		{"prepare depends on ci", "  prepare-packages:\n", "  prepare-packages:\n    needs: ci\n", 1, `job "prepare-packages" must not depend`},
+		{"worker missing needs", partNeeds, "", 1, `job "package-part" must have needs: prepare-packages`},
+		{"worker depends on ci", partNeeds, "    needs: ci\n", 1, `job "package-part" must have needs`},
+		{"ci missing needs", ciNeeds, "", 1, `job "ci" must have needs`},
+		{"ci ignores worker", ciNeeds, "    needs: [prepare-packages]\n", 1, `job "ci" must have needs`},
+		{"ci repeats worker", ciNeeds, "    needs: [package-part, package-part]\n", 1, `job "ci" must have needs`},
+		{"prepare threshold", "!inputs.selection", "!inputs.selection && github.event.pull_request.changed_files >= 6", 1, `job "prepare-packages" must run with if:`},
+		{"prepare ignores selection", " && (!inputs.selection || inputs.selection == 'required')", "", 1, `job "prepare-packages" must run with if:`},
+		{"prepare skips explicit required", "(!inputs.selection || inputs.selection == 'required')", "!inputs.selection", 1, `job "prepare-packages" must run with if:`},
+		{"worker on push", "github.event_name == 'pull_request' && needs.", "needs.", 1, `job "package-part" must run with if:`},
+		{"worker on empty parts", "outputs.parts != ''", "outputs.parts == ''", 1, `job "package-part" must run with if:`},
+		{"ci skips after skipped helpers", ciJoinCondition, ciReadyCondition, 1, `job "ci" must run with if:`},
+		{"ci skips on push", ") && (github.event_name == 'push' || ", ") && (", 1, `job "ci" must run with if:`},
+		{"ci skips on failure", "!cancelled()", "success()", 1, `job "ci" must run with if:`},
+		{"ci skips cancelled workers", " || needs.package-part.result == 'cancelled'", "", 1, `job "ci" must run with if:`},
+		{"ci ignores superseding heads", ciJoinCondition, "always() && (" + ciReadyCondition + ")", 1, `job "ci" must run with if:`},
+		{"missing ci condition", "    if: " + ciJoinCondition + "\n", "", 1, `job "ci" must run with if:`},
+		{"missing prepare condition", "    if: " + ciPrepareCondition + "\n", "", 1, `job "prepare-packages" must run with if:`},
+		{"missing worker condition", "    if: " + ciPartCondition + "\n", "", 1, `job "package-part" must run with if:`},
+		{"missing ready trigger", ", ready_for_review", "", 1, "leaves out ready_for_review"},
+		{"missing staging trigger", stagingPush, "", 1, "has no push trigger"},
+		{"ci ignores errors", ciNeeds, ciNeeds + ignore, 1, `job "ci" must not set continue-on-error`},
+		{"prepare ignores errors", "  prepare-packages:\n", "  prepare-packages:\n" + ignore, 1, `job "prepare-packages" must not set continue-on-error`},
+		{"worker ignores errors", partNeeds, partNeeds + ignore, 1, `job "package-part" must not set continue-on-error`},
+		{"ci matrix", ciNeeds, ciNeeds + matrix, 1, `job "ci" must not set a strategy`},
+		{"prepare matrix", "  prepare-packages:\n", "  prepare-packages:\n" + matrix, 1, `job "prepare-packages" must not set a strategy`},
+		{"missing worker strategy", "    strategy:\n", "    other:\n", 1, "strategy.matrix.part"},
+		{"wrong matrix dimension", "        part:", "        other:", 1, "strategy.matrix.part"},
+		{"extra matrix dimension", "        part:", "        other: [1, 2]\n        part:", 1, "strategy.matrix.part"},
+		{"empty parts", "${{ fromJSON(needs.prepare-packages.outputs.parts) }}", "[]", 1, "strategy.matrix.part"},
+		{"reusable ci", ciNeeds, ciNeeds + reuse, 3, "jobs.ci.uses"},
+		{"reusable prepare", "    steps: [{run: 'prepare'}]\n", reuse, 3, "jobs.prepare-packages.uses"},
+		{"reusable worker", partSteps, reuse, 3, "jobs.package-part.uses"},
+		{"missing prepare steps", "    steps: [{run: 'prepare'}]\n", "", 3, "jobs.prepare-packages.steps"},
+		{"missing worker steps", partSteps, "", 3, "jobs.package-part.steps"},
+		{"conflicting shared step", "- run: 'test'", "- {run: 'test', uses: other}", 3, "jobs.package-part.steps[0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.old != "" && strings.Count(workflow, tc.old) != 1 {
+				t.Fatalf("expected one occurrence of %q", tc.old)
+			}
+			record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(strings.Replace(workflow, tc.old, tc.replacement, 1))(&record)
+			code, output := runRequiredSet(t, record, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, output)
+		})
+	}
+}
+
 func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 	t.Parallel()
-	text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", "ci.yaml"))
-	if err != nil {
-		t.Fatalf("read the repository's ci.yaml (the test's data names //:.github/workflows/ci.yaml): %v", err)
-	}
+	text := readRepositoryCIWorkflow(t)
+	_, ci, _ := strings.Cut(text, "\n  ci:\n")
+	_, guard, _ := strings.Cut(ci, "    if:")
+	prefix, _, _ := strings.Cut(guard, "github.event_name == 'push'")
 	for _, tc := range []struct {
 		name, old, new string
 		code           int
@@ -475,13 +580,13 @@ func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 		{"with paths: ['docs/**']", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    paths: ['docs/**']\n", 1, "has a paths filter"},
 		{"without the staging push trigger", "  push:\n    branches: ['automation/merge-bot/**']\n", "", 1, "has no push trigger for automation/merge-bot/**"},
 		{"with pushes to main again", "branches: ['automation/merge-bot/**']", "branches: [main]", 1, "has a push trigger other than branches: ['automation/merge-bot/**'] alone"},
-		{"with ci kept off staging pushes", "    if: github.event_name == 'push' || ", "    if: ", 1, "so it must run with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"},
+		{"with ci kept off staging pushes", "    if:" + prefix + "github.event_name == 'push'", "    if:" + prefix + "false", 1, "must run with if:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			workflow := string(text)
+			workflow := text
 			if tc.old != "" {
-				if workflow = strings.Replace(workflow, tc.old, tc.new, 1); workflow == string(text) {
+				if workflow = strings.Replace(workflow, tc.old, tc.new, 1); workflow == text {
 					t.Fatalf("the repository's ci.yaml holds no %q to replace", tc.old)
 				}
 			}
@@ -522,6 +627,8 @@ jobs:
 		fault      string
 	}{
 		{"main's job skips drafts under the draft name", workflow, 0, ""},
+		{"the full check may also call this job", strings.Replace(workflow, "on:\n", "on:\n  workflow_call:\n", 1), 0, ""},
+		{"a call cannot replace a pull request", strings.Replace(workflow, "  pull_request:\n", "  workflow_call:\n", 1), 1, "has no pull_request trigger"},
 		{"the same job without the staging push trigger", strings.Replace(workflow, "  push:\n    branches: ['automation/merge-bot/**']\n", "", 1), 1, "has no push trigger for automation/merge-bot/**"},
 		{"a condition that also skips a ready pull request", strings.Replace(workflow, draftCondition+"\n", draftCondition+" && github.actor != 'dependabot[bot]'\n", 1), 1, needsCondition},
 		{"a condition that skips every pull request", strings.Replace(workflow, "    if: "+draftCondition, "    if: github.event_name == 'push' || github.event_name == 'pull_request' && false", 1), 1, needsCondition},
@@ -708,7 +815,6 @@ func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRequiredSetLiveRead(t *testing.T) {
 	t.Parallel()
 	const notProtected = `{"message":"Branch not protected","status":"404"}`
@@ -725,7 +831,8 @@ func TestRequiredSetLiveRead(t *testing.T) {
 	}{
 		{name: "push trigger", edit: withCI("on: [pull_request, push]" + ciJobs), protectionStatus: http.StatusNotFound, protection: notProtected, code: 1, want: "has a push trigger"},
 		{name: "contents GitHub did not send", contents: `{"path":".github/workflows/ci.yaml","sha":"abc123","encoding":"none","content":""}`, protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "ci.yaml"},
-		{name: "text that does not hash to its sha", sha: "abc123", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha abc123"},
+		{name: "text that does not hash to its sha", sha: "0000000000000000000000000000000000000001", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha 0000000000000000000000000000000000000001"},
+		{name: "a SHA-256 repository's ci.yaml at its 64-digit sha", sha: "3b8edf27639f1e0493633fa5c3e0839473b2d454a9d6fb97049992bfb9e4266e", protectionStatus: http.StatusNotFound, protection: notProtected, code: 0, want: `classic branch protection: HTTP 404 "Branch not protected"`},
 		{name: "main not protected", protectionStatus: http.StatusNotFound, protection: notProtected, code: 0, want: `classic branch protection: HTTP 404 "Branch not protected"`},
 		{name: "404 contradicts its status checks", protectionStatus: http.StatusNotFound, protection: `{"message":"Branch not protected","required_status_checks":{"contexts":["ci-ok"],"checks":[]}}`, code: 3, want: `HTTP 404 "Branch not protected" conflicts with main_protection.required_status_checks`},
 		{name: "protection the token cannot read", protectionStatus: http.StatusForbidden, protection: `{"message":"Resource not accessible by integration","status":"403"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 403"},

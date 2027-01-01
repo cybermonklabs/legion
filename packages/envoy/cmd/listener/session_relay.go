@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,15 +19,21 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/pace"
 )
 
 const (
@@ -36,6 +41,7 @@ const (
 	relayHeaderAnswerReason = "Envoy-Relay-Answer-Reason"
 	relayAnswerWithheld     = "withheld"
 	relayHeaderWithheld     = "Envoy-Relay-Withheld"
+	relayHeaderSending      = "Envoy-Relay-Sending"
 )
 
 const (
@@ -43,6 +49,10 @@ const (
 	relayHeaderFirstHandlingReply = "Envoy-First-Handling-Reply"
 	relayFirstHandlingPrefix      = "first:v1:"
 	directSendProofWriteBudget    = 500 * time.Millisecond
+	directSendRecordPause         = 100 * time.Millisecond
+	directSendPublishReserve      = time.Second
+	directSendAcceptTime          = contracts.UserTurnAcceptLongest
+	directSendUnprovenTime        = time.Minute
 )
 
 const (
@@ -127,13 +137,17 @@ func relayRefusalClassesValid(field string) bool {
 
 const (
 	relayReceiptWait          = 3 * time.Second
+	relayReplyReadWait        = 2 * time.Second
 	relayPauseFirst           = 2 * time.Second
 	relayPauseMax             = 30 * time.Second
 	relayNakDelay             = time.Second
 	relayNakDelayMax          = 30 * time.Second
 	relayRetryFirst           = time.Second
 	relayRetryMax             = 30 * time.Second
+	relayMissingBound         = 30 * time.Second
 	relayPruneInterval        = 30 * time.Second
+	relayRequeueRepeats       = 2
+	relaySettleEvery          = 5 * time.Second
 	relayRestartLimit         = 32
 	relayRefusedReplyLogEvery = time.Minute
 )
@@ -144,8 +158,7 @@ var (
 )
 
 var (
-	listenerRelayReceiptWait = listenerBuildDuration("relayReceiptWaitBuild", relayReceiptWaitBuild, relayReceiptWait)
-	listenerRelayPauseFirst  = listenerBuildDuration("relayPauseFirstBuild", relayPauseFirstBuild, relayPauseFirst)
+	listenerRelayPauseFirst = listenerBuildDuration("relayPauseFirstBuild", relayPauseFirstBuild, relayPauseFirst)
 )
 
 type relayEvent uint8
@@ -170,6 +183,7 @@ const (
 	// registration, or, at the edge, a role claim.
 	relayEnded relayOutcome = iota
 	relayRetry
+	relayMissing
 	relayReconnected
 	relayPaused
 	relayRewind
@@ -221,15 +235,19 @@ type sessionRelays struct {
 	pauseFirst        time.Duration
 	pauseMax          time.Duration
 	receiptWait       time.Duration
+	replyReadWait     time.Duration
 	doneRangesBound   int
 	floorReadInterval time.Duration
 	clock             clock.Clock
 	nakDelay          time.Duration
+	missingCopiesMu   sync.Mutex
+	missingCopies     pace.Repeat
 	handOverWait      time.Duration
 	handOverCtx       context.Context
 	handOverEnd       context.CancelCauseFunc
 	handOverBegins    func(sessionID string, reason relayCancelReason)
 	repositories      *edgeRepositories
+	entries           *storedEntries
 	private           *privateProjects
 	privateWithheld   *metrics.Counter
 	repositoryGapsMu  sync.Mutex
@@ -240,12 +258,15 @@ type sessionRelays struct {
 	reMarking         map[string]bool
 	reMarkAgain       map[string]bool
 
-	ctx        context.Context
-	cancel     context.CancelCauseFunc
-	owned      atomic.Bool
-	stopChange func()
-	runs       inflight
-	loopDone   chan struct{}
+	ctx           context.Context
+	cancel        context.CancelCauseFunc
+	owned         atomic.Bool
+	stopChange    func()
+	runs          inflight
+	loopDone      chan struct{}
+	stopOnce      sync.Once
+	handOverTimer clock.Timer
+	handOverEnded error
 
 	eventsMu             sync.Mutex
 	events               map[string]relayNotice
@@ -258,10 +279,13 @@ type sessionRelays struct {
 	beforeGapSettle      func(sessionID string, why relayCancelReason, revision uint64)
 
 	relays            map[string]*relayRun
+	stopped           map[string]*relayRun
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
+	listAsked         time.Time
 	gain              *bindEvidence
 	gaining           bool
+	passOwned         bool
 	registering       map[string]struct{}
 	listRefusedLogged bool
 	sweep             *sessionConsumerSweep
@@ -273,6 +297,7 @@ type sessionRelays struct {
 	restarts chan struct{}
 
 	framesMu                       sync.Mutex
+	repliesClosed                  bool
 	frames                         map[string]*relayFrame
 	noticeFrames                   map[string]string
 	refusedLoggedAt                time.Time
@@ -283,11 +308,19 @@ type sessionRelays struct {
 	forgotten                      map[string]relayReceipt
 	openReceipts, awaitingReceipts int
 	refusals                       map[string]map[relayRefusal]relayRefused
+	leftAnswers                    map[string]map[string]seqRanges
+	heldAnswers                    map[string]map[session.ExpiryKey]*heldRelayAnswer
+	waitingAnswers                 map[string]*answerWrite
+	stops                          map[string][]*stopEvidence
+	judgingAnswers                 map[string]bool
+	answerWrites                   sessionLocks
 	lines                          inflight
 	runStarts                      uint64
 
 	gaps                gapNotices
+	expiry              expiryWalker
 	beforeReconnectWait func(sessionID string)
+	beforeReply         func()
 	beforeProbe         func(sessionID string)
 	afterProbeLost      func(sessionID string, why relayCancelReason)
 }
@@ -298,12 +331,13 @@ type relayRefusal struct {
 }
 
 type relayRefused struct {
-	owner      *relayRun
-	firstNak   time.Time
-	naks       int
-	delivered  uint64
-	classes    uint8
-	lastActive time.Time
+	owner              *relayRun
+	firstNak           time.Time
+	naks               int
+	delivered          uint64
+	classes            uint8
+	noticeNotCanonical bool
+	lastActive         time.Time
 }
 
 const (
@@ -348,7 +382,13 @@ func makeRefusalRoom(refusals map[relayRefusal]relayRefused) (relayRefusal, rela
 	return stalest, evicted, true
 }
 
-func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) (relayRefusal, relayRefused, bool) {
+func (m *sessionRelays) edgeRefusedNotice(sessionID, streamID string, seq uint64) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	return m.refusals[sessionID][relayRefusal{streamID: streamID, seq: seq}].noticeNotCanonical
+}
+
+func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time, noticeNotCanonical bool) (relayRefusal, relayRefused, bool) {
 	refusals := m.sessionRefusalsLocked(frame.run.sessionID)
 	key := relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}
 	refused, noted := refusals[key]
@@ -362,6 +402,7 @@ func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) (rel
 		refused.firstNak = now
 	}
 	refused.naks++
+	refused.noticeNotCanonical = refused.noticeNotCanonical || noticeNotCanonical
 	refused.delivered = frame.delivered
 	refused.lastActive = now
 	if relayRunAtLeastAsNew(frame.run, refused.owner) {
@@ -520,7 +561,7 @@ const (
 	relayCancelSessionGone
 	relayCancelNewEpoch
 	relayCancelListenerStopping
-	relayCancelBindingLost
+	relayCancelTermEnded
 )
 
 func (r relayCancelReason) String() string {
@@ -533,8 +574,8 @@ func (r relayCancelReason) String() string {
 		return "new_epoch"
 	case relayCancelListenerStopping:
 		return "listener_stopping"
-	case relayCancelBindingLost:
-		return "binding_lost"
+	case relayCancelTermEnded:
+		return "term_ended"
 	default:
 		return "unknown"
 	}
@@ -561,6 +602,8 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 
 type relayRun struct {
 	sessionID         string
+	entry             session.SessionEntry
+	entryRevision     uint64
 	id                string
 	cancel            context.CancelCauseFunc
 	endedFor          atomic.Uint32
@@ -569,7 +612,9 @@ type relayRun struct {
 	done              chan struct{}
 	lockedAt, heardAt time.Time
 	sentFrame         bool
+	unresolvedNamed   bool
 	restartedAt       atomic.Uint64
+	attemptedAt       atomic.Uint64
 	resume            chan uint64
 	pausedOn          uint64
 	probe             *relayFrame
@@ -577,21 +622,46 @@ type relayRun struct {
 	consumerName      string
 	consumerCreated   time.Time
 	filter            []string
+	unfollowed        bool
 	answered          atomic.Bool
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
+	listAsked         time.Time
 	gain              *bindEvidence
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
 	lost              *bus.SessionPull
+	pull              *bus.SessionPull
+	requestLeft       time.Time
 	connLost          error
 	connLostOnMain    bool
+	missingUntil      time.Time
+	missingWait       time.Duration
 	sentSeq           uint64
 	startID           uint64
 	receiptBinding    uint64
 	proofFloorRead    time.Time
+	requeueRepeats    int
+	clamped           *clampedStart
 	exitMu            sync.Mutex
 	exiting           bool
+	standingMu        sync.Mutex
+	standing          *standingConsumer
+	lookOwed          bool
+}
+
+type clampedStart struct {
+	made  time.Time
+	keyed bool
+	key   *session.ExpiryKey
+}
+
+type standingConsumer struct {
+	ctx     context.Context
+	lost    context.CancelFunc
+	start   bus.SessionConsumerStart
+	handed  atomic.Uint64
+	looking bool
 }
 
 func (r *relayRun) decideEnd(ctx context.Context, cause relayCancelReason) relayCancelReason {
@@ -650,7 +720,7 @@ func (r *relayRun) exit() (uint64, bool) {
 }
 
 func (r *relayRun) owes(heard uint64) bool {
-	return heard > r.restartedAt.Load()
+	return heard > r.attemptedAt.Load()
 }
 
 func (r *relayRun) restartedBefore(heard uint64) bool {
@@ -658,11 +728,29 @@ func (r *relayRun) restartedBefore(heard uint64) bool {
 	return at != 0 && at < heard
 }
 
+func registeredAgain(was, now session.SessionEntry) bool {
+	return now.AdmissionToken != was.AdmissionToken || now.RepositoryGap == was.RepositoryGap
+}
+
 func (r *relayRun) dropWake() {
 	select {
 	case <-r.resume:
 	default:
 	}
+}
+
+func (r *relayRun) goesOnLooking(standing *standingConsumer) bool {
+	r.standingMu.Lock()
+	defer r.standingMu.Unlock()
+	standing.looking, r.lookOwed = r.lookOwed, false
+	return standing.looking
+}
+
+func (r *relayRun) consumerLeft(standing *standingConsumer) {
+	standing.lost()
+	r.standingMu.Lock()
+	defer r.standingMu.Unlock()
+	r.standing = nil
 }
 
 func (r *relayRun) waitPause(ctx context.Context, c clock.Clock, d time.Duration, from uint64) (goesOn, woken bool) {
@@ -714,11 +802,13 @@ func (r *relayRun) ended() bool {
 
 type relayFrame struct {
 	run            *relayRun
+	pull           *bus.SessionPull
 	acker          bus.SessionAcker
 	sentAt         time.Time
 	sentSeq        uint64
 	sentMark       uint64
 	delivered      uint64
+	sending        uint64
 	answered       bool
 	proofReply     string
 	proofEpoch     string
@@ -728,6 +818,7 @@ type relayFrame struct {
 	storedAt       time.Time
 	gap            bool
 	gapReason      bus.RelayGapReason
+	gapKey         *session.ExpiryKey
 	probed         bool
 	probeReply     string
 	probeReceipt   bool
@@ -737,10 +828,19 @@ type relayFrame struct {
 	item           contracts.Envelope
 	streamSeq      uint64
 	streamID       string
+	judgedBy       string
 	relay          *relayRecord
 	identity       *relayIdentity
 	again          bool
 	afterNak       bool
+	role           string
+	delivery       session.ExpiryDelivery
+	mail           session.ExpiryCandidate
+	handedOut      bool
+	withheld       *session.ExpiryDelivery
+	takenSince     bool
+	write          *answerWrite
+	recordedFirst  bool
 }
 
 const relayProofLimit = bus.SessionConsumerMaxAckPending
@@ -838,7 +938,8 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		pauseFirst:        listenerRelayPauseFirst,
 		nakDelay:          relayNakDelay,
 		pauseMax:          relayPauseMax,
-		receiptWait:       listenerRelayReceiptWait,
+		receiptWait:       listenerBuildDuration("relayReceiptWaitBuild", relayReceiptWaitBuild, relayReceiptWait),
+		replyReadWait:     relayReplyReadWait,
 		doneRangesBound:   relayDoneRangesBound,
 		floorReadInterval: relayFloorReadInterval,
 		handOverWait:      bus.SessionPullDrainWait,
@@ -846,6 +947,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		events:            map[string]relayNotice{},
 		wake:              make(chan struct{}, 1),
 		relays:            map[string]*relayRun{},
+		stopped:           map[string]*relayRun{},
 		restarts:          make(chan struct{}, relayRestartLimit),
 		frames:            map[string]*relayFrame{},
 		noticeFrames:      map[string]string{},
@@ -856,10 +958,12 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	}
 	m.ctx, m.cancel = context.WithCancelCause(context.Background())
 	m.handOverCtx, m.handOverEnd = context.WithCancelCause(context.Background())
+	m.entries = &storedEntries{sessions: cfg.sessions, stream: delivery.consumers, clock: m.clk, logger: cfg.logger, ctx: m.ctx, runs: &m.runs}
 	m.moves.epoch = m.bindEpoch
 	m.gaps.epoch = m.bindEpoch
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
 	delivery.relay = m
+	delivery.consumers.SetOwed(m.oldestOwed)
 	delivery.outcomes.follow(m)
 	m.gaps.delivery = delivery
 	delivery.gaps = &m.gaps
@@ -892,10 +996,10 @@ func (m *sessionRelays) setOwned(owned bool) {
 		return
 	}
 	if owned {
-		m.sweep.bindingGained()
+		m.sweep.termGained()
 	} else {
 		m.delivery.registrations.clear()
-		m.sweep.bindingLost()
+		m.sweep.termLost()
 	}
 	m.ownershipChanged = true
 	if !owned {
@@ -904,7 +1008,7 @@ func (m *sessionRelays) setOwned(owned bool) {
 		m.ownedBind = m.bindings.evidence()
 	}
 	m.eventsMu.Unlock()
-	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
+	m.logger.Info("session relays follow the receive-term election", slog.Bool("relaying", owned))
 	m.signal()
 }
 
@@ -961,21 +1065,58 @@ func (m *sessionRelays) signal() {
 	}
 }
 
-func (m *sessionRelays) stop(ctx context.Context) {
-	if m == nil {
+func (m *sessionRelays) beginStop() {
+	m.stopOnce.Do(func() {
+		if m.stopChange != nil {
+			m.stopChange()
+		}
+		m.eventsMu.Lock()
+		m.events = nil
+		m.eventsMu.Unlock()
+		ended := fmt.Errorf("the listener's stop gave its relays' hand-overs %s", m.handOverWait)
+		m.handOverEnded = ended
+		m.handOverTimer = m.clk().AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
+		m.cancel(relayCancelListenerStopping)
+	})
+}
+
+func (m *sessionRelays) waitReplyWrites(ctx context.Context) bool {
+	m.framesMu.Lock()
+	m.repliesClosed = true
+	m.framesMu.Unlock()
+	m.retryHeldAnswers()
+	m.lines.wait(ctx)
+	m.retryHeldAnswers()
+	return m.lines.wait(ctx)
+}
+
+func (m *sessionRelays) waitCleanStopWrites(ctx context.Context) {
+	if m == nil || m.cancel == nil {
 		return
 	}
-	m.stopChange()
-	m.eventsMu.Lock()
-	m.events = nil
-	m.eventsMu.Unlock()
-	ended := fmt.Errorf("the listener's stop gave its relays' hand-overs %s", m.handOverWait)
-	end := m.clk().AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
+	m.beginStop()
+	if !closedWithin(ctx, m.loopDone) {
+		m.logger.Warn("session relay loop still running before lease release")
+		return
+	}
+	if !m.runs.wait(ctx) {
+		m.logger.Warn("session relays still running before lease release")
+		return
+	}
+	if !m.waitReplyWrites(ctx) {
+		m.logger.Warn("session relay writes still in flight before lease release")
+	}
+}
+
+func (m *sessionRelays) stop(ctx context.Context) {
+	if m == nil || m.cancel == nil {
+		return
+	}
+	m.beginStop()
 	defer func() {
-		end.Stop()
-		m.handOverEnd(ended)
+		m.handOverTimer.Stop()
+		m.handOverEnd(m.handOverEnded)
 	}()
-	m.cancel(relayCancelListenerStopping)
 	if !closedWithin(ctx, m.loopDone) {
 		m.logger.Warn("session relay loop still running at shutdown")
 		return
@@ -983,7 +1124,7 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	if !m.runs.wait(ctx) {
 		m.logger.Warn("session relays still running at shutdown")
 	}
-	if !m.lines.wait(ctx) {
+	if !m.waitReplyWrites(ctx) {
 		m.logger.Warn("session relay lines still being written at shutdown")
 	}
 }
@@ -1000,6 +1141,7 @@ func (m *sessionRelays) loop() {
 		case now := <-prune.C:
 			m.sessions.PruneLapsed()
 			m.pruneAdmissions(now)
+			m.pruneStopped()
 			continue
 		case <-m.wake:
 		}
@@ -1024,16 +1166,18 @@ func (m *sessionRelays) loop() {
 		for {
 			if lost {
 				ownershipChanged = true
-				m.stopAll(relayCancelBindingLost)
+				m.stopAll(relayCancelTermEnded)
 			}
-			lost, owned, gain = m.takeOwnershipState()
+			var changed bool
+			changed, lost, owned, gain = m.takeOwnershipState()
+			ownershipChanged = ownershipChanged || changed
 			if !lost {
 				break
 			}
 		}
+		m.passOwned = owned
 		if ownershipChanged {
 			if !owned {
-				m.stopAll(relayCancelBindingLost)
 				observeLoopPass(false)
 				continue
 			}
@@ -1047,32 +1191,41 @@ func (m *sessionRelays) loop() {
 					events[entry.SessionID] = relayNotice{}
 				}
 			}
-			m.listedAt = m.delivery.mark()
-			m.listed = m.listConsumers()
-			m.sweep.bindingListed(m.listed)
+			m.listedAt, m.listAsked = m.delivery.mark(), m.clk().Now()
+			var complete bool
+			m.listed, complete = m.listConsumers()
+			m.eventsMu.Lock()
+			if !m.ownershipChanged {
+				if complete {
+					m.sweep.termListed(m.listed)
+				} else {
+					m.sweep.termListFailed()
+				}
+			}
+			m.eventsMu.Unlock()
 			observeGainStart(len(events))
 		}
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
 		}
 		m.listed, m.gain, m.gaining = nil, nil, false
-		observeLoopPass(m.owned.Load())
+		observeLoopPass(m.passOwned && m.owned.Load())
 	}
 }
 
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
-	if ours, why, revision := m.wanted(sessionID); !ours {
+	if ours, why, revision := m.wantedInPass(sessionID); !ours {
 		m.framesMu.Lock()
 		var ended relayCancelReason
 		if run != nil {
-			ended = run.stop(m.ctx, why)
+			ended = m.stopRun(sessionID, run, why)
 		}
 		delete(m.proofs, sessionID)
+		delete(m.heldAnswers, sessionID)
 		m.framesMu.Unlock()
 		if run != nil {
-			delete(m.relays, sessionID)
 			m.endReturnedRefusals(run, ended)
 			m.endRelayOf(run, ended)
 		}
@@ -1087,6 +1240,20 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		m.gaps.notWanted(sessionID, why, revision)
 		return
 	}
+	entry, revision, err := m.sessions.GetRevision(sessionID)
+	epochChanged, endDoubted := false, false
+	if run != nil && err == nil {
+		endDoubted = entry.EndDoubt != "" && entry.EndDoubt != run.entry.EndDoubt
+		epochChanged = entry.Epoch != run.entry.Epoch
+		if epochChanged {
+			event |= relayRestart
+		}
+		if epochChanged || revision != run.entryRevision && registeredAgain(run.entry, entry) {
+			event |= relayResume
+			notice.woke = max(notice.woke, m.delivery.mark())
+		}
+		run.entry, run.entryRevision = entry, revision
+	}
 	_, registering := m.registering[sessionID]
 	cause := startCauseOf(m.gaining, event, registering)
 	if event&relayRestart != 0 {
@@ -1098,18 +1265,21 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	}
 	switch {
 	case run == nil:
-		m.start(sessionID, nil, cause, "")
+		m.start(sessionID, entry, revision, nil, cause, "")
 	case run.ended():
 		if event&relayResume != 0 && run.owes(notice.woke) {
-			m.start(sessionID, run, cause, runReplacedResumedAfterEnd)
+			m.start(sessionID, entry, revision, run, cause, runReplacedResumedAfterEnd)
 		}
-	case event&relayRestart != 0 && run.restartedBefore(notice.heard):
+	case epochChanged || event&relayRestart != 0 && run.restartedBefore(notice.heard):
 		run.stop(m.ctx, relayCancelNewEpoch)
-		m.start(sessionID, run, cause, runReplacedNewEpoch)
+		m.start(sessionID, entry, revision, run, cause, runReplacedNewEpoch)
 	case event&relayResume != 0:
 		m.floorOffered(run, notice.floor)
+		if endDoubted {
+			m.lookAtEnd(run)
+		}
 		if !run.wake(notice.woke) && run.owes(notice.woke) {
-			m.start(sessionID, run, cause, runReplacedReturning)
+			m.start(sessionID, entry, revision, run, cause, runReplacedReturning)
 		}
 	}
 }
@@ -1124,26 +1294,62 @@ func (m *sessionRelays) pruneAdmissions(now time.Time) {
 
 func (m *sessionRelays) stopAll(reason relayCancelReason) {
 	for sessionID, run := range m.relays {
-		ended := run.stop(m.ctx, reason)
-		delete(m.relays, sessionID)
+		ended := m.stopRun(sessionID, run, reason)
 		m.endReturnedRefusals(run, ended)
 		m.consumerCounts().left(sessionID)
 		m.endRelayOf(run, ended)
 	}
+	m.repositoryGapsMu.Lock()
+	clear(m.repositoryGaps)
+	clear(m.givenBack)
+	m.repositoryGapsMu.Unlock()
 	observeStopAll(reason)
 }
 
-func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEvidence) {
+func (m *sessionRelays) stopRun(sessionID string, run *relayRun, reason relayCancelReason) relayCancelReason {
+	ended := run.stop(m.ctx, reason)
+	delete(m.relays, sessionID)
+	m.stopped[sessionID] = run
+	return ended
+}
+
+func (m *sessionRelays) pruneStopped() {
+	for sessionID, run := range m.stopped {
+		if run.ended() && !m.mayMeetOwnRequest(run) {
+			delete(m.stopped, sessionID)
+		}
+	}
+}
+
+// mayMeetOwnRequest says whether a pull request that a run of this listener could not take back can
+// still wait on the session's consumer. The run that sent it notes until when (handOver), each later
+// run of the session takes that over (start), and it goes with a restart that worked. It says nothing
+// of another listener's request.
+func (m *sessionRelays) mayMeetOwnRequest(run *relayRun) bool {
+	return m.clk().Now().Before(run.requestLeft)
+}
+
+func (m *sessionRelays) takeOwnershipState() (changed, lost, owned bool, evidence *bindEvidence) {
 	m.eventsMu.Lock()
 	defer m.eventsMu.Unlock()
-	lost = m.ownershipLost
-	m.ownershipLost = false
-	return lost, m.owned.Load(), m.ownedBind
+	changed, lost = m.ownershipChanged, m.ownershipLost
+	m.ownershipChanged, m.ownershipLost = false, false
+	return changed, lost, m.owned.Load(), m.ownedBind
+}
+
+func (m *sessionRelays) wantedInPass(sessionID string) (bool, relayCancelReason, uint64) {
+	if !m.passOwned {
+		return false, relayCancelTermEnded, 0
+	}
+	return m.wanted(sessionID)
 }
 
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
 	if !m.owned.Load() {
-		return false, relayCancelBindingLost, 0
+		return false, relayCancelTermEnded, 0
+	}
+	if m.delivery.configuredNoGrant() {
+		return false, relayCancelNotOurs, 0
 	}
 	entry, revision, err := m.sessions.GetRevision(sessionID)
 	if err != nil {
@@ -1247,16 +1453,19 @@ func (m *sessionRelays) proofForFrame(ctx context.Context, run *relayRun, key re
 	return proof.subject
 }
 
-func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
+func (m *sessionRelays) listConsumers() (map[string]*jetstream.ConsumerInfo, bool) {
+	if m.delivery.configuredNoGrant() {
+		return nil, false
+	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)
 	defer cancel()
-	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
+	listed, complete, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	for bus.Reconnected(ctx, err) {
-		listed, err = m.delivery.consumers.ListSessionConsumers(ctx)
+		listed, complete, err = m.delivery.consumers.ListSessionConsumers(ctx)
 	}
 	switch {
 	case err == nil:
-		return listed
+		return listed, complete
 	case consumerGrantRefused(err):
 		if !m.listRefusedLogged {
 			m.listRefusedLogged = true
@@ -1265,13 +1474,18 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 	default:
 		m.logger.Warn("session relays could not list the session consumers; each relay reads its own", slog.String("error", err.Error()))
 	}
-	return nil
+	return nil, false
 }
 
-func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
+func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revision uint64, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
+	before := m.stopped[sessionID]
+	delete(m.stopped, sessionID)
+	if previous != nil {
+		before = previous
+	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1288,8 +1502,9 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)
-		if previous != nil {
-			<-previous.done
+		if before != nil {
+			<-before.done
+			run.requestLeft = before.requestLeft
 		}
 		cause := m.relay(ctx, run)
 		if ended := run.endCause(ctx); ended != relayCancelUnknown {
@@ -1332,6 +1547,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 			outcome, lostFor = relayEnded, why
 		} else {
 			outcome = m.relayNATS(ctx, run)
+		}
+		if outcome != relayRewind {
+			m.forgetWithheld(run)
 		}
 		probeNext, probeWoken = false, false
 		if !run.heardAt.IsZero() && run.heardAt.Sub(run.lockedAt) >= relayRetryMax {
@@ -1404,6 +1622,15 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 			} else {
 				m.logRewind(run.sessionID, relayRewindReply)
 			}
+		case relayMissing:
+			m.forget(run, relayForgetPullEnd)
+			if run.lost != nil {
+				run.lost.Stop()
+				run.lost = nil
+			}
+			if !run.waitRetry(ctx, m.clk(), run.missingWait) {
+				return relayCancelUnknown
+			}
 		case relayRetry:
 			if !run.waitRetry(ctx, m.clk(), retry) {
 				return relayCancelUnknown
@@ -1425,28 +1652,31 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 
 // restart restarts the session's consumer at its ack floor with its current filter and starts
 // pulling it. A pull of nil comes with the outcome to return: relayEnded when the relay was stopped
-// or pauses (the session has no consumer, which its next registration creates, or the grant does
-// not carry session consumers), relayReconnected when a request of it lost its connection
-// (relayRun.connLost), and relayRetry otherwise. Every one of them returns with the session's
+// or pauses (the session has had no consumer for relayMissingBound, and its next registration
+// creates one, or the grant does not carry session consumers), relayMissing when the session has no
+// consumer and the relay looks again (lookAgain), relayReconnected when a request of it lost its
+// connection (relayRun.connLost), and relayRetry otherwise. Every one of them returns with the session's
 // lock and the restart's turn released, so a restart whose request a disconnect cut off holds
 // neither while the relay waits for the connection to come back (relay), and a registration of
 // the session takes the lock at once.
 //
-// The restart that follows a pull of the run that itself ended (relayRun.lost) keeps the consumer
-// only when nothing awaits an ack and the server reports no waiting pull request for it
+// The restart that follows a pull of the run that itself ended (relayRun.lost), or a pull that an
+// earlier run of the session could not take back (mayMeetOwnRequest), keeps the consumer
+// only when the server reports no waiting pull request for it
 // (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
 // floor: a pull lost with its connection can leave the server a request that the old connection's
 // subscription reaches until the server reads that connection's close, which nothing on the
 // client can take away, and a consumer kept with that request waiting would hand it the next
 // message stored, which the session would then be sent only once the consumer's ack wait had
-// passed. Every other restart keeps a consumer with nothing awaiting an ack
-// (bus.SessionConsumers.RestartAtFloor).
+// passed.
 //
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
-// restart loses the session's position. Only a consumer missing with no start pending (never
-// created, or removed after its inactive threshold) pauses the relay until the next registration.
+// restart loses the session's position. A consumer missing with no start pending was never created,
+// was removed after its inactive threshold, or was deleted by another listener's restart, which
+// creates it again: the relay looks again (lookAgain) and pauses until the next registration only
+// once the consumer has been missing for relayMissingBound.
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
@@ -1471,9 +1701,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // interest row outlived the budget lets the restart reach (fenceFilterWrite leaves that filter
 // unjudged), still pulls, rather than waiting out a retry backoff on a hub that is only slow.
 //
-// The first restart of a run the burst of gaining the durable binding started has the session's
+// The first restart of a run the burst of gaining the receive term started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
-// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
+// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no consumer call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
 // as well.
 //
@@ -1482,15 +1712,20 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // start and its filter's settling are done and the lock is released, before the pull; each waits
 // on the run's context, and a run cancelled while one held it returns relayEnded. Every other
 // build passes both at once.
+//
+// A relay's restart whose consumer call gets no answer still drops the kept registration, so the
+// session's next heartbeat takes the full path and is refused while the hub stays silent.
 func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	sessionID := run.sessionID
 	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
-	if listed := run.listed; listed != nil {
-		run.listed = nil
+	listed := run.listed
+	run.listed = nil
+	if listed != nil && !run.listAsked.Before(run.requestLeft) {
+		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
-		run.lockedAt, run.sentFrame = m.clk().Now(), false
+		run.relock(m.clk().Now())
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		locked := bus.WithLockHeld(callCtx)
@@ -1500,14 +1735,13 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return m.storedFilterFailed(run, read, err)
 		}
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
+		var publish func()
 		if err == nil && kept {
-			run.restartedAt.Store(run.listedAt)
+			publish = m.restarted(run, run.listedAt, start, filter)
 		}
 		unlock()
 		if err == nil && kept {
-			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
-			m.consumerCounts().started(sessionID, start)
-			m.relayStarted(run, start)
+			publish()
 			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
 				return bus.SessionConsumerStart{}, nil, relayEnded
 			}
@@ -1541,13 +1775,14 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
-	run.lockedAt, run.sentFrame = m.clk().Now(), false
+	run.relock(m.clk().Now())
 	if m.delivery.inFlight(sessionID) != nil {
 		unlock()
 		m.logger.Info("session relay paused: the session's consumer create is in flight; its landing starts the relay", slog.String("session_id", sessionID))
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
 	at := m.delivery.mark()
+	run.attemptedAt.Store(at)
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	locked := bus.WithLockHeld(callCtx)
@@ -1557,10 +1792,19 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
-	if run.lost != nil {
+	switch {
+	case run.unfollowed:
+		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter)
+	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run):
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
-	} else {
+	default:
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
+	}
+	if err == nil {
+		run.missingUntil = time.Time{}
+	}
+	if start.Clamped {
+		run.clamped = &clampedStart{made: start.CreatedAt}
 	}
 	if start.Created || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
@@ -1570,8 +1814,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil || !consumerCallAnswered(err) {
 		holds, settleLost = m.settleFilter(locked, sessionID, revision)
 	}
+	var publish func()
 	if err == nil && settleLost == nil && !holds {
-		run.restartedAt.Store(at)
+		publish = m.restarted(run, at, start, filter)
 	}
 	unlock()
 	if err == nil && settleLost != nil {
@@ -1581,19 +1826,74 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
-		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
-		m.consumerCounts().started(sessionID, start)
-		m.relayStarted(run, start)
+		publish()
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
 		var pull *bus.SessionPull
-		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
+		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, bus.PullRequeued(start.Requeued)); err == nil {
 			run.dropWake()
 			return start, pull, relayRetry
 		}
 	}
 	return m.restartFailed(ctx, run, err)
+}
+
+func (m *sessionRelays) consumerStands(ctx context.Context, run *relayRun, start bus.SessionConsumerStart) *standingConsumer {
+	standing := &standingConsumer{start: start}
+	standing.ctx, standing.lost = context.WithCancel(ctx)
+	run.standingMu.Lock()
+	defer run.standingMu.Unlock()
+	run.standing = standing
+	m.beginLookLocked(run, start.Unsettled)
+	return standing
+}
+
+func (m *sessionRelays) lookAtEnd(run *relayRun) {
+	run.standingMu.Lock()
+	defer run.standingMu.Unlock()
+	run.lookOwed = true
+	m.beginLookLocked(run, false)
+}
+
+func (m *sessionRelays) beginLookLocked(run *relayRun, unsettled bool) {
+	standing := run.standing
+	if standing == nil || standing.looking || !unsettled && !run.lookOwed {
+		return
+	}
+	standing.looking = true
+	if !unsettled {
+		run.lookOwed = false
+	}
+	m.runs.Go(func() { m.settleEnd(run, standing, unsettled) })
+}
+
+func (m *sessionRelays) settleEnd(run *relayRun, standing *standingConsumer, unsettled bool) {
+	start := standing.start
+	for {
+		if unsettled && m.clk().Sleep(standing.ctx, relaySettleEvery) != nil {
+			return
+		}
+		call, cancel := clock.WithShownTimeout(m.clk(), standing.ctx, relayRestartCallBudget())
+		gone, doubt, err := m.delivery.consumers.SettleEnd(call, run.sessionID, start, standing.handed.Load())
+		cancel()
+		switch {
+		case standing.ctx.Err() != nil:
+			return
+		case err != nil:
+			m.logger.Warn("session relay could not ask whether the stream lost messages; retrying",
+				slog.String("session_id", run.sessionID), slog.String("error", err.Error()))
+		case gone:
+			m.logger.Warn("session relay restarts the session's consumer: the stream lost messages that the consumer was past",
+				slog.String("session_id", run.sessionID), slog.Uint64("consumer_start", start.StartSeq), slog.Uint64("delivered", start.PriorDelivered))
+			standing.lost()
+			return
+		}
+		unsettled = doubt
+		if !unsettled && !run.goesOnLooking(standing) {
+			return
+		}
+	}
 }
 
 func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, start bus.SessionConsumerStart) {
@@ -1620,6 +1920,13 @@ func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, s
 
 func relayRestartCallBudget() time.Duration {
 	return storeRequestWaitOr(sessionConsumerCallTimeout)
+}
+
+func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
+	run.restartedAt.Store(at)
+	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
+	m.consumerCounts().started(run.sessionID, start)
+	return m.relayStarted(run, start)
 }
 
 func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, rebuildRead, error) {
@@ -1716,8 +2023,8 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 	case ctx.Err() != nil:
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrNoSessionConsumerName):
-		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-			m.consumerCounts().foundNone(ctx, sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) && m.lookAgain(ctx, run) {
+			return bus.SessionConsumerStart{}, nil, relayMissing
 		}
 		m.delivery.registrations.mark(sessionID)
 		m.logger.Info("session relay paused: the session has no consumer; its next registration creates one", slog.String("session_id", sessionID))
@@ -1732,6 +2039,25 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 		m.logger.Warn("session relay could not restart the session's consumer; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
+}
+
+func (m *sessionRelays) lookAgain(ctx context.Context, run *relayRun) bool {
+	now := m.clk().Now()
+	newLoss := m.consumerCounts().foundNone(ctx, run.sessionID)
+	if ctx.Err() != nil {
+		return false
+	}
+	m.delivery.registrations.mark(run.sessionID)
+	if newLoss || run.missingUntil.IsZero() {
+		run.missingUntil, run.missingWait = now.Add(relayMissingBound), relayRetryFirst
+		m.logger.Info("session relay found no consumer for the session; it looks again before it pauses",
+			slog.String("session_id", run.sessionID), slog.String("bound", relayMissingBound.String()))
+	} else {
+		run.missingWait *= 2
+	}
+	left := run.missingUntil.Sub(now)
+	run.missingWait = min(run.missingWait, left)
+	return left > 0
 }
 
 const (
@@ -1770,7 +2096,7 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 		without: met.NewFixedGauge(sessionsWithoutConsumerMetric,
 			"Sessions whose relay on this listener found no consumer and that have not had one since: no registration, repair or relay start has given them one, and their relay has not left this listener"),
 		missing: met.NewFixedCounter(consumerMissingMetric,
-			"Restarts of a session's relay on this listener that found no consumer for the session"),
+			"Restarts of a session's relay on this listener that found no consumer for the session, one for each time it went missing"),
 		restarts: met.NewFixedCounter(consumerRestartsMetric,
 			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
 			metrics.Label{Name: "reason", Values: []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair}}),
@@ -1778,19 +2104,22 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 	}
 }
 
-func (c *sessionConsumerCounts) foundNone(ctx context.Context, sessionID string) {
+func (c *sessionConsumerCounts) foundNone(ctx context.Context, sessionID string) bool {
 	if c == nil {
-		return
+		return false
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if ctx.Err() != nil {
-		c.mu.Unlock()
-		return
+		return false
+	}
+	if _, lacked := c.lacking[sessionID]; lacked {
+		return false
 	}
 	c.missing.Inc()
 	c.lacking[sessionID] = struct{}{}
 	c.without.Set(float64(len(c.lacking)))
-	c.mu.Unlock()
+	return true
 }
 
 func (c *sessionConsumerCounts) clear(sessionID string) bool {
@@ -1827,7 +2156,7 @@ func (c *sessionConsumerCounts) started(sessionID string, start bus.SessionConsu
 	}
 	c.clear(sessionID)
 	switch {
-	case start.Redeliver:
+	case start.Created && start.Redeliver:
 		c.restarts.Inc(consumerRestartRedeliver)
 	case start.Created:
 		c.restarts.Inc(metrics.Other)
@@ -1957,8 +2286,9 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	stored, _, err := bus.BoundedOnConnection(ctx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
 		return m.cfg.client.JS().GetMsg(bus.Stream, frame.streamSeq, nats.Context(ctx))
 	})
+	eventline.APIError("sessionRelays.probeIncarnationMatches", "STREAM.MSG.GET", err)
 	switch {
-	case errors.Is(err, nats.ErrMsgNotFound):
+	case bus.LeaderReturnedNoMessage(err):
 		return nil, nil, probeMismatch
 	case err != nil:
 		return unread("message", err)
@@ -1993,19 +2323,41 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 			return true, relayCancelUnknown
 		}
 	}
-	unlock := m.delivery.locks.lock(run.sessionID)
-	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-	_, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame)
-	if incarnation == probeMatches {
-		if frame.probeReceipt {
-			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
-		} else {
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+	waits := frame.write != nil && frame.recordedFirst
+	if frame.probeReceipt {
+		sent := false
+		m.settleMatchingProbe(ctx, run, frame, func(ctx context.Context) {
+			nakUntil = m.sendOwedReceipt(ctx, frame)
+			sent = nakUntil.IsZero()
+			if sent && !waits {
+				m.acknowledgeAnswered(frame)
+			}
+		})
+		if !sent || !waits {
+			return m.waitProbeRetry(ctx, nakUntil), relayCancelUnknown
 		}
 	}
-	cancel()
-	unlock()
+	if waits {
+		m.keepAnswer(frame)
+		select {
+		case <-frame.write.ended:
+		case <-ctx.Done():
+			return false, relayCancelUnknown
+		}
+	}
+	m.settleMatchingProbe(ctx, run, frame, func(context.Context) { m.acknowledgeAnswered(frame) })
 	return m.waitProbeRetry(ctx, nakUntil), relayCancelUnknown
+}
+
+func (m *sessionRelays) settleMatchingProbe(ctx context.Context, run *relayRun, frame *relayFrame, settle func(context.Context)) {
+	unlock := m.delivery.locks.lock(run.sessionID)
+	defer unlock()
+	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	defer cancel()
+	locked := bus.WithLockHeld(callCtx)
+	if _, _, incarnation := m.probeIncarnationMatches(locked, run, frame); incarnation == probeMatches {
+		settle(locked)
+	}
 }
 
 func (m *sessionRelays) waitProbeRetry(ctx context.Context, until time.Time) bool {
@@ -2100,20 +2452,30 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		return relayPaused, relayCancelUnknown
 	}
 	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
+		run.unfollowed = true
 		return rewind(filterChanged)
 	}
 	filter, err := m.probedFilter(locked, run.sessionID)
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
-	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(filter, matches) && !slices.ContainsFunc(bus.SessionOwnSubjects(run.sessionID), matches) {
+	run.unfollowed = !slices.ContainsFunc(bus.SessionConsumerFilters(bus.SessionOwnSubjects(run.sessionID), filter), matches)
+	if run.unfollowed || !slices.Equal(filter, run.filter) {
 		return rewind(filterChanged)
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
-		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, framePasses(), func() bool {
-		return m.reserveProbeTakeover(run, frame)
-	})
+		StreamSeq: stored.Sequence, ConsumerSeq: frame.delivery.Number, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
+	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	checked, verdict := m.sourceVerdict(msg, checked, refusal)
+	taken := roleFrameResult{}
+	if refusal != "" && verdict.source == nil {
+		refuseStoredFrame(m.cfg, msg.Subject, msg.Data, refusal)
+	}
+	if refusal == "" {
+		verdict, taken = m.judgeCheckedFrame(callCtx, run.sessionID, frame.streamID, msg, checked, verdict, func() bool {
+			return m.reserveProbeTakeover(run, frame)
+		})
+	}
 	if taken.handled {
 		if taken.ended {
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -2125,14 +2487,18 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.framesMu.Unlock()
 		return rewind(relayRewindRoleTakenOver)
 	}
+	verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, run.sessionID, m.logger)
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
-	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
+	msg, resolved, err := m.resolveCICopy(callCtx, run, frame.streamID, msg)
 	if err != nil {
+		m.logger.Warn("session relay could not resolve a CI copy reference; it pauses and sends the frame again",
+			slog.String("session_id", run.sessionID), slog.String("subject", msg.Subject),
+			slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
 		return relayPaused, relayCancelUnknown
 	}
-	if !found {
+	if resolved.action != framePass {
 		return rewind(relayRewindMismatch)
 	}
 	if ctx.Err() != nil {
@@ -2149,6 +2515,10 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.framesMu.Unlock()
 		return rewind(relayRewindReply)
 	}
+	if frame.gapKey != nil && !m.expiryFrameCarries(run.sessionID, *frame.gapKey) {
+		frame.gapKey = nil
+		frame.gap, frame.gapReason = gapWithoutNotice(frame.gapMark)
+	}
 	notice := owed != "" && owed != frame.gapMark
 	if owed != "" {
 		if !frame.gap {
@@ -2156,7 +2526,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		}
 		frame.gapMark = owed
 	}
+	frame.judgedBy = verdict.judgedBy
 	frame.sentAt, frame.sentMark, frame.again = m.clk().Now(), m.delivery.mark(), true
+	frame.sending++
 	run.pausedOn = frame.sentMark
 	deadline := frame.sentAt.Add(m.receiptWait)
 	m.framesMu.Unlock()
@@ -2189,6 +2561,13 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 }
 
+type readyFrame struct {
+	msg     bus.SessionMessage
+	role    string
+	verdict frameVerdict
+	mail    shownMail
+}
+
 func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
 	sessionID := run.sessionID
 	if m.repositories != nil {
@@ -2203,6 +2582,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if pull == nil {
 		return outcome
 	}
+	run.pull = pull
+	m.expiryPulls(run, pull)
 	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	m.recordLastFloor(recordCtx, sessionID, start)
 	cancelRecord()
@@ -2237,21 +2618,188 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
 		return relayRetry
 	}
-	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, bus.RelayGapRetention, "", ""
+	streamID, gapReason, owed, carried := start.StreamID, bus.RelayGapRetention, "", ""
+	earlier := map[uint64]uint64{}
+	if start.Requeued > 0 {
+		if came, err := pull.AwaitRequeued(ctx, start); err == nil && came == 0 && run.requeueRepeats < relayRequeueRepeats {
+			run.requeueRepeats++
+			m.logger.Info("session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
+				slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("repeat", run.requeueRepeats))
+			return relayRewind
+		}
+	}
+	run.requeueRepeats = 0
+	front := &session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: start.FirstSeq - 1}
+	if clamped := run.clamped; clamped != nil {
+		if !clamped.keyed {
+			clamped.key, clamped.keyed = m.clampedKey(sessionID, streamID, start.FirstSeq, clamped.made), true
+		}
+		front = clamped.key
+	}
+	owesFront := func() bool {
+		if run.clamped != nil {
+			return front == nil || !m.gapConfirmed(sessionID, *front)
+		}
+		return start.Gap && m.frontGap(sessionID, streamID, start.AckFloor, start.FirstSeq, nil)
+	}
+	gap := owesFront()
+	var gone *session.ExpiryKey
+	if gap {
+		gone = front
+	}
+	var notice *expiryNotice
+	if gone != nil {
+		entry, _ := m.sessions.Get(sessionID)
+		notice = &expiryNotice{key: *gone, confirms: entry.ConfirmsGap, front: true}
+	}
+	judged := m.judgeExpiryStart(ctx, sessionID, start, gone)
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
+	standing := m.consumerStands(ctx, run, start)
+	defer run.consumerLeft(standing)
+	take := func(msg bus.SessionMessage) (frame readyFrame, shows bool) {
+		standing.handed.Store(max(standing.handed.Load(), msg.StreamSeq))
+		again := start.HandedOutBefore(msg)
+		if start.Requeued > 0 && msg.StreamSeq <= start.PriorDelivered {
+			if before, seen := earlier[msg.StreamSeq]; !seen || msg.Delivered <= before {
+				earlier[msg.StreamSeq] = msg.Delivered - 1
+			}
+			msg.Delivered -= earlier[msg.StreamSeq]
+		}
+		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+		checked, rules := m.sourceVerdict(msg, checked, refusal)
+		mail := m.takeExpiry(run, streamID, msg, checked, rules.reason, again)
+		if refusal != "" {
+			m.refuse(run, streamID, msg, "", rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules))
+			return readyFrame{}, false
+		}
+		if m.answersRepeat(run, streamID, msg) {
+			return readyFrame{}, false
+		}
+		if lane := m.laneVerdict(ctx, sessionID, msg); lane.action != framePass {
+			rules = lane
+		}
+		verdict, taken := m.judgeCheckedFrame(ctx, sessionID, streamID, msg, checked, rules, nil)
+		if taken.handled {
+			if taken.ended {
+				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
+			}
+			return readyFrame{}, false
+		}
+		verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, sessionID, m.logger)
+		switch verdict.action {
+		case frameHold:
+			return readyFrame{}, false
+		case frameGiveBack:
+			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
+				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, a message to a role of a private project that the session still holds, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
+			}
+			return readyFrame{}, false
+		case frameAnswerUnknown:
+			mark, err := m.noteRepositoryGap(ctx, sessionID)
+			if err != nil {
+				m.giveBackWithheld(sessionID, msg, err)
+				return readyFrame{}, false
+			}
+			gap, gapReason, owed = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld), mark
+			m.refuse(run, streamID, msg, checked.Role(), verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict))
+			return readyFrame{}, false
+		case frameDrop:
+			m.endGiveBacks(sessionID, verdict)
+			role := checked.Role()
+			if verdict.reason == withheldAnotherSessionForm || verdict.reason == withheldSessionList {
+				role = ""
+			}
+			m.refuse(run, streamID, msg, role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict))
+			return readyFrame{}, false
+		}
+		msg, resolved, err := m.resolveCICopy(ctx, run, streamID, msg)
+		if err != nil {
+			named, nakErr := m.giveBackUnresolvedCopy(run, msg, err)
+			if named {
+				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
+					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
+			}
+			return readyFrame{}, false
+		}
+		if resolved.action != framePass {
+			acked := m.acknowledgeWithheld(sessionID, streamID, msg, resolved)
+			if resolved.source != nil {
+				m.refuse(run, streamID, msg, checked.Role(), resolved.reason, acked)
+			} else if acked {
+				m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
+			}
+			return readyFrame{}, false
+		}
+		return readyFrame{msg: msg, role: checked.Role(), verdict: verdict, mail: mail}, true
+	}
+	show := func(frame readyFrame) (outcome relayOutcome, ended bool) {
+		if owed == "" {
+			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
+				owed = mark
+				gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld)
+			}
+		}
+		m.endGiveBacks(sessionID, frame.verdict)
+		frame.msg.Data = frame.verdict.data(frame.msg.Data)
+		if notice != nil && !owesFront() {
+			gap, gapReason = gapWithoutNotice(owed)
+			notice = nil
+		}
+		if notice == nil {
+			select {
+			case ready := <-judged:
+				if m.expiryFrameCarries(sessionID, ready.key) {
+					notice = ready
+					gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRetention)
+				}
+			default:
+			}
+		}
+		if notice != nil && notice.front {
+			m.frontFramed(run, notice.key)
+		}
+		source := frameSource{role: frame.role, streamID: streamID, judgedBy: frame.verdict.judgedBy}
+		if err := m.publishFrame(ctx, run, frame.msg, source, gap, gapReason, owed, notice); err != nil {
+			if ctx.Err() != nil {
+				return relayEnded, true
+			}
+			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return relayRetry, true
+		}
+		run.sentFrame = true
+		run.clamped = nil
+		if notice != nil {
+			if told := *notice; !told.confirms {
+				m.runs.Go(func() { m.expiryTold(context.WithoutCancel(ctx), sessionID, told.key) })
+			}
+			notice = nil
+		}
+		if owed != "" {
+			m.repositoryGapSent(ctx, sessionID, owed)
+			carried = owed
+		}
+		gap, gapReason, owed = false, bus.RelayGapRetention, ""
+		return relayEnded, false
+	}
 	for {
-		next := ctx
+		if standing.ctx.Err() != nil && ctx.Err() == nil {
+			return relayRewind
+		}
+		next := standing.ctx
 		cancelNext := context.CancelFunc(func() {})
 		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
 			c := m.clk()
 			if !c.Now().Before(deadline) {
-				if m.rememberProbe(run, sent) {
+				m.readReplies(ctx)
+				if deadline, sent, waiting = m.receiptDeadline(run); waiting && !c.Now().Before(deadline) && m.rememberProbe(run, sent) {
 					return relayPaused
 				}
 				continue
 			}
-			next, cancelNext = c.WithDeadline(ctx, deadline)
+			next, cancelNext = c.WithDeadline(standing.ctx, deadline)
 		}
 		msg, err := pull.Next(next)
 		cancelNext()
@@ -2259,78 +2807,50 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			if ctx.Err() != nil {
 				return relayEnded
 			}
-			if errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, context.DeadlineExceeded) || standing.ctx.Err() != nil {
 				continue
 			}
 			endedByPull = true
 			return m.pullEnded(run, err)
 		}
-		verdict, taken := m.judgeFrame(ctx, sessionID, msg, m.laneVerdict(ctx, sessionID, msg), nil)
-		if taken.handled {
-			if taken.ended {
-				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
-			}
+		first, shows := take(msg)
+		if !shows {
 			continue
 		}
-		switch verdict.action {
-		case frameHold:
-			continue
-		case frameGiveBack:
-			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
-				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
-					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
-			}
-			continue
-		case frameAnswerUnknown:
-			mark, err := m.noteRepositoryGap(ctx, sessionID)
+		frames := []readyFrame{first}
+		for first.mail.due && m.moreHandedOut(standing.ctx, run, pull, start, len(frames)) {
+			msg, err := pull.Next(standing.ctx)
 			if err != nil {
-				m.giveBackWithheld(sessionID, msg, err)
-				continue
+				break
 			}
-			gap, gapReason, owed = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld), mark
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
-			continue
-		case frameDrop:
-			m.endGiveBacks(sessionID, verdict)
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
-			continue
-		}
-		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
-		if err != nil {
-			nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
-			if msg.Delivered <= 1 || nakErr != nil {
-				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
-					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
-					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
-			}
-			continue
-		}
-		if !found {
-			m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent")
-			continue
-		}
-		if owed == "" {
-			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
-				owed = mark
-				gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld)
+			if frame, shows := take(msg); shows {
+				frames = append(frames, frame)
 			}
 		}
-		m.endGiveBacks(sessionID, verdict)
-		msg.Data = verdict.data(msg.Data)
-		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
+		if err := m.oweShown(ctx, run, streamID, frames); err != nil {
 			if ctx.Err() != nil {
 				return relayEnded
 			}
-			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			m.logger.Warn("session relay could not record as owed to the session the messages that it is about to show again; restarting at the ack floor",
+				slog.String("session_id", sessionID), slog.Uint64("stream_seq", first.msg.StreamSeq), slog.Int("messages", len(frames)), slog.String("error", err.Error()))
 			return relayRetry
 		}
-		run.sentFrame = true
-		if owed != "" {
-			m.repositoryGapSent(ctx, sessionID, owed)
-			carried = owed
+		for _, frame := range frames {
+			if outcome, ended := show(frame); ended {
+				return outcome
+			}
 		}
-		gap, gapReason, owed = false, bus.RelayGapRetention, ""
 	}
+}
+
+func (m *sessionRelays) moreHandedOut(ctx context.Context, run *relayRun, pull *bus.SessionPull, start bus.SessionConsumerStart, taken int) bool {
+	m.framesMu.Lock()
+	full := len(run.outstanding)+taken >= m.delivery.consumers.MaxAckPending()
+	m.framesMu.Unlock()
+	if full {
+		return pull.HoldsHandedOut(start)
+	}
+	return pull.AwaitHandedOut(ctx, start)
 }
 
 func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
@@ -2338,9 +2858,13 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 		m.handOverBegins(run.sessionID, reason)
 	}
 	_ = pull.Detach(m.handOverCtx)
+	m.readReplies(m.handOverCtx)
 	returned, err := m.release(run)
 	fromPull, pullErr := pull.Release(m.handOverCtx)
 	returned += fromPull
+	if pull.MayLeaveRequest() {
+		run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
+	}
 	whole, failed := relayHandOverLines(reason)
 	if err := errors.Join(err, pullErr); err != nil {
 		m.logger.Warn(failed,
@@ -2416,53 +2940,104 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	delete(m.repositoryGaps, sessionID)
 }
 
-func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, rules frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+	if refusal := checked.Refusal(); refusal != "" {
+		return frameDrops(refusal), roleFrameResult{}
+	}
+	if strings.HasPrefix(msg.Subject, native.SessionListPrefix) {
+		return frameDrops(withheldSessionList), roleFrameResult{}
+	}
 	formOf, underForm := formSession(msg.Subject)
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
 	}
-	if lane.action != framePass {
-		return lane, roleFrameResult{}
+	if rules.action != framePass {
+		return rules, roleFrameResult{}
 	}
 	afterTakeover := m.private != nil && (underForm || strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix))
 	verdict := framePasses()
 	if !afterTakeover {
-		if verdict = m.edgeWithholds(sessionID, msg); verdict.action != framePass {
+		if verdict = m.withholds(sessionID, streamID, msg, checked); verdict.action != framePass {
 			return verdict, roleFrameResult{}
 		}
 	}
-	if taken := m.takeOverFrame(ctx, sessionID, msg, reserve); taken.handled {
+	if taken := m.takeOverCheckedFrame(ctx, sessionID, streamID, msg, checked, reserve); taken.handled {
 		return verdict, taken
 	}
 	if afterTakeover {
-		verdict = m.edgeWithholds(sessionID, msg)
+		if verdict = m.withholds(sessionID, streamID, msg, checked); verdict.unnamedRole {
+			verdict = frameGivesBack()
+		}
 	}
 	return verdict, roleFrameResult{}
 }
 
-func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
-	if m.repositories == nil {
-		return m.privateWithholds(sessionID, msg)
+func (m *sessionRelays) withholds(sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame) frameVerdict {
+	place := storedMessagePlace{streamID: streamID, seq: msg.StreamSeq}
+	covered := m.entries.cover(place)
+	verdict := m.edgeCheckedWithholds(sessionID, msg, checked)
+	if covered || checked.Refusal() != "" || verdict.action != frameDrop && verdict.action != frameAnswerUnknown {
+		return verdict
 	}
+	m.entries.ask(place)
+	return frameGivesBack()
+}
+
+func (m *sessionRelays) edgeCheckedWithholds(sessionID string, msg bus.SessionMessage, checked copyrules.StoredFrame) frameVerdict {
+	if refusal := checked.Refusal(); refusal != "" {
+		return frameDrops(refusal)
+	}
+	if m.repositories == nil {
+		return m.privateCheckedWithholds(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
+	}
+	return m.edgeJudges(sessionID, func(projects []string) frameVerdict {
+		scope := checkedCopyScope(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, checked)
+		verdict := edgeFrameVerdict(m.repositories, projects, scope)
+		if verdict.action == framePass && scope.text.Event != nil {
+			verdict.judgedBy = oauthwire.JoinProjects(projects)
+		}
+		return verdict
+	})
+}
+
+func (m *sessionRelays) edgeJudges(sessionID string, judge func(projects []string) frameVerdict) frameVerdict {
 	projects, admitted := m.delivery.admissions.of(sessionID)
 	if !admitted {
 		return frameHolds()
 	}
-	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
+	narrowing := false
+	if m.sessions != nil {
+		var names bool
+		entry, _ := m.sessions.Get(sessionID)
+		if names, narrowing = entryNames(m.sessions, entry, projects); !names {
+			return frameGivesBack()
+		}
+	}
+	verdict := judge(projects)
+	if narrowing && verdict.action != framePass {
+		return frameGivesBack()
+	}
+	return verdict
 }
 
-func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {
+func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, verdict frameVerdict) bool {
+	reason := verdict.reason
 	who := "edge listener"
 	if m.repositories == nil {
 		who = "listener"
 	}
 	switch {
+	case verdict.source != nil:
+		m.cfg.reportSourceRefusal(originCopyRelay, sessionID, "", msg.Subject, msg.Header.Get(nats.MsgIdHdr), streamID, msg.StreamSeq, *verdict.source)
 	case laneRefusal(reason):
 		m.cfg.laneRefused.Inc([2]string{"reason", reason}, [2]string{"path", laneRefusedRelay})
 	case m.repositories != nil:
 		m.repositories.withheld.Inc([2]string{"reason", reason})
 	default:
 		m.privateWithheld.Inc([2]string{"reason", reason})
+	}
+	if !m.settleWithheld(sessionID, streamID, msg) {
+		return false
 	}
 	if err := msg.Ack(); err != nil {
 		m.logger.Warn(who+" could not acknowledge a frame it withholds; the consumer delivers it again",
@@ -2522,8 +3097,16 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 	return relayRetry
 }
 
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, owed string) error {
-	attempt, publication := bus.DirectSendOnFrame(run.sessionID, streamID, msg)
+// frameSource says where a frame's message came from: the role it was sent to, the stream that holds it, and the projects
+// that its reader was judged by.
+type frameSource struct {
+	role     string
+	streamID string
+	judgedBy string
+}
+
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, source frameSource, gap bool, gapReason bus.RelayGapReason, owed string, notice *expiryNotice) error {
+	attempt, publication := bus.DirectSendOnFrame(run.sessionID, source.streamID, msg)
 	proofReply := m.proofForFrame(ctx, run, relayReceiptPublication{attempt: attempt, publication: publication})
 	replySession := run.sessionID
 	if proofReply != "" {
@@ -2531,10 +3114,15 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	}
 	reply := bus.SessionReplySubject(m.inbox, replySession)
 	token := reply[len(m.inbox)+len(run.sessionID)+2:]
-	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
-		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
-	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
-		frame.receipt = receipt
+	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, sending: 1, gapMark: owed,
+		reply: reply, subject: msg.Subject, streamID: source.streamID, streamSeq: msg.StreamSeq, role: source.role, judgedBy: source.judgedBy, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
+	if notice != nil && notice.confirms {
+		frame.gapKey = &notice.key
+	}
+	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; strings.HasPrefix(receipt.ID, receiptKeyPrefix) {
+		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
+			frame.item, frame.receipt = item, receipt
+		}
 	}
 	if proofReply != "" {
 		frame.proofReply, frame.proofEpoch = proofReply, publication.Epoch
@@ -2547,16 +3135,23 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	}
 	run.outstanding[token] = frame
 	run.unanswered = append(run.unanswered, frame)
+	frame.pull = run.pull
+	if frame.pull != nil {
+		frame.pull.FrameSent()
+	}
 	m.frames[token] = frame
-	frame.relay = run.relay
+	if frame.relay = run.relay; frame.relay != nil {
+		progress := frame.relay.expiry.progress
+		frame.delivery, frame.mail = progress.Delivery(msg.ConsumerSeq), progress.Unsettled(msg.StreamSeq)
+		frame.handedOut = progress.HandedOutBefore(msg.StreamSeq, msg.StoredAt)
+	}
 	m.frameRecordedLocked(frame, msg)
 	m.framesMu.Unlock()
-	err := m.sendFrame(ctx, run, msg, frame)
-	if err != nil {
+	if err := m.sendFrame(ctx, run, msg, frame); err != nil {
 		m.framePublishFailed(frame)
 		return err
 	}
-	m.gaps.frameSent(run.sessionID, gap)
+	m.gaps.frameSent(run.sessionID, gap && (notice == nil || notice.front))
 	m.framePublished(frame)
 	return nil
 }
@@ -2567,9 +3162,16 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	msg.Subject = shown
 	header := bus.RelayFrameHeader(shown, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	bus.MarkRelayScope(header, scope)
+	if frame.gapKey != nil {
+		header.Set(bus.RelayHeaderGapStreamID, frame.gapKey.StreamID)
+		header.Set(bus.RelayHeaderGapStreamSeq, strconv.FormatUint(frame.gapKey.Sequence, 10))
+	}
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
 		header.Set(relayHeaderFirstHandlingReply, frame.proofReply)
+	}
+	if frame.sending > 1 {
+		header.Set(relayHeaderSending, strconv.FormatUint(frame.sending, 10))
 	}
 	out := &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
@@ -2581,6 +3183,18 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {
 		return err
+	}
+	if frame.gapKey != nil {
+		header.Del(bus.RelayHeaderGapStreamID)
+		header.Del(bus.RelayHeaderGapStreamSeq)
+		header.Del(bus.RelayHeaderGap)
+		header.Del(bus.RelayHeaderGapReason)
+		if gap, reason := gapWithoutNotice(frame.gapMark); gap {
+			bus.MarkRelayGap(header, reason)
+		}
+		if err := m.delivery.consumers.Publish(ctx, out); !errors.As(err, &tooLarge) {
+			return err
+		}
 	}
 	if frame.proofReply != "" {
 		header.Del(relayHeaderFirstHandling)
@@ -2596,10 +3210,10 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		}
 	}
 	out.Reply = m.noticeReply(run, frame.reply)
-	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
+	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, frame.judgedBy, tooLarge); err != nil {
 		return err
 	}
-	m.refuse(run, frame.streamID, msg, refusalTooLarge, false)
+	m.refuse(run, frame.streamID, msg, "", refusalTooLarge, false)
 	return nil
 }
 
@@ -2623,6 +3237,12 @@ func (f *relayFrame) noticeToken() string {
 		return ""
 	}
 	return replyLastToken(f.noticeReply)
+}
+
+func (m *sessionRelays) readReplies(ctx context.Context) {
+	readCtx, cancel := context.WithTimeout(ctx, m.replyReadWait)
+	defer cancel()
+	_ = m.delivery.consumers.ReadDelivered(readCtx)
 }
 
 func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool) {
@@ -2674,7 +3294,7 @@ func (m *sessionRelays) forget(run *relayRun, cause relayForgetCause) map[string
 // redelivery budget. Each delivery still raises the message's delivery count, which the nak
 // ladder climbs by (relayNakDelayFor), so a message handed over to a next owner whose pull waits
 // on the same consumer is naked a rung higher the next time the session refuses it. A next owner
-// that starts through restart recreates the consumer, so where every hand-over nak reaches the
+// that starts through restart counts from its first delivery, so where every hand-over nak reaches the
 // consumer before the restarted next owner's pull request does, the count and the ladder start
 // again at 1; handOver says when a later nak brings the message back as delivery 2. It returns
 // how many messages it returned, and the naks that failed as one error, so that the run's one
@@ -2705,7 +3325,31 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 	return first << shift
 }
 
+func (r *relayRun) relock(at time.Time) {
+	r.lockedAt, r.sentFrame, r.unresolvedNamed = at, false, false
+}
+
+func (r *relayRun) namesUnresolvedCopy(delivered uint64, giveBackFailed bool) bool {
+	first := !r.unresolvedNamed
+	r.unresolvedNamed = true
+	return first || delivered <= 1 || giveBackFailed
+}
+
+func (m *sessionRelays) giveBackUnresolvedCopy(run *relayRun, msg bus.SessionMessage, err error) (named bool, nakErr error) {
+	delay, repeat := relayNakDelayFor(m.nakDelay, msg.Delivered), false
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		m.missingCopiesMu.Lock()
+		repeat = m.missingCopies.Due(m.clk().Now(), delay)
+		m.missingCopiesMu.Unlock()
+	}
+	nakErr = msg.NakWithDelay(delay)
+	return run.namesUnresolvedCopy(msg.Delivered, nakErr != nil) || repeat, nakErr
+}
+
 func (m *sessionRelays) onReply(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
 	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
 	if !ok {
 		return
@@ -2717,8 +3361,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if proofToken, proof := relayProofToken(token); proof {
 		if key, ok := relayFirstHandling(msg.Data); ok {
 			m.framesMu.Lock()
-			if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
-				m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
 			}
 			m.framesMu.Unlock()
 		}
@@ -2726,6 +3372,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
 	countedWithheld, reason := relayAnswerOf(msg)
+	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
 	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
 		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
 	var (
@@ -2744,6 +3391,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 	}
 	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
 	awaited, notice := token, false
 	if frameToken, ok := m.noticeFrames[token]; ok {
 		awaited, notice = frameToken, true
@@ -2752,7 +3403,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	live := frame != nil
 	var receipt relayReceipt
 	if live {
-		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, notice: notice}
+		receipt = frame.receiptOf(notice)
 	} else {
 		if !withheld && !isClass && !isSummary {
 			if proofToken, ok := relayTransportProofToken(token); ok {
@@ -2811,10 +3462,60 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
 		countedWithheld, reason = true, refusalTooLarge
 	}
-	m.replyCountedLocked(receipt.relay, receipt.identity, reply, countedWithheld, reason)
+	if withheld && (receipt.heard || receipt.withheld || namesEarlierSending(msg, receipt.sending)) {
+		if countedWithheld {
+			m.refusalCountedLocked(receipt, reason)
+		}
+		m.framesMu.Unlock()
+		return
+	}
+	if receipt.withheld {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+		m.hostAfterWithheldLocked(token, receipt, reply)
+		m.framesMu.Unlock()
+		return
+	}
+	if !withheld && !live {
+		receipt.heard = true
+		m.forgotten[token] = receipt
+	}
+	var completed session.ExpiryKey
+	switch {
+	case live:
+		completed = session.ExpiryKey{StreamID: frame.streamID, Sequence: frame.streamSeq}
+	case receipt.identity != nil:
+		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
+	}
+	var word *session.ExpiryDelivery
+	if withheld {
+		word = &receipt.delivery
+	}
+	var write *answerWrite
+	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !m.expiryAnsweredLocked(receipt.relay, completed, word)
+	switch {
+	case countedWithheld && takenSince:
+		m.refusalCountedLocked(receipt, reason)
+	case withheld && !countedWithheld && reply == bus.RelayReplyNak:
+		m.givenBackLocked(receipt)
+	default:
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	}
+	if reply == bus.RelayReplyDone && !takenSince {
+		if m.expiryAnswerCountsLocked(sessionID, completed) || m.markedElsewhere(receipt) {
+			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
+			write = m.writeAnswerLocked(sessionID, completed, word)
+		}
+		if withheld {
+			m.keepWithheldLocked(token, receipt)
+		}
+	}
 	if !live {
 		m.framesMu.Unlock()
 		return
+	}
+	frame.withheld, frame.takenSince, frame.write, frame.recordedFirst = word, takenSince, write, recordedFirst
+	if frame.pull != nil && !frame.answered {
+		frame.pull.FrameAnswered(withheld)
 	}
 	if !withheld && frame.proofReply != "" {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
@@ -2832,7 +3533,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	switch reply {
 	case bus.RelayReplyNak:
 		notedAt = m.clk().Now()
-		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt))
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, noticeNotCanonical))
 	case bus.RelayReplyDone:
 		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
 			takenAt = m.clk().Now()
@@ -2841,7 +3542,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			takenLine = false
 		}
 		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
-		if owesReceipt && !frame.probed {
+		if (owesReceipt || write != nil) && !frame.probed {
 			m.lines.Add()
 		}
 	}
@@ -2874,13 +3575,19 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	case reply == bus.RelayReplyProgress:
 		err = frame.acker.InProgress()
 	case reply == bus.RelayReplyDone:
-		if owesReceipt {
+		switch {
+		case owesReceipt:
 			go func() {
 				defer m.lines.Done()
 				m.settleOwedReceipt(context.Background(), frame)
 			}()
-		} else {
-			err = frame.acker.Ack()
+		case write != nil:
+			go func() {
+				defer m.lines.Done()
+				m.acknowledgeAnswered(frame)
+			}()
+		default:
+			m.acknowledgeAnswered(frame)
 		}
 	case reply == bus.RelayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
@@ -2918,13 +3625,44 @@ func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt,
 	m.lines.Add()
 	go func() {
 		defer m.lines.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), directSendProofWriteBudget)
-		defer cancel()
-		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
-			!errors.Is(err, bus.ErrCursorMoved) {
-			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID))
+		if err := m.keepDirectSendRecord(directSendAcceptTime, func(ctx context.Context) error {
+			return m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at)
+		}); err != nil && !errors.Is(err, bus.ErrCursorMoved) {
+			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID), slog.String("error", err.Error()))
 		}
 	}()
+}
+
+func (m *sessionRelays) recordDirectSendOrigin(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication) <-chan struct{} {
+	ended := make(chan struct{})
+	m.lines.Add()
+	go func() {
+		defer m.lines.Done()
+		defer close(ended)
+		if err := m.keepDirectSendRecord(directSendUnprovenTime, func(ctx context.Context) error {
+			return m.cfg.client.RecordDirectSendOrigin(ctx, attempt, publication)
+		}); err != nil {
+			m.logger.Warn("listener could not record a direct Send's origin", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID), slog.String("error", err.Error()))
+		}
+	}()
+	return ended
+}
+
+func (m *sessionRelays) keepDirectSendRecord(within time.Duration, write func(context.Context) error) error {
+	clk := m.cfg.clk()
+	lasting, cancel := clk.WithTimeout(m.ctx, within)
+	defer cancel()
+	for pause := directSendRecordPause; ; pause = min(2*pause, time.Second) {
+		ctx, cancel := clock.WithShownTimeout(clk, context.Background(), directSendProofWriteBudget)
+		err := write(ctx)
+		cancel()
+		if err == nil || errors.Is(err, bus.ErrCursorMoved) || errors.Is(err, bus.ErrInvalidSubject) {
+			return err
+		}
+		if clk.Sleep(lasting, pause) != nil {
+			return err
+		}
+	}
 }
 
 func relayFirstHandling(data []byte) (string, bool) {
@@ -3014,7 +3752,9 @@ func (m *sessionRelays) scheduleReMark(sessionID string) {
 }
 
 func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
-	if err := json.Unmarshal(data, item); err != nil {
+	decoded, err := roleframe.DecodeEnvelope(data)
+	*item = decoded
+	if err != nil {
 		return err
 	}
 	if err := contracts.ValidateWire(data); err != nil {

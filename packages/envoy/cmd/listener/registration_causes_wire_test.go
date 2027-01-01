@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -30,7 +32,9 @@ const causeWireOwnMark = "the wire's own connection"
 
 func watchCauseWire(t *testing.T, url string, subjects ...string) *causeWire {
 	t.Helper()
-	w := &causeWire{conn: testnats.Connect(t, url), messages: make(chan *natsgo.Msg, 1<<16), mark: "causewire.mark." + id.New()}
+	// The mark goes out on the listener's own connections, so it is a subject every shared listener's
+	// grant may publish, and one that neither the stream nor any listener takes.
+	w := &causeWire{conn: testnats.Connect(t, url), messages: make(chan *natsgo.Msg, 1<<16), mark: bus.NotificationTopicPrefix + "causewire.mark." + id.New()}
 	if len(subjects) == 0 {
 		subjects = []string{"$JS.API.>"}
 	}

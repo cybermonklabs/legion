@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Claude Code session in a tmux pane gets its Stop control back when the Claude Code mod is
+  slow to answer the state read that the session makes when it starts or when the mod links
+  again. The session reads the mod's state again, with a bound that doubles from 1 second to
+  30 seconds, until the mod answers or unlinks, and Stop comes back once the mod answers.
+  Before, one read that took more than a second could leave Stop off until the mod linked again
+  or Claude Code restarted. A state answer that shows no change no longer cancels a Stop or a
+  Send that is in progress.
+time: 2026-12-28T22:51:56.962228624Z
+custom:
+    Issue: LINUX-2501

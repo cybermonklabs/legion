@@ -14,25 +14,37 @@
 # and listseed.ID("document", 2), the list seed's small one. An issue's spec filter is the spec's
 # own id ({artifact_id}), since the filter matches the anchor's artifact id.
 #
-# Format, one route per line (README.md, "Route mix"):
-#   <weight> <caller> <identity: person|agent|token> GET <path template>
+# Format, one route per line (README.md, "Run a step"):
+#   <weight> <caller> <identity: person|agent|token> GET <path template> [trees]
 # person sends X-Dispatch-User: person-<0..6>; agent the stack's shared bearer; token one of those
 # people's own agent tokens (tokens.json, which loadgen seed-lists mints). {event_head} is the
-# event log's newest id when the run began.
+# event log's newest id when the run began. trees sends Dispatch-Trees: 1, the web app's ask for
+# display trees. Each route that builds them is split evenly between lines with and without it, the
+# lines with it under a caller label of their own, since the server keeps the two answers apart.
 
 # GET /api/v1/issues/{key}/comments: 184.0
-61 pod agent GET /api/v1/issues/{key}/comments
-61 pod agent GET /api/v1/issues/{key}/comments?artifact={artifact_id}
-61 pod agent GET /api/v1/issues/{key}/comments?order=activity&limit=20
-0.4 pod agent GET /api/v1/issues/LS-1/comments
-0.3 pod agent GET /api/v1/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37
-0.3 pod agent GET /api/v1/issues/LS-1/comments?order=activity&limit=20
+30.5 pod agent GET /api/v1/issues/{key}/comments
+30.5 pod-trees agent GET /api/v1/issues/{key}/comments trees
+30.5 pod agent GET /api/v1/issues/{key}/comments?artifact={artifact_id}
+30.5 pod-trees agent GET /api/v1/issues/{key}/comments?artifact={artifact_id} trees
+30.5 pod agent GET /api/v1/issues/{key}/comments?order=activity&limit=20
+30.5 pod-trees agent GET /api/v1/issues/{key}/comments?order=activity&limit=20 trees
+0.2 pod agent GET /api/v1/issues/LS-1/comments
+0.2 pod-trees agent GET /api/v1/issues/LS-1/comments trees
+0.15 pod agent GET /api/v1/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37
+0.15 pod-trees agent GET /api/v1/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37 trees
+0.15 pod agent GET /api/v1/issues/LS-1/comments?order=activity&limit=20
+0.15 pod-trees agent GET /api/v1/issues/LS-1/comments?order=activity&limit=20 trees
 
 # GET /api/v1/issues/{key}/events: 44.5
-21.75 cli agent GET /api/v1/issues/{key}/events?after=0&limit=200
-21.75 cli agent GET /api/v1/issues/{key}/events?order=desc&limit=1
-0.5 cli agent GET /api/v1/issues/LS-1/events?after=0&limit=200
-0.5 cli agent GET /api/v1/issues/LS-1/events?order=desc&limit=1
+10.875 cli agent GET /api/v1/issues/{key}/events?after=0&limit=200
+10.875 cli-trees agent GET /api/v1/issues/{key}/events?after=0&limit=200 trees
+10.875 cli agent GET /api/v1/issues/{key}/events?order=desc&limit=1
+10.875 cli-trees agent GET /api/v1/issues/{key}/events?order=desc&limit=1 trees
+0.25 cli agent GET /api/v1/issues/LS-1/events?after=0&limit=200
+0.25 cli-trees agent GET /api/v1/issues/LS-1/events?after=0&limit=200 trees
+0.25 cli agent GET /api/v1/issues/LS-1/events?order=desc&limit=1
+0.25 cli-trees agent GET /api/v1/issues/LS-1/events?order=desc&limit=1 trees
 
 # GET /api/v1/whoami: 33.3, the shared token and a personal token
 16.65 pod agent GET /api/v1/whoami
@@ -45,7 +57,8 @@
 10.4 browser person GET /auth/whoami
 
 # GET /api/v1/events/log: 2.0
-2 pod agent GET /api/v1/events/log?after={event_head}&limit=1000
+1 pod agent GET /api/v1/events/log?after={event_head}&limit=1000
+1 pod-trees agent GET /api/v1/events/log?after={event_head}&limit=1000 trees
 
 # GET /api/v1/me/agents/state: 1.6, person-0 to person-6
 1.6 browser person GET /api/v1/me/agents/state
@@ -54,31 +67,43 @@
 1 browser person GET /api/v1/me/state
 
 # GET /api/v1/artifacts/{id}/comments: 1.0, the big document and a small one
-0.5 pod agent GET /api/v1/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
-0.5 pod agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments
+0.25 pod agent GET /api/v1/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
+0.25 pod-trees agent GET /api/v1/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments trees
+0.25 pod agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments
+0.25 pod-trees agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments trees
 
-# GET /api/v2/agents: 1.0, limit=200 at offset 0, 11400 and 22800
-0.34 browser person GET /api/v2/agents?limit=200&offset=0
-0.33 browser person GET /api/v2/agents?limit=200&offset=11400
-0.33 browser person GET /api/v2/agents?limit=200&offset=22800
+# GET /api/v2/agents: 1.0, limit=200 at the head, in the middle and at the last full page.
+# The two positions name sessions of the roster front, which lists 22,890 with the step's 1,000.
+0.34 browser person GET /api/v2/agents?limit=200
+0.33 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-10944
+0.33 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-21689
 
 # GET /api/v2/me/marks: 1.0, no kind, kind=agent and kind=issue
 0.34 browser person GET /api/v2/me/marks
 0.33 browser person GET /api/v2/me/marks?kind=agent
 0.33 browser person GET /api/v2/me/marks?kind=issue
 
-# GET /api/v2/issues/{key}/comments: 1.0, the big issue at its first and last page
-0.5 cli token GET /api/v2/issues/LS-1/comments?offset=0
-0.5 cli token GET /api/v2/issues/LS-1/comments?offset=9950
+# GET /api/v2/issues/{key}/comments: 1.0, the big issue at its first and last page and at 5000
+0.16 cli token GET /api/v2/issues/LS-1/comments?offset=0
+0.16 cli-trees token GET /api/v2/issues/LS-1/comments?offset=0 trees
+0.17 cli token GET /api/v2/issues/LS-1/comments?offset=5000
+0.17 cli-trees token GET /api/v2/issues/LS-1/comments?offset=5000 trees
+0.17 cli token GET /api/v2/issues/LS-1/comments?offset=9950
+0.17 cli-trees token GET /api/v2/issues/LS-1/comments?offset=9950 trees
 
-# GET /api/v2/artifacts/{id}/comments: 1.0, the big document
-1 cli token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
+# GET /api/v2/artifacts/{id}/comments: 1.0, the big document at its first page and at 5000
+0.25 cli token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
+0.25 cli-trees token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments trees
+0.25 cli token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?offset=5000
+0.25 cli-trees token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments?offset=5000 trees
 
 # GET /api/v2/issues/{key}/events: 1.0, the big issue
-1 cli token GET /api/v2/issues/LS-1/events
+0.5 cli token GET /api/v2/issues/LS-1/events
+0.5 cli-trees token GET /api/v2/issues/LS-1/events trees
 
 # GET /api/v2/events: 1.0
-1 cli token GET /api/v2/events?limit=200
+0.5 cli token GET /api/v2/events?limit=200
+0.5 cli-trees token GET /api/v2/events?limit=200 trees
 
 # GET /api/v2/me: 1.0, each credential kind
 0.34 browser person GET /api/v2/me

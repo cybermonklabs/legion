@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,8 +28,10 @@ import (
 // the oldest event at or below ID of the destination arm's kind (a person's, of the five types
 // that carry a person's words) whose publication the outbox had not settled when the read took
 // the position, zero where none was: the outbox records each destination it reached as it reaches
-// it (outbox.recordBatch), and stops changing an event's destinations only once it sets
-// published_at, so such an event can reach the session after the read, below ID.
+// it (outbox.recordBatch), and, but for one late write, stops changing an event's destinations once
+// it sets published_at, so such an event can reach the session after the read, below ID. The late
+// write is of a process that could not record a session's copy in time: it names the session once
+// the event is published (outbox's late_copies.go), and no position shows it.
 type Position struct {
 	ID        int64
 	CreatedAt time.Time
@@ -175,7 +178,7 @@ const cursorCheckQuery = `
 // through a row: a follow-up under a command's waiting notice decides the command's outcome, so
 // a message the session writes names its parent's in_reply_to too, read through messages; a
 // comment the session writes in an ask's thread makes the session a follower of the ask
-// (asks.PlanFollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
+// (asks.FollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
 // a session that renews another session's approval request hands it back (ask.handed_back) and
 // follows it with no ask.follower_added either, so each of the session's own events of an ask
 // names the ask's thread; and a session's reply to a mention brings the mentioned comment into
@@ -244,7 +247,8 @@ var touchedQuery = `
 	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
 
 var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.answered', 'ask.resolved') then 'ask'
-		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", ` and f.id is not null and f.event <= $3`)
+		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", `
+		where f.id is not null and f.event <= $3`)
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
 // $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind through the
@@ -252,7 +256,7 @@ var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.ans
 // (migration 0030), events_comment_created_id, events_message_state. reached says whether the
 // event is one of query's S1 for the session (destinationTest, with the window's start $2 and the
 // session's topic $3), or one of the same events whose published_destinations hold one of
-// Dispatch's forms of its copy $10 (dispatchForms). The test sits in the select list, and
+// the other forms of its copy $10 (readOtherForms). The test sits in the select list, and
 // touchedSources materializes these rows before it reads it, so none of it reaches the scan,
 // whose where clause then implies the predicate of no other partial index of events that it could
 // AND in and read whole: a where clause that held the person's actor implies those of
@@ -268,7 +272,7 @@ func touchedEventsOf(types, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       ((` + destinationTest("$2", "$3") + `)
-		        or (` + onForms("$10") + ` and e.created_at >= $2)) as reached
+		        or (` + onForms("$2", "$10::text[]") + `)) as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }
@@ -285,7 +289,7 @@ var touchedFilter = sourceFilter{
 
 // touchedSources is the sources of query held to the touched items: $1 the session, $2 the
 // window's start, $3 the session's topic, $4 to $8 the touched items (touchedEvents,
-// touchedFilter) and $10 Dispatch's forms of its copy. Its destination arm is the touched events
+// touchedFilter) and $10 the other forms of its copy. Its destination arm is the touched events
 // that reached the session.
 func touchedSources(commandOutcomes bool) string {
 	return `
@@ -314,10 +318,10 @@ func reachStatement(commandOutcomes bool) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", "$9", false) + `
 	where ` + readablePost("$9", false) + `
 	union all
-	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", "$9", false) + `
 	where c.author->>'kind' = 'user' and ` + readablePost("$9", false) + `
 	union all
 	select 'message', x.id
@@ -356,7 +360,7 @@ var (
 func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var err error
 		if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
 			return err
@@ -364,7 +368,11 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
 			return err
 		}
-		forms, err := readDispatchForms(ctx, tx, session)
+		hidden, err := OutOfSight(ctx, tx, viewer, session)
+		if err != nil || hidden {
+			return err
+		}
+		forms, err := readOtherForms(ctx, tx, session)
 		if err != nil {
 			return err
 		}
@@ -434,7 +442,7 @@ func (t touchedItems) empty() bool {
 }
 
 // readTouched lists the items touchedQuery names after after, up to upTo, and the late
-// publications on Dispatch's forms of the session's copy, forms, that formsTouchedQuery names. It
+// publications on the other forms of the session's copy, forms, that formsTouchedQuery names. It
 // re-reads late publications from after's Unsettled, but from no earlier than since or than
 // Window before after's event.
 func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string, after Position, upTo int64, since time.Time) (touchedItems, error) {
@@ -478,10 +486,10 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string,
 	}
 	rows, err = tx.Query(ctx, formsTouchedQuery, forms, *unsettled, after.ID)
 	if err != nil {
-		return touchedItems{}, fmt.Errorf("read the touched items on Dispatch's forms: %w", err)
+		return touchedItems{}, fmt.Errorf("read the touched items on the other forms: %w", err)
 	}
 	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, add); err != nil {
-		return touchedItems{}, fmt.Errorf("read the touched items on Dispatch's forms: %w", err)
+		return touchedItems{}, fmt.Errorf("read the touched items on the other forms: %w", err)
 	}
 	return touched, nil
 }

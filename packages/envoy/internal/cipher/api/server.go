@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -204,9 +205,23 @@ type Deps struct {
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
 	// last beat read. Nil is a broker that never falls behind a head of that kind.
 	PolicyReady func() error
+	// LoginReady reports whether the NATS auth service that this process runs may keep the pod out of
+	// its Services: nil once the hub has accepted it or has given no answer for 10 seconds, and nil for
+	// good after that, since the pod serves tokens too. Before that GET /healthz answers 503
+	// LOGIN_LEVEL_REFUSED for ErrLoginRefused and 503 LOGIN_LEVEL_PENDING for any other error, so the
+	// rollout of a release that the hub refuses stops at its first pod. Nil is a broker that runs no
+	// auth service.
+	LoginReady func() error
 	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
 	// neither.
 	NATSHold NATSHold
+	// NATSEnds is the operator's route that ends a pod of a service or a Google account's tokens at the NATS
+	// hub. Every Deps mounts it, and NATSHold's operator is its one caller.
+	NATSEnds NATSEnds
+	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
+	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
+	// refuses every caller 403 not_operator, as the zero NATSHold does.
+	SessionPaths SessionPaths
 	// DatabasePing is the Postgres ping GET /healthz answers from; nil means Enroll.Store.Pool.Ping.
 	// RegisterEdge sets the edge's to a one-second cache over it (cachedPing).
 	DatabasePing func(context.Context) error
@@ -317,6 +332,12 @@ func Register(mux *http.ServeMux, deps Deps) {
 		(deps.NATSHold.Store.Pool == nil || deps.NATSHold.Store.Schema == "") {
 		panic("api: Deps.NATSHold needs Store.Pool and Store.Schema of the hold's tables")
 	}
+	if deps.NATSEnds.On && (deps.NATSEnds.Store.Pool == nil || deps.NATSEnds.Store.Schema == "" || deps.NATSEnds.Account == nil) {
+		panic("api: Deps.NATSEnds needs Store.Pool, Store.Schema and Account where the cut is on")
+	}
+	if deps.SessionPaths.Token != nil && deps.SessionPaths.Store == nil {
+		panic("api: Deps.SessionPaths.Token needs the Store of the sessions' paths")
+	}
 	for key := range deps.SettingsFields {
 		if slices.Contains(fixedSettingsFields, key) {
 			panic("api: Deps.SettingsFields holds " + key + ", a fixed field of GET /v1/settings")
@@ -376,7 +397,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
 	for _, route := range routes() {
-		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
+		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath) {
 			continue
 		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
@@ -434,8 +455,8 @@ const (
 // never mistaken for a bad credential; and an identity token whose check reached no verdict,
 // because its issuer's discovery document or key set could not be read, is no bad credential
 // either: 503 ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable), issuer_unavailable on
-// the NATS writer hold's routes. A route a ServiceAccount token authenticates — one a
-// listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
+// the NATS writer hold's and a session path's routes. A route a ServiceAccount token authenticates —
+// one a listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
 // and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
 // bucket. A route declaring readsTokensBack spends DefaultIntrospectionLimit, and the other
 // classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After.
@@ -443,9 +464,9 @@ const (
 // A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
-// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) spend that bucket before the
-// operator's token is verified, for the same reason, and the approval page's routes spend it
-// too: see the authSignIn case.
+// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) and a session path's
+// (sessionMoveAuth) spend that bucket before the caller's token is verified, for the same reason,
+// and the approval page's routes spend it too: see the authSignIn case.
 // A session route and a launcher route ask the hold gate after authenticate, as their own step in
 // handle (routeHandler.hold).
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
@@ -475,6 +496,11 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
+	case authSessionMove:
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
+			return caller{}, false
+		}
+		return s.sessionMoveCaller(w, r)
 	case authHoldRead:
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
@@ -710,8 +736,8 @@ func issuerNamed(w http.ResponseWriter, verified identity.Caller, issuers []stri
 // the token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE
 // with Retry-After. Without it the wait runs to the read's own timeout, 10 seconds for either read
 // (oidc.DefaultKeysFetchTimeout, and the bound of one discovery attempt), longer than the bound of
-// every bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
-// wire.OAuthDeadline's 8): the bound ends the request first, and a check whose request has ended
+// each bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
+// wire.OAuthDeadline's 8) but POST /v1/access-losses (wire.LossesDeadline's 15): the bound ends the request first, and a check whose request has ended
 // is oidc.ErrCancelled, a 401 refusal of a token that may be sound. The 503 needs only to be
 // written, which takes milliseconds of the reserve even on a loaded pod. The rest is for a wait the
 // cached set answered, whose route goes on to its own work: 2 seconds is what the token exchange
@@ -735,8 +761,9 @@ const identityKeysReserve = 2 * time.Second
 // handle arms a route's bound before the check, so a request reaches its check with a little
 // less than its bound left. Under wire.RelayedDeadline's 4 seconds that is less than twice the
 // reserve: the request keeps a little under 2 seconds, and its wait ends halfway from its check to
-// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route with no bound of
-// its own runs under wire.RequestDeadline, 45 seconds, and keeps the whole 2 seconds too, but its
+// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route under
+// wire.LossesDeadline's 15, or one with no bound of its own, which runs under
+// wire.RequestDeadline, 45 seconds, keeps the whole 2 seconds too, but its
 // wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first. A ctx
 // with no deadline is answered as it is, as ReadContext answers one: the wait then ends with the
 // request or at the read's own timeout.
@@ -876,17 +903,27 @@ func bearer(r *http.Request) string {
 // maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	switch _, err := decoder.Token(); {
+	case err == nil:
+		return errors.New("body must contain one JSON value")
+	case !errors.Is(err, io.EOF):
+		return err
+	}
+	return nil
+}
+
 // readJSON decodes r's body as exactly one JSON value into v: at most maxJSONBodyBytes (413
 // REQUEST_TOO_LARGE), no field v does not declare and nothing after the value (400 with
 // invalidCode). It writes the refusal itself and reports whether decoding succeeded.
 func readJSON(w http.ResponseWriter, r *http.Request, v any, invalidCode string) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(v)
-	if err == nil && decoder.More() {
-		err = errors.New("body must contain one JSON value")
-	}
+	err := decodeJSONBody(w, r, v)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil:
@@ -1068,11 +1105,11 @@ func writeMemberKindUncheckable(w http.ResponseWriter, what string, err error) b
 
 // writeJSON answers status with v, which is one of this package's named response types: the
 // broker's generated HTTP reference (cmd/cipher-refgen) documents each route's answer
-// from that type's fields and refuses a value it cannot name.
-func writeJSON(w http.ResponseWriter, status int, v any) {
+// from that type's fields and refuses a value it cannot name. It returns the encoder's error.
+func writeJSON(w http.ResponseWriter, status int, v any) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	return json.NewEncoder(w).Encode(v)
 }
 
 // stateResponse is what a denial, a cancel or a revoke answers: wire.StateResponse itself, named
@@ -1081,9 +1118,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // (handlers_introspect.go).
 type stateResponse = wire.StateResponse
 
+// ErrLoginRefused is what Deps.LoginReady returns where the NATS hub refuses this release's auth service.
+var ErrLoginRefused = errors.New("the NATS hub refuses each login level this broker's auth service offers, or its key")
+
 // healthResponse is GET /healthz's answer while the broker is not draining, its proxy holds an
-// intermediate, it can reach Postgres and the committed policy head is one it can reach. No
-// refusal has a type of its own: each is the ordinary
+// intermediate, it can reach Postgres, the committed policy head is one it can reach and its NATS
+// auth service has had its hub's answer. No refusal has a type of its own: each is the ordinary
 // broker error object writeError writes, so this stays the route's one named response type.
 type healthResponse struct {
 	// "ok".
@@ -1112,6 +1152,16 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 	if s.deps.PolicyReady != nil {
 		if err := s.deps.PolicyReady(); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", err.Error())
+			return
+		}
+	}
+	if s.deps.LoginReady != nil {
+		switch err := s.deps.LoginReady(); {
+		case errors.Is(err, ErrLoginRefused):
+			writeError(w, http.StatusServiceUnavailable, "LOGIN_LEVEL_REFUSED", err.Error())
+			return
+		case err != nil:
+			writeError(w, http.StatusServiceUnavailable, "LOGIN_LEVEL_PENDING", err.Error())
 			return
 		}
 	}

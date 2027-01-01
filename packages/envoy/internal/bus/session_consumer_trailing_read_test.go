@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -88,7 +90,7 @@ func TestARestartKeepsAConsumerWhoseNextSequenceIsPastOnlyATrailingRead(t *testi
 }
 
 // If this test fails because it is brittle, delete it.
-func TestARestartCreatesAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t *testing.T) {
+func TestARestartStartsAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)
 	const session = "ses_trailing_awaiting"
@@ -98,7 +100,7 @@ func TestARestartCreatesAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t 
 	setTrailingReads(consumers, trailingFor)
 	start := restartAtFloor(t, consumers, session)
 	if start.StartSeq != stored[2] || start.Clamped {
-		t.Errorf("RestartAtFloor of a consumer awaiting an ack on %d = %+v; want it created again at %d, not clamped", stored[2], start, stored[2])
+		t.Errorf("RestartAtFloor of a consumer awaiting an ack on %d = %+v; want it at %d, not clamped", stored[2], start, stored[2])
 	}
 	pull := pullSession(t, consumers, session)
 	requireNext(t, pull, stored[2],

@@ -9,18 +9,83 @@ mkdir -p "$work/bin" "$work/seed/widget/.changes/unreleased"
 
 cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
-[[ "$#" -eq 4 && "$1" == api && "$2" == repos/example/project/releases/tags/* && "$3" == --jq ]] || exit 2
-tag=${2##*/}
-case $(awk -v tag="$tag" '$1 == tag { print $2 }' "$RELEASE_TAGS") in
-  public) echo public ;;
-  draft | prerelease) echo unpublished ;;
-  invalid) echo unexpected ;;
-  unreadable) echo 'gh: Service Unavailable (HTTP 503)' >&2; exit 1 ;;
-  spoofed-502) echo 'gh: proxy got (HTTP 404) upstream (HTTP 502)' >&2; exit 1 ;;
-  spoofed-bare) echo 'upstream error mentioning (HTTP 404)' >&2; exit 1 ;;
-  spoofed-multiline) printf 'gh: upstream (HTTP 404)\ngh: Bad Gateway (HTTP 502)\n' >&2; exit 1 ;;
-  *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+if [[ $# -eq 4 && "$1 $3" == 'api --jq' && $2 == repos/example/project/releases/tags/* ]]; then
+  tag=${2#repos/example/project/releases/tags/}
+  printf 'rest %s\n' "$tag" >> "${GH_CALLS:-/dev/null}"
+  if [ "${GH_REFUSE:-}" = forbidden-rest ]; then
+    echo '{"message":"Resource not accessible by integration","status":"403"}'
+    echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
+    exit 1
+  fi
+  case $(awk -v tag="$tag" '$1 == tag { print $2 }' "$RELEASE_TAGS") in
+    public | draft-over-public) release='{"draft":false,"prerelease":false}' ;;
+    prerelease | draft-over-prerelease) release='{"draft":false,"prerelease":true}' ;;
+    *) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  esac
+  jq -r "$4" <<< "$release"
+  exit
+fi
+[[ "$1 $2" == 'api graphql' ]] || { echo "not a GraphQL request or a release by tag: $*" >&2; exit 2; }
+shift 2
+owner='' name='' query=''
+while [ "$#" -gt 0 ]; do
+  case "$1 ${2:-}" in
+    '-f owner='*) owner=${2#owner=} ;;
+    '-f name='*) name=${2#name=} ;;
+    '-f query='*) query=${2#query=} ;;
+    *) echo "unexpected argument: $1" >&2; exit 2 ;;
+  esac
+  shift 2
+done
+[[ $owner == example && $name == project ]] || { echo "not example/project: $owner/$name" >&2; exit 2; }
+query=$(tr -s '[:space:]' ' ' <<< "$query")
+head='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
+[[ $query == "$head"*'} } ' ]] || { echo "not a query of example/project: $query" >&2; exit 2; }
+fields=${query#"$head"}
+fields=${fields%'} } '}
+lookup='^ (r[0-9]+): release\(tagName: "([^"]*)"\) \{ isDraft isPrerelease \}(.*)$'
+pairs='' tags=''
+while [[ $fields =~ $lookup ]]; do
+  pairs+="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"$'\n'
+  tags+=" ${BASH_REMATCH[2]}"
+  fields=${BASH_REMATCH[3]}
+done
+[[ $fields == ' ' && -n $tags ]] || { echo "not release lookups alone: $query" >&2; exit 2; }
+rows=$(awk -v releases="$RELEASE_TAGS" '
+  BEGIN { while ((getline line < releases) > 0) { split(line, word, " "); state[word[1]] = word[2] } }
+  NF { print $1 "\t" $2 "\t" ($2 in state ? state[$2] : "none") }' <<< "$pairs")
+calls=${GH_CALLS:-/dev/null}
+printf 'graphql%s\n' "$tags" >> "$calls"
+refusal=${GH_REFUSE:-}
+case $refusal in
+  '' | forbidden-rest) ;;
+  no-repository)
+    echo '{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name '\''example/project'\''."}]}'
+    echo "gh: Could not resolve to a Repository with the name 'example/project'." >&2
+    exit 1 ;;
+  unpathed-error)
+    jq -Rnc '[inputs | select(length > 0) | split("\t")[0] | {key: ., value: null}] | from_entries
+      | {data: {repository: .}, errors: [{message: "Something went wrong while executing your query."}]}' <<< "$rows"
+    echo 'gh: Something went wrong while executing your query.' >&2
+    exit 1 ;;
+  *) echo "unknown GH_REFUSE $GH_REFUSE" >&2; exit 2 ;;
 esac
+answer=$(jq -Rnc '
+  [inputs | select(length > 0) | split("\t") | {alias: .[0], tag: .[1], state: .[2]}] as $rows
+  | {data: {repository: ($rows | map({key: .alias, value: (
+      if .state == "public" then {isDraft: false, isPrerelease: false}
+      elif .state == "prerelease" then {isDraft: false, isPrerelease: true}
+      elif .state | IN("draft", "draft-over-public", "draft-over-prerelease") then {isDraft: true, isPrerelease: false}
+      else null end)}) | from_entries)}}
+  + ([$rows[] | select(.state == "unreadable")
+      | {path: ["repository", .alias], locations: [{line: 1, column: 1}],
+         message: "Something went wrong while executing your query."}] as $errors
+    | if $errors == [] then {} else {errors: $errors} end)' <<< "$rows")
+printf '%s\n' "$answer"
+if jq -e 'has("errors")' <<< "$answer" > /dev/null; then
+  printf 'gh: %s\n' "$(jq -r '[.errors[].message] | join("\n")' <<< "$answer")" >&2
+  exit 1
+fi
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
@@ -79,14 +144,17 @@ git -C "$work/run" config user.name Release
 git -C "$work/run" config user.email release@example.invalid
 
 remote() {
-  local spec version target state
+  local spec version target state updates=''
+  local -A objects=()
   git -C "$origin" for-each-ref --format='delete %(refname)' refs/tags | git -C "$origin" update-ref --stdin
   : > "$work/releases"
   for spec in "$@"; do
     IFS=: read -r version target state <<< "$spec"
-    git -C "$origin" update-ref "refs/tags/widget-v$version" "$(git -C "$origin" rev-parse "$target")"
+    [ -n "${objects[$target]:-}" ] || objects[$target]=$(git -C "$origin" rev-parse "$target")
+    updates+="create refs/tags/widget-v$version ${objects[$target]}"$'\n'
     [ "$state" = bare ] || printf 'widget-v%s %s\n' "$version" "$state" >> "$work/releases"
   done
+  [ -z "$updates" ] || git -C "$origin" update-ref --stdin <<< "${updates%$'\n'}"
 }
 
 annotate() {
@@ -101,17 +169,19 @@ checkout() {
 }
 
 npm_latest=1.1.0
+gh_refuse=''
 status=0
 result=''
 scenario=''
 plan() {
   rm -f -- "$work/notes.md"
   : > "$work/npm-calls"
+  : > "$work/gh-calls"
   status=0
   result=$(
     cd "$work/run" &&
       env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
-        NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
+        GH_CALLS="$work/gh-calls" GH_REFUSE="$gh_refuse" NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
         bash "$root/release-plan.sh" widget-v widget "$work/notes.md" "$@" -- widget 2> "$work/error"
   ) || status=$?
 }
@@ -165,6 +235,16 @@ expect_failure() {
   [ "$status" -ne 0 ] && [ -z "$result" ] && [ -s "$work/error" ] || fail 'expected an error and no plan'
 }
 
+expect_requests() {
+  [ "$(<"$work/gh-calls")" = "$(printf '%s\n' "$@")" ] ||
+    fail "expected these GitHub requests: $*; got: $(<"$work/gh-calls")"
+}
+
+expect_counted() {
+  grep -Fxq "release-plan.sh: widget-v: github_requests=$1 releases_asked=$2 releases_reached=$3" "$work/error" ||
+    fail "expected a line that counts $1 requests, $2 tags asked and $3 reached"
+}
+
 only_public_releases_bound_the_notes() {
   local state
   for state in bare draft prerelease; do
@@ -208,18 +288,15 @@ superseded_plugin_has_no_resolved_version() {
 }
 
 unrelated_release_reads_are_required() {
-  local state
   remote "1.0.1:$older:public" "1.2.0:$side:public"
   plan_at "$newer"
   expect_release 1.1.0 1.0.1 newer
   remote "1.0.1:$older:public" "1.1.0:$next:public" "1.2.0:$side:public"
   plan_at "$newer"
   expect_superseded 1.0.1
-  for state in unreadable invalid; do
-    remote "1.0.1:$older:public" "1.2.0:$side:$state"
-    plan_at "$newer"
-    expect_failure
-  done
+  remote "1.0.1:$older:public" "1.2.0:$side:unreadable"
+  plan_at "$newer"
+  expect_failure
 }
 
 coalesced_and_reordered_pushes_lose_no_change() {
@@ -258,17 +335,43 @@ a_reservation_belongs_to_its_source() {
   expect_plugin_release 1.1.1 1.0.1 newer
 }
 
-draft_or_prerelease_not_adopted_as_reservation() {
-  local state
+a_prerelease_is_not_adopted_as_reservation() {
   npm_latest=missing
-  for state in draft prerelease; do
-    remote "1.0.1:$older:public" "1.1.0:$newer:$state"
-    plan_at "$newer"
-    expect_release 1.1.1 1.0.1 newer
-    plan_at "$newer" --npm example
-    expect_plugin_release 1.1.1 1.0.1 newer
-  done
+  remote "1.0.1:$older:public" "1.1.0:$newer:prerelease"
+  plan_at "$newer"
+  expect_release 1.1.1 1.0.1 newer
+  plan_at "$newer" --npm example
+  expect_plugin_release 1.1.1 1.0.1 newer
   npm_latest=1.1.0
+}
+
+a_draft_is_answered_as_no_release() {
+  npm_latest=missing
+  remote "1.0.1:$older:public" "1.1.0:$newer:draft"
+  plan_at "$newer"
+  expect_release 1.1.0 1.0.1 newer
+  expect_requests 'graphql widget-v1.1.0 widget-v1.0.1' 'rest widget-v1.1.0'
+  plan_at "$newer" --npm example
+  expect_plugin_release 1.1.0 1.0.1 newer
+  npm_latest=1.1.0
+}
+
+a_draft_beside_a_published_release_is_the_published_release() {
+  remote "1.0.1:$older:public" "1.1.0:$newer:draft-over-public"
+  plan_at "$next"
+  expect_release 1.1.1 1.1.0 next
+  expect_requests 'graphql widget-v1.1.0 widget-v1.0.1' 'rest widget-v1.1.0'
+  remote "1.0.1:$older:public" "1.1.0:$newer:draft-over-prerelease"
+  plan_at "$newer"
+  expect_release 1.1.1 1.0.1 newer
+  expect_requests 'graphql widget-v1.1.0 widget-v1.0.1' 'rest widget-v1.1.0'
+  remote "1.0.1:$older:public" "1.1.0:$newer:draft"
+  gh_refuse=forbidden-rest
+  plan_at "$newer"
+  [ "$status" -eq 1 ] && [ -z "$result" ] &&
+    grep -Fxq 'gh: Resource not accessible by integration (HTTP 403)' "$work/error" ||
+    fail 'expected a refused release request to stop the plan with gh'\''s words'
+  gh_refuse=''
 }
 
 a_new_version_passes_the_highest_merged_tag() {
@@ -311,12 +414,15 @@ exact_remote_tags_identify_releases() {
 }
 
 unreadable_state_plans_nothing() {
-  local state
-  for state in unreadable invalid spoofed-502 spoofed-bare spoofed-multiline; do
+  local state words
+  while IFS='|' read -r state words; do
     remote "1.0.1:$older:public" "1.1.0:$next:$state"
     plan_at "$newer"
     expect_failure
-  done
+    [ "$status" -eq 1 ] && grep -Fxq "$words" "$work/error" || fail "expected $state to stop the plan with: $words"
+  done <<'ROWS'
+unreadable|GitHub did not answer the release lookups of widget-v1.1.0 to widget-v1.0.1.
+ROWS
   remote "1.0.1:$older:public" "1.1.0:$newer^{tree}:bare"
   plan_at "$newer"
   expect_failure
@@ -331,20 +437,174 @@ unreadable_state_plans_nothing() {
   git -C "$work/run" remote set-url origin "$origin"
 }
 
+a_first_release_under_plugins_plans_past_e404_alone() {
+  local gadget
+  mkdir -p "$work/seed/plugins/gadget/.changes/unreleased"
+  cp "$work/seed/widget/.changie.yaml" "$work/seed/plugins/gadget/.changie.yaml"
+  printf 'kind: Added\nbody: The gadget plugin ships\n' > "$work/seed/plugins/gadget/.changes/unreleased/first.yaml"
+  git -C "$work/seed" add plugins
+  git -C "$work/seed" commit -qm 'feat: the gadget plugin'
+  gadget=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  remote
+  checkout "$gadget"
+  gadget_plan() {
+    rm -f -- "$work/notes.md"
+    : > "$work/npm-calls"
+    status=0
+    result=$(
+      cd "$work/run" &&
+        env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+          NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
+          bash "$root/release-plan.sh" gadget-v plugins/gadget "$work/notes.md" --npm example -- plugins/gadget/ 2> "$work/error"
+    ) || status=$?
+  }
+  npm_latest=missing
+  gadget_plan
+  outputs skip=false superseded=false version=0.1.0 previous=0.0.0 tag=gadget-v0.1.0 notes=true resolved_version=0.1.0 ||
+    fail 'expected the first gadget version, 0.1.0, past an npm E404'
+  [ "$(sed -n 's/^- //p' "$work/notes.md")" = 'The gadget plugin ships' ] || fail 'expected the gadget fragment in the notes'
+  npm_latest=0.1.0
+  gadget_plan
+  outputs skip=false superseded=false version=0.1.1 previous=0.0.0 tag=gadget-v0.1.1 notes=true resolved_version=0.1.1 ||
+    fail 'expected 0.1.1 after a version npm already holds'
+  [ "$(sed -n 's/^- //p' "$work/notes.md")" = 'The gadget plugin ships' ] || fail 'expected the gadget fragment in the notes'
+  npm_latest=unreadable
+  gadget_plan
+  expect_failure
+  npm_latest=1.1.0
+}
+
+the_walk_asks_github_once_for_a_hundred_tags() {
+  local state
+  remote
+  plan_at "$newer"
+  expect_release 0.1.0 0.0.0 older newer
+  expect_requests
+  remote "1.0.0:$initial:public" "1.0.1:$older:public"
+  plan_at "$newer"
+  expect_release 1.1.0 1.0.1 newer
+  expect_requests 'graphql widget-v1.0.1 widget-v1.0.0'
+  for state in bare prerelease; do
+    remote "1.0.1:$older:public" "1.1.0:$newer:$state"
+    plan_at "$newer"
+    expect_requests 'graphql widget-v1.1.0 widget-v1.0.1'
+  done
+}
+
+a_far_behind_source_asks_a_hundred_tags_a_request() {
+  local i specs=() first=graphql second=graphql
+  for ((i = 0; i < 120; i++)); do specs+=("2.0.$i:$next:public"); done
+  for ((i = 119; i >= 20; i--)); do first+=" widget-v2.0.$i"; done
+  for ((i = 19; i >= 0; i--)); do second+=" widget-v2.0.$i"; done
+  second+=' widget-v1.0.1 widget-v1.0.0'
+  remote "1.0.0:$initial:public" "1.0.1:$older:public" "${specs[@]}"
+  plan_at "$newer"
+  expect_superseded 1.0.1
+  expect_requests "$first" "$second"
+  expect_counted 2 122 121
+}
+
+a_refused_request_plans_nothing() {
+  local words
+  remote "1.0.1:$older:public"
+  while IFS='|' read -r gh_refuse words; do
+    plan_at "$newer"
+    [ "$status" -eq 1 ] && [ -z "$result" ] && grep -Fq "$words" "$work/error" ||
+      fail "expected $gh_refuse to stop the plan with: $words"
+    expect_requests 'graphql widget-v1.0.1'
+  done <<'ROWS'
+no-repository|Could not resolve to a Repository with the name 'example/project'.
+unpathed-error|Something went wrong while executing your query.
+ROWS
+  gh_refuse=''
+}
+
+previous_only_reads_the_published_ancestor() {
+  remote "1.0.0:$initial:public" "1.1.0:$older:draft" "2.0.0:$newer:bare" "9.0.0:$side:public"
+  checkout "$newer"
+  rm -f -- "$work/notes.md"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        bash "$root/release-plan.sh" --previous-only widget-v 2> "$work/error"
+  ) || status=$?
+  [ "$status" -eq 0 ] && [ "$result" = 1.0.0 ] && [ ! -e "$work/notes.md" ] ||
+    fail 'expected the published ancestor alone, with no release planning'
+  plan
+  [ "$status" -eq 0 ] && grep -Fxq 'previous=1.0.0' <<< "$result" ||
+    fail 'expected normal planning to use the same previous release'
+}
+
+rollback_target() {
+  : > "$work/output"
+  : > "$work/summary"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" \
+        bash "$root/release-rollback-target.sh" widget-v "$work/source" "$1" 2>&1
+  ) || status=$?
+  : > "$work/error"
+}
+
+a_test_image_names_its_rollback_target() {
+  local answer note tag
+  remote "0.9.0:$initial:public" "1.0.0:$initial:public" "1.0.1:$older:bare" "1.0.2:$older:draft" \
+    "1.0.3:$older:prerelease" "1.2.0:$newer:public"
+  checkout "$newer"
+  git clone -q "$origin" "$work/source"
+  git -C "$work/source" checkout -q --detach "$older"
+  while IFS='|' read -r tag answer note; do
+    rollback_target "$tag"
+    [ "$status" -eq 0 ] && [ "$(< "$work/output")" = "version=$answer" ] && grep -Fq "$note" "$work/summary" ||
+      fail "expected ${tag:-no tag} to give $answer and a summary that says: $note"
+  done <<'ROWS'
+|1.2.0|`widget-v1.2.0`, the newest published release.
+widget-v1.0.0|1.0.0|`widget-v1.0.0`, which rollback_target names. The newest published release is `widget-v1.2.0`.
+ROWS
+  for tag in widget-v0.9.0 widget-v1.0.1 widget-v1.0.2 widget-v1.0.3 widget-v1.2.0 widget-v7.0.0 1.0.0 'widget-v1.0.0;id'; do
+    rollback_target "$tag"
+    [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && [ ! -s "$work/summary" ] &&
+      grep -Fq 'must be widget-v1.0.0, the newest published release that the source commit contains' <<< "$result" ||
+      fail "expected $tag to be refused"
+  done
+  git -C "$work/source" checkout -q --detach "$newer"
+  rollback_target widget-v1.2.0
+  [ "$status" -eq 0 ] && grep -Fq ', the newest published release.' "$work/summary" ||
+    fail 'expected the newest release by name to be called the newest'
+  remote "1.2.0:$newer:public"
+  git -C "$work/source" checkout -q --detach "$older"
+  rollback_target widget-v1.2.0
+  [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && grep -Fq 'contains no published widget-v* release' <<< "$result" ||
+    fail 'expected a source older than every release to be refused'
+}
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
     only_public_releases_bound_the_notes
+    previous_only_reads_the_published_ancestor
+    a_test_image_names_its_rollback_target
     only_a_public_release_ships_an_older_source
     superseded_plugin_has_no_resolved_version
     unrelated_release_reads_are_required
     coalesced_and_reordered_pushes_lose_no_change
     a_reservation_belongs_to_its_source
-    draft_or_prerelease_not_adopted_as_reservation
+    a_prerelease_is_not_adopted_as_reservation
+    a_draft_is_answered_as_no_release
+    a_draft_beside_a_published_release_is_the_published_release
     a_new_version_passes_the_highest_merged_tag
     npm_orphan_without_tag_bumps_past_published_version
     exact_remote_tags_identify_releases
     unreadable_state_plans_nothing
+    a_first_release_under_plugins_plans_past_e404_alone
+    the_walk_asks_github_once_for_a_hundred_tags
+    a_far_behind_source_asks_a_hundred_tags_a_request
+    a_refused_request_plans_nothing
   )
 fi
 for scenario in "${scenarios[@]}"; do

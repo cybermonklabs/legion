@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -97,7 +96,7 @@ func faultedStore(t *testing.T, st *Store) (*Store, *testdb.CommitFault) {
 	return faulted, fault
 }
 
-func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *testing.T) {
+func TestStartProjectReleaseKeepsTheQueuedRowsAndAnswersItsStopSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -123,7 +122,7 @@ func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *
 		if c.role == claim.RoleController {
 			tree = ""
 		}
-		want[token] = ProjectReleaseClaim{Token: token, Tree: tree, Issue: c.issue, Role: c.role, Session: "ses-" + string(token), State: c.state}
+		want[token] = ProjectReleaseClaim{Token: token, Tree: tree, Issue: c.issue, Role: c.role, Session: "ses-" + string(token), State: c.state, Generation: 1}
 	}
 	seedProjectClaim(t, st, "legion", "LEGION-209", claim.RoleReviewer, supervise.StateQueued)
 	seedProjectClaim(t, st, "legion", "LEGION-210", claim.RoleMerger, supervise.StateFailed)
@@ -131,13 +130,12 @@ func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *
 	seedProjectClaim(t, st, "legion", "LEGION-211", claim.RoleReviewer, supervise.StateQueued)
 	seedProjectClaim(t, st, "other", "OTHER-1", claim.RoleImplementer, supervise.StateWorking)
 
-	check := queueReleaseRow(t, st, "LEGION-209", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester","closeRoles":["tester"]}`)
 	notice := queueReleaseRow(t, st, "LEGION-209", "notice", `{}`)
 	start := queueReleaseRow(t, st, "LEGION-209", "supervise", `{"op":"start","tree":"LEGION-208","role":"tester","generation":3}`)
-	closeCheck := queueReleaseRow(t, st, "LEGION-211", "issue_bundle",
-		`{"tree":"LEGION-208","generation":2,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
-	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_bundle",
-		`{"tree":"OTHER-1","generation":1,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
+	closeRow := queueReleaseRow(t, st, "LEGION-211", "issue_suspend",
+		`{"tree":"LEGION-208","generation":2,"treeGeneration":1}`)
+	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_suspend",
+		`{"tree":"OTHER-1","generation":1,"treeGeneration":1}`)
 
 	release, stop, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 	if err != nil {
@@ -157,10 +155,9 @@ func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *
 		}
 	})
 
-	t.Run("the queued close checks", func(t *testing.T) {
-		if got, wantIDs := outboxIDs(t, st), []int64{notice, start, otherClose}; !slices.Equal(got, wantIDs) {
-			t.Fatalf("outbox rows after the start = %v, want the notice %d, the later start %d and the other project's close check %d (the project's close checks %d and %d gone)",
-				got, notice, start, otherClose, check, closeCheck)
+	t.Run("the queued rows", func(t *testing.T) {
+		if got, wantIDs := outboxIDs(t, st), []int64{notice, start, closeRow, otherClose}; !slices.Equal(got, wantIDs) {
+			t.Fatalf("outbox rows after the start = %v, want %v: the start of a release deletes no queued row", got, wantIDs)
 		}
 	})
 
@@ -224,7 +221,7 @@ func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t 
 		t.Fatalf("the project holds %d release records (%v), want the one of the run that committed", records, err)
 	}
 	want := ProjectReleaseClaim{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Session: "ses-" + string(token), State: supervise.StateWorking}
+		Session: "ses-" + string(token), State: supervise.StateWorking, Generation: 1}
 	if len(stop) != 1 || stop[0] != want {
 		t.Fatalf("stop set = %+v, want %+v alone", stop, want)
 	}
@@ -421,7 +418,7 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 				t.Fatalf("record the release: %v", err)
 			}
 			_, _, err = st.Pause(ctx, PauseRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator},
-				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow, Notice: pauseNoticeRow(record.ProjectPausedNotice)})
+				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow})
 			var releasing *ProjectReleasingError
 			if !errors.As(err, &releasing) || releasing.Release.ID != release.ID || !strings.Contains(err.Error(), "runs") {
 				t.Fatalf("a pause while release %d runs = %v, want a *ProjectReleasingError naming it", release.ID, err)

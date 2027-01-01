@@ -14,6 +14,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 const relayTooLargeReason = "too_large"
@@ -44,9 +47,19 @@ type relayTooLargePayload struct {
 	Cut            []string `json:"cut,omitempty"`
 }
 
-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
-	room := refusal.MaxPayload - (refusal.Size - int64(len(frame.Data)))
-	notice, payload, err := relayTooLargeNotice(msg, streamID, refusal.Size, refusal.MaxPayload, room, contracts.NowMillis())
+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, judgedBy string, refusal *bus.MessageTooLargeError) error {
+	frameSize := refusal.Size
+	if judgedBy != "" {
+		unnamed := bus.MessageBytes(frame)
+		frame.Header.Set(bus.RelayHeaderProjects, judgedBy)
+		frameSize += int64(bus.MessageBytes(frame) - unnamed)
+	}
+	room := refusal.MaxPayload - (frameSize - int64(len(frame.Data)))
+	message := newTooLargeMessage(msg, streamID, frameSize, refusal.MaxPayload, contracts.NowMillis())
+	if m.edgeRefusedNotice(sessionID, streamID, msg.StreamSeq) {
+		message = message.beforeHolderEpoch()
+	}
+	notice, payload, err := message.fitting(room)
 	if err != nil {
 		return errors.Join(refusal, err)
 	}
@@ -67,16 +80,15 @@ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID str
 	return nil
 }
 
-func relayTooLargeNotice(msg bus.SessionMessage, streamID string, frameSize, maxPayload, room, issuedAt int64) ([]byte, relayTooLargePayload, error) {
-	message := newTooLargeMessage(msg, streamID, frameSize, maxPayload, issuedAt)
-	full, err := message.fullNotice()
+func (m tooLargeMessage) fitting(room int64) ([]byte, relayTooLargePayload, error) {
+	full, err := m.fullNotice()
 	if err != nil {
 		return nil, relayTooLargePayload{}, err
 	}
 	if int64(len(full.data)) <= room {
 		return full.data, full.payload, nil
 	}
-	bare, err := message.bareNotice()
+	bare, err := m.bareNotice()
 	if err != nil {
 		return nil, relayTooLargePayload{}, err
 	}
@@ -99,12 +111,16 @@ type tooLargeMessage struct {
 }
 
 func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxPayload, issuedAt int64) tooLargeMessage {
-	var original contracts.Envelope
-	_ = json.Unmarshal(msg.Data, &original)
+	original, _ := roleframe.DecodeEnvelope(msg.Data)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
 	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
-		noticeID:  keyedEventID(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
+		noticeID:  id.Keyed(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
 		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt}
+}
+
+func (m tooLargeMessage) beforeHolderEpoch() tooLargeMessage {
+	m.held.holderEpoch = nil
+	return m
 }
 
 func (m tooLargeMessage) fullNotice() (relayNoticeForm, error) {
@@ -148,6 +164,7 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 		PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", named, noticeField(payload.OriginalTopic), payload.Size),
 		Payload:        string(encoded),
 		TraceID:        cmp.Or(carried.traceID, m.noticeID),
+		HolderEpoch:    carried.holderEpoch,
 		Role:           carried.role,
 	}
 	if err := notice.Validate(); err != nil {
@@ -161,16 +178,17 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 }
 
 func relayNoticeClaimed(data []byte) bool {
-	source, named, err := exactFrameField(data, "source")
+	source, named, err := roleframe.Field(data, "source")
 	if err != nil || !named || source != "envoy" {
 		return false
 	}
-	key, named, err := exactFrameField(data, "dedupe_key")
+	key, named, err := roleframe.Field(data, "dedupe_key")
 	return err != nil || (named && strings.HasPrefix(key, relayNoticeDedupePrefix))
 }
 
 type noticeTexts struct {
 	eventID, originalTopic, source, sourceSession, payloadSummary, repo, role, traceID string
+	holderEpoch                                                                        *int64
 	repoUnread                                                                         bool
 }
 
@@ -181,10 +199,11 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		source:         original.Source,
 		sourceSession:  original.SourceSession,
 		payloadSummary: original.PayloadSummary,
+		holderEpoch:    original.HolderEpoch,
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
-	owner, name, named, err := eventRepository(subject, data)
+	owner, name, named, err := copyrules.EventRepository(subject, data)
 	switch {
 	case err != nil:
 		held.repoUnread = true
@@ -203,6 +222,10 @@ func (held noticeTexts) carried(subject string) noticeTexts {
 	if role != held.role {
 		role = ""
 	}
+	var epoch *int64
+	if held.holderEpoch != nil && *held.holderEpoch >= 1 {
+		epoch = held.holderEpoch
+	}
 	return noticeTexts{
 		eventID:        noticeField(held.eventID),
 		originalTopic:  topic,
@@ -210,6 +233,7 @@ func (held noticeTexts) carried(subject string) noticeTexts {
 		sourceSession:  noticeField(held.sourceSession),
 		payloadSummary: noticeField(held.payloadSummary),
 		repo:           noticeRepo(held.repo),
+		holderEpoch:    epoch,
 		role:           role,
 		traceID:        noticeField(held.traceID),
 	}
@@ -227,6 +251,7 @@ func (held noticeTexts) cut(carried noticeTexts) []string {
 		{"source_session", held.sourceSession, carried.sourceSession, false},
 		{"payload_summary", held.payloadSummary, carried.payloadSummary, false},
 		{"repo", held.repo, carried.repo, held.repoUnread},
+		{"holder_epoch", epochText(held.holderEpoch), epochText(carried.holderEpoch), false},
 		{"role", held.role, carried.role, false},
 		{"trace_id", held.traceID, carried.traceID, false},
 	} {
@@ -235,6 +260,13 @@ func (held noticeTexts) cut(carried noticeTexts) []string {
 		}
 	}
 	return cut
+}
+
+func epochText(epoch *int64) string {
+	if epoch == nil {
+		return ""
+	}
+	return strconv.FormatInt(*epoch, 10)
 }
 
 func noticeField(text string) string {

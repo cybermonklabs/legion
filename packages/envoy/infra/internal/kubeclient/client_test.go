@@ -8,10 +8,14 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 )
@@ -30,12 +34,12 @@ func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
 			fault(w, "the explicit server was sent credentials "+credentials)
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/hub/configmaps/envoy-layout-step" {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/hub/configmaps/example" {
 			fault(w, "the explicit server was sent "+r.Method+" "+r.URL.Path)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"envoy-layout-step"},"data":{"step":"first-hold"}}`))
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"example"},"data":{"key":"value"}}`))
 	}))
 	defer server.Close()
 	ambientServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,13 +54,13 @@ func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
 	t.Setenv("KUBECONFIG", ambient)
 	client, err := kubeclient.Open(kubeconfig("explicit", server.URL, "kc-value"))
 	require.NoError(t, err)
-	cm, err := client.CoreV1().ConfigMaps("hub").Get(t.Context(), "envoy-layout-step", metav1.GetOptions{})
+	cm, err := client.CoreV1().ConfigMaps("hub").Get(t.Context(), "example", metav1.GetOptions{})
 	mutex.Lock()
 	seen := slices.Clone(faults)
 	mutex.Unlock()
 	require.Empty(t, seen)
 	require.NoError(t, err)
-	require.Equal(t, "first-hold", cm.Data["step"])
+	require.Equal(t, "value", cm.Data["key"])
 	for _, invalid := range []string{"", "private-fixture-token: [", "apiVersion: v1\nkind: Config\n"} {
 		_, err := kubeclient.Open(invalid)
 		require.ErrorContains(t, err, "kubeconfig")
@@ -69,4 +73,42 @@ func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
 	require.NotNil(t, config.ExecProvider)
 	require.Equal(t, "fixture-exec-auth", config.ExecProvider.Command)
 	require.Equal(t, []string{"explicit-argument"}, config.ExecProvider.Args)
+}
+
+func TestAServerAddressWithUserInformationIsRefusedAndNotPrinted(t *testing.T) {
+	for _, server := range []string{"https://CANARY@127.0.0.1:1", "https://user:CANARY@127.0.0.1:1", "CANARY@127.0.0.1:1"} {
+		kubeconfig := fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %q}\nusers:\n- name: example\n  user: {token: example-token}\n", server)
+		_, err := kubeclient.Open(kubeconfig)
+		require.ErrorContains(t, err, "user information", server)
+		require.NotContains(t, err.Error(), "CANARY")
+		_, err = kubeclient.Config(kubeconfig)
+		require.ErrorContains(t, err, "user information", server)
+	}
+	for _, server := range []string{"https://127.0.0.1:1", "127.0.0.1:1", "https://hub.example/path"} {
+		_, err := kubeclient.Config(fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %q}\nusers:\n- name: example\n  user: {token: example-token}\n", server))
+		require.NoError(t, err, server)
+	}
+}
+
+type roundTrip func() (*http.Response, error)
+
+func (r roundTrip) RoundTrip(*http.Request) (*http.Response, error) { return r() }
+
+// client-go sends a read again after a reset, and gives the next error in a wrapper of its own.
+func TestAReadThatWasSentAgainDoesNotPrintTheAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		faults := []error{syscall.ECONNRESET, syscall.ECONNREFUSED}
+		client, err := kubernetes.NewForConfig(&rest.Config{Host: "http://hub.example/CANARY", Transport: roundTrip(func() (*http.Response, error) {
+			fault := faults[0]
+			faults = faults[1:]
+			return nil, fault
+		})})
+		require.NoError(t, err)
+		_, err = client.CoreV1().ConfigMaps("hub").Get(t.Context(), "example", metav1.GetOptions{})
+		require.Empty(t, faults)
+		require.ErrorContains(t, err, "CANARY")
+		bare := kubeclient.WithoutAddress(err)
+		require.ErrorIs(t, bare, syscall.ECONNREFUSED)
+		require.NotContains(t, bare.Error(), "CANARY")
+	})
 }

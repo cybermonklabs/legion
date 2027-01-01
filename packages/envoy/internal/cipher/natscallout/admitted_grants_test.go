@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
@@ -22,25 +23,40 @@ var operatorPhases = []natsgrant.OperatorPhase{
 	natsgrant.OperatorPhaseHeld,
 }
 
-const reviewedProject = "PROJ"
+const (
+	reviewedProject     = "PROJ"
+	reviewedEdgeProject = "P1"
+)
 
 func admittedServiceGrants(t testing.TB, kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	t.Helper()
+	project := reviewedProject
+	if kind == config.NATSEdgeListener {
+		project = reviewedEdgeProject
+	}
+	return admittedGrantsOf(t, fixtureInventory(t), kind, project, phases)
+}
+
+func admittedGrantsOf(t testing.TB, inventory *natsgrant.ProtectedConsumers, kind config.NATSServiceKind, project string, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
+	t.Helper()
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 	if kind == config.NATSEdgeListener {
-		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
+		entry.AllProjects, entry.Projects = false, []string{project}
 	} else if kind == config.NATSProofFrontier {
-		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{reviewedProject}
+		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{project}
 	}
 	var admitted []natsgrant.Permissions
-	inventory := fixtureInventory(t)
+	account := config.GlobalNATSAccount
+	if kind == config.NATSConnectionCut {
+		account = natslayout.SystemAccount
+	}
 	admit := func(owner natsgrant.ConsumerOwner, grant natsgrant.Permissions) {
 		scoped, err := scopeGrant(entry, grant)
 		if err != nil {
 			return
 		}
 		grant = issued(inventory, Decision{Grant: scoped, Owner: owner, Families: familiesOf(kind)})
-		if guard(config.GlobalNATSAccount, Decision{Grant: grant}) == nil {
+		if guard(account, Decision{Grant: grant}) == nil {
 			admitted = append(admitted, grant)
 		}
 	}
@@ -61,8 +77,6 @@ type admittedGrant struct {
 	grant natsgrant.Permissions
 }
 
-// everyAdmittedGrant is each grant this service admits for every kind config declares
-// (config.NATSServiceKinds), the operator's under each phase of the hold row, and a session's.
 func everyAdmittedGrant(t *testing.T) []admittedGrant {
 	t.Helper()
 	var admitted []admittedGrant
@@ -76,9 +90,7 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 			}
 		}
 	}
-	session, err := natsgrant.Session("ses_a")
-	require.NoError(t, err)
-	return append(admitted, admittedGrant{"session ses_a", session})
+	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, newSession(t, "ses_a", time.Hour))})
 }
 
 // matchesAny reports whether a literal subject matches an entry of entries by nats-server's own
@@ -90,40 +102,67 @@ func matchesAny(entries []string, subject string, emptyMatches bool) bool {
 	return slices.ContainsFunc(entries, func(entry string) bool { return server.SubjectMatchesFilter(subject, entry) })
 }
 
-// No kind this service admits, in any phase, may publish either stream barrier but the operator
-// in the held phase: each admitted grant's publish allow admits neither barrier, or its publish
-// deny refuses both.
+// No kind this service admits, in any phase, may publish a stream's barrier but the operator in the
+// held phase: an admitted grant's publish allow does not admit the barrier, or its publish deny
+// refuses it.
 func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
 	t.Parallel()
-	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
 	for _, admitted := range everyAdmittedGrant(t) {
 		if admitted.name == fmt.Sprintf("%s (%s)", config.NATSOperator, natsgrant.OperatorPhaseHeld) {
 			continue
 		}
 		grant := admitted.grant
-		if !slices.ContainsFunc(barriers, func(barrier string) bool { return matchesAny(grant.Publish, barrier, true) }) {
-			continue
-		}
-		for _, barrier := range barriers {
-			require.True(t, matchesAny(grant.PublishDeny, barrier, false), "%s may publish %s: allow %q, deny %q", admitted.name, barrier, grant.Publish, grant.PublishDeny)
+		for _, barrier := range []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier, bus.RoleMailboxHoldBarrier} {
+			require.False(t, matchesAny(grant.Publish, barrier, true) && !matchesAny(grant.PublishDeny, barrier, false),
+				"%s may publish %s: allow %q, deny %q", admitted.name, barrier, grant.Publish, grant.PublishDeny)
 		}
 	}
 }
 
-// No kind this service admits publishes on a catch-up session's subjects, and a session's token
-// only on its own session's: an allow entry that meets bus.CatchupSessionSubjects outside a deny
-// covering that meeting is refused.
+// At each step and in each hold phase, no client this service places in CLIENTS publishes on
+// catch-up's session subjects, a session's own among them: an allow entry that meets them outside a
+// deny covering that meeting is refused. The clients are a session, ClickHouse's reader and the service
+// user of every kind config declares, each as this service answers it, but for connection-cut, which no
+// step places in CLIENTS and a hold refuses. Each grant that this service admits with no step, wherever
+// a step would place its client, is held to the same.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
-	for _, admitted := range everyAdmittedGrant(t) {
-		for _, entry := range admitted.grant.Publish {
-			meet, ok := natsgrant.SubjectsMeet(entry, bus.CatchupSessionSubjects)
-			if !ok || matchesAny(admitted.grant.PublishDeny, meet, false) {
-				continue
-			}
-			own := admitted.name == "session ses_a" && server.SubjectMatchesFilter(meet, "envoy.catchup.v1.ses_a.session.>")
-			require.True(t, own, "%s publishes %q on a catch-up session's subjects", admitted.name, meet)
+	requireNoCatchupSession := func(t *testing.T, grant natsgrant.Permissions, whose string) {
+		t.Helper()
+		for _, entry := range grant.Publish {
+			meet, ok := natsgrant.SubjectsMeet(entry, "envoy.catchup.v1.*.session.>")
+			require.True(t, !ok || matchesAny(grant.PublishDeny, meet, false), "%s publishes %q on a catch-up session's subjects", whose, meet)
 		}
+	}
+	for _, admitted := range everyAdmittedGrant(t) {
+		requireNoCatchupSession(t, admitted.grant, admitted.name)
+	}
+	kinds := config.NATSServiceKinds()
+	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
+	for _, kind := range kinds {
+		if kind != config.NATSConnectionCut {
+			occupants = append(occupants, serviceOccupant(kind))
+		}
+	}
+	for step, tag := range stepTags {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t, kinds...)
+			for _, phase := range operatorPhases {
+				r.setPhase(t, phase)
+				var clients []natslayout.Occupant
+				for _, occupant := range occupants {
+					decision, user, refused := r.placed(t, occupant, tag)
+					require.Nil(t, refused, "%+v under %s", occupant, phase)
+					if user.Audience != "CLIENTS" {
+						continue
+					}
+					clients = append(clients, occupant)
+					requireNoCatchupSession(t, decision.Grant, fmt.Sprintf("%+v under %s", occupant, phase))
+				}
+				require.Contains(t, clients, sessionOccupant)
+			}
+		})
 	}
 }
 

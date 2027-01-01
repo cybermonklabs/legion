@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
 package delivery
 
 import (
@@ -11,12 +9,15 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 func (d *heldDurable) consumerInfo(call context.Context) (*natsgo.ConsumerInfo, error) {
-	return d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
+	info, err := d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
+	eventline.APIError("heldDurable.consumerInfo", "CONSUMER.INFO", err)
+	return info, err
 }
 
 func onConnection[T any](ctx context.Context, client *bus.Client, request func(context.Context) (T, error)) (T, error) {
@@ -36,71 +37,59 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	if d.refusalFresh() {
 		wanted = d.fallback(wanted)
 	}
-	name := wanted.Durable
-	create := wanted
-	deleteFirst := false
-	var plan startPlan
 	info, err := d.readDurable(ctx)
-	switch {
-	case errors.Is(err, natsgo.ErrConsumerNotFound):
-		ends, read := d.readStreamEnds(ctx)
-		if !read {
+	found := err == nil
+	if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", d.name, "error", err)
+		return
+	}
+	if found && d.boundElsewhere(info) {
+		return
+	}
+	stream, read := d.readStreamEnds(ctx)
+	if !read {
+		return
+	}
+	plan := createStart(d.recorded.start, stream.LastSeq)
+	if found {
+		plan = takeOverStart(info, d.recorded.start, stream.LastSeq)
+	}
+	start, wentBack, settled := d.settleStart(ctx, plan, stream)
+	if !settled {
+		return
+	}
+	passedOver := d.recorded.start < stream.FirstSeq
+	if d.recorded.start == 0 {
+		passedOver = !found
+	}
+	if d.createdPast != nil && passedOver {
+		if err := d.createdPast(ctx, d.recorded.start); err != nil {
+			d.tuning.log.Error("dispatch delivery: record that the durable has no saved start or its saved start precedes retained history", "name", d.name, "error", err)
 			return
 		}
-		plan = createStart(d.recorded.start, ends)
-		if d.recorded.start == 0 && d.createdAtTip != nil {
-			if err := d.createdAtTip(ctx); err != nil {
-				d.tuning.log.Error("dispatch delivery: record that the durable is created at the stream's next message", "name", name, "error", err)
-				return
-			}
-		}
-		create = startingAt(wanted, plan.start)
-	case err != nil:
-		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", name, "error", err)
-		return
-	case d.boundElsewhere(info):
-		return
-	default:
-		ends, read := d.readStreamEnds(ctx)
-		if !read {
-			return
-		}
-		plan = takeOverStart(info, ends)
-		if plan.keep && !info.PushBound {
+	}
+	create := startingAt(wanted, start)
+	if found {
+		create = takeOverConfig(info, wanted, start)
+		if plan.keep && !wentBack && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
-				if d.runBeforeTakeOver(ctx) {
-					d.keepDurable(kept, info, plan.start)
-				}
+				d.keepDurable(kept, info, start)
 				return
 			}
 		}
-		create = takeOverConfig(info, wanted, plan.start)
-		if !d.holds() {
-			return
-		}
-		pending := intakeHoldToken{subject: d.recorded.subject, start: create.OptStartSeq}
-		if err := d.hold.SetToken(ctx, pending.String()); err != nil {
-			d.tuning.log.Error("dispatch delivery: record the take-over's start before deleting NATS consumer", "name", name, "start_seq", create.OptStartSeq, "error", err)
-			return
-		}
-		d.recorded = pending
-		deleteFirst = true
 	}
-	if !d.runBeforeTakeOver(ctx) {
-		return
+	if d.recordStart(ctx, start) {
+		d.finishTakeOver(create, found)
 	}
-	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
 }
 
-func (d *heldDurable) runBeforeTakeOver(ctx context.Context) bool {
-	if d.beforeTakeOver == nil {
-		return true
+func (d *heldDurable) recordStart(ctx context.Context, start uint64) bool {
+	if !d.holds() {
+		return false
 	}
-	before, cancel := d.tuning.takeDeadline.WithTimeout(d.holdClock, ctx, takeOverCallTimeout)
-	err := d.beforeTakeOver(before)
-	cancel()
-	if err != nil {
-		d.tuning.log.Error("dispatch delivery: the step before the take-over failed; the next attempt takes the durable over", "name", d.name, "error", err)
+	d.recorded.start = start
+	if err := d.hold.SetToken(ctx, d.recorded.String()); err != nil {
+		d.tuning.log.Error("dispatch delivery: record the take-over's start before creating NATS consumer", "name", d.name, "start_seq", start, "error", err)
 		return false
 	}
 	return true
@@ -113,10 +102,12 @@ const (
 	takeOverLastRetry    = 2 * time.Second
 )
 
-func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
+func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool) {
 	deleteDurable := func(call context.Context) error {
 		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
-			return struct{}{}, d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
+			err := d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
+			eventline.APIError("heldDurable.finishTakeOver", "CONSUMER.DELETE", err)
+			return struct{}{}, err
 		})
 		if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			return err
@@ -152,10 +143,6 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	}, "subject", filterOf(create), "start_seq", create.OptStartSeq) != nil {
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
-	}
-	if pastEnd != 0 {
-		d.tuning.log.Error("dispatch delivery: a NATS consumer's start lay past the stream's end; it was created at created_at instead",
-			"name", d.name, "start_seq", pastEnd, "created_at", create.OptStartSeq)
 	}
 	d.recordBound(finish, create, create.OptStartSeq, "start_seq", create.OptStartSeq)
 }
@@ -198,7 +185,7 @@ func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.Consum
 }
 
 func (d *heldDurable) handlingContext(call context.Context) (context.Context, context.CancelFunc, error) {
-	if !d.tuning.fencedHold {
+	if !d.fencedHold {
 		handling, abandon := context.WithCancel(context.Background())
 		return handling, abandon, nil
 	}
@@ -211,7 +198,9 @@ func (d *heldDurable) handlingContext(call context.Context) (context.Context, co
 }
 
 func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
-	bound := intakeHoldToken{subject: config.DeliverSubject}
+	bound := intakeHoldToken{subject: config.DeliverSubject, start: resumeAt}
+	d.recorded.start = resumeAt
+	d.oldEnd.Forget()
 	if d.retryHeld(finish, "record the intake's deliver subject", func(call context.Context) error {
 		return d.hold.SetToken(call, bound.String())
 	}) != nil {
@@ -225,9 +214,7 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 	if d.bound != nil {
 		d.bound()
 	}
-	if d.boundHook != nil {
-		d.boundHook()
-	}
+	d.runAfterBound()
 }
 
 func (d *heldDurable) createOn(call context.Context, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
@@ -281,9 +268,7 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		} else {
 			d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_in", wait, "error", err)
 		}
-		if hook := d.tuning.retrying.Load(); hook != nil {
-			(*hook)(d, wait)
-		}
+		d.tuning.runBeforeRetryWait(d, wait)
 		if d.holdClock.Sleep(finish, wait) != nil {
 			return d.failedStep(doing, err, attributes)
 		}

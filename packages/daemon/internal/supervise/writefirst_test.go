@@ -186,34 +186,34 @@ func daemonDecisions() []daemonDecision {
 	refuseRelease := func(h *harness, err error) { h.rt.FailRelease(err) }
 	return []daemonDecision{
 		{
-			name: "a failure: the death that spends the deaths", claim: withBudgets(Budgets{Deaths: 2}),
+			name: "an exhaustion: the death that spends the deaths", claim: withBudgets(Budgets{Deaths: 2}),
 			before: func(r *recordFirst) { r.reachEnrolled(StateWorking) },
-			record: writesState(StateFailed),
+			record: writesState(StateExhausted),
 			decide: func(r *recordFirst) error {
 				return r.handle(RuntimeObservation{Observation: runtime.Observation{Locator: r.locator(), Kind: runtime.Gone, At: r.clock.Now()}})
 			},
-			to: StateFailed, first: died, acts: stoppedAndToldAfter,
+			to: StateExhausted, first: died, acts: stoppedAndToldAfter,
 		},
 		{
-			name: "a failure at the last prompt retirement", claim: withBudgets(Budgets{PromptFailures: 2, PromptRetires: 1}),
+			name: "an exhaustion at the last prompt retirement", claim: withBudgets(Budgets{PromptFailures: 2, PromptRetires: 1}),
 			before: func(r *recordFirst) {
 				r.reachEnrolled(StateReady)
 				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
 			},
-			record: writesState(StateFailed),
+			record: writesState(StateExhausted),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
-			to:     StateFailed, acts: stoppedAfter,
+			to:     StateExhausted, acts: stoppedAfter,
 		},
 		{
-			name: "a failure at the registration deadline with the launch budget spent", claim: func() Claim {
+			name: "an exhaustion at the registration deadline with the launch budget spent", claim: func() Claim {
 				c := recordsSession()
 				c.Budgets.LaunchFailures = 2
 				return c
 			},
 			before: func(r *recordFirst) { r.reachEnrolled(StateShimConnected) },
-			record: writesState(StateFailed),
+			record: writesState(StateExhausted),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerRegistration) },
-			to:     StateFailed, acts: stoppedAfter,
+			to:     StateExhausted, acts: stoppedAfter,
 		},
 		{
 			name: "a tree root's exit", claim: rootClaim,
@@ -537,7 +537,7 @@ func TestAStopWhoseWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 	t.Parallel()
 	stopped := func(t *testing.T, fail error) (*harness, *fakeEnroller, Delivery, error) {
 		t.Helper()
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		broker := h.withSecrets()
 		h.launch()
 		h.helloWithIdentity()

@@ -178,6 +178,29 @@ test("the history leaves out every event of a row the outline draws, and a docum
   expect(kept).toEqual(["issue.closed", "issue.claimed", "issue.updated"]);
 });
 
+test("the history draws no line for a row that stands for an event its reader may not see", () => {
+  seq = 0;
+  const events = [
+    event("issue.claimed", "2026-11-15T09:00:00Z", {}),
+    event("event.withheld", "2026-11-15T09:01:00Z", {}),
+  ];
+  const kept = flat(
+    buildHistory({
+      artifacts: [],
+      asks: [],
+      blocks: new Map(),
+      comments: [],
+      events,
+      ...NO_RUNS_READ,
+      lastReadSeq: 0,
+      messages: [],
+      today: "2026-11-15",
+    })
+  ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
+
+  expect(kept).toEqual(["issue.claimed"]);
+});
+
 test("the history leaves out a check's state at a head, as it leaves out the check's results", () => {
   seq = 0;
   const events = [
@@ -576,10 +599,15 @@ test("a delivery of a message is a line in a thread the daemon began, and none o
     )
   ).flatMap((entry) =>
     entry.kind === "event" && entry.event.type === "message.delivery"
-      ? [entry.event.payload.message_id]
+      ? [{ id: entry.event.payload.message_id, line: entry.description }]
       : []
   );
-  expect(lines).toEqual(["daemon"]);
+  expect(lines).toEqual([
+    {
+      id: "daemon",
+      line: ["sent a message to ", { sessionId: "tester-7", storedTitle: undefined }],
+    },
+  ]);
 });
 
 function november(day: number, hour: number, minute = 0): string {
@@ -887,8 +915,8 @@ test("a delivery of an agents' thread names its agent, never its address", () =>
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.description] : []));
   expect(lines).toEqual([
-    ["delivered a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }],
-    ["delivered a comment mention to ", { sessionId: "reviewer", storedTitle: undefined }],
+    ["sent a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }],
+    ["sent a comment mention to ", { sessionId: "reviewer", storedTitle: undefined }],
   ]);
 });
 

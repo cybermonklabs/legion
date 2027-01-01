@@ -4,14 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-const PodUpdateContract = 46
-
+// refreshPlugin relaunches a process on another plugin contract onto the current one. The
+// stale-plugin lane asks it only for a claim that owes work its process has not taken
+// (PluginWorkOwed), and a process in a turn, a controller's too, moves only once that turn ends.
 func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *RefreshCredit) error {
 	if credit != nil {
 		if m.refreshCredit != nil {
@@ -29,11 +31,10 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	if !HoldsCapability(m.claim.State) {
 		return nil
 	}
-	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
-	if m.claim.State == StateWorking && !controller {
-		m.holdStaleRelaunch(trigger)
-		return nil
+	if m.claim.State == StateWorking {
+		return m.holdStaleRelaunch(ctx, trigger)
 	}
+	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if !controller && m.refreshCredit == nil {
 		c := m.admitRefresh()
 		if c == nil {
@@ -46,16 +47,51 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
 }
 
-func (m *Machine) holdStaleRelaunch(trigger string) {
+// PluginWorkOwed says whether c holds work its process has not taken yet. Only such work moves a
+// process on another plugin contract to the current one: a new contract alone, the end of a turn
+// or a declared wait leaves the process running.
+func PluginWorkOwed(c Claim) bool {
+	return HoldsTask(c.Pending) && c.Pending.ConfirmedAt.IsZero()
+}
+
+type heldPluginRefresh struct {
+	trigger  string
+	since    time.Time
+	recorded bool
+}
+
+func (m *Machine) holdStaleRelaunch(ctx context.Context, trigger string) error {
 	if m.staleRelaunch == nil {
 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",
 			"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
 			"daemonApiVersion", m.deps.PluginContract, "trigger", trigger)
+		m.staleRelaunch = &heldPluginRefresh{since: m.deps.Clock.Now().UTC()}
 	}
-	m.staleRelaunch = &trigger
+	held := m.staleRelaunch
+	held.trigger = trigger
+	if held.recorded || m.deps.RefreshHeld == nil {
+		return nil
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	if err := m.deps.RefreshHeld(writing, m.current(), m.deps.PluginContract, held.since); err != nil {
+		return err
+	}
+	held.recorded = true
+	return nil
 }
 
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
+	if task, err := m.taskProcessHeld(ctx); task || err != nil {
+		if err != nil {
+			return err
+		}
+		if err := m.endTaskProcessForRecovery(ctx, endStalePlugin); err != nil {
+			return err
+		}
+		m.claim.PluginRelaunchFor = m.deps.PluginContract
+		return m.queueEndedTaskProcess(ctx)
+	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return err
 	}

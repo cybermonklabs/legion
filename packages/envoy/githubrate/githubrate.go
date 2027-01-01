@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,10 +75,10 @@ func WithApp(ctx context.Context, app string) context.Context {
 }
 
 type Call struct {
-	Installation, Resource, Caller, StatusClass string
-	Status                                      int
-	Duration                                    time.Duration
-	Points                                      int
+	Installation, Resource, Caller, Method, StatusClass string
+	Status                                              int
+	Duration                                            time.Duration
+	Points                                              int
 }
 
 const tokenLife = 2 * time.Hour
@@ -89,6 +90,7 @@ type Counter struct {
 	now              func() time.Time
 	tokens           map[[sha256.Size]byte]registration
 	counts           map[window]*counted
+	resets           map[window][]*resetUsed
 	secondary        map[string]time.Time
 	appJWT           map[string]int
 	recorder         atomic.Pointer[func(Call)]
@@ -102,6 +104,7 @@ type Counter struct {
 
 type registration struct {
 	installation string
+	app          string
 	at           time.Time
 
 	credential string
@@ -117,11 +120,15 @@ type window struct {
 
 type counted struct {
 	first, reset time.Time
-	used, limit  int
 	byKind       map[string]int
 	ownUsed      int
 	points       map[string]int
 	bound        map[string]int
+}
+
+type resetUsed struct {
+	reset       time.Time
+	used, limit int
 }
 
 func NewCounter() *Counter {
@@ -130,12 +137,19 @@ func NewCounter() *Counter {
 
 func NewCounterWithClock(now func() time.Time) *Counter {
 	return &Counter{
-		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{},
+		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{}, resets: map[window][]*resetUsed{},
 		secondary: map[string]time.Time{}, appJWT: map[string]int{},
 	}
 }
 
 func (c *Counter) Register(token, installation string) {
+	c.RegisterInstallation(token, installation, "")
+}
+
+// RegisterInstallation names the installation a token was minted on and the App that minted it,
+// so each answer to a call that carries it is counted under that installation and observed under
+// both (QuotaSource).
+func (c *Counter) RegisterInstallation(token, installation, app string) {
 	if token == "" || installation == "" {
 		return
 	}
@@ -143,7 +157,7 @@ func (c *Counter) Register(token, installation string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	c.register(hash, registration{installation: installation, at: now})
+	c.register(hash, registration{installation: installation, app: app, at: now})
 }
 
 func (c *Counter) register(hash [sha256.Size]byte, fresh registration) {
@@ -223,7 +237,7 @@ type countingTransport struct {
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	counted := Counted(request.Context())
-	span := &callSpan{free: request.URL.Path == t.rateLimit}
+	span := &callSpan{free: request.URL.Path == t.rateLimit, caller: requestCaller(request.Context())}
 	if counted {
 		span.quota = t.counter.quota.Load()
 	}
@@ -264,12 +278,14 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 }
 
 type callSpan struct {
+	caller         string
 	sent, answered time.Time
 	free           bool
 	quota          *QuotaObserver
 	quotaAt        time.Time
 	quotaDigest    bearerDigest
 	installation   string
+	app            string
 }
 
 type callSpanKey struct{}
@@ -311,7 +327,7 @@ func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
 	held, registered := c.tokens[span.quotaDigest.sum]
 	c.mu.Unlock()
 	if registered && held.credential == "" && !held.at.After(at) && at.Sub(held.at) <= tokenLife {
-		span.installation = held.installation
+		span.installation, span.app = held.installation, held.app
 	}
 }
 
@@ -387,7 +403,7 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 
 func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, digest bearerDigest) {
 	ctx := request.Context()
-	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
+	call := Call{Installation: None, Resource: None, Caller: span.caller, Method: requestMethod(request), StatusClass: StatusError, Duration: took}
 	var headers http.Header
 	if response != nil {
 		headers = response.Header
@@ -402,6 +418,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		answer = answerBucket(headers)
 	}
 	app, _ := ctx.Value(appKey{}).(string)
+	quotaInstallation, quotaApp := span.installation, span.app
 	c.mu.Lock()
 	now := c.now()
 	held, registered := c.tokens[digest.sum]
@@ -413,6 +430,9 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	case app != "":
 		call.Installation = app
+		if quotaInstallation == "" {
+			quotaInstallation, quotaApp = app, strings.TrimPrefix(app, AppKey(""))
+		}
 		if paid && headers != nil {
 			c.appJWT[call.Caller]++
 		}
@@ -421,16 +441,15 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	var source QuotaSource
 	observe := span.quota != nil && digest.present && response != nil && response.StatusCode != http.StatusNotModified
 	if observe {
-		source = quotaSource(span.installation, call.Resource)
+		source = quotaSource(quotaInstallation, call.Resource)
+		source.App = quotaApp
 		if paid {
 			span.quota.observeWindow(source, answer, headers, span.quotaAt)
 		}
 	}
 	if paid {
-		if call.Caller == Other {
-			if caller, _ := ctx.Value(callerKey{}).(string); caller == "" {
-				c.reportUntagged(request, call.Installation)
-			}
+		if CallerOf(ctx) == Other {
+			c.reportUntagged(request, call.Installation)
 		}
 		if record := c.recorder.Load(); record != nil {
 			(*record)(call)
@@ -484,6 +503,7 @@ func statusClass(status int) string {
 
 func (c *Counter) observe(installation, resource string, bucket Bucket, now time.Time) (*counted, bool) {
 	key := window{installation: installation, counter: resource}
+	c.record(key, bucket, now)
 	counts := c.counts[key]
 	if bucket.Used == 0 {
 		if counts != nil && now.Before(counts.reset) {
@@ -513,13 +533,51 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	if bucket.Reset.After(counts.reset) {
 		counts.reset = bucket.Reset
 	}
-	counts.used = max(counts.used, bucket.Used)
-	if bucket.Limit > 0 {
-		counts.limit = bucket.Limit
-	}
 	return counts, true
 }
 
+// record keeps, for each reset GitHub named, the largest used count it named for that reset, and
+// drops every reset that has passed. GitHub names one counter's reset a second apart across
+// answers, so a reader groups resets; merging them here would let arrival order decide a count.
+func (c *Counter) record(key window, answer Bucket, now time.Time) {
+	for k, held := range c.resets {
+		if held = slices.DeleteFunc(held, func(r *resetUsed) bool { return !now.Before(r.reset) }); len(held) == 0 {
+			delete(c.resets, k)
+		} else {
+			c.resets[k] = held
+		}
+	}
+	if answer.Used <= 0 || !now.Before(answer.Reset) {
+		return
+	}
+	r := ownReset(c.resets[key], answer.Reset)
+	if r == nil {
+		r = &resetUsed{reset: answer.Reset}
+		c.resets[key] = append(c.resets[key], r)
+	}
+	r.used = max(r.used, answer.Used)
+	if answer.Limit > 0 {
+		r.limit = answer.Limit
+	}
+}
+
+func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
+	if i := slices.IndexFunc(held, func(r *resetUsed) bool { return r.reset.Equal(reset) }); i >= 0 {
+		return held[i]
+	}
+	return nil
+}
+
+// Observe records GitHub's answer on resource and returns the reading to publish for it: the
+// answer's reset, or the established window's when the answer is idle or conflicts with it, with
+// the largest used count and the limit GitHub named for that exact reset alone. The counter keeps
+// no count of a reset that has passed (record), nor of a reset no answer named a used count above 0
+// for, so when the reading names the reset of GitHub's answer and the counter holds no count of it, the
+// reading carries the answer's own used count and limit, used 0 too. A bucket with a limit of 0 or
+// a used count below 0 (answerBucket's mark of a missing header) is no answer and carries nothing.
+// When no answer GitHub gave names a count for the reading's reset, Used and Limit are 0: GitHub
+// never names a limit of 0 (CoreBucket, GraphQLBucket), so a limit of 0 says the reading has no
+// count. The error says the answer's reset conflicts with the established window.
 func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -527,13 +585,19 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 	if counts == nil {
 		return bucket, nil
 	}
-	held := Bucket{Used: counts.used, Limit: counts.limit, Reset: counts.reset}
+	reset := counts.reset
+	if accepted && bucket.Used > 0 && !bucket.Reset.IsZero() {
+		reset = bucket.Reset
+	}
+	held := Bucket{Reset: reset}
+	if r := ownReset(c.resets[window{installation: installation, counter: resource}], reset); r != nil {
+		held.Used, held.Limit = r.used, r.limit
+	} else if bucket.Limit > 0 && bucket.Used >= 0 && bucket.Reset.Equal(reset) {
+		held.Used, held.Limit = bucket.Used, bucket.Limit
+	}
 	if !accepted {
 		return held, fmt.Errorf("conflicting %s rate reading: reset %s does not match established reset %s",
 			resource, bucket.Reset.UTC().Format(time.RFC3339), counts.reset.UTC().Format(time.RFC3339))
-	}
-	if bucket.Used > 0 && !bucket.Reset.IsZero() {
-		held.Reset = bucket.Reset
 	}
 	return held, nil
 }

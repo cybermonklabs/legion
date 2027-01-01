@@ -30,7 +30,6 @@
 ["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]	270
 ["TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages"]	270
 ["TestADirectMessageSentAfterTheClaimsHourIsHandedOver"]	270
-["TestADirectMessagesKeysAreTheOnesDispatchWrites"]	270
 ["TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder"]	270
 ["TestADrainStopsWhenTheRoleChangesHolderUnderIt"]	270
 ["TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain"]	270
@@ -108,7 +107,6 @@
 ["TestAPublishToALapsedClaimIsKeptAndTheClaimStands"]	270
 ["TestAPublishToAnUnheldRoleIsKeptAndAnsweredWithItsReason"]	270
 ["TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing"]	270
-["TestAPublishWhoseKeepFailedIsAnsweredAsAtMain"]	270
 ["TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept"]	270
 ["TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing"]	270
 ["TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered"]	270
@@ -291,7 +289,6 @@
 ["TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey"]	270
 ["TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites"]	270
 ["TestAnIdentityTokenOfASilentIssuerIsAnswered503"]	270
-["TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal"]	270
 ["TestAnInProcessResendThatWaitsOutAReconnectNamesIt"]	270
 ["TestAnOrphanedDeferralSlotIsReclaimedAtItsExpiry"]	270
 ["TestAnOutboxCopyWhoseHourEndsIsToldToDispatch"]	270
@@ -318,7 +315,6 @@
 ["TestDeleteSessionHandler_RejectsOtherMethods"]	270
 ["TestDependencyHealthStatus"]	270
 ["TestDescribeListenerAPIAuth"]	270
-["TestDispatchClientSendUsesListenerWireContract"]	270
 ["TestDurableConsumerRestart"]	270
 ["TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject"]	270
 ["TestEachActReadsTheRecordInBothDirections"]	270
@@ -417,7 +413,6 @@
 ["TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection"]	270
 ["TestRunSelfHealthMonitor_RetriesPastTransientFailures"]	270
 ["TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError"]	270
-["TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection"]	270
 ["TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish"]	270
 ["TestSendHandlerAllowsAdvertisedFrameModeAndUntaggedSends"]	270
 ["TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode"]	270
@@ -495,7 +490,6 @@
 ["TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption"]	270
 ["TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt"]	270
 ["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]	270
-["TestTheEdgeAndTheRelayReadAFramesFieldsAlike"]	270
 ["TestTheEdgeRefusesToStartWithoutTheStream"]	270
 ["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]	270
 ["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]	270

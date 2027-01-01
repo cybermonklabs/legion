@@ -1,20 +1,16 @@
 package intake
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"go/types"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
-	"golang.org/x/tools/go/packages"
 
 	"github.com/sjawhar/legion/daemon/internal/engine"
+	"github.com/sjawhar/legion/daemon/internal/typedsource"
 )
 
 func factTypeNames(t *testing.T, pkg *types.Package) []string {
@@ -45,31 +41,7 @@ func factTypeNames(t *testing.T, pkg *types.Package) []string {
 	return names
 }
 
-func factTypesIn(t *testing.T, fset *token.FileSet, files []*ast.File) []string {
-	t.Helper()
-	pkg, err := (&types.Config{}).Check("fixture", fset, files, nil)
-	if err != nil {
-		t.Fatalf("type-check the fact fixture: %v", err)
-	}
-	return factTypeNames(t, pkg)
-}
-
-func loadFactTypes(t *testing.T, dir string, overlay map[string][]byte) []string {
-	t.Helper()
-	cfg := &packages.Config{
-		Dir: dir, Overlay: overlay,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-			packages.NeedTypes | packages.NeedImports | packages.NeedDeps,
-	}
-	loaded, err := packages.Load(cfg, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(loaded) != 1 || loaded[0].Types == nil || packages.PrintErrors(loaded) != 0 {
-		t.Fatalf("UNKNOWN: cannot load intake types: %d packages", len(loaded))
-	}
-	return factTypeNames(t, loaded[0].Types)
-}
+const intakePackagePath = "github.com/sjawhar/legion/daemon/internal/intake"
 
 func vocabularyNames() []string {
 	var names []string
@@ -86,8 +58,8 @@ func vocabularyNames() []string {
 
 func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 	t.Parallel()
-	dir := testcheckout.Dir(t)
-	declared := loadFactTypes(t, dir, nil)
+	dir := filepath.Join(testcheckout.RepositoryRoot(t), "packages/daemon/internal/intake")
+	declared := factTypeNames(t, typedsource.Load(t, intakePackagePath, dir).Types)
 	if len(declared) == 0 {
 		t.Fatal("UNKNOWN: the walk found no fact type in this package's sources")
 	}
@@ -95,31 +67,6 @@ func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 	if !slices.Equal(declared, named) {
 		t.Fatalf("Vocabulary names %d types, the sources declare %d fact types:\n  only in the sources: %v\n  only in Vocabulary: %v",
 			len(named), len(declared), missingFrom(declared, named), missingFrom(named, declared))
-	}
-	path := filepath.Join(dir, "facts.go")
-	source, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source = append(source, []byte("\ntype Planted struct{}\nfunc (Planted) namedIssue() (string, bool) { return \"\", false }\n")...)
-	if got := missingFrom(loadFactTypes(t, dir, map[string][]byte{path: source}), named); !slices.Equal(got, []string{"Planted"}) {
-		t.Fatalf("the walk over a planted fact type found %v missing from Vocabulary, want [Planted]", got)
-	}
-}
-
-func TestVocabularyWalkFindsPromotedFactMethods(t *testing.T) {
-	t.Parallel()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "fixture.go", `package intake
-type Fact interface { namedIssue() (string, bool) }
-type Leaf struct{}
-func (Leaf) namedIssue() (string, bool) { return "", false }
-type Promoted struct { Leaf }`, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := factTypesIn(t, fset, []*ast.File{file}); !slices.Equal(got, []string{"Leaf", "Promoted"}) {
-		t.Fatalf("fact types = %v, want Leaf and Promoted", got)
 	}
 }
 
@@ -156,8 +103,8 @@ func TestTheFactOwnersTableIsValid(t *testing.T) {
 	retried := policies[engine.RetryUnspent]
 	slices.Sort(retried)
 	wantRetry := []string{
-		"BackwardMove", "CheckReport", "CloseRoot", "GateRegistered", "HandoffComplete", "ListenerWake",
-		"PendingBasisRead", "RetroReport", "SignOff", "TaskJoined", "TaskStopped",
+		"BackwardMove", "CheckReport", "CheckWakeRescheduled", "CloseRoot", "GateRegistered", "HandoffComplete", "ListenerWake",
+		"PendingBasisRead", "RetroReport", "SignOff", "StopReached", "TaskStopped",
 	}
 	if !slices.Equal(retried, wantRetry) {
 		t.Errorf("types that retry when unspent = %v, want %v", retried, wantRetry)
@@ -206,23 +153,5 @@ func TestEachArchitectRequestFactRetriesWhenUnspent(t *testing.T) {
 	}
 	if final := unspentRequestsMarkedFinal(t, owners, Vocabulary()); len(final) != 0 {
 		t.Fatalf("architect's requests marked Final: %v", final)
-	}
-	planted := slices.Clone(owned)
-	for i, row := range planted {
-		if row.Kind == engine.KindOf(TaskStopped{}) {
-			planted[i].Repeat = engine.Final
-		}
-	}
-	vocabulary := Vocabulary()
-	kinds := make([]engine.Kind, len(vocabulary))
-	for i, fact := range vocabulary {
-		kinds[i] = engine.KindOf(fact)
-	}
-	plantedOwners, err := engine.NewOwners(kinds, planted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if final := unspentRequestsMarkedFinal(t, plantedOwners, vocabulary); !slices.Equal(final, []string{"intake.TaskStopped"}) {
-		t.Fatalf("a table that marks TaskStopped Final was read as %v, want [intake.TaskStopped]", final)
 	}
 }

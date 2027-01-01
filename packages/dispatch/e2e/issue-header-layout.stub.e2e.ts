@@ -1,18 +1,26 @@
 /** @stack stub
- *  Every issue tab in the layout stress issue is whole and opens its panel. The row runs
- *  against its recording (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); re-record
- *  after a change to the stress layer or to what the page reads:
+ *  Every issue tab and every view of Conversation in the layout stress issue is whole and opens
+ *  its panel. The row runs against its recording (packages/dispatch/e2e/stub/README.md, "The
+ *  stubbed layer"); re-record after a change to the stress layer or to what the page reads:
  *  `bun run e2e:stub:record -- issue-header-layout.stub`. */
 import { expect, type Page } from "@playwright/test";
 
 import { expectTimeout } from "./expect-timeout";
+import { expectView, type IssueView, openView, viewButton, viewPanel } from "./issue-views";
 import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { routeLayoutSockets } from "./layout-sockets";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
+const test = stubbed(async () => {
+  const seeded = await seedLayoutStress({ boundMs: expectTimeout });
+  await markIssuesRead([seeded.issue]);
+  return seeded;
+});
+
+const VIEWS: readonly IssueView[] = ["All", "Spec", "Verification", "Plan", "Decisions"];
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -26,9 +34,15 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   await expect(header.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(header.getByTestId("issue-claim")).toBeVisible();
   await expect(header.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
-  await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveCount(
-    10
-  );
+  const tabs = page.getByRole("tablist", { name: "Issue detail" });
+  await expect(tabs.getByRole("tab", { exact: true, name: "Artifacts 5" })).toBeVisible();
+  await expect(viewButton(page, "Plan")).toBeVisible();
+  await expect(
+    page
+      .getByRole("group", { exact: true, name: "View" })
+      .getByRole("button", { exact: true, name: "Steps" })
+  ).toHaveCount(0);
+  await expect(tabs.getByRole("tab", { selected: true })).toBeVisible();
 }
 
 // If this test fails because it is brittle, delete it.
@@ -60,11 +74,23 @@ test("every issue tab lies inside the tab list and the viewport, and opens its p
         expect(left, `${name} at ${width} px starts inside the viewport`).toBeGreaterThanOrEqual(0);
         expect(right, `${name} at ${width} px ends inside the viewport`).toBeLessThanOrEqual(width);
       }
+      for (const view of VIEWS) {
+        const box = await viewButton(page, view).boundingBox();
+        const left = box?.x ?? Number.NEGATIVE_INFINITY;
+        const right = left + (box?.width ?? Number.POSITIVE_INFINITY);
+        expect(left, `${view} at ${width} px starts inside the viewport`).toBeGreaterThanOrEqual(0);
+        expect(right, `${view} at ${width} px ends inside the viewport`).toBeLessThanOrEqual(width);
+      }
       for (const tab of await tabs.all()) {
         await tab.click();
         await expect(tab).toHaveAttribute("aria-selected", "true");
         const panel = page.locator(`[id="${await tab.getAttribute("aria-controls")}"]`);
         await expect(panel, `${await tab.textContent()}'s panel at ${width} px`).toBeVisible();
+      }
+      for (const view of VIEWS) {
+        await openView(page, view);
+        await expectView(page, view);
+        await expect(viewPanel(page, view), `${view}'s panel at ${width} px`).toBeVisible();
       }
     }
   } finally {

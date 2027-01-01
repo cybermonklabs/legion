@@ -16,12 +16,13 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -41,11 +42,10 @@ import type {
   Issue,
   IssueDetails,
   MessageWithTrees,
-  Priorities,
   ReferenceTargets,
   UserState,
 } from "../../api/types";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
@@ -60,10 +60,11 @@ import {
   priorityTriggerName,
   savingPriorityTriggerName,
 } from "../priorities/IssuePriorityLine";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
@@ -98,7 +99,7 @@ import {
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand } from "./outline-fixtures";
-import { MARGIN_SECTION_NAMES } from "./page-structure";
+import { HELP_LINES, MARGIN_SECTION_NAMES } from "./page-structure";
 import {
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
@@ -118,7 +119,7 @@ import { AppProviders, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { firstUsableIn, usableControl } from "./usable-control";
 import { blockedByRefusal } from "./useIssueBlockedBy";
 import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWrites";
-import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
+import { appClient, focusPastStaleness, refocus, restoreWindowFocus } from "./window-focus-fixture";
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 
@@ -154,6 +155,23 @@ const WAITER_REFERENCES: GraphReferences = {
   edges: [waitingEdge("CORE-5", "Ship the release")],
 };
 
+function answerReferencedBy(read: () => Promise<GraphReferences>) {
+  const page = spyOn(api, "getReferencedByPage").mockImplementation(() =>
+    read().then((answer) => referencedByPageAt(answer.node, answer.edges ?? []))
+  );
+  const count = spyOn(api, "getReferencedByCount").mockImplementation(() =>
+    read().then((answer) => ({ count: answer.edges?.length ?? 0 }))
+  );
+  return {
+    count,
+    page,
+    restore: () => {
+      page.mockRestore();
+      count.mockRestore();
+    },
+  };
+}
+
 async function readWhatWaits(
   queryClient: QueryClient,
   getReferences: Mock<typeof api.getReferences>,
@@ -171,8 +189,14 @@ function readFailure(): ApiError {
   return new ApiError(500, { code: "INTERNAL", error: "read failed" });
 }
 
-function advancesRefusal(): ApiError {
-  return new ApiError(409, { code: "ADVANCES_REVISION", error: "the priorities moved meanwhile" });
+function refusedBeforeItsKey(): ApiError {
+  return new ApiError(
+    403,
+    { code: "FORBIDDEN", error: "this credential may not write issues" },
+    undefined,
+    undefined,
+    true
+  );
 }
 
 function keysFrom2(count: number): string[] {
@@ -2047,11 +2071,8 @@ test.each(PAGED_LISTS)(
 test("Referenced by's control is in the page's ink, opens the list and reads the count", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
@@ -2080,20 +2101,350 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   } finally {
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
+  }
+});
+
+interface HeldRead<T> {
+  readonly promise: Promise<T>;
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (value: T) => void;
+}
+
+function citingComment(n: number): GraphEdge {
+  const id = `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`;
+  return {
+    created_at: "2026-10-26T00:00:00Z",
+    direction: "in",
+    excerpt: { text: `Comment ${n} cites the issue.` },
+    kind: "mentions",
+    node: graphNode({
+      id,
+      issue_key: "CORE-2",
+      kind: "comment",
+      project: "CORE",
+      ref: `dispatch://CORE-2/comment/${id}`,
+    }),
+    source_seq: n,
+  };
+}
+
+const CITING_COMMENTS = Array.from({ length: 45 }, (_, index) => citingComment(index + 1));
+
+function countedReferencedBy(held?: number) {
+  const user = userEvent.setup();
+  const { restore } = stubIssueApi();
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const countKey = ["referenced-by-count", reference, "details"];
+  const pagesKey = ["referenced-by", reference, "details"];
+  const list: { rows: readonly GraphEdge[] } = { rows: CITING_COMMENTS };
+  const pageAt = (offset: number) => referencedByPageAt(NOTHING_REFERENCES.node, list.rows, offset);
+  const heldPages = new Map<number, HeldRead<ReferencedByPage>>();
+  let heldCount: HeldRead<{ count: number }> | undefined;
+  const page = spyOn(api, "getReferencedByPage").mockImplementation((query) => {
+    const offset = query.offset ?? 0;
+    const hold = heldPages.get(offset);
+    heldPages.delete(offset);
+    return hold?.promise ?? Promise.resolve(pageAt(offset));
+  });
+  const count = spyOn(api, "getReferencedByCount").mockImplementation(() => {
+    const hold = heldCount;
+    heldCount = undefined;
+    return hold?.promise ?? Promise.resolve({ count: list.rows.length });
+  });
+  const queryClient = detailsQueryClient();
+  const mountRead = held === undefined ? undefined : Promise.withResolvers<{ count: number }>();
+  heldCount = mountRead;
+  if (held !== undefined) queryClient.setQueryData(countKey, { count: held });
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER, queryClient);
+  const controlName = new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u");
+  const control = () => screen.getByRole("button", { name: controlName });
+  const region = () => screen.queryByRole("region", { name: "Referenced by" });
+  const drawn = () => [...(region()?.querySelectorAll(":scope > ul > li > ul > li") ?? [])];
+  return {
+    count,
+    countKey,
+    drawn,
+    firstRow: () => drawn()[0]?.textContent?.match(/(Comment|Block) \S+/u)?.[0],
+    holdCount: () => {
+      heldCount = Promise.withResolvers<{ count: number }>();
+      return heldCount;
+    },
+    holdPage: (offset: number) => {
+      const hold = Promise.withResolvers<ReferencedByPage>();
+      heldPages.set(offset, hold);
+      return hold;
+    },
+    list,
+    margin: () => control().textContent,
+    mountRead,
+    page,
+    pageAt,
+    queryClient,
+    readCountAlone: () =>
+      act(() => refreshQueries(queryClient, [{ exact: true, queryKey: countKey }])),
+    readPagesAgain: () =>
+      act(async () => void queryClient.refetchQueries({ exact: true, queryKey: pagesKey })),
+    readsOut: () =>
+      queryClient.isFetching({ exact: true, queryKey: pagesKey }) +
+      queryClient.isFetching({ exact: true, queryKey: countKey }),
+    restore: () => {
+      unmount();
+      getReferences.mockRestore();
+      page.mockRestore();
+      count.mockRestore();
+      restore();
+    },
+    showMore: () => {
+      const shown = region();
+      return shown === null
+        ? null
+        : (within(shown).queryByRole("button", { name: SHOW_MORE })?.textContent ?? null);
+    },
+    toggle: async () => {
+      await user.click(await screen.findByRole("button", { name: controlName }));
+    },
+  };
+}
+
+const LATE_CITATION: GraphEdge = {
+  ...citingComment(0),
+  excerpt: { block_id: "b0", text: "Block b0 of the notes cites the issue." },
+  node: graphNode({
+    block_id: "b0",
+    document: "dispatch://CORE-3/artifact/notes-md",
+    id: "CORE-3/notes-md#b0",
+    issue_key: "CORE-3",
+    kind: "block",
+    project: "CORE",
+    ref: "dispatch://CORE-3/artifact/notes-md#b-b0",
+  }),
+};
+
+test("Referenced by's control names the count that answers before the list's first page, and Show more names the rows left once the page is drawn", async () => {
+  const details = countedReferencedBy();
+  try {
+    const first = details.holdPage(0);
+    const count = details.holdCount();
+    await details.toggle();
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(1));
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    expect(details.showMore()).toBeNull();
+
+    await act(async () => count.resolve({ count: 45 }));
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(45)));
+    expect(details.showMore()).toBeNull();
+    await act(async () => first.resolve(details.pageAt(0)));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no number while the count read sent with the first page is out, then both name its answer", async () => {
+  const details = countedReferencedBy();
+  try {
+    const count = details.holdCount();
+    await details.toggle();
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => count.resolve({ count: 45 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more keep their number while a refresh of the count alone is out, then name its answer, and no page is read", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+
+    const count = details.holdCount();
+    await details.readCountAlone();
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2));
+    expect(details.showMore()).toBe(showMoreName(25));
+    expect(details.margin()).toBe(referencedByControlName(45));
+    await act(async () => count.resolve({ count: 46 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.page).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no count read sent before the first page's read, and name the one more count read sent after it", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+
+    const early = details.holdCount();
+    await details.readCountAlone();
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2));
+    details.list.rows = [LATE_CITATION, ...CITING_COMMENTS];
+    const later = details.holdCount();
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.firstRow()).toBe("Block b0"));
+    expect(details.count).toHaveBeenCalledTimes(2);
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => early.resolve({ count: 45 }));
+    await waitFor(() =>
+      expect(details.queryClient.getQueryData<{ count: number }>(details.countKey)?.count).toBe(45)
+    );
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(3));
+
+    await act(async () => later.resolve({ count: 46 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+    expect(details.count).toHaveBeenCalledTimes(3);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name a count that answers before the refreshed first page beside the rows held, and keep it as the new rows are drawn", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+
+    details.list.rows = [LATE_CITATION, ...CITING_COMMENTS];
+    const first = details.holdPage(0);
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.firstRow()).toBe("Comment 1");
+
+    await act(async () => first.resolve(details.pageAt(0)));
+    await waitFor(() => expect(details.firstRow()).toBe("Block b0"));
+    expect(details.showMore()).toBe(showMoreName(26));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.count).toHaveBeenCalledTimes(2);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no number after the first page's count read fails, and name the count of a later first page's read", async () => {
+  const details = countedReferencedBy();
+  try {
+    details.count.mockRejectedValueOnce(readFailure());
+    await details.toggle();
+    await waitFor(() =>
+      expect(details.queryClient.getQueryState(details.countKey)?.status).toBe("error")
+    );
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+    expect(details.count).toHaveBeenCalledTimes(1);
+
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no number beside a refreshed first page whose count read fails, until a window focus reads the count again", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+
+    details.list.rows = [LATE_CITATION, ...CITING_COMMENTS];
+    const failing = details.holdCount();
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.firstRow()).toBe("Block b0"));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    await act(async () => failing.reject(readFailure()));
+    await waitFor(() =>
+      expect(details.queryClient.getQueryState(details.countKey)?.status).toBe("error")
+    );
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    expect(details.count).toHaveBeenCalledTimes(2);
+
+    await act(() => refocus(details.queryClient));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.count).toHaveBeenCalledTimes(3);
+  } finally {
+    restoreWindowFocus();
+    details.restore();
+  }
+});
+
+test("Referenced by's control names a held count beside a first page read after it only once the count read sent with that page answers", async () => {
+  const details = countedReferencedBy(30);
+  try {
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(1));
+    expect(details.margin(), "the mount's count read is out").toBe(referencedByControlName(30));
+    const count = details.holdCount();
+    await details.toggle();
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => details.mountRead?.resolve({ count: 40 }));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2));
+    expect(details.showMore(), "a count sent before the first page").toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => count.resolve({ count: 45 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+    expect(details.page).toHaveBeenCalledTimes(1);
+    expect(details.count).toHaveBeenCalledTimes(2);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control keeps the number it named while the list is closed with its pages held, and opened again the list draws them with it and reads nothing", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+
+    await details.toggle();
+    expect(screen.queryByRole("region", { name: "Referenced by" })).toBeNull();
+    expect(details.margin()).toBe(referencedByControlName(45));
+    await details.toggle();
+    expect(details.drawn()).toHaveLength(20);
+    expect(details.showMore()).toBe(showMoreName(25));
+    expect(details.margin()).toBe(referencedByControlName(45));
+    expect(details.page).toHaveBeenCalledTimes(1);
+    expect(details.count).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
   }
 });
 
 test("in Details, Referenced by's Retry keeps the focus while the read it sent is out, and a second press sends none", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
-  );
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === reference && options === undefined)
-      .length;
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(() => Promise.reject(readFailure()));
+  const listReads = () => lists.page.mock.calls.length;
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
 
@@ -2104,7 +2455,7 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
     const list = await screen.findByRole("region", { name: "Referenced by" });
     const retry = await within(list).findByRole("button", { name: "Retry" });
 
-    getReferences.mockImplementationOnce(() => new Promise(() => undefined));
+    lists.page.mockImplementationOnce(() => new Promise(() => undefined));
     const reads = listReads();
     act(() => retry.focus());
     await user.keyboard("{Enter}");
@@ -2126,6 +2477,7 @@ test("in Details, Referenced by's Retry keeps the focus while the read it sent i
     stopBlurring();
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
   }
 });
@@ -2186,11 +2538,14 @@ test("in Details, Referenced by's Retry, pressed after the list's first read fai
 function referencedByDetails() {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
-  const listKey = ["references", "to", buildDispatchReference({ key: "CORE-1", kind: "issue" })];
+  const listKey = [
+    "referenced-by",
+    buildDispatchReference({ key: "CORE-1", kind: "issue" }),
+    "details",
+  ];
   let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? listAnswer() : Promise.resolve(NOTHING_REFERENCES)
-  );
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(() => listAnswer());
   const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
   const stopBlurring = emulateChromiumFocusFixup();
   const answerList = (answer: () => Promise<GraphReferences>) => {
@@ -2215,6 +2570,7 @@ function referencedByDetails() {
       stopBlurring();
       unmount();
       getReferences.mockRestore();
+      lists.restore();
       restore();
     },
     user,
@@ -2349,26 +2705,26 @@ test("in Details, a refresh that fails over the list Referenced by holds keeps t
 test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ReferencedBy reference={reference} />
+        <IssueReferencedBy reference={reference} />
       </QueryClientProvider>
     </MemoryRouter>
   );
 
   try {
     await screen.findByText("Nothing references this yet.");
-    getReferences.mockRejectedValueOnce(readFailure());
-    await act(() => queryClient.refetchQueries({ queryKey: ["references", "to", reference] }));
+    lists.page.mockRejectedValueOnce(readFailure());
+    await act(() => queryClient.refetchQueries({ queryKey: ["referenced-by", reference] }));
     const retry = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
     expect(
       screen.queryByText("Nothing references this yet."),
       "outside Details, the line took away the list it is drawn over"
     ).toBeInTheDocument();
-    getReferences.mockImplementationOnce(() => new Promise(() => undefined));
+    lists.page.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(retry);
     await waitFor(() =>
       expect(
@@ -2380,7 +2736,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
   } finally {
     view.unmount();
     queryClient.clear();
-    getReferences.mockRestore();
+    lists.restore();
   }
 });
 
@@ -2389,15 +2745,14 @@ test("closing References or Details takes an open Referenced by list, and its re
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const { queryClient, redraw, unmount } = renderDetails(undefined, OPEN_DRAWER);
   const listReaders = () =>
     (
-      queryClient.getQueryCache().find({ exact: true, queryKey: ["references", "to", reference] })
-        ?.observers ?? []
+      queryClient
+        .getQueryCache()
+        .find({ exact: true, queryKey: ["referenced-by", reference, "details"] })?.observers ?? []
     ).filter((observer) => observer.options.enabled !== false).length;
 
   try {
@@ -2435,6 +2790,7 @@ test("closing References or Details takes an open Referenced by list, and its re
   } finally {
     unmount();
     getReferences.mockRestore();
+    lists.restore();
     restore();
     window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.margin-sections"));
   }
@@ -2452,9 +2808,8 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
     edges: options?.kind === "blocked_by" ? [waitingEdge("CORE-12", "Wire the release")] : [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   }));
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === reference && options === undefined)
-      .length;
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
+  const listReads = () => lists.page.mock.calls.length + lists.count.mock.calls.length;
   const client = appClient();
   const { unmount } = renderDetails(undefined, OPEN_DRAWER, client);
 
@@ -2466,7 +2821,7 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
       expect(titleReads(titles, blocker)).toBe(1);
       expect(blocksReads(getReferences, reference)).toBe(1);
       expect(titleReads(titles, waiter)).toBe(1);
-      expect(listReads()).toBe(1);
+      expect(listReads()).toBe(2);
       expect(api.listProjects).toHaveBeenCalledTimes(1);
       expect(client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
     });
@@ -2484,12 +2839,13 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
       titleReads(titles, waiter),
       "a window focus read the titles of the issues that wait on this one again"
     ).toBe(1);
-    expect(listReads(), "a window focus read what references the issue again").toBe(1);
+    expect(listReads(), "a window focus read what references the issue again").toBe(2);
     expect(api.listProjects, "a window focus read the projects again").toHaveBeenCalledTimes(1);
   } finally {
     unmount();
     titles.mockRestore();
     getReferences.mockRestore();
+    lists.restore();
     restore();
     restoreWindowFocus();
   }
@@ -2538,6 +2894,12 @@ test("the add menu opened by the keyboard takes the focus, walks by the arrows a
     expect(document.activeElement, "ArrowDown did not move to the next entry").toBe(entries[1]);
     await user.keyboard("{ArrowUp}");
     expect(document.activeElement, "ArrowUp did not move back to the first entry").toBe(entries[0]);
+    await user.keyboard("{End}");
+    expect(document.activeElement, "End did not move to the last entry").toBe(
+      entries[entries.length - 1] ?? null
+    );
+    await user.keyboard("{Home}");
+    expect(document.activeElement, "Home did not move to the first entry").toBe(entries[0]);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu"), "Escape left the add menu open").not.toBeInTheDocument();
     expect(document.activeElement, "Escape did not give the focus back to Add").toBe(add);
@@ -2562,16 +2924,12 @@ test("the add menu opened by the keyboard takes the focus, walks by the arrows a
   }
 });
 
-const noLivePriorities = {
+const noLivePriorities = prioritiesAnswer([], {
   empty: "No priority is live now, so the list is empty.",
-  priorities: [],
-  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-};
+});
 
-const oneLivePriority: Priorities = {
-  empty: "",
-  priorities: [
+const oneLivePriority = prioritiesAnswer(
+  [
     {
       description: "",
       id: "evals-now",
@@ -2590,9 +2948,8 @@ const oneLivePriority: Priorities = {
       },
     },
   ],
-  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-};
+  { empty: "" }
+);
 
 test("the add control is not drawn on a closed issue, nor when every property has a value", async () => {
   const { getIssue, restore } = stubIssueApi();
@@ -3092,10 +3449,13 @@ test("the last priority removed by a write that may have been made hands the foc
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
   getIssue.mockResolvedValue(advancingEvals(4));
   patchIssue
-    .mockRejectedValueOnce(
-      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-    )
-    .mockRejectedValueOnce(advancesRefusal());
+    .mockImplementationOnce((_key, _input, bounds) => {
+      bounds.sent?.({ method: "PATCH", path: "/api/v1/issues/CORE-1" });
+      return Promise.reject(
+        new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+      );
+    })
+    .mockRejectedValueOnce(refusedBeforeItsKey());
   const { queryClient, unmount } = renderDetails();
   try {
     const trigger = await waitFor(advancesRowTrigger);
@@ -3662,7 +4022,7 @@ test("Add lists Repository on an empty repository row and presses None, which op
   }
 });
 
-test("Add lists Repository on a row that inherits its repository and presses its text, which opens the box", async () => {
+test("Add lists Repository on a row that inherits its repository and presses its text, which opens the box, and reaches the open box again with a refused name in it", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
@@ -3706,6 +4066,15 @@ test("Add lists Repository on a row that inherits its repository and presses its
       text,
       "the menu's Repository left the inherited repository drawn beside the box"
     ).not.toBeInTheDocument();
+
+    await user.paste("acme");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.add }));
+    expect(box, "the box holds no refused name").toHaveAttribute("aria-invalid", "true");
+    await user.click(await screen.findByRole("menuitem", { name: PROPERTY_LABELS.repository }));
+    await waitFor(() =>
+      expect(box, "the menu's Repository put no focus in the box that was open").toHaveFocus()
+    );
+    expect(box, "the menu's Repository took the refused name out of the box").toHaveValue("acme");
   } finally {
     unmount();
     getReferences.mockRestore();
@@ -3894,7 +4263,7 @@ function expectPageFailure(row: HTMLElement, alert: HTMLElement): void {
   expect(
     within(row).getByRole("button", { name: CONTROL_LABELS.retry }),
     "Retry is not drawn as the page's control"
-  ).toHaveClass(pageHeaderControl);
+  ).toHaveAttribute("data-palette", "page");
 }
 
 // If this test fails because it is brittle, delete it.
@@ -5143,6 +5512,9 @@ test("the refused route's Retry keeps the focus while the save is out and refuse
         "Retry does not refuse a press while the route it sent again is out"
       ).toHaveAttribute("aria-disabled", "true")
     );
+    expect(retry, "Retry does not say why it takes no press").toHaveAccessibleDescription(
+      ANSWER_LINES.saving_field
+    );
     expect(document.activeElement, "Retry lost the focus once it refused a press").toBe(retry);
     await user.keyboard("{Enter}");
     expect(patchIssue, "a press of Retry while its save is out sent another").toHaveBeenCalledTimes(
@@ -5427,6 +5799,97 @@ test("a close made elsewhere leaves the focus on the parent's link, which still 
   }
 });
 
+test("a close made elsewhere leaves the focus on the route's control, which then refuses a press and says why", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const { queryClient, unmount } = renderDetails();
+  const stopBlurring = emulateChromiumFocusFixup();
+
+  try {
+    const control = await screen.findByRole("button", { name: "Messages default to no route" });
+    act(() => control.focus());
+    drawIssue(getIssue, queryClient, closedIssue);
+    await waitFor(() =>
+      expect(control, "the close left the route's control taking presses").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
+    );
+    expect(control, "the route's control does not say why it refuses").toHaveAccessibleDescription(
+      STATE_LINES.closed
+    );
+    await settleFocus();
+    expect(control.tabIndex, "the close left the route's control in the Tab order").toBe(-1);
+    expect(document.activeElement, "the close moved the focus off the route's control").toBe(
+      control
+    );
+    await user.keyboard("{Enter}");
+    await user.click(control);
+    expect(
+      screen.queryByLabelText(PROPERTY_LABELS.route),
+      "a press on a closed issue's route opened its editor"
+    ).toBeNull();
+  } finally {
+    stopBlurring();
+    unmount();
+    restore();
+  }
+});
+
+async function tabStops(user: ReturnType<typeof userEvent.setup>): Promise<Element[]> {
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  const stops: Element[] = [];
+  for (;;) {
+    await user.tab();
+    const { activeElement } = document;
+    if (activeElement === null || activeElement === document.body) return stops;
+    if (stops.includes(activeElement)) return stops;
+    stops.push(activeElement);
+  }
+}
+
+test.each([
+  ["parent", CONTROL_LABELS.set_parent],
+  ["route", "Messages default to no route"],
+] as const)(
+  "on a closed issue Tab passes the route's control and the %s editor's box, and stops on Save and Cancel",
+  async (field, opener) => {
+    const user = userEvent.setup();
+    const { getIssue, restore } = stubIssueApi();
+    const { queryClient, unmount } = renderDetails();
+    const routeControl = () => screen.getByRole("button", { name: "Messages default to no route" });
+
+    try {
+      await screen.findByRole("button", { name: opener });
+      expect(await tabStops(user), "Tab never stops on an open issue's route").toContain(
+        routeControl()
+      );
+      await user.click(screen.getByRole("button", { name: opener }));
+      const box = await screen.findByLabelText(PROPERTY_LABELS[field]);
+      expect(await tabStops(user), `Tab never stops on an open issue's ${field} box`).toContain(
+        box
+      );
+
+      drawIssue(getIssue, queryClient, closedIssue);
+      await waitFor(() => expect(box).toHaveAttribute("aria-disabled", "true"));
+      const stops = await tabStops(user);
+      expect(stops, `Tab stops on a closed issue's ${field} box`).not.toContain(box);
+      const row = within(rowAt(field));
+      expect(stops).toContain(row.getByRole("button", { name: CONTROL_LABELS[`save_${field}`] }));
+      const cancel = row.getByRole("button", { name: CONTROL_LABELS.cancel });
+      expect(stops).toContain(cancel);
+
+      await user.click(cancel);
+      expect(await tabStops(user), "Tab stops on a closed issue's route").not.toContain(
+        routeControl()
+      );
+    } finally {
+      unmount();
+      restore();
+    }
+  }
+);
+
 test("a close made elsewhere leaves the focus on the blocked-by editor's Save while its save is out", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
@@ -5453,12 +5916,92 @@ test("a close made elsewhere leaves the focus on the blocked-by editor's Save wh
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Messages default to no route" }),
-        "the close left the route's control enabled"
-      ).toBeDisabled()
+        "the close left the route's control taking presses"
+      ).toHaveAttribute("aria-disabled", "true")
     );
     expect(document.activeElement, "the close moved the focus off the busy Save").toBe(save);
   } finally {
     stopBlurring();
+    unmount();
+    restore();
+  }
+});
+
+test("a close made elsewhere refuses the open blocked-by editor's Save and holds its box, and both say why", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const { queryClient, unmount } = renderDetails();
+  const stopBlurring = emulateChromiumFocusFixup();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    const box = await screen.findByLabelText("Issues CORE-1 waits on");
+    await user.click(box);
+    await user.paste("CORE-3");
+    drawIssue(getIssue, queryClient, closedIssue);
+    const save = screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by });
+    await waitFor(() =>
+      expect(save, "the close left Save taking presses").toHaveAttribute("aria-disabled", "true")
+    );
+    expect(save, "a closed issue's Save says it is busy").not.toHaveAttribute("aria-busy");
+    expect(save).toHaveAccessibleDescription(STATE_LINES.closed);
+    expect(box).toHaveAccessibleDescription(`${HELP_LINES.blocked_by} ${STATE_LINES.closed}`);
+    await settleFocus();
+    expect(document.activeElement, "the close moved the caret out of the box").toBe(box);
+    expect(box.tabIndex, "the close took the box out of the Tab order").toBe(0);
+    await user.keyboard("9{Enter}");
+    await user.click(save);
+    expect(box, "a closed issue's box takes typing").toHaveValue("CORE-3");
+    expect(patchIssue, "a closed issue's Save sent the list").not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.cancel }));
+    expect(screen.queryByLabelText("Issues CORE-1 waits on")).toBeNull();
+  } finally {
+    stopBlurring();
+    unmount();
+    restore();
+  }
+});
+
+test("while a route is being saved the parent editor's Save waits for it and does not say it is busy", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const saved = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saved.promise);
+  const { unmount } = renderDetails();
+
+  try {
+    const routeName = "Messages default to no route";
+    await user.click(await screen.findByRole("button", { name: routeName }));
+    await user.type(screen.getByLabelText(PROPERTY_LABELS.route), "role:reviewer");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.set_parent }));
+    await user.type(screen.getByLabelText(PROPERTY_LABELS.parent), "CORE-2");
+    const save = screen.getByRole("button", { name: CONTROL_LABELS.save_parent });
+    expect(save, "the parent's Save says it is busy with the route").not.toHaveAttribute(
+      "aria-busy"
+    );
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).toHaveAccessibleDescription(STATE_LINES.other_change_saving);
+    await user.click(save);
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Messages default to role:reviewer" }));
+    expect(
+      screen.getByRole("button", { name: CONTROL_LABELS.save_route }),
+      "the route's own Save does not say it is busy"
+    ).toHaveAttribute("aria-busy", "true");
+
+    await act(async () => saved.resolve({ ...issue, route: "role:reviewer" }));
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.set_parent }));
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-2" }, keyedAttempt)
+    );
+  } finally {
     unmount();
     restore();
   }
@@ -6400,14 +6943,6 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: closedIssue },
       before: {},
       focused: () => screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) }),
-    },
-  ],
-  [
-    "the route's control, disabled by the issue closed in another session",
-    {
-      after: { issue: closedIssue },
-      before: {},
-      focused: () => screen.findByRole("button", { name: "Messages default to no route" }),
     },
   ],
   [

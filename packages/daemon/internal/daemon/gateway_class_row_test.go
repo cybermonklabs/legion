@@ -794,7 +794,7 @@ func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 	rt := fake.NewRuntime()
 	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", projectID: "legion", log: log, bootRecord: 41, outboxSweep: time.Hour}
 	w.records = projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: log}
-	if err := w.startGatewayClassLane(t.Context(), rt); err != nil {
+	if err := w.startGatewayClassLane(t.Context(), rt, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.enqueueGatewayClass(t.Context(), runtime.GatewayClassTarget{Controller: true, SandboxUID: "uid-controller"}); err != nil {
