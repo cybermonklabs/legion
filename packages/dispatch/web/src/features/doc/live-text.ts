@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { newVersionTargets } from "../../api/event-refresh";
 import { readOut } from "../../api/query-client";
 import { type RefreshTarget, refreshQueries } from "../../api/query-refresh";
+import { sameRead } from "../../api/read-purpose";
 import type { Artifact, ArtifactText, AuthenticatedUser } from "../../api/types";
 import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
 
@@ -18,9 +19,10 @@ export async function readLiveTextAnew(
   queryClient: QueryClient,
   artifactId: string
 ): Promise<ArtifactText> {
+  const same = sameRead();
   const options = liveTextQueryOptions(artifactId);
   await readOut(queryClient, options.queryKey)?.catch(() => undefined);
-  return queryClient.fetchQuery({ ...options, staleTime: 0 });
+  return same(() => queryClient.fetchQuery({ ...options, staleTime: 0 }));
 }
 
 export function refreshReadsBesideText(queryClient: QueryClient, artifact: Artifact): void {

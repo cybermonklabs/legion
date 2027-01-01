@@ -149,6 +149,7 @@ export function useSubagentTranscript(
   const reading = useRef<AbortController | null>(null);
   const readingFor = useRef<ReadContext | undefined>(undefined);
   const earlierRequest = useRef<AbortController | null>(null);
+  const followed = useRef(false);
   const heldNow = useRef(held);
   const hold = useCallback((change: (previous: HeldRows) => HeldRows) => {
     const next = change(heldNow.current);
@@ -158,10 +159,20 @@ export function useSubagentTranscript(
 
   const wanted = `${attempt}\n${entry}`;
   useEffect(() => {
-    if (!front || reading.current !== null || readFor === wanted) return;
+    if (!front) {
+      followed.current = false;
+      return;
+    }
+    if (reading.current !== null) {
+      if (!followed.current) promote(readingFor.current);
+      return;
+    }
+    const opened = !followed.current;
+    followed.current = true;
+    if (readFor === wanted) return;
     const request = new AbortController();
     reading.current = request;
-    const automatic = readFor?.startsWith(`${attempt}\n`) === true;
+    const automatic = !opened && readFor?.startsWith(`${attempt}\n`) === true;
     const context = automatic ? backgroundRead() : readContext();
     readingFor.current = context;
     const pageAt = async (at: string) =>

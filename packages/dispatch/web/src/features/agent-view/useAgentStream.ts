@@ -539,6 +539,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   const automatic = disabled
     ? undefined
     : history.gaps.find((gap) => gap.kind === "gap" && !gap.error);
+  const pressed =
+    history.run?.pressed === true &&
+    automatic?.kind === "gap" &&
+    history.run.next === automatic.before;
   useEffect(() => {
     const current = active.current;
     if (automatic?.kind !== "gap" || current?.scope !== scope || current.request !== undefined) {
@@ -546,15 +550,17 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     }
     const revision = current.revision;
     const wait = new AbortController();
-    void Promise.resolve(waitForStart(backgroundRead(), wait.signal)).then(
+    const start = pressed ? undefined : waitForStart(backgroundRead(), wait.signal);
+    void Promise.resolve(start).then(
       () => {
         if (wait.signal.aborted || current.revision !== revision) return;
-        void readingAs(claimedRead(1), () => loadGap(automatic));
+        if (pressed) void loadGap(automatic);
+        else void readingAs(claimedRead(1), () => loadGap(automatic));
       },
       () => undefined
     );
     return () => wait.abort();
-  }, [automatic, loadGap, scope]);
+  }, [automatic, loadGap, pressed, scope]);
 
   useEffect(() => {
     const current = active.current;

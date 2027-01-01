@@ -10,13 +10,20 @@ import {
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
-import { heldAfterSearchTimeout, owesAPersonsRead } from "./query-client";
+import {
+  heldAfterSearchTimeout,
+  keepingUnanswered,
+  lastReadContext,
+  owesAPersonsRead,
+} from "./query-client";
 import {
   BACKGROUND_BURST,
   backgroundBudget,
   backgroundRead,
   claimedRead,
+  promote,
   type ReadContext,
+  readContext,
   readingAs,
   type StartBudget,
 } from "./read-purpose";
@@ -118,10 +125,11 @@ interface DeferredCheck {
 
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
 // `fetch` action), which queries have a fetch of all they hold out (`walks`), the moment each owed
-// refresh was asked for, which of those a known event named (`named`), the timer that will start a
-// refresh the interval holds back, and the checks waiting for the response of a fetch that is out
-// (a first load or a refetch) to land. Every entry of a hash leaves when its query is removed, but
-// for `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove.
+// refresh was asked for, which of those a known event named (`named`) and which a person asked for
+// (`asked`, with that read's purpose), the timer that will start a refresh the interval holds back,
+// and the checks waiting for the response of a fetch that is out (a first load or a refetch) to
+// land. Every entry of a hash leaves when its query is removed, but for `owners`, the refresh
+// listeners of each `ownQuery` owner, which their owners remove.
 // `unhold` is the subscription to `focusManager` held while the hidden page holds a fetch back,
 // and only then, so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
@@ -130,6 +138,7 @@ interface SchedulerState {
   readonly settled: Map<string, number>;
   readonly owed: Map<string, number>;
   readonly named: Set<string>;
+  readonly asked: Map<string, ReadContext>;
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
@@ -163,6 +172,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     return existing;
   }
   const state: SchedulerState = {
+    asked: new Map(),
     claiming: false,
     deferred: new Map(),
     inboxTimer: undefined,
@@ -320,12 +330,20 @@ export function ownQuery(
   const owners = state.owners.get(hash) ?? new Set<() => void>();
   state.owners.set(hash, owners);
   // A listener of this hold's own, so two holds that pass one function stay two.
-  const listener = () => onRefresh();
+  const listener = () => readingAs(backgroundRead(), onRefresh);
   owners.add(listener);
   return {
     read: () => {
       const requestedAt = Date.now();
       state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
+      const context = readContext(queryClient.getQueryData(queryKey) === undefined);
+      if (context.purpose !== "background") {
+        state.asked.set(hash, context);
+        const query = queryClient.getQueryCache().get(hash);
+        if (query !== undefined && query.state.fetchStatus !== "idle") {
+          promote(lastReadContext(query));
+        }
+      }
       drive(state, queryClient, hash);
     },
     stop: () => {
@@ -422,12 +440,17 @@ function untilInterval(state: SchedulerState, hashes: readonly string[]): number
 function start(state: SchedulerState, queryClient: QueryClient, queries: readonly Query[]): void {
   const budget = backgroundBudget();
   for (const query of queries) {
-    if (budget === undefined || owesAPersonsRead(query)) fetchOwed(state, query, backgroundRead());
+    const aPersonWaits = state.asked.has(query.queryHash) || owesAPersonsRead(query);
+    if (budget === undefined || aPersonWaits) fetchOwed(state, query);
   }
   if (budget !== undefined && !state.claiming) void startWithin(budget, state, queryClient);
 }
 
-function fetchOwed(state: SchedulerState, query: Query, context: ReadContext): void {
+function fetchOwed(
+  state: SchedulerState,
+  query: Query,
+  context: ReadContext = state.asked.get(query.queryHash) ?? backgroundRead()
+): void {
   forgive(state, query.queryHash);
   readingAs(context, () => {
     void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
@@ -573,6 +596,7 @@ function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
 function forgive(state: SchedulerState, hash: string): void {
   state.owed.delete(hash);
   state.named.delete(hash);
+  state.asked.delete(hash);
   if (state.owed.size === 0 && state.unhold !== undefined) {
     state.unhold();
     state.unhold = undefined;
@@ -707,13 +731,15 @@ export function refreshQueries(
       const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
       void query.cancel({ silent: true });
       // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
-      query.setState({
-        ...query.resetState,
-        data: undefined,
-        dataUpdateCount,
-        dataUpdatedAt: 0,
-        status: "pending",
-      });
+      keepingUnanswered(query, () =>
+        query.setState({
+          ...query.resetState,
+          data: undefined,
+          dataUpdateCount,
+          dataUpdatedAt: 0,
+          status: "pending",
+        })
+      );
     }
     owe(state, query, requestedAt);
     drive(state, queryClient, query.queryHash);

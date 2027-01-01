@@ -11,6 +11,7 @@ import { installIntersectionObserver } from "../__tests__/intersection-observer"
 import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibility";
 import { useSubagentTranscript } from "../features/agent-view/useSubagentTranscript";
+import { readWholeTree } from "../features/conversation-tree/useConversationTree";
 import { issuePageOf } from "../features/project/issue-page-fixture";
 import { comments, ISSUE, REFERENCE } from "../features/refs/referenced-by-list-fixture";
 import { referencedByPagesQuery, referencedByRead } from "../features/refs/referenced-by-pages";
@@ -22,7 +23,7 @@ import { useEventFeed } from "./event-feed";
 import { everyIssue } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { DispatchQueryClient, readAfresh } from "./query-client";
-import { owedRefreshes, refreshQueries, trackQueryFetches } from "./query-refresh";
+import { owedRefreshes, ownQuery, refreshQueries, trackQueryFetches } from "./query-refresh";
 import { BACKGROUND_BURST, backgroundRead, limitBackgroundReads, readingAs } from "./read-purpose";
 import type { DispatchEvent, IssueSummary } from "./types";
 
@@ -374,6 +375,40 @@ test("a list's refresh waits before it starts, for a start for each page, and a 
   expect((sent.at(-1)?.at ?? 0) - (sent[0]?.at ?? 0)).toBeLessThanOrEqual(50);
 });
 
+test("a refresh of a conversation's tree claims one start for each page, and each page uses one", async () => {
+  network.mockImplementation((async (path: string, init?: RequestInit) => {
+    const cursor = new URL(path, "http://localhost").searchParams.get("cursor");
+    const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+    sent.push({ at: Date.now(), path: cursor ?? "first", read });
+    const next = cursor === null ? "second" : cursor === "second" ? "third" : null;
+    return Response.json({ cursor: next, nodes: [] });
+  }) as unknown as typeof fetch);
+  const client = page();
+  const tree = new QueryObserver(client, {
+    queryFn: ({ signal }) => readWholeTree("CORE-1", signal),
+    queryKey: ["conversation-tree", "CORE-1"],
+  });
+  stops.push(tree.subscribe(() => undefined));
+  await advance(3_000);
+  const claims: (readonly number[])[] = [];
+  limitBackgroundReads({
+    claim: async (costs) => {
+      const asked = costs();
+      claims.push(asked);
+      return asked[0] ?? 0;
+    },
+  });
+  sent = [];
+  refreshQueries(client);
+  await advance(1_000);
+  expect(sent.map(({ path, read }) => [path, read])).toEqual([
+    ["first", "background"],
+    ["second", "background"],
+    ["third", "background"],
+  ]);
+  expect(claims).toEqual([[3]]);
+});
+
 test("Show more in a Referenced-by list starts at once while the list's own background read waits", async () => {
   let rows = comments(1, 105);
   network.mockImplementation((async (path: string, init?: RequestInit) => {
@@ -711,6 +746,57 @@ test("Try again in a subagent's transcript ends the wait of the read that the pa
   act(() => view.result.current.retry());
   await act(() => advance(50));
   expect(sent[0]?.read).toBe("interactive");
+});
+
+test("a subagent's transcript that a person brings to the front ends the wait of the read that the page started", async () => {
+  const view = renderHook(
+    ({ entry, front }) => useSubagentTranscript("session", "child.cursor", entry, front),
+    { initialProps: { entry: "0", front: true } }
+  );
+  stops.push(view.unmount);
+  await act(() => advance(100));
+  expect(view.result.current.read).not.toBe("loading");
+  grantOnly(0);
+  sent = [];
+  view.rerender({ entry: "1", front: true });
+  await act(() => advance(100));
+  expect(sent).toEqual([]);
+  view.rerender({ entry: "1", front: false });
+  view.rerender({ entry: "1", front: true });
+  await act(() => advance(50));
+  expect(sent[0]?.read).toBe("interactive");
+});
+
+test("a person's opening of a view that owns its read starts that read at once, and ends the wait of the page's own", async () => {
+  const client = page();
+  const query = { ...issueQuery("CORE-1"), retry: 1, retryDelay: 100 };
+  stops.push(new QueryObserver(client, query).subscribe(() => undefined));
+  const owner = ownQuery(client, query.queryKey, () => undefined);
+  stops.push(owner.stop);
+  await advance(3_000);
+
+  grantOnly(1);
+  network.mockImplementationOnce((async () => {
+    sent.push({ at: Date.now(), path: "refused", read: "background" });
+    return Response.json({ error: "busy" }, { status: 503 });
+  }) as unknown as typeof fetch);
+  sent = [];
+  readingAs(backgroundRead(), owner.read);
+  await advance(500);
+  expect(sent).toHaveLength(1);
+  owner.read();
+  await advance(50);
+  expect(sent.slice(1).map(({ read }) => read)).toEqual(["interactive"]);
+
+  await advance(3_000);
+  grantOnly(0);
+  sent = [];
+  readingAs(backgroundRead(), owner.read);
+  await advance(100);
+  expect(sent).toEqual([]);
+  owner.read();
+  await advance(50);
+  expect(sent.map(({ read }) => read)).toEqual(["interactive"]);
 });
 
 test("a tab that IndexedDB refuses starts with an empty budget of its own, and says so", async () => {

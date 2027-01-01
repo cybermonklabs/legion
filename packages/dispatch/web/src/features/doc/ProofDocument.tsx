@@ -41,8 +41,13 @@ import {
   issueDocumentAsksQuery,
   type SignedInUser,
 } from "../../api/queries";
-import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import {
+  invalidateWaitingForPaused,
+  lastReadContext,
+  replaceQueryData,
+} from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import type {
   Artifact,
   ArtifactText,
@@ -1101,7 +1106,7 @@ export function ProofDocument({
             );
             const delay = SCHEMA_REFUSAL_DELAYS_MS[newerReads] ?? NEWER_CONTENT_RELOAD_MS;
             newerReads += 1;
-            refusalTimer = window.setTimeout(admit, delay);
+            refusalTimer = window.setTimeout(() => readingAs(backgroundRead(), admit), delay);
             return;
           }
           if (block !== undefined) {
@@ -1307,7 +1312,7 @@ export function ProofDocument({
         })
         .catch(reportLoadFailure);
     };
-    const reopen = () => admit(true);
+    const reopen = () => readingAs(backgroundRead(), () => admit(true));
     admit();
 
     return () => {
@@ -1343,10 +1348,12 @@ export function ProofDocument({
 
   const textReadAt = liveTextQuery.isSuccess ? liveTextQuery.dataUpdatedAt : undefined;
   useEffect(() => {
-    if (textReadAt !== undefined && admission !== undefined) {
-      readmitRef.current?.();
-    }
-  }, [admission, textReadAt]);
+    if (textReadAt === undefined || admission === undefined) return;
+    const { queryKey } = liveTextQueryOptions(artifact.id);
+    const text = queryClient.getQueryCache().find({ exact: true, queryKey });
+    const refreshed = text !== undefined && lastReadContext(text)?.purpose === "background";
+    readingAs(refreshed ? backgroundRead() : readContext(), () => readmitRef.current?.());
+  }, [admission, artifact.id, queryClient, textReadAt]);
 
   useTextAgainOnFocus({
     artifact,

@@ -185,9 +185,16 @@ function noteReadContext(event: QueryCacheNotifyEvent): void {
       readContexts.set(query, context);
     }
     unanswered.add(query);
-  } else if (answersAFetch(event)) {
-    unanswered.delete(query);
+    return;
   }
+  const cancels = action.type === "setState" && query.state.fetchStatus === "idle";
+  if (cancels || answersAFetch(event)) unanswered.delete(query);
+}
+
+export function keepingUnanswered(query: Query | undefined, replace: () => void): void {
+  const waits = query !== undefined && unanswered.has(query);
+  replace();
+  if (waits) unanswered.add(query);
 }
 
 export function lastReadContext(query: Query): ReadContext | undefined {
@@ -586,8 +593,9 @@ export function replaceQueryData<T>(
   queryKey: QueryKey,
   updater: Updater<T | undefined, T | undefined>
 ): T | undefined {
-  const fetchStatus = client.getQueryState(queryKey)?.fetchStatus ?? "idle";
-  void client.cancelQueries({ exact: true, queryKey });
+  const replaced = client.getQueryCache().find({ exact: true, queryKey });
+  const fetchStatus = replaced?.state.fetchStatus ?? "idle";
+  keepingUnanswered(replaced, () => void client.cancelQueries({ exact: true, queryKey }));
   const written = client.setQueryData<T>(queryKey, updater);
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (query !== undefined && heldAfterSearchTimeout(query)) {
