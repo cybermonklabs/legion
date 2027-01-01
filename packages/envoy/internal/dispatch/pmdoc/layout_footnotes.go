@@ -50,6 +50,34 @@ func footnoteLabelsOf(labels []string) footnoteLabelSet {
 	return set
 }
 
+type footnoteMarks struct {
+	labels []string
+	byKey  map[string]string
+}
+
+func (m *footnoteMarks) named(texts ...string) []string {
+	if len(m.labels) == 0 {
+		return nil
+	}
+	var named []string
+	seen := map[string]bool{}
+	for _, markdown := range texts {
+		for _, key := range footnoteMarkKeys(markdown) {
+			if m.byKey == nil {
+				m.byKey = make(map[string]string, len(m.labels))
+				for _, label := range m.labels {
+					m.byKey[writtenLabelKey(label)] = label
+				}
+			}
+			if label, defined := m.byKey[key]; defined && !seen[label] {
+				seen[label] = true
+				named = append(named, label)
+			}
+		}
+	}
+	return named
+}
+
 func sameLabels(before, after []string) bool {
 	if slices.Equal(before, after) {
 		return true
