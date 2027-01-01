@@ -257,7 +257,7 @@ func (m *mailbox) awaitsPage() bool {
 	}
 	for _, k := range m.known {
 		isOpen := k.lowest(func(c messageCopy) bool { return c.store == m.store && c.Seq > m.stands.Seq }) != 0
-		if k.end == endNone || k.end != endRefusing && !isOpen && k.numberIn(m.store) != 0 {
+		if k.end == endNone || k.isHandedOver || k.end != endRefusing && !isOpen && k.numberIn(m.store) != 0 {
 			continue
 		}
 		next := k.lowest(func(c messageCopy) bool { return c.store == m.store && c.Seq > m.number.Seq })

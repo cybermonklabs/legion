@@ -223,3 +223,16 @@ func (m *mailbox) takesStand(place spot) {
 	}
 	m.stands = place
 }
+
+func (b *inbox) unconfirmed() (ids []string) {
+	isOpen := func(c messageCopy) bool {
+		return !b.anyBox(func(m *mailbox) bool { return m.store == c.store && c.Seq <= m.stands.Seq })
+	}
+	for id, k := range b.known {
+		if k.isHandedOver && len(k.copies) == 0 || (k.end == endHandled || k.isHandedOver) && slices.ContainsFunc(k.copies, isOpen) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}

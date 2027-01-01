@@ -68,10 +68,21 @@ func (c *mailCore) ends(until time.Time, pause time.Duration) {
 	c.settles()
 }
 
-func (c *mailCore) isBusy() bool {
+func (c *mailCore) takesOver(ids []string) {
+	c.box.takesOver(ids)
+	c.list.awaitsIDs = false
+}
+
+func (c *mailCore) onlySignsIn() bool {
+	return c.list.handsOver && !c.awaitsRoles && c.list.mail().awaitsList && !c.owes()
+}
+
+func (c *mailCore) isBusy() bool { return c.list.mail().awaitsList || c.owes() }
+
+func (c *mailCore) owes() bool {
 	m := c.list.mail()
 	switch {
-	case c.box.count(open) > 0, m.awaitsList:
+	case c.box.count(open) > 0 && !c.list.handsOver:
 		return true
 	case m.hasEnded, m.cannotRead && !c.box.isAnyRead():
 		return false

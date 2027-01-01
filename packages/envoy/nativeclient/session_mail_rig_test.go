@@ -475,10 +475,12 @@ func (s *readService) inherits(session string, texts ...string) {
 	for _, text := range texts {
 		seq := b.newest() + 1
 		c := s.writes(text, seq)
-		c.Session, c.MessageID, c.HandledElsewhere = session, fmt.Sprintf("%064x", 0xdef000+seq), "no"
+		c.Session, c.MessageID, c.HandledElsewhere = session, inheritedID(seq), "no"
 		b.parcels = append(b.parcels, c)
 	}
 }
+
+func inheritedID(seq uint64) string { return fmt.Sprintf("%064x", 0xdef000+seq) }
 
 func messageID(seq uint64) string { return fmt.Sprintf("%064x", 0xabc000+seq) }
 

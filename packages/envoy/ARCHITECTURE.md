@@ -3950,6 +3950,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A handled copy of a replaced session's keeps its place among the open calls until a receipt covers it: if the program is lost, at most 16 messages that were handled come again.
   Where a mailbox goes, what the host has not been given of it is dropped, and its open calls, its gaps and its refusals stay, since the same mailbox can come back.
 
+- Where the program of a `nativeclient` session goes on in a new one, the old session says what it has handled and no answered receipt covers (`handover.go`).
+  The service knows only what receipts say, so without these ids the new session would show such a message once more.
+  The new session counts them as finished and not as handled by itself: a later session of the same agent would else compare its conversation with a message that this one was never shown.
+  Its first list waits for them, since that list brings the mail to it, and for the two ends of the old session, which would else take the mail back.
+  A sign-in of the old session that the service stores after the new one's first list takes the mail back too, and no library can call it back.
+  So the old connection stays for up to 30 seconds while such a sign-in or an end has no answer, and ends the list that it makes.
+
 - A list of a session of `nativeclient` that others always overtake goes again at once after the first `changed` and then with growing pauses.
   The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
   For the same reason no token cuts a pause short, neither the one after a `changed` nor the one after a `no_list`, whether the list or the mail heard it.
