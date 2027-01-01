@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -27,13 +29,17 @@ const launchCredential = "the controller launch's GitHub credential"
 // a chain:
 //   - a relaunch takes the App's owners from the last listing the Manager holds, of any age, and
 //     reads them only where it holds none, or where the listing lacks the owner the launch asks for;
-//   - a credential that fails on a GitHub read is sent again at most five times, then parked;
-//   - a parked credential sends nothing. It is tried once at a new spawn request, once at the first
-//     answer GitHub gives the App to any caller, and at 24 hourly tries, each at least an hour after
-//     the try before it; after those, a spawn request, a relaunch or an answer wakes one try, at most
-//     one an hour. A restarted daemon holds nothing parked.
+//   - a credential that fails on GitHub is sent again at most five times, then parked. A failure
+//     that is not GitHub's, such as a token command's or a wait on a person's approval, is not
+//     counted and ends the park;
+//   - a parked credential sends nothing. Nothing wakes its launch: the machine's retries and the
+//     keeper's relaunches call it. It lets through the first call after a new spawn request, the
+//     first call after GitHub answers the App for another caller, and 24 hourly tries, each at
+//     least an hour after the try before it; after those, it lets through one call after a spawn
+//     request, a relaunch or such an answer, at most one an hour. A restarted daemon holds
+//     nothing parked.
 //
-// Out of a chain, the credential reads as ControllerCredential does.
+// Out of a chain, and for a credential refresh in one, the credential reads as ControllerCredential does.
 type LaunchReads struct {
 	now  func() time.Time
 	log  *slog.Logger
@@ -127,12 +133,16 @@ func (l *LaunchReads) Parked() string {
 // ControllerCredential is ControllerCredential bounded by the launch chain. A nil LaunchReads bounds nothing.
 func (l *LaunchReads) ControllerCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, log *slog.Logger) runtime.ControllerCredential {
+	unbounded := ControllerCredential(source, served, renames, installed, left, log)
 	if l == nil {
-		return ControllerCredential(source, served, renames, installed, left, log)
+		return unbounded
 	}
 	answers, _ := source.(appAnswers)
 	credential := ControllerCredential(relaunchSource{Source: source, reads: l, answers: answers}, served, renames, installed, left, log)
 	return func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
+		if githubrate.CallerOf(ctx) == runtime.CredentialRefreshCaller {
+			return unbounded(ctx, defaultOwner)
+		}
 		if err := l.admit(answers); err != nil {
 			return ghconfig.Bundle{}, err
 		}
@@ -199,14 +209,12 @@ func (l *LaunchReads) settle(err error) {
 	if !l.active {
 		return
 	}
-	if err == nil {
+	if !gitHubFailed(err) {
 		if l.parked {
-			l.log.Info("controller: a parked GitHub read of the controller's launch answered", "read", launchCredential)
+			l.log.Info("controller: a parked GitHub read of the controller's launch ended: its try did not fail on GitHub",
+				"read", launchCredential, "error", err)
 		}
 		l.clearLocked()
-		return
-	}
-	if !gitHubFailed(err) {
 		return
 	}
 	l.failed++
@@ -230,16 +238,19 @@ func (l *LaunchReads) nextLocked(now time.Time) (string, time.Duration) {
 	at := l.lastTry.Add(launchTryGap)
 	wait := at.Sub(now)
 	if l.hourly < launchHourlyTries {
-		return fmt.Sprintf("next try: %s (hourly try %d of %d), or sooner at a new spawn request for the project or at the next answer GitHub gives the %s App",
+		return fmt.Sprintf("next try: %s (hourly try %d of %d); a new spawn request for the project tries it at once, and the first launch try after GitHub answers the %s App for another caller is let through",
 			at.UTC().Format(time.RFC3339), l.hourly+1, launchHourlyTries, l.role), max(wait, 0)
 	}
 	if wait <= 0 {
 		wait = launchTryGap
 	}
-	return fmt.Sprintf("next try: the next spawn request, relaunch or answer GitHub gives the %s App, at most one an hour (none before %s); the %d hourly tries are spent",
+	return fmt.Sprintf("next try: the first launch try after a spawn request, a relaunch or an answer GitHub gives the %s App for another caller, at most one an hour (none before %s); the %d hourly tries are spent",
 		l.role, at.UTC().Format(time.RFC3339), launchHourlyTries), wait
 }
 
 func gitHubFailed(err error) bool {
-	return errors.As(err, new(*TransientError)) || errors.As(err, new(*AnswerError)) || errors.As(err, new(*commandFailed))
+	if err == nil || Pending(err) || errors.As(err, new(*commandFailed)) || errors.As(err, new(*commandOutlived)) {
+		return false
+	}
+	return errors.As(err, new(*TransientError)) || errors.As(err, new(*AnswerError))
 }

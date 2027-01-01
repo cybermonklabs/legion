@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 
 const handOverRetryRoot, handOverRetryChild = "LEGION-1301", "LEGION-1302"
 
-const handOverRetryReads = 3
+const handOverRetryReads, handOverRetryWebhookChecks = 3, 1
 
 type refusedOnce struct{ refused bool }
 
@@ -55,7 +57,7 @@ func seedHandOverRetry(t *testing.T, w *workflowRuntime) {
 func TestAHandOverRetryAfterADispatchFailureTakesTheAnswersItsFirstAttemptRead(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
-	w, _, github := changingRig(t, installs, quickInstallReads)
+	w, repos, github := changingRig(t, installs, quickInstallReads)
 	seedHandOverRetry(t, w)
 	client := &outboxDispatch{t: t, issue: dispatch.Issue{Key: handOverRetryChild, Status: "in_progress", ResolvedRepo: strangerRepo}}
 	runner := &outbox{pool: w.pool, records: w.records, dispatch: client, handlers: []intake.Handler{&refusedOnce{}}, log: quietLogger(),
@@ -65,12 +67,18 @@ func TestAHandOverRetryAfterADispatchFailureTakesTheAnswersItsFirstAttemptRead(t
 	reads := func() int64 {
 		return int64(installs.reads("implement "+strangerRepo)+installs.reads("review "+strangerRepo)) + github.reads.Load()
 	}
+	webhookChecks := func() int {
+		return len(slices.DeleteFunc(repos.webhookChecks(), func(repo string) bool { return !strings.EqualFold(repo, strangerRepo) }))
+	}
 
 	if err := runner.execute(context.Background(), row); err == nil {
 		t.Fatal("the first attempt applied, want the database's refusal after its reads")
 	}
 	if got := reads(); got != 3 {
 		t.Fatalf("the first attempt made %d GitHub reads, want 3: each App's installation on %s and its name", got, strangerRepo)
+	}
+	if got := webhookChecks(); got != 1 {
+		t.Fatalf("the first attempt asked Dispatch to check its webhook App on %s %d times, want 1", strangerRepo, got)
 	}
 	client.getErr = &dispatch.TransientError{Err: errors.New("Dispatch answered 502")}
 	if err := runner.execute(context.Background(), row); err == nil {
@@ -82,6 +90,10 @@ func TestAHandOverRetryAfterADispatchFailureTakesTheAnswersItsFirstAttemptRead(t
 	}
 	if got := reads(); got != handOverRetryReads {
 		t.Fatalf("the hand-over made %d GitHub reads by its third attempt, want %d", got, handOverRetryReads)
+	}
+	if got := webhookChecks(); got != handOverRetryWebhookChecks {
+		t.Fatalf("the hand-over asked Dispatch to check its webhook App on %s %d times by its third attempt, want %d: each check reads GitHub",
+			strangerRepo, got, handOverRetryWebhookChecks)
 	}
 	if len(client.handOvers) != 2 {
 		t.Fatalf("hand-over writes %v, want the first attempt's and the third's", client.handOvers)

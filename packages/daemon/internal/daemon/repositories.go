@@ -48,6 +48,7 @@ type repositoryEntry struct {
 	readError      string
 	webhookApp     string
 	webhookChecked bool
+	webhookFailed  bool
 	recorded       ghbranch.Repository
 }
 
@@ -179,11 +180,16 @@ func (r *repositories) keepRead(name ghrepo.Repository, apps appInstallations, r
 	return held.appInstallations != before.appInstallations || held.readError != before.readError
 }
 
-func (r *repositories) keepWebhookAnswer(repo ghrepo.Repository, gap string) {
+func (r *repositories) keepWebhookAnswer(repo ghrepo.Repository, gap string, failed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	held := r.entry(repo.String())
-	held.webhookApp, held.webhookChecked = gap, true
+	held.webhookApp, held.webhookChecked, held.webhookFailed = gap, true, failed
+}
+
+func (r *repositories) webhookAnswer(repo ghrepo.Repository) (string, bool) {
+	held := r.entryOf(repo.String())
+	return held.webhookApp, held.webhookChecked && !held.webhookFailed
 }
 
 func (r *repositories) servedEntryLocked(repo ghrepo.Repository) (ghrepo.Repository, *repositoryEntry) {
@@ -345,7 +351,7 @@ func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Rep
 	gap, err := checkWebhookApp(check, w.dispatch, repo)
 	cancel()
 	if ctx.Err() == nil {
-		w.repositories.keepWebhookAnswer(repo, gap)
+		w.repositories.keepWebhookAnswer(repo, gap, err != nil)
 	}
 	return gap, err
 }
@@ -373,7 +379,7 @@ func (w *workflowRuntime) reads() repositoryReadBounds {
 
 const repositoryReads = 8
 
-func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Repository, stored bool) (apps appInstallations, unread string) {
+func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Repository, stored bool) (apps, read appInstallations, unread string) {
 	var held appInstallations
 	if stored {
 		held = w.repositories.entryOf(name.String()).appInstallations
@@ -387,20 +393,22 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 			*apps.of(role) = answer
 			continue
 		}
-		read, cancel := context.WithTimeout(ctx, w.reads().attempt)
-		answered, err := installed(read, role, name)
+		attempt, cancel := context.WithTimeout(ctx, w.reads().attempt)
+		answered, err := installed(attempt, role, name)
 		cancel()
 		switch {
 		case err == nil:
 			*apps.of(role) = appInstallation{answered: true, installed: answered}
+			*read.of(role) = *apps.of(role)
 		case unread == "":
 			unread = fmt.Sprintf("the %s App's installation on %s could not be read: %s", role, name, storetext.FarSideError(err.Error()))
 		}
 	}
 	if w.oneApp {
 		apps.review = apps.implement
+		read.review = read.implement
 	}
-	return apps, unread
+	return apps, read, unread
 }
 
 type nameAnswer struct {
@@ -430,7 +438,7 @@ const (
 )
 
 func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.Repository, branches recordBranches, mode readMode) (nameAnswer, error) {
-	apps, unread := w.readInstallations(ctx, under, mode == readStored)
+	apps, fresh, unread := w.readInstallations(ctx, under, mode == readStored)
 	answer := nameAnswer{under: under, readError: unread}
 	if unread == "" {
 		answer.missing = apps.missing()
@@ -455,14 +463,21 @@ func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.R
 				if strings.EqualFold(read.Name.String(), under.String()) {
 					checked = read.Name
 				}
-				answer.webhookApp, answer.webhookError = w.checkWebhookAppOn(ctx, checked)
+				gap, answered := "", false
+				if mode == readStored {
+					gap, answered = w.repositories.webhookAnswer(checked)
+				}
+				if !answered {
+					gap, answer.webhookError = w.checkWebhookAppOn(ctx, checked)
+				}
+				answer.webhookApp = gap
 			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nameAnswer{}, err
 	}
-	answer.changed = w.repositories.keepRead(under, apps, answer.readError)
+	answer.changed = w.repositories.keepRead(under, fresh, answer.readError)
 	return answer, nil
 }
 

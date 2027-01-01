@@ -743,10 +743,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
-  A failed read fails each bundle as before, and no list is served past its five minutes.
+  A failed read fails each bundle as before, and no list is served past its five minutes, except to a relaunch of the project's controller in a launch chain, below.
   Each mint still reads its installation before the exchange (`exchangeGranted` in `internal/appauth/permissions.go`), so the kept list changes which installations a bundle asks for and never the permissions a token asks for.
   A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
-  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes.
+  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes; a controller a launch chain relaunched gets them when its credentials are built again.
   An App on `token_command` keeps for the same five minutes the owners its command last released when asked for every installation, timed from the start of that run (`recordOwners` in `internal/appauth/tokencommand.go`), so the refresh runs that listing about once in five minutes for each App, and without `app_operations_url` the boot's key proof takes the owners its logins read released.
   It runs the listing again when a token GitHub refused is forgotten and when the controller's default owner is not in the list, also where a listing that no caller waited for has just finished;
   an owner the broker answers it has no installation on leaves the kept list at once, as a suspended one does with a key.
@@ -754,6 +754,17 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each lease still runs the command for its own owner, so a failed run and a narrowing refusal reach the bundles as before;
   a new installation or an uninstall reaches them within about six minutes, an uninstall sooner where a lease of that owner runs first.
   Such an App's tokens read `GET /apps/<slug>` once for each role, slug and App id while the daemon runs (`checkAppID`), not once for each token; each token still reads its own `viewer` login.
+
+- The keeper bounds the GitHub reads of its controller's launches in a launch chain, which a spawn request or a relaunch starts and the controller's running ends (`LaunchReads` in `internal/appauth/launch_reads.go`).
+  A relaunch takes the owners from the last installation list the daemon holds, of any age, and lists again only where it holds none or the list lacks the owner the launch asks for, so a relaunch after a failure that is not GitHub's lists nothing.
+  A launch credential that fails on GitHub is sent again at most five times, then parked, and a parked credential sends nothing; the machine's retries and the keeper's relaunches keep their own timers.
+  It lets through the first try after a new spawn request, the first after GitHub answers the App for another caller, and 24 hourly tries; after those, one try after a spawn request, a relaunch or such an answer, at most one an hour.
+  So a GitHub fault's end can reach the controller up to an hour late, the price of not listing at every relaunch of a long fault.
+  A failure that is not GitHub's, such as a token command's or a wait on a person's approval, is not counted and ends the park; a credential refresh reads as out of a chain, and a restarted daemon holds nothing parked.
+
+- An outbox hand-over retry takes the answers an earlier attempt of its row read for the same repository: each role App's installation, the kept name and default branch, and the webhook App check, each where that attempt answered it (`handoverRead` in `internal/daemon/outbox.go`).
+  A Dispatch failure or a refused transaction starts such a retry, not a change on GitHub, so it reads GitHub only for what the earlier attempt left unanswered.
+  A retry whose issue Dispatch now resolves to another repository reads that repository fresh, and a restarted daemon reads as a first attempt.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   A round its `replace_pod` opens reads no workspace, and nobody looks for unpushed work first: what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.

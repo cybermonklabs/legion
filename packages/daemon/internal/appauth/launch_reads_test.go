@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -78,13 +80,13 @@ func (r *chainRig) parkAfterSixFailures() {
 	before := r.g.requests().listings()
 	r.g.failWhile(func(time.Time) bool { return true })
 	r.reads.Spawn()
-	for send := range launchSends {
+	for send := range 6 {
 		r.fails(fmt.Sprintf("send %d of the launch", send+1))
 		r.g.advance(emulatedLaunchBackoff << send)
 	}
 	r.g.failWhile(func(time.Time) bool { return false })
-	if listed := r.g.requests().listings() - before; listed != launchSends {
-		r.t.Fatalf("the chain listed the App's installations %d times before it parked, want %d: one send and five more", listed, launchSends)
+	if listed := r.g.requests().listings() - before; listed != 6 {
+		r.t.Fatalf("the chain listed the App's installations %d times before it parked, want 6: one send and five more", listed)
 	}
 	r.parked("the try after the sixth failed send")
 }
@@ -93,7 +95,7 @@ func TestALaunchChainParksAFailedCredentialAfterFiveMoreSendsAndTriesItHourly(t 
 	t.Parallel()
 	r := newChainRig(t)
 	r.parkAfterSixFailures()
-	parkedAt := launchEvidenceStart.Add(emulatedLaunchBackoff * (1<<(launchSends-1) - 1))
+	parkedAt := launchEvidenceStart.Add(emulatedLaunchBackoff * (1 + 2 + 4 + 8 + 16))
 
 	first := r.parked("the launch's next try")
 	if wait := LaunchFailure(first); !errors.As(wait, new(*runtime.CredentialWaits)) {
@@ -153,14 +155,14 @@ func TestAParkedCredentialPastItsHourlyTriesWaitsForARequestAtMostHourly(t *test
 			r := newChainRig(t)
 			r.parkAfterSixFailures()
 			r.g.failWhile(func(time.Time) bool { return true })
-			for try := range launchHourlyTries {
+			for try := range 24 {
 				r.g.advance(30 * time.Minute)
 				r.parked("a retry between hourly tries")
 				r.g.advance(30 * time.Minute)
 				r.fails(fmt.Sprintf("hourly try %d", try+1))
 			}
-			if listed := r.g.requests().listings(); listed != launchSends+launchHourlyTries {
-				t.Fatalf("the chain listed %d times, want %d: six sends, then 24 hourly tries", listed, launchSends+launchHourlyTries)
+			if listed := r.g.requests().listings(); listed != 30 {
+				t.Fatalf("the chain listed %d times, want 30: six sends, then 24 hourly tries", listed)
 			}
 			r.g.failWhile(func(time.Time) bool { return false })
 			for range 3 {
@@ -179,7 +181,7 @@ func TestAParkedCredentialPastItsHourlyTriesWaitsForARequestAtMostHourly(t *test
 			r.g.advance(time.Hour)
 			r.parkAfterSixFailures()
 			r.g.failWhile(func(time.Time) bool { return true })
-			for range launchHourlyTries {
+			for range 24 {
 				r.g.advance(time.Hour)
 				r.fails("an hourly try")
 			}
@@ -263,7 +265,7 @@ func TestOutOfALaunchChainTheCredentialIsNotBounded(t *testing.T) {
 	t.Parallel()
 	r := newChainRig(t)
 	r.g.failWhile(func(time.Time) bool { return true })
-	for range 2 * launchSends {
+	for range 12 {
 		r.fails("a credential refresh out of a chain")
 		r.g.advance(time.Minute)
 	}
@@ -273,6 +275,95 @@ func TestOutOfALaunchChainTheCredentialIsNotBounded(t *testing.T) {
 	r.reads.Running()
 	r.g.failWhile(func(time.Time) bool { return true })
 	r.fails("a refresh once the controller runs")
+}
+
+func TestACredentialRefreshInALaunchChainReadsAsOutOfOne(t *testing.T) {
+	t.Parallel()
+	r := newChainRig(t)
+	refresh := githubrate.WithCaller(context.Background(), runtime.CredentialRefreshCaller)
+	r.g.failWhile(func(time.Time) bool { return true })
+	r.reads.Spawn()
+	for try := range 10 {
+		if _, err := r.credential(refresh, ""); !gitHubFailed(err) {
+			t.Fatalf("refresh %d in the chain = %v, want GitHub's failure", try+1, err)
+		}
+		r.g.advance(time.Minute)
+	}
+	if listed := r.g.requests().listings(); listed != 10 {
+		t.Fatalf("ten refreshes in the chain listed %d times, want 10", listed)
+	}
+	r.parkAfterSixFailures()
+	r.g.advance(time.Minute)
+
+	if _, err := r.credential(refresh, ""); err != nil {
+		t.Fatalf("a refresh while the launch's read is parked = %v, want it minted", err)
+	}
+	r.answers("the launch's try after GitHub answered the refresh")
+}
+
+type failingOwners struct {
+	sends int
+	err   error
+}
+
+func (f *failingOwners) InstalledOwners(context.Context, AppRole) ([]string, error) {
+	f.sends++
+	return nil, f.err
+}
+
+func (f *failingOwners) Token(context.Context, AppRole, string) (Lease, error) { return Lease{}, f.err }
+
+func (f *failingOwners) ReadToken(context.Context, AppRole, string) (Lease, error) {
+	return Lease{}, f.err
+}
+
+func TestALaunchChainCountsOnlyGitHubsFailures(t *testing.T) {
+	t.Parallel()
+	for name, failure := range map[string]error{
+		"a grant that waits on a person's approval": &TransientError{Err: approvalPending{err: errors.New("token_command failed (exit 75)")}},
+		"a token command still running":             &TransientError{Err: fmt.Errorf("token_command is still running: %w", ErrCommandPending)},
+		"a token command past its limit":            &TransientError{Err: &commandOutlived{err: fmt.Errorf("token_command did not finish: %w", context.DeadlineExceeded)}},
+		"a failed token command":                    &commandFailed{err: errors.New("token_command failed (exit 1)")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			now := launchEvidenceStart
+			source := &failingOwners{err: failure}
+			reads := NewLaunchReads(func() time.Time { return now }, quietBundleLog())
+			credential := reads.ControllerCredential(source, servesOneOf(), ghrepo.Renames{}, NewInstalled(), nil, quietBundleLog())
+			try := func() error {
+				_, err := credential(context.Background(), "")
+				return err
+			}
+			reads.Spawn()
+			for send := range 10 {
+				if err := try(); errors.As(err, new(*ParkedRead)) {
+					t.Fatalf("send %d of the launch = %v, want it sent", send+1, err)
+				}
+			}
+			if source.sends != 10 {
+				t.Fatalf("ten tries sent %d reads, want 10: a failure that is not GitHub's keeps the launch's ladder", source.sends)
+			}
+
+			source.err = &TransientError{Err: errors.New("GitHub App installation discovery failed (502)")}
+			for range 6 {
+				_ = try()
+			}
+			if err := try(); !errors.As(err, new(*ParkedRead)) {
+				t.Fatalf("the try after six GitHub failures = %v, want it parked", err)
+			}
+			now = now.Add(time.Hour)
+			source.err = failure
+			_ = try()
+			before := source.sends
+			if err := try(); errors.As(err, new(*ParkedRead)) {
+				t.Fatalf("the try after the hourly try failed for another cause = %v, want it sent", err)
+			}
+			if sent := source.sends - before; sent != 1 {
+				t.Fatalf("the try after the hourly try failed for another cause sent %d reads, want 1", sent)
+			}
+		})
+	}
 }
 
 func TestControllerLaunchesSendNoMoreGitHubRequestsInALaunchChainThanUnbound(t *testing.T) {
