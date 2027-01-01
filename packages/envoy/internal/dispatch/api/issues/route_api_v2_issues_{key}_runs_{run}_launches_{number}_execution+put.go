@@ -21,7 +21,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: routing.Caller{Kind: routing.CallerTaskExecutionDaemon}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies " +
 			"the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. " +
 			"Repeating the same observation succeeds; replacing it is refused.",
