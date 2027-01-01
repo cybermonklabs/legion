@@ -147,7 +147,7 @@ describe.skipIf(!dispatchStackEnabled)(
             PATH: SHELL_PATH,
             HOME: cliState,
             DISPATCH_STATE_DIR: cliState,
-            ...running().jobEnv(run),
+            ...(await running().jobEnv(run)),
             ...bunCacheOff,
           },
           stdout: "pipe",
@@ -206,6 +206,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 60_000);
 
     test("two checks name two tests of one job: the test that passed is a pass and the test that failed is a fail, at the job's commit", async () => {
+      useRowGuard(120_000);
       const checkout = checkoutOf("two-checks", SPEC);
       const reported = await lastStep(checkout, jobOf(checkout, 201), "go-test-second-fails.jsonl");
 
@@ -224,6 +225,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("the job passed and its named test failed: the check's result is a fail", async () => {
+      useRowGuard(120_000);
       const packageEnd = readFileSync(join(FIXTURES, "go-test-job-passed.jsonl"), "utf8")
         .split("\n")
         .filter((text) => text !== "")
@@ -245,6 +247,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("a check whose test ran and that the files at the commit do not hold gets no call, no line and no result", async () => {
+      useRowGuard(120_000);
       expect(readFileSync(join(SPEC, "probe.yaml"), "utf8")).toContain(`\nid: ${SECOND}\n`);
       expect(readFileSync(join(FIXTURES, "go-test-all-pass.jsonl"), "utf8")).toContain(
         '"Action":"pass","Package":"example.com/acme/probe","Test":"TestSecondProbe"'
@@ -268,6 +271,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("a spec file that an earlier step changed and did not commit: the step reports the checks of the commit", async () => {
+      useRowGuard(120_000);
       const checkout = checkoutOf("changed-after-commit", SPEC);
       const file = join(checkout.dir, ".dispatch", "spec", "probe.yaml");
       const committed = readFileSync(file, "utf8");
@@ -294,6 +298,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("files at the commit that the graph logic refuses get no call and no result, and the step names the first problem that Dispatch names", async () => {
+      useRowGuard(120_000);
       const spec = join(work, "specs", "statements-without-a-check");
       cpSync(SPEC, spec, { recursive: true });
       for (const [file, id] of [
@@ -333,6 +338,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("a second job runs the named test and it passes there, the named job fails it: the stored rows are the named job's, and the second job's write is refused", async () => {
+      useRowGuard(120_000);
       const checkout = checkoutOf("second-job", SPEC);
 
       const named = await lastStep(checkout, jobOf(checkout, 501), "go-test-first-fails.jsonl");
@@ -369,6 +375,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("each leg of a matrix writes its own result, and a second attempt of one leg leaves the other leg's row as it was", async () => {
+      useRowGuard(180_000);
       const checkout = checkoutOf("matrix", SPEC, MATRIX_WORKFLOW);
       const probeRows = async (): Promise<StoredResult[]> =>
         (await running().results(checkout.sha)).filter(
@@ -401,6 +408,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 180_000);
 
     test("each stored result of each leg of a matrix job holds the member leg, with the values of its own leg", async () => {
+      useRowGuard(180_000);
       const checkout = checkoutOf("matrix-leg", SPEC, MATRIX_WORKFLOW);
       const legA = await lastStep(checkout, legOf(checkout, 612, "a"), "go-test-all-pass.jsonl");
       const legB = await lastStep(
@@ -428,6 +436,7 @@ describe.skipIf(!dispatchStackEnabled)(
     });
 
     test("a check with no result that counts reads unknown and never true: the job ended before its last step, one leg did, or no job ran; where the step wrote a pass that counts, it reads true", async () => {
+      useRowGuard(240_000);
       const reported = checkoutOf("silence-a-reported", SPEC_WITHOUT_SECOND);
       expect(
         outcomes(await lastStep(reported, jobOf(reported, 701), "go-test-all-pass.jsonl"))
@@ -496,6 +505,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 240_000);
 
     test("a checkout whose HEAD moved after the job's commit writes no result for either commit, and each write is refused", async () => {
+      useRowGuard(120_000);
       const checkout = checkoutOf("moved-head", SPEC);
       const run = jobOf(checkout, 901);
       git(work, checkout.dir, "commit", "--allow-empty", "-q", "-m", "the checkout moves");
@@ -569,6 +579,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     test("a write whose 201 echoes its key and gives no stored result counts as written, and its line says that the answer was lost", async () => {
+      useRowGuard(120_000);
       const checkout = checkoutOf("answer-lost", SPEC_WITHOUT_SECOND);
       const { seen, server } = answeringDispatch(true);
       try {
@@ -597,6 +608,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("a write whose 201 echoes no key and gives no stored result is not counted as written, and its line says that the outcome is unknown", async () => {
+      useRowGuard(120_000);
       const checkout = checkoutOf("no-echo", SPEC_WITHOUT_SECOND);
       const { seen, server } = answeringDispatch(false);
       try {
@@ -638,6 +650,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("a write whose 201 echoes no key and holds a stored result of its own check is not counted as written, and its line says that the outcome is unknown", async () => {
+      useRowGuard(120_000);
       const checkout = checkoutOf("no-echo-row", SPEC_WITHOUT_SECOND);
       const stored = routeAnswer(
         "POST /api/v1/projects/{key}/results",

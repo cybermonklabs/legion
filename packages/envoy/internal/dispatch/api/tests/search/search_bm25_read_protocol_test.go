@@ -461,7 +461,7 @@ type simpleProtocolReadConn struct {
 	reads *simpleProtocolReads
 }
 
-func (c simpleProtocolReadConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+func (c simpleProtocolReadConn) BeginTx(ctx context.Context, options store.BeginOptions) (pgx.Tx, error) {
 	tx, err := c.Conn.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
@@ -474,12 +474,26 @@ type simpleProtocolReadTx struct {
 	reads *simpleProtocolReads
 }
 
+func (tx simpleProtocolReadTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	savepoint, err := tx.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return simpleProtocolReadTx{Tx: savepoint, reads: tx.reads}, nil
+}
+
+func (tx simpleProtocolReadTx) RollbackAndRelease(ctx context.Context) error {
+	return store.RollbackAndRelease(ctx, tx.Tx)
+}
+
 func (tx simpleProtocolReadTx) Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
 	if len(arguments) == 0 || arguments[0] != pgx.QueryExecModeExec {
 		return tx.Tx.Query(ctx, sql, arguments...)
 	}
 	tx.reads.sent.Add(1)
-	values := slices.Clone(arguments)
-	values[0] = pgx.QueryExecModeSimpleProtocol
-	return tx.Tx.Query(ctx, sql, values...)
+	text, err := store.WithLiterals(sql, arguments[1:]...)
+	if err != nil {
+		return nil, err
+	}
+	return tx.Tx.Query(ctx, text, pgx.QueryExecModeSimpleProtocol)
 }
