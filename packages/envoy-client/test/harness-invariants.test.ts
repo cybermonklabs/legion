@@ -1224,6 +1224,52 @@ describe("one step beside the act of another session", () => {
   });
 });
 
+describe("one step beside a follow within 2 s of a Dispatch removal", () => {
+  const LOST = [["followed-survives", T]];
+  const removal = (process: string): ScheduleEntry => ({
+    kind: "removal",
+    process,
+    topics: [T],
+    message: { eventId: "removal-1", topics: [T], storedAt: 0 },
+    at: 0,
+    calls: 1,
+  });
+  const lost = (schedule: readonly ScheduleEntry[], log: readonly Arrival[]) =>
+    found({ schedule, log, row: { topics: [AGENT] } });
+  const followed = act("follow", "p1", 0, [T]);
+
+  test("the removal that is carried out only after the follow may end it", () => {
+    expect(
+      lost(
+        [start("p1"), followed, removal("p1"), act("follow", "p1", 1, [T], { taken: [] })],
+        [
+          call(0, "p1", "subscribe", [T]),
+          call(1, "p1", "subscribe", [T]),
+          call(2, "p1", "unsubscribe", [T]),
+        ]
+      )
+    ).toEqual([]);
+  });
+
+  test.each(["p1", "p2"])(
+    "a second unsubscribe of %s, which had carried the removal out before the follow, is reported",
+    (remover) => {
+      const again = act("follow", "p1", 2, [T], { taken: ["removal-1"] });
+      expect(
+        lost(
+          [start("p1"), start("p2"), followed, removal(remover), again],
+          [
+            call(0, "p1", "subscribe", [T]),
+            call(1, remover, "unsubscribe", [T]),
+            call(2, "p1", "subscribe", [T]),
+            call(3, remover, "unsubscribe", [T]),
+          ]
+        )
+      ).toEqual(LOST);
+    }
+  );
+});
+
 describe("the explorer", () => {
   const toy = (drainEnds = true): ExploreRun => {
     const schedule: ScheduleEntry[] = [start("p1")];
