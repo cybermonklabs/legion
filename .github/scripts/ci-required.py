@@ -216,6 +216,9 @@ NAMED_LABELS = {f'//{package}:{name}' for package, names in (*RELATED_TESTS.item
 
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
+GO_MOD_TIDY = '//bazel/go:check_go_mod_tidy'
+GO_WORK_SUM = '//bazel/go:check_go_work_sum'
+WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', GO_WORK_SUM)
 
 KNOWN_FAILURES = {
 }
@@ -695,7 +698,9 @@ def public_test(label):
 
 
 # The selector asks for these tests, or looks for them in the graph, by this label alone.
-EXACT_TESTS = {GAZELLE_TEST, NOTE_CHECK, *GRAPH_TESTS,
+EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, NOTE_CHECK, GO_MOD_TIDY, *WORKSPACE_GUARDS, *GRAPH_TESTS,
+               *ALWAYS_REQUIRED, *BUILD_SERVICE_REQUIRED,
+               *(f'//{module}:{vet}' for module, vets in VETS.items() for vet in vets),
                *(f'//{DISPATCH_WEB}:{name}' for names in DISPATCH_TEST_INPUTS.values() for name in names)}
 
 
@@ -1284,9 +1289,10 @@ def check_demotions(missing, base_tests, packages, protected):
     refuse_missing_extra_tests(missing.keys() & protected)
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
+    named = {head_name(label, base_tests, base_tests) for label in NAMED_LABELS}
     refused = False
     for label, name in sorted(missing.items()):
-        if name not in present and NAMED_LABELS.isdisjoint({label, other_name(label)} - (base_tests - {label})):
+        if name not in present and label not in named:
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
             message = 'Approved change to required test'
@@ -1311,9 +1317,6 @@ def check_kept(omitted, packages):
         sys.exit('KNOWN_FAILURES omits that check from each run, so no run would show that it is gone or no longer '
                  'a test. For an intentional change, first merge a selector that no longer adds it to every pull '
                  'request.')
-
-
-WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', '//bazel/go:check_go_work_sum')
 
 
 def workspace_changed(base, head):
@@ -1438,16 +1441,16 @@ def select(base, head, mode='required'):
                               triggered.keys())
     workspace_tests = ()
     if mode != 'medium' and go_imports_changed(base, head):
-        workspace_tests = ('//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum',)
+        workspace_tests = (GO_MOD_TIDY if root_module(paths) else GO_WORK_SUM,)
     if mode != 'medium' and workspace_changed(base, head):
-        workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
+        workspace_tests = (GO_MOD_TIDY,) if root_module(paths) else WORKSPACE_GUARDS
     labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
                           related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        missing = {name for name in (previous | related) - labels if not fnmatch.filter(labels, name)}
+        missing = (previous - labels) | {name for name in related - labels if not fnmatch.filter(labels, name)}
         affected = {label[2:].partition(':')[0] for label in missing}
         tests_before = query_labels(affected & old_tree.keys(), 'test rules', cwd=comparison_workspace(base))
         tests = query_labels(affected & new_tree.keys(), 'test rules')
