@@ -3,7 +3,6 @@ package bus
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -11,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 const (
@@ -104,18 +103,6 @@ var consumerSettings = map[string]consumerSetting{
 	"priority_timeout":   settingCorrected,
 }
 
-func replyInbox(subject, inbox string) bool {
-	token, ok := strings.CutPrefix(subject, inbox)
-	return ok && token != "" && !strings.ContainsAny(token, ".*> ")
-}
-
-func (c *Client) replyInboxPrefix() string {
-	if prefix := c.Connection().Opts.InboxPrefix; prefix != "" {
-		return prefix + "."
-	}
-	return nats.InboxPrefix
-}
-
 func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jetstream.ConsumerConfig) error {
 	var response struct {
 		Config map[string]json.RawMessage `json:"config"`
@@ -125,9 +112,10 @@ func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jets
 		return err
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("Client.ConsumerAdoptable", "CONSUMER.INFO", int(response.Error.ErrorCode))
 		return fmt.Errorf("bus: read consumer %s: %w", name, response.Error)
 	}
-	why, err := adoptionRefusals(response.Config, create, c.replyInboxPrefix())
+	why, err := adoptionRefusals(response.Config, create)
 	if err != nil {
 		return fmt.Errorf("bus: compare consumer %s with its family's create: %w", name, err)
 	}
@@ -137,7 +125,7 @@ func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jets
 	return nil
 }
 
-func adoptionRefusals(held map[string]json.RawMessage, create jetstream.ConsumerConfig, inbox string) ([]string, error) {
+func adoptionRefusals(held map[string]json.RawMessage, create jetstream.ConsumerConfig) ([]string, error) {
 	create = serverDefaulted(create)
 	data, err := json.Marshal(create)
 	if err != nil {
@@ -161,19 +149,6 @@ func adoptionRefusals(held map[string]json.RawMessage, create jetstream.Consumer
 		case !known:
 			why = append(why, fmt.Sprintf("the setting %s %s, which this build does not know", key, shown(held[key])))
 		case setting != settingFixed:
-		case key == "deliver_subject":
-			var subject string
-			if !zero(held[key]) {
-				if err := json.Unmarshal(held[key], &subject); err != nil {
-					return nil, fmt.Errorf("its deliver_subject %s: %w", held[key], err)
-				}
-			}
-			switch push := !zero(want[key]); {
-			case push && !replyInbox(subject, inbox):
-				why = append(why, fmt.Sprintf("deliver_subject %s, not a reply inbox under %s", shown(held[key]), inbox))
-			case !push && subject != "":
-				why = append(why, fmt.Sprintf("deliver_subject %s, as a push consumer, not none", shown(held[key])))
-			}
 		case !sameSetting(held[key], want[key]):
 			why = append(why, fmt.Sprintf("%s %s, not %s", key, shown(held[key]), shown(want[key])))
 		}
@@ -242,22 +217,4 @@ func CorrectedConfig(current, create jetstream.ConsumerConfig) (jetstream.Consum
 		}
 	}
 	return next, !reflect.DeepEqual(next, current)
-}
-
-func (c *Client) ConsumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	info, err := c.consumerInfo(ctx, name)
-	var refused *jetstream.APIError
-	if errors.As(err, &refused) {
-		return nil, fmt.Errorf("bus: read consumer %s: %w", name, refused)
-	}
-	return info, err
-}
-
-func (c *Client) UpdateConsumer(ctx context.Context, config jetstream.ConsumerConfig) error {
-	_, err := c.upsertConsumer(ctx, config.Durable, config, "update")
-	var refused *jetstream.APIError
-	if errors.As(err, &refused) {
-		return fmt.Errorf("bus: update consumer %s: %w", config.Durable, refused)
-	}
-	return err
 }

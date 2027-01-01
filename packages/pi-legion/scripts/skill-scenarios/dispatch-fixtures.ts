@@ -69,7 +69,7 @@ function prebuiltRepository(): RepositoryBuilds | undefined {
 export function repositoryAskOracleNodes(directory: string): string {
   return (
     prebuiltRepository()?.askOracleNodes ??
-    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "nodes")
+    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "ownType")
   );
 }
 
@@ -227,7 +227,8 @@ export function storedTextFor(
 }
 
 export const plansPath = (project: string) =>
-  `/api/v1/projects/${project}/plans?planned_or_rated=true&limit=20`;
+  `/api/v2/projects/${project}/plans?planned_or_rated=true&limit=20`;
+export const plansCountPath = (project: string) => `/api/v2/projects/${project}/plans?limit=1`;
 
 export function capturedAnswer(path: string, body: unknown): CapturedRead {
   return { path, status: 200, contentType: "application/json", body: JSON.stringify(body) };

@@ -146,9 +146,10 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
       nextRequest.set(index, arrival.resolve)
       return arrival.promise
     },
-    close() {
+    async close() {
       for (const socket of sockets) socket.destroy()
       server.close()
+      await state.idle()
     },
   }
 }
@@ -159,19 +160,30 @@ function messageId(sequence: number): string {
 
 function send(
   sequence: number,
-  { kind = "user", issue = null }: { kind?: "user" | "session"; issue?: string | null } = {},
+  {
+    kind = "user",
+    issue = null,
+    attempt = 1,
+    mode = "steer",
+  }: {
+    kind?: "user" | "session"
+    issue?: string | null
+    attempt?: number
+    mode?: "steer" | "aside"
+  } = {},
 ) {
   const id = messageId(sequence)
   const body = `envelope text ${sequence}`
   const actor = { id: kind === "user" ? "alice" : "ses_peer", kind }
+  const again = attempt === 1 ? "" : `-attempt-${attempt}`
   return {
     subject: SUBJECT,
     raw: JSON.stringify({
-      event_id: `event-${sequence}`,
+      event_id: `event-${sequence}${again}`,
       source: "dispatch",
-      source_event_id: `source-${sequence}`,
+      source_event_id: `source-${sequence}${again}`,
       topic: SUBJECT,
-      dedupe_key: `delivery-${sequence}`,
+      dedupe_key: `delivery-${sequence}${again}`,
       issued_at: 1_760_000_000_000,
       payload_summary: body,
       payload: JSON.stringify({
@@ -190,7 +202,7 @@ function send(
           },
           type: "message.created",
         },
-        delivery: { attempt: 1, mode: "steer" },
+        delivery: { attempt, mode },
       }),
     }),
   }
@@ -219,7 +231,7 @@ test("each kind of session answers whether it can be stopped, and why", async ()
     })
     expect(rig.requests).toEqual([])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -237,7 +249,7 @@ test("no stop line is written where the variable is not set or names another soc
     await settled()
     expect(rig.requests).toEqual([])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -251,7 +263,7 @@ test("a stop behind the bridge is written as a stop line and answered by its out
     request.answer({ ok: true, outcome: "nothing" })
     expect(await pending).toEqual({ outcome: "nothing" })
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -275,7 +287,7 @@ test("a bridge refusal or malformed stop outcome does not disable Stop", async (
     })
     expect(stop.capability).toEqual({ stoppable: true, path: "bridge" })
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -294,7 +306,7 @@ test("a second stop of a turn gets the first's answer", async () => {
     ])
     expect(rig.requests.map(({ line }) => line.turn)).toEqual([TURN])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -321,7 +333,7 @@ test("Stop withdraws a person message still waiting for Dispatch acceptance", as
     await notice
   } finally {
     release.resolve()
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -348,7 +360,7 @@ test("Stop holds an accepted slash command until its atomic host handoff, then w
     expect(rig.requests).toHaveLength(2)
     expect(rig.replies).toEqual([])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -398,7 +410,7 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
     expect(rig.accepted).toEqual([1, 2, 3, 4].map(messageId))
     expect(rig.delivery.inbox().map((entry) => entry.event_id)).toEqual(["event-6", "event-5"])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -435,7 +447,7 @@ test("they go on in order when there was nothing to stop, or the stop did not ta
       }
       expect(await Promise.all(waiting)).toEqual([true, true, true])
     } finally {
-      rig.close()
+      await rig.close()
     }
   }
 })
@@ -465,7 +477,51 @@ test("a message that arrives after the stop is not withdrawn", async () => {
     next.answer({ ok: true })
     expect(await after).toBe(true)
   } finally {
-    rig.close()
+    await rig.close()
+  }
+})
+
+test("a Stop that names a message takes back both its attempt open at the bridge and its newer attempt waiting behind it, with no reply", async () => {
+  const rig = await bridge()
+  try {
+    const first = rig.delivery.enqueue(send(1, { mode: "aside" }), openDelivery)
+    const active = await waitSettled("attempt 1 at the bridge", rig.next(0))
+    const second = rig.delivery.enqueue(send(1, { attempt: 2 }), openDelivery)
+    await settled()
+    const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await waitSettled("the stop line at the bridge", rig.next(1))
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await interrupted).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await second).toBe("withdrawn")
+    active.answer({ ok: false, code: "withdrawn" })
+    expect(await first).toBe("withdrawn")
+    expect(rig.replies).toEqual([])
+  } finally {
+    await rig.close()
+  }
+})
+
+test("the bridge's withdrawal of a later attempt of a message a Stop named is refused with a reply, not passed over", async () => {
+  const rig = await bridge()
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    const taken = await waitSettled("attempt 1 at the bridge", rig.next(0))
+    taken.answer({ ok: true })
+    expect(await first).toBe(true)
+    const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await waitSettled("the stop line at the bridge", rig.next(1))
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await interrupted).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    const next = rig.delivery.enqueue(send(1, { attempt: 2 }), openDelivery)
+    const second = await waitSettled("attempt 2 at the bridge", rig.next(2))
+    expect(second.line.message).toBe(messageId(1))
+    second.answer({ ok: false, code: "withdrawn" })
+    expect(await next).toBe("refused")
+    expect(rig.replies).toEqual([
+      { id: messageId(1), error: expect.stringMatching(/the Legion bridge withdrew it/) },
+    ])
+  } finally {
+    await rig.close()
   }
 })
 
@@ -501,7 +557,7 @@ test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answe
     expect(await retried).toEqual({ outcome: "nothing" })
   } finally {
     jest.useRealTimers()
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -525,7 +581,7 @@ test("a delivery the bridge withdraws after this server gave up on its stop at 3
     expect(rig.delivery.inbox()).toEqual([])
   } finally {
     jest.useRealTimers()
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -539,7 +595,7 @@ test("a delivery a stop line of another client withdrew is answered on Dispatch 
     expect(await first).toBe("refused")
     expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -566,7 +622,7 @@ test("a withdrawal that arrives before this server's stop answers waits for that
     expect(await first).toBe("withdrawn")
     expect(rig.replies).toEqual([])
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -589,7 +645,7 @@ test("each stop is logged with its session, path, turn, outcome, withdrawn ids a
       ms: expect.any(Number),
     })
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -646,7 +702,7 @@ test("the bridge refuses the 101st queued person message before acceptance, name
       [201, 202, ...Array.from({ length: 100 }, (_, i) => i + 1), 102].map(messageId),
     )
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -676,7 +732,7 @@ test("a closed relay's reservations neither refuse nor enter the next relay's St
     expect(rig.replies).toEqual([])
     expect(rig.requests).toHaveLength(2)
   } finally {
-    rig.close()
+    await rig.close()
   }
 })
 
@@ -1443,4 +1499,417 @@ test("an answer to a state read that a newer refresh superseded is not reported"
   } finally {
     rig.unlink()
   }
+})
+
+function admissionRig(
+  answer: (read: number, timeoutMs: number) => Promise<readonly string[]>,
+  beforeAccept?: (call: number) => Promise<void>,
+) {
+  const reads: number[] = []
+  const written: string[] = []
+  const accepted: string[] = []
+  const replies: { readonly id: string; readonly error: string | undefined }[] = []
+  const notices: string[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      request: async <N extends ModCallName>(call: N, args: ModCallArguments[N]) => {
+        if (call !== "session.message") throw new Error(`unexpected call: ${call}`)
+        const { message } = args as ModCallArguments["session.message"]
+        if (message.kind !== "person") throw new Error("expected a person")
+        written.push(message.messageId)
+        return { as: "row", uuid: `row-${message.messageId}` } as ModCallResults[N]
+      },
+    },
+    warn: () => undefined,
+  })
+  const reply: UserTurnRouterOptions["reply"] = async (message, result) => {
+    replies.push({ id: message.id, error: result.error })
+  }
+  const state = userTurnState(join(scratch(), "turns.json"), {
+    handled: [],
+    commands: [],
+    rows: [],
+  })
+  const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
+    taken: async () => undefined,
+    state,
+    sessionId: () => SESSION,
+    session,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async (id: string) => {
+          accepted.push(id)
+          await beforeAccept?.(accepted.length)
+          return { message_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
+        },
+      }) as unknown as DispatchClient,
+    reply,
+    warn: () => undefined,
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+  })
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, process.cwd()),
+    notifier: {
+      notification: async ({ content }) => {
+        notices.push(content)
+      },
+    },
+    routing: () => ({ router, state }),
+    unreadPersonMessages: (timeoutMs: number) => {
+      reads.push(timeoutMs)
+      return answer(reads.length, timeoutMs)
+    },
+    reply,
+    stderr: () => undefined,
+  })
+  return { delivery, router, reads, written, accepted, replies, notices }
+}
+
+function unansweredUnread(timeoutMs: number | undefined): Promise<never> {
+  const { promise, reject } = Promise.withResolvers<never>()
+  setTimeout(() => reject(new Error("the mod did not answer session.state")), timeoutMs ?? 1_000)
+  return promise
+}
+
+function outcomeOf<T>(promise: Promise<T>) {
+  const seen: { settled?: { readonly value: T } | { readonly error: unknown } } = {}
+  void promise.then(
+    (value) => {
+      seen.settled = { value }
+    },
+    (error: unknown) => {
+      seen.settled = { error }
+    },
+  )
+  return seen
+}
+
+test("a Send whose state read the mod does not answer is read again with a doubled bound and delivered, not given back", async () => {
+  jest.useFakeTimers()
+  const rig = admissionRig((read, timeoutMs) =>
+    read === 1 ? unansweredUnread(timeoutMs) : Promise.resolve([]),
+  )
+  try {
+    const first = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
+    await turnsUntil("message 1's delivery", () => first.settled !== undefined, advanced)
+    expect(first.settled).toEqual({ value: true })
+    expect(rig.reads).toEqual([1_000, 2_000])
+    expect(rig.written).toEqual([messageId(1)])
+    expect(rig.replies).toEqual([])
+  } finally {
+    await rig.router.idle()
+    jest.useRealTimers()
+  }
+})
+
+test("a Stop takes back a Send whose admission still waits for the mod's state, without waiting for the read", async () => {
+  jest.useFakeTimers()
+  const rig = admissionRig((_read, timeoutMs) => unansweredUnread(timeoutMs))
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    await settled()
+    const terminal = terminalStop({ mark: rig.delivery.markWaitingPersonMessages })
+    const stop = terminal.stop.stopTurn(TURN)
+    let keyed = false
+    void terminal.keyed.then(() => {
+      keyed = true
+    })
+    await turnsUntil("the Esc while the admission's read is unanswered", () => keyed)
+    const armed = await settledInRealTime("the mod's withdrawal reservation", terminal.armed)
+    expect(armed.waiting).toEqual([])
+    terminal.complete({
+      stopReason: "aborted",
+      stop: { token: armed.token, withdrawn: [...armed.waiting] },
+    })
+    expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await first).toBe("withdrawn")
+    const behind = rig.delivery.notice("a notice behind the withdrawn Send")
+    await settledInRealTime("the notice behind the withdrawn Send", behind)
+    expect(rig.notices).toEqual(["a notice behind the withdrawn Send"])
+    expect(rig.reads).toEqual([1_000])
+    expect(rig.accepted).toEqual([])
+    expect(rig.written).toEqual([])
+    expect(rig.replies).toEqual([])
+  } finally {
+    await rig.router.idle()
+    jest.useRealTimers()
+  }
+})
+
+test.each([
+  ["withdraws it", [messageId(1)], "withdrawn", []],
+  [
+    "withdraws nothing",
+    undefined,
+    "refused",
+    [
+      {
+        id: messageId(1),
+        error:
+          "Claude Code did not run this message: the session did not report its waiting messages for over a minute. Send it again to run it.",
+      },
+    ],
+  ],
+] as const)(
+  "a Send whose state reads end unanswered during a Stop that %s waits for that Stop's end",
+  async (_name, stopped, outcome, replies) => {
+    jest.useFakeTimers()
+    const rig = admissionRig((_read, timeoutMs) => unansweredUnread(timeoutMs))
+    try {
+      const first = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
+      await settled()
+      const mark = rig.delivery.markWaitingPersonMessages()
+      let seconds = 0
+      await turnsUntil("90 s past the first state read", () => seconds >= 90, {
+        each: () => {
+          seconds += 1
+          jest.advanceTimersByTime(1_000)
+        },
+      })
+      expect(rig.reads).toHaveLength(6)
+      expect(first.settled).toBeUndefined()
+      expect(rig.replies).toEqual([])
+      expect(mark.finish(stopped)).toEqual(stopped ?? [])
+      await turnsUntil("message 1's outcome", () => first.settled !== undefined, advanced)
+      expect(first.settled).toEqual({ value: outcome })
+      expect(rig.replies).toEqual([...replies])
+      expect(rig.written).toEqual([])
+    } finally {
+      await rig.router.idle()
+      jest.useRealTimers()
+    }
+  },
+)
+
+test("a redelivery of a Send that a Stop took back while it waited for its admission is not delivered", async () => {
+  jest.useFakeTimers()
+  const rig = admissionRig((read, timeoutMs) =>
+    read === 1 ? unansweredUnread(timeoutMs) : Promise.resolve([]),
+  )
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    await settled()
+    const terminal = terminalStop({ mark: rig.delivery.markWaitingPersonMessages })
+    const stop = terminal.stop.stopTurn(TURN)
+    const armed = await settledInRealTime("the mod's withdrawal reservation", terminal.armed)
+    terminal.complete({
+      stopReason: "aborted",
+      stop: { token: armed.token, withdrawn: [...armed.waiting] },
+    })
+    expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await first).toBe("withdrawn")
+    const again = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
+    await turnsUntil("the redelivery's outcome", () => again.settled !== undefined, advanced)
+    expect(again.settled).toEqual({ value: "withdrawn" })
+    expect(rig.reads).toEqual([1_000])
+    expect(rig.accepted).toEqual([])
+    expect(rig.written).toEqual([])
+    expect(rig.replies).toEqual([])
+  } finally {
+    await rig.router.idle()
+    jest.useRealTimers()
+  }
+})
+
+test.each([
+  ["Use Send instead: attempt 2 of a withdrawn Aside, as a Send", "aside", 1, 2],
+  ["Retry: attempt 2 in the same mode", "steer", 1, 2],
+  ["Send again: a new message with the same words", "steer", 2, 1],
+] as const)(
+  "after a Stop takes back a Send that waited for its admission, the person's next send runs (%s)",
+  async (_button, firstMode, nextSequence, nextAttempt) => {
+    jest.useFakeTimers()
+    const rig = admissionRig((read, timeoutMs) =>
+      read === 1 ? unansweredUnread(timeoutMs) : Promise.resolve([]),
+    )
+    try {
+      const first = rig.delivery.enqueue(send(1, { mode: firstMode }), openDelivery)
+      await settled()
+      const terminal = terminalStop({ mark: rig.delivery.markWaitingPersonMessages })
+      const stop = terminal.stop.stopTurn(TURN)
+      const armed = await settledInRealTime("the mod's withdrawal reservation", terminal.armed)
+      terminal.complete({
+        stopReason: "aborted",
+        stop: { token: armed.token, withdrawn: [...armed.waiting] },
+      })
+      expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+      expect(await first).toBe("withdrawn")
+      const next = outcomeOf(
+        rig.delivery.enqueue(
+          send(nextSequence, { attempt: nextAttempt, mode: "steer" }),
+          openDelivery,
+        ),
+      )
+      await turnsUntil("the next send's outcome", () => next.settled !== undefined, advanced)
+      expect(next.settled).toEqual({ value: true })
+      expect(rig.accepted).toEqual([messageId(nextSequence)])
+      expect(rig.written).toEqual([messageId(nextSequence)])
+      const again = outcomeOf(rig.delivery.enqueue(send(1, { mode: firstMode }), openDelivery))
+      await turnsUntil("attempt 1's redelivery", () => again.settled !== undefined, advanced)
+      expect(again.settled).toEqual({ value: "withdrawn" })
+      expect(rig.written).toEqual([messageId(nextSequence)])
+      expect(rig.replies).toEqual([])
+    } finally {
+      await rig.router.idle()
+      jest.useRealTimers()
+    }
+  },
+)
+
+test("an attempt the person sends while a Stop runs is delivered when its relay gives it back and Envoy delivers it again", async () => {
+  const accepting = Promise.withResolvers<void>()
+  const rig = admissionRig(
+    async () => [],
+    async (call) => {
+      if (call === 1) await accepting.promise
+    },
+  )
+  try {
+    const first = outcomeOf(rig.delivery.enqueue(send(1, { mode: "aside" }), openDelivery))
+    await waitFor(async () => rig.accepted.length === 1, "attempt 1 at its accept")
+    const mark = rig.delivery.markWaitingPersonMessages()
+    const waiting = (await mark.ids?.()) ?? []
+    expect(waiting).toEqual([messageId(1)])
+    let open = true
+    const during = outcomeOf(
+      rig.delivery.enqueue(send(1, { attempt: 2 }), { ...openDelivery, isOpen: () => open }),
+    )
+    await settled()
+    open = false
+    expect(mark.finish(waiting)).toEqual([messageId(1)])
+    accepting.resolve()
+    await waitFor(
+      async () => first.settled !== undefined && during.settled !== undefined,
+      "attempt 1's withdrawal and attempt 2's first delivery",
+    )
+    expect(first.settled).toEqual({ value: "withdrawn" })
+    expect(during.settled).toHaveProperty("error")
+    expect(rig.written).toEqual([])
+    const again = outcomeOf(rig.delivery.enqueue(send(1, { attempt: 2 }), openDelivery))
+    await waitFor(async () => again.settled !== undefined, "attempt 2's next delivery")
+    expect(again.settled).toEqual({ value: true })
+    expect(rig.written).toEqual([messageId(1)])
+    expect(rig.replies).toEqual([])
+  } finally {
+    await rig.router.idle()
+  }
+})
+
+test("a Send whose relay closes while its state read is held is given back, and its next delivery runs as the person's Send", async () => {
+  const held = Promise.withResolvers<readonly string[]>()
+  const rig = admissionRig((read) => (read === 1 ? held.promise : Promise.resolve([])))
+  try {
+    let open = true
+    const first = outcomeOf(rig.delivery.enqueue(send(1), { ...openDelivery, isOpen: () => open }))
+    await settled()
+    open = false
+    held.resolve([])
+    await waitFor(async () => first.settled !== undefined, "the first delivery's end")
+    expect(first.settled).toHaveProperty("error")
+    expect(rig.accepted).toEqual([])
+    const again = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
+    await waitFor(async () => again.settled !== undefined, "the next delivery's end")
+    expect(again.settled).toEqual({ value: true })
+    expect(rig.accepted).toEqual([messageId(1)])
+    expect(rig.written).toEqual([messageId(1)])
+    expect(rig.notices).toEqual([])
+  } finally {
+    await rig.router.idle()
+  }
+})
+
+test.each([
+  [99, "withdrawn", []],
+  [
+    100,
+    "refused",
+    [
+      {
+        id: messageId(101),
+        error:
+          "This session already holds 100 queued messages. Send again after the queue has space.",
+      },
+    ],
+  ],
+] as const)(
+  "a Stop whose mod takes back %i queued messages names a Send still waiting for its admission only while its answer holds at most 100 ids",
+  async (rows, outcome, replies) => {
+    jest.useFakeTimers()
+    const rig = admissionRig((_read, timeoutMs) => unansweredUnread(timeoutMs))
+    try {
+      const waiting = outcomeOf(rig.delivery.enqueue(send(101), openDelivery))
+      await settled()
+      const terminal = terminalStop({ mark: rig.delivery.markWaitingPersonMessages })
+      const stop = terminal.stop.stopTurn(TURN)
+      const armed = await settledInRealTime("the mod's withdrawal reservation", terminal.armed)
+      const queued = Array.from({ length: rows }, (_, index) => messageId(index + 1))
+      terminal.complete({
+        stopReason: "aborted",
+        stop: { token: armed.token, withdrawn: [...queued, ...armed.waiting] },
+      })
+      expect(await stop).toEqual({
+        outcome: "stopped",
+        withdrawn: outcome === "withdrawn" ? [...queued, messageId(101)] : queued,
+      })
+      await turnsUntil("message 101's outcome", () => waiting.settled !== undefined, advanced)
+      expect(waiting.settled).toEqual({ value: outcome })
+      expect(rig.replies).toEqual([...replies])
+      expect(rig.reads).toEqual([1_000])
+      expect(rig.accepted).toEqual([])
+      expect(rig.written).toEqual([])
+    } finally {
+      await rig.router.idle()
+      jest.useRealTimers()
+    }
+  },
+)
+
+test("a Send whose state reads the mod never answers is refused after the longest bound, and Dispatch's record says why", async () => {
+  jest.useFakeTimers()
+  const rig = admissionRig((_read, timeoutMs) => unansweredUnread(timeoutMs))
+  try {
+    const first = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
+    await turnsUntil("message 1's refusal", () => first.settled !== undefined, advanced)
+    expect(first.settled).toEqual({ value: "refused" })
+    expect(rig.reads).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000])
+    expect(rig.replies).toEqual([
+      {
+        id: messageId(1),
+        error:
+          "Claude Code did not run this message: the session did not report its waiting messages for over a minute. Send it again to run it.",
+      },
+    ])
+    jest.advanceTimersByTime(120_000)
+    await settled()
+    expect(rig.reads).toHaveLength(6)
+    expect(rig.accepted).toEqual([])
+    expect(rig.written).toEqual([])
+  } finally {
+    await rig.router.idle()
+    jest.useRealTimers()
+  }
+})
+
+test("the wait before a Send's state read is read again does not hold the process open", async () => {
+  const waits: { readonly ms: number; readonly timer: ReturnType<typeof setTimeout> }[] = []
+  const realSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const timer = realSetTimeout(...args)
+    waits.push({ ms: args[1] ?? 0, timer })
+    return timer
+  }) as typeof setTimeout
+  const rig = admissionRig(() => Promise.reject(new Error("the mod is not linked")))
+  try {
+    void rig.delivery.enqueue(send(1), openDelivery).catch(() => undefined)
+    await turnsUntil("the wait before the next read", () => waits.some(({ ms }) => ms >= 900))
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+  }
+  const wait = waits.find(({ ms }) => ms >= 900)
+  const holdsTheProcess = wait?.timer.hasRef()
+  for (const { timer } of waits) clearTimeout(timer)
+  expect(holdsTheProcess).toBe(false)
 })

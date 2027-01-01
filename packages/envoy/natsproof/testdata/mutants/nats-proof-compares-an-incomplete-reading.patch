@@ -1,0 +1,26 @@
+# nats-proof-compares-an-incomplete-reading: a reading in which a server did not answer counts as a complete one, so another server differs by it.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_left_out
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -145,7 +145,7 @@
+ 		server, ok := answered[name]
+ 		switch {
+ 		case !ok:
+-			missing(name, "did not answer")
++			causes = append(causes, strconv.Quote(name)+" did not answer")
+ 			continue
+ 		case server.Before.ID == "" || server.After.ID == "":
+ 			missing(name, "gave no id")
+@@ -177,7 +177,9 @@
+ 	causes = append(undeclared, causes...)
+ 	if r.complete {
+ 		for _, name := range servers {
+-			causes = append(causes, r.compare(answered[name], d.accounts)...)
++			if server, ok := answered[name]; ok {
++				causes = append(causes, r.compare(server, d.accounts)...)
++			}
+ 		}
+ 	}
+ 	if len(causes) > 0 {

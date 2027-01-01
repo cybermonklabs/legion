@@ -12,7 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func verdictTimeCommand() subcommand {
@@ -37,8 +38,6 @@ const (
 	workflowWriteLag = 2 * time.Second
 	heldLabel        = "merge-window:held"
 	labelWriterAppID = legionAppID
-	zeroSHA          = "0000000000000000000000000000000000000000"
-	attributionEvent = delivery.AttributionEventType
 )
 
 var (
@@ -48,6 +47,7 @@ var (
 	branchPushTypes   = []string{"push", "force_push", "branch_creation"}
 	mainPushTypes     = []string{"push", "force_push", "pr_merge", "merge_queue_merge"}
 	rankFields        = []string{"rank", "priority", "resolved_priority", "priority_from", "parent"}
+	attributionEvent  = model.IssuePullRequestAttributionChanged.Type()
 	journalEventTypes = []string{"issue.updated", attributionEvent, "result.recorded", "result.retracted"}
 )
 
@@ -93,6 +93,27 @@ type journalRow struct {
 
 func (row journalRow) inPeerGap() bool {
 	return row.Verdict == "unread" && row.PeerReadUntil != nil && row.DecidedAt != nil && row.DecidedAt.Before(*row.PeerReadUntil)
+}
+
+const peerReadDecisionKind = "peer_read_decision"
+
+func (row journalRow) peerReadDecision() bool {
+	return row.Source == "dispatch" && row.Kind == peerReadDecisionKind
+}
+
+func (r *verdictTimeRecord) derivedRowFaults() []string {
+	var faults []string
+	for _, row := range r.Decisions {
+		if row.peerReadDecision() && (row.DecidedAt == nil || !row.DecidedAt.Equal(row.EventAt)) {
+			decided := "no decided_at"
+			if row.DecidedAt != nil {
+				decided = "decided_at " + row.DecidedAt.Format(time.RFC3339Nano)
+			}
+			faults = append(faults, fmt.Sprintf("the derived %s row of #%d at event_at %s has %s, not its event_at",
+				peerReadDecisionKind, row.Number, row.EventAt.Format(time.RFC3339Nano), decided))
+		}
+	}
+	return faults
 }
 
 type pullHead struct {
@@ -300,7 +321,7 @@ func (p dayPull) pushes(activity []repoActivity) []repoActivity {
 	var pushes []repoActivity
 	ref := "refs/heads/" + p.HeadRef
 	for _, entry := range activity {
-		if entry.Ref == ref && slices.Contains(branchPushTypes, entry.ActivityType) && entry.After != zeroSHA &&
+		if entry.Ref == ref && slices.Contains(branchPushTypes, entry.ActivityType) && !commitid.Zero(entry.After) &&
 			(p.ClosedAt == nil || !entry.Timestamp.After(*p.ClosedAt)) {
 			pushes = append(pushes, entry)
 		}
@@ -321,7 +342,7 @@ func (p dayPull) headAt(pushes []repoActivity, t time.Time) string {
 			if i > 0 {
 				return pushes[i-1].After
 			}
-			if push.Before != zeroSHA {
+			if !commitid.Zero(push.Before) {
 				return push.Before
 			}
 			return p.Head
@@ -392,6 +413,9 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		out.unread("%s", labelsUnknown)
 	}
 	for _, fault := range r.rulesetFaults(day) {
+		out.unread("%s", fault)
+	}
+	for _, fault := range r.derivedRowFaults() {
 		out.unread("%s", fault)
 	}
 	if len(out.unknown) > 0 {

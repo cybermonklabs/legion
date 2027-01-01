@@ -58,7 +58,12 @@ type CheckPassStands struct {
 // proof. The role a request names is never stored.
 // A result Dispatch derives from a CI check run holds "ci" (the
 // producer, never a role a session held). A row recorded by an earlier release holds the role its
-// request named.
+// request named. RequestID is the request the attempt answered, as the recording request named
+// it (`step/<Legion step record id>` or `delivery/<delivery id>`), and AttemptID the attempt
+// Dispatch numbered it under that request and check when it recorded it
+// (`<request id>/<check issue>/<check block id>/<n>`); each is absent where the request named
+// none. Ran is false for an attempt that did not run, whose verdict is fail, and absent where
+// the request did not say.
 type CheckResult struct {
 	ID              string                      `json:"id"`
 	IssueKey        string                      `json:"issue_key"`
@@ -85,6 +90,9 @@ type CheckResult struct {
 	CreatedAt       time.Time                   `json:"created_at"`
 	RecordedAt      time.Time                   `json:"-"`
 	EventSeq        *int64                      `json:"event_seq,omitempty"`
+	RequestID       string                      `json:"request_id,omitempty"`
+	AttemptID       string                      `json:"attempt_id,omitempty"`
+	Ran             *bool                       `json:"ran,omitempty"`
 	NotCounted      string                      `json:"not_counted,omitempty"`
 	CommitRepo      *string                     `json:"-"`
 	CheckSubject    string                      `json:"-"`
@@ -175,6 +183,6 @@ type CheckBlock struct {
 	Results         []CheckResult      `json:"results"`
 	ResultCount     *int               `json:"result_count,omitempty"`
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
-	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
+	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,no_github_reader,read_failed,not_merged,no_pull_request_on_branches"`
 	PassStands      CheckPassStands    `json:"pass_stands"`
 }

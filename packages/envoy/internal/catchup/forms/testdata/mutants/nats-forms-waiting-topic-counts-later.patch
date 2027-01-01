@@ -1,0 +1,14 @@
+# nats-forms-waiting-topic-counts-later: a waiting topic gets the latest time of all that wait, so its gap begins too late.
+# package: ./internal/catchup/forms/
+# must fail: TestATopicThatWaitsKeepsTheEarliestTime
+--- a/packages/envoy/internal/catchup/forms/list.go
++++ b/packages/envoy/internal/catchup/forms/list.go
+@@ -223,7 +223,7 @@
+ 	}
+ 	out.Since, out.Topics = topics[0].Since, make([]string, len(topics))
+ 	for i, topic := range topics {
+-		out.Since, out.Topics[i] = min(out.Since, topic.Since), topic.Topic
++		out.Since, out.Topics[i] = max(out.Since, topic.Since), topic.Topic
+ 	}
+ 	return &out
+ }

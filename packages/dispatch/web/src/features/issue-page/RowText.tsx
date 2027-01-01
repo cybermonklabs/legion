@@ -73,6 +73,7 @@ export function RowText({
 interface RowNames extends RowReferenceNaming {
   readonly deleted: ReadonlySet<string>;
   readonly drawn: string;
+  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
   readonly reads: ReactNode;
 }
 
@@ -194,7 +195,8 @@ function dropDirectiveLines(root: HTMLElement): void {
   }
 }
 
-export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, iframe, [tabindex]";
+export const FOCUSABLE =
+  "a[href], area[href], button, input, select, summary, textarea, iframe, [tabindex]";
 
 export function useOutOfTabOrder(
   box: RefObject<HTMLElement | null>,
@@ -215,7 +217,7 @@ export function useOutOfTabOrder(
           if (
             !kept.has(control) &&
             !control.hasAttribute(KEPT_SCROLLER) &&
-            control.tabIndex !== -1
+            control.getAttribute("tabindex") !== "-1"
           ) {
             control.tabIndex = -1;
           }

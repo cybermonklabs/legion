@@ -242,7 +242,9 @@ test("the phone bar stays at the top across sm, publishes no foot band and puts 
     expect(property()).toBe("");
     expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "More selection actions" }));
-    await user.click(screen.getByRole("button", { name: "Select all" }));
+    const all = screen.getByRole("button", { name: "Select all" });
+    expect(all.hasAttribute("data-design-focus"), "Select all is not the shared button").toBe(true);
+    await user.click(all);
     expect(selectedAll).toBe(true);
     view.rerender(bar(0));
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
@@ -261,26 +263,23 @@ test("phone overflow actions are only in More selection actions, and running one
       count={1}
       label="Selected rows"
       marked={tickedRows}
-      phone={{
-        overflowActions: [
-          {
-            id: "dismiss",
-            draw: (close) => (
-              <button
-                onClick={() => {
-                  close();
-                  presses++;
-                }}
-                type="button"
-              >
-                Dismiss selected threads
-              </button>
-            ),
-          },
-        ],
-      }}
+      phone={{ overflowActions: ["dismiss"] }}
     >
-      <button type="button">Clear selection</button>
+      {(place) =>
+        place.at === "overflow" ? (
+          <button
+            onClick={() => {
+              place.close();
+              presses++;
+            }}
+            type="button"
+          >
+            Dismiss selected threads
+          </button>
+        ) : (
+          <button type="button">Clear selection</button>
+        )
+      }
     </SelectionBar>
   );
   try {
@@ -842,7 +841,7 @@ function PlacedList({
       <SelectionBar
         barRef={barRef}
         count={count}
-        countAction={!phone && selectAll ? <button type="button">Select all</button> : undefined}
+        countAction={!phone && selectAll ? { label: "Select all", run: () => {} } : undefined}
         label="Selected rows"
         marked={tickedRows}
         phone={phone ? {} : undefined}

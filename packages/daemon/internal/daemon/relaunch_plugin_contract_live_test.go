@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	legionruntime "github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -239,7 +240,7 @@ func (l *contractProofLive) podReady(pod, uid string, roles map[string]string) {
 		l.t.Errorf("the pod %s of %s: %v", pod, issue.key, err)
 		return
 	}
-	workspace, err := sandbox.WorkspaceDir(ghrepo.MustParse(liveRepo), issue.key)
+	workspace, err := rolestart.WorkspaceDir(ghrepo.MustParse(liveRepo), issue.key)
 	if err != nil {
 		l.t.Errorf("the workspace of %s: %v", issue.key, err)
 		return
@@ -251,7 +252,7 @@ func (l *contractProofLive) podReady(pod, uid string, roles map[string]string) {
 		}
 	}
 	at := launchAdapterPod{issue: issue.key, image: l.imageLink(issue.key), workspace: workspace, workspaceDir: r.pods.workspace}
-	r.pods.podReady(r.kube.prefix, pod, uid, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
+	r.pods.podReady(r.kube.prefix, pod, uid, issue.key, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
 		r.agents.setPrivate(issue.key, role, dir)
 		if err := l.adapter.record(at, role, dir); err != nil {
 			l.t.Errorf("record the pod root of %s/%s for the launch adapter: %v", pod, role, err)

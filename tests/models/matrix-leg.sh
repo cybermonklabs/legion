@@ -59,7 +59,8 @@ case $mode in
     cp "$1" .github/ci-tools.yaml
     shift
     "$models" validate
-    selected=$(for model in agentsession suspended-marks suspended-marks-small; do
+    way_a=$(jq -r '.models[].id | select(startswith("way-a-"))' tests/models/manifest.json)
+    selected=$(for model in agentsession role-service $way_a; do
       "$models" select --depth ci --model="$model" | jq -r '.[].id'
     done | LC_ALL=C sort)
     declared=$(printf '%s\n' "$@" | LC_ALL=C sort)

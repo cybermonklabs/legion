@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,19 +47,19 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 		return got[len(got)-1]
 	}
 
-	mix, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events?after=0\n1 browser person GET /api/v1/issues/{key}/events?after=0\n")
+	mix, err := parseRouteMix("test", "1 browser person GET-IF /api/v2/issues/{key}/events?after=0\n1 browser person GET /api/v2/issues/{key}/events?after=0\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	conditional, plain := &mix.Routes[0], &mix.Routes[1]
-	if conditional.Name != "browser GET-IF /api/v1/issues/{key}/events?after=0" || !conditional.Conditional ||
-		plain.Name != "browser GET /api/v1/issues/{key}/events?after=0" || plain.Conditional {
+	if conditional.Name != "browser GET-IF /api/v2/issues/{key}/events?after=0" || !conditional.Conditional ||
+		plain.Name != "browser GET /api/v2/issues/{key}/events?after=0" || plain.Conditional {
 		t.Fatalf("parsed %+v and %+v, want a GET-IF route and a GET route of one template, named by method", *conditional, *plain)
 	}
 	a := newAPI(srv.URL, "synthetic-token", 4)
 	defer a.client.CloseIdleConnections()
 	ctx := context.Background()
-	const path = "/api/v1/issues/LGA-1/events?after=0"
+	const path = "/api/v2/issues/LGA-1/events?after=0"
 	alice, bob := who{person: "person-1"}, who{person: "person-2"}
 
 	t.Run("first read carries no If-None-Match", func(t *testing.T) {
@@ -98,7 +99,7 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 	})
 
 	t.Run("sequenced conditional trees retain both headers", func(t *testing.T) {
-		mix, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events?after=0 trees")
+		mix, err := parseRouteMix("test", "1 browser person GET-IF /api/v2/issues/{key}/events?after=0 trees")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,11 +117,11 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 	})
 
 	t.Run("parse", func(t *testing.T) {
-		if _, err := parseRouteMix("test", "1 cli agent GET-IF /api/v1/projects\n1 cli agent GET-IF /api/v1/projects\n"); err == nil {
+		if _, err := parseRouteMix("test", "1 cli agent GET-IF /api/v2/projects\n1 cli agent GET-IF /api/v2/projects\n"); err == nil {
 			t.Error("a repeated GET-IF route is accepted")
 		}
 		var lineErr *routeMixError
-		if _, err := parseRouteMix("test", "1 cli agent HEAD /api/v1/projects\n"); !errors.As(err, &lineErr) || !strings.Contains(lineErr.Reason, "GET-IF") {
+		if _, err := parseRouteMix("test", "1 cli agent HEAD /api/v2/projects\n"); !errors.As(err, &lineErr) || !strings.Contains(lineErr.Reason, "GET-IF") {
 			t.Errorf("a method other than GET and GET-IF: %v", err)
 		}
 		def, err := loadRouteMix("")
@@ -141,8 +142,8 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 			}
 		}
 		for name, w := range map[string]float64{
-			"browser GET-IF /api/v1/issues/{key}/events?after=0&limit=200": 2,
-			"pod GET-IF /api/v1/issues/{key}/comments":                     3,
+			"browser GET-IF /api/v2/issues/{key}/events?sort=-seq&limit=200": 2,
+			"pod GET-IF /api/v2/issues/{key}/comments?limit=200":             3,
 		} {
 			plainName := strings.Replace(name, " GET-IF ", " GET ", 1)
 			if weights[name] != w || weights[plainName] == 0 {
@@ -180,7 +181,7 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 		defer srv.Close()
 		a := newAPI(srv.URL, "synthetic-token", 8)
 		defer a.client.CloseIdleConnections()
-		routes, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events?after=0\n1 pod agent GET-IF /api/v1/issues/{key}/comments\n1 cli agent GET /api/v1/projects\n")
+		routes, err := parseRouteMix("test", "1 browser person GET-IF /api/v2/issues/{key}/events?after=0\n1 pod agent GET-IF /api/v2/issues/{key}/comments\n1 cli agent GET /api/v2/projects\n")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -233,6 +234,117 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 			t.Errorf("priming started the load's clock (%s)", st.start)
 		}
 	})
+}
+
+func TestConditionalTokenReadersKeepTheirOwnPrimedETags(t *testing.T) {
+	t.Parallel()
+	type sent struct{ person, ifNoneMatch, agent string }
+	tokens := personTokens{}
+	etags := map[string]string{}
+	for n := range routePeople {
+		token := fmt.Sprintf("synthetic-person-token-%d", n)
+		tokens[fmt.Sprintf("person-%d", n)] = token
+		etags["Bearer "+token] = fmt.Sprintf(`"reader-%d-primed"`, n)
+	}
+	var mu sync.Mutex
+	reads := map[string][]sent{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		auth := r.Header.Get("Authorization")
+		reads[auth] = append(reads[auth], sent{r.Header.Get("X-Dispatch-User"), r.Header.Get("If-None-Match"), r.UserAgent()})
+		etag, ok := etags[auth]
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+	a := newAPI(srv.URL, "synthetic-shared-token", 8)
+	defer a.client.CloseIdleConnections()
+	routes, err := parseRouteMix("test", "1 cli token GET-IF /api/v2/projects\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := runConfig{out: t.TempDir(), sessions: 4, requests: 1000, warmup: time.Second, duration: time.Second, rngSeed: 1, routes: routes, tokens: tokens}
+	st := newStep(cfg, conditionalFixtureSeed(), log.New(io.Discard, "", 0), 1)
+	if err := a.primeConditionalRoutes(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(cfg.out, "conditional-prime.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report conditionalPrime
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Keys != routePeople || report.MissingValidators != 0 ||
+		report.Passes[0].Statuses["200"] != routePeople || report.Passes[0].WithValidator != 0 ||
+		report.Passes[1].Statuses["304"] != routePeople || report.Passes[1].WithValidator != routePeople {
+		t.Fatalf("priming report %+v, want one unvalidated 200 and one validated 304 for each token reader", report)
+	}
+	for _, rec := range report.Reads {
+		if !strings.HasPrefix(rec.Reader, "token:person-") || rec.Status != [2]int{200, 304} || rec.SentValidator != [2]bool{false, true} || !rec.Retained {
+			t.Errorf("priming record %+v does not describe a token reader's two reads", rec)
+		}
+	}
+	for _, token := range tokens {
+		if strings.Contains(string(raw), token) {
+			t.Fatal("conditional-prime.json contains a person's bearer token")
+		}
+	}
+	if strings.Contains(string(raw), a.token) {
+		t.Fatal("conditional-prime.json contains the shared bearer token")
+	}
+	mu.Lock()
+	for n := range routePeople {
+		token := tokens[fmt.Sprintf("person-%d", n)]
+		etags["Bearer "+token] = fmt.Sprintf(`"reader-%d-runtime"`, n)
+	}
+	mu.Unlock()
+	for pass := range 2 {
+		for n := range routePeople {
+			reader := who{token: tokens[fmt.Sprintf("person-%d", n)]}
+			res, validated := a.sendRoute(context.Background(), &routes.Routes[0], "/api/v2/projects", reader, "")
+			wantStatus := http.StatusOK
+			if pass == 1 {
+				wantStatus = http.StatusNotModified
+			}
+			if res.err != nil || res.status != wantStatus || !validated {
+				t.Errorf("reader %d runtime pass %d: status %d err %v validated %t, want %d with its retained ETag", n, pass, res.status, res.err, validated, wantStatus)
+			}
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reads) != routePeople {
+		t.Fatalf("the server saw %d authorization identities, want the %d personal tokens and no shared bearer", len(reads), routePeople)
+	}
+	for n := range routePeople {
+		token := tokens[fmt.Sprintf("person-%d", n)]
+		rs := reads["Bearer "+token]
+		if len(rs) != 4 {
+			t.Errorf("reader %d received %d requests, want its two priming reads and two runtime reads", n, len(rs))
+			continue
+		}
+		wantETags := []string{"", fmt.Sprintf(`"reader-%d-primed"`, n), fmt.Sprintf(`"reader-%d-primed"`, n), fmt.Sprintf(`"reader-%d-runtime"`, n)}
+		for i, s := range rs {
+			wantAgent := conditionalAgent
+			if i == 0 {
+				wantAgent = conditionalUnvalidatedAgent
+			}
+			if s.person != "" || s.ifNoneMatch != wantETags[i] || s.agent != wantAgent {
+				t.Errorf("reader %d request %d: sent %+v, want no person header, ETag %q and User-Agent %q", n, i, s, wantETags[i], wantAgent)
+			}
+		}
+	}
 }
 
 func conditionalFixtureSeed() seedFile {
@@ -432,7 +544,7 @@ func TestConditionalRoutesRefuseFormsAndDynamicPaging(t *testing.T) {
 		})
 	}
 	mix := mustMix(t, "1 list token GET /api/v2/issues?priority=0&offset={il_page_offset} identity cycle-priority group=1\n"+
-		"1 events person:person-1 GET-IF /api/v1/issues/{key}/events?after=0 group=2")
+		"1 events person:person-1 GET-IF /api/v2/issues/{key}/events?after=0 group=2")
 	if mix.Routes[0].Conditional || mix.Routes[0].cycle == nil || mix.Routes[0].Group != 1 ||
 		!mix.Routes[1].Conditional || mix.Routes[1].form != nil || mix.Routes[1].Group != 2 {
 		t.Fatalf("separate grouped GET form and GET-IF routes lost their behavior: %+v", mix.Routes)

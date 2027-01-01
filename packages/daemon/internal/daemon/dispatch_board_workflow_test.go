@@ -106,13 +106,13 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 
 	plan := workflow.PlanID(key, 2)
 	daemon := map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}
-	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v1/issues/"+key+"/plans/"+plan, map[string]any{"actor": daemon,
+	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/plans/"+plan, map[string]any{"actor": daemon,
 		"generation": 2, "source": "default", "tasks": []any{map[string]any{"id": "default", "steps": []string{"implement", "review"},
 			"needs": []string{}}}}); status != http.StatusOK {
 		t.Fatalf("publish plan %s = %d %s", plan, status, raw)
 	}
 	const step = "6f1c2a4e-1b9d-5c3e-8f00-0a1b2c3d4e5f"
-	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v1/issues/"+key+"/steps/"+step, map[string]any{"actor": daemon,
+	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/steps/"+step, map[string]any{"actor": daemon,
 		"task": "default", "step": 1, "kind": "step", "role": "implementer", "type": "implementation", "agent": "implementer",
 		"generation": 2, "session": "ses_implementer", "started_at": time.Now().UTC().Format(time.RFC3339Nano)}); status != http.StatusOK {
 		t.Fatalf("write step %s = %d %s", step, status, raw)
@@ -132,12 +132,13 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 	if err := client.BindReportLaunch(t.Context(), key, step, 2, other); err != nil {
 		t.Fatalf("bind launch 2 of run %s: %v", step, err)
 	}
-	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/4", map[string]any{
+	const route = "?report_write_route=" + report.DurableWriteRoute
+	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/4"+route, map[string]any{
 		"session": "ses_implementer", "start": 1, "binding_id": "not-a-uuid"}); status != http.StatusBadRequest ||
 		len(contract.check("ErrorBody", raw)) != 0 {
 		t.Fatalf("bind a launch whose binding is no UUID = %d %s, want 400 and an error body", status, raw)
 	}
-	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/3", map[string]any{
+	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/3"+route, map[string]any{
 		"session": "ses_implementer", "start": 1, "binding_id": binding.BindingID}); status != http.StatusOK ||
 		len(contract.check("Confirmation", raw)) != 0 {
 		t.Fatalf("bind launch 3 of run %s = %d %s, want 200 and a Confirmation", step, status, raw)

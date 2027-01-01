@@ -27,16 +27,21 @@ type cachedRecord struct {
 	waiting          bool
 	rerun            bool
 	stopped          bool
+	refused          bool
+	owesCensus       bool
+	owesMembership   bool
+	owesFacts        bool
+	owesResult       bool
 	snapshot         [sha256.Size]byte
 }
 
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
-	snapshot := st.snapshot()
-	ready := readyButSuites(st)
-	var gaps []suiteGap
-	if ready {
-		gaps = suiteGaps(st, verdictApp)
-	}
+	view := projectRuns(st)
+	snapshot := st.snapshotOf(view)
+	runs, loose := observedAndLoose(st, view.runs)
+	gaps := membershipGaps(st, runs, verdictApp)
+	ready := readyWithRuns(st, runs)
+	refused := st.RefusedHash != "" && st.RefusedHash == hex.EncodeToString(snapshot[:])
 	return cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,
@@ -51,10 +56,15 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            ready && len(gaps) == 0,
-		waiting:          waitsOnAnEnd(st) && st.Webhook,
-		rerun:            len(shortReruns(gaps)) > 0 && st.Webhook,
+		ready:            ready && len(gaps) == 0 && !refused,
+		waiting:          waitsWithRuns(st, runs) && st.Webhook,
+		rerun:            ready && len(gaps) > 0 && st.Webhook && len(shortReruns(gapsOf(st, suiteRuns(st, verdictApp)))) > 0,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		refused:          refused,
+		owesCensus:       st.Webhook && (!st.RunsWhole || loose) && !st.Overflowed,
+		owesMembership:   !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
+		owesFacts:        refused && !st.Overflowed && (!st.HoldsEverySuite() || HeadRecord{state: st}.LacksAnAttempt(verdictApp)),
+		owesResult:       st.Webhook && !st.Overflowed && lacksAResult(runs),
 		snapshot:         snapshot,
 	}
 }
@@ -75,15 +85,36 @@ func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, e
 	return row, true, nil
 }
 
+// decodeRecord is the row of entry, as decodeRecord reads it. Where entry is the record the store's
+// own last write of its key put (writtenRecords), it is the row the write read from the state it
+// encoded, and the record is not decoded again.
+func (s *Store) decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
+	row, held := s.written.rowOf(entry.Key, entry.Revision, entry.Value)
+	if !held {
+		return decodeRecord(entry, s.verdictApp)
+	}
+	if !entry.Created.IsZero() {
+		row.stored = entry.Created.UnixMilli()
+	}
+	if checkWritten != nil {
+		checkWritten(entry.Key, row, func() (any, error) {
+			decoded, _, err := decodeRecord(entry, s.verdictApp)
+			return decoded, err
+		})
+	}
+	return row, true, nil
+}
+
 func waitsOnAnEnd(st State) bool {
+	return waitsWithRuns(st, observedRuns(st, currentRuns(st)))
+}
+
+func waitsWithRuns(st State, runs []projectedRun) bool {
 	if st.Overflowed {
 		return false
 	}
-	for _, check := range st.Checks {
-		switch classify(check) {
-		case catRunning, catQueued:
-			return true
-		}
+	if waitsOnRun(runs) {
+		return true
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {

@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch tells an issue's architect once when a tester report of a current launch still has no
+  decision ten minutes after Dispatch received it. The notice names the task, the receipt, the
+  applicable checks at the tested revision that have no decisive state and the pull requests for
+  which no current check set names the checks yet. It decides nothing: the task stays in testing
+  until the checks give a decision. A decision before ten minutes, a retired launch, a closed
+  issue or an attempt that a fold fenced sends no notice. The job `tester wait notices` runs on
+  each `worker` process without a lease, so a restart or a second process sends no second notice.
+  Workflow run reports gain `received_at`, the time of their write, which an import and an earlier
+  build also set. A report that still waits for its decision when the release migrates takes the
+  time of its acceptance event, or of the handoff an import converted it from; any other report
+  takes the time of the migration.
+time: 2026-12-31T05:57:28Z
+custom:
+  Issue: tester-wait-notice

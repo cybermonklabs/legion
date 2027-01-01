@@ -23,7 +23,7 @@ if [[ ${LIVE_STOP_ONLY:-} == *claude-released-plugin* ]]; then claude_release=$(
 systemd_runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 for name in $(compgen -e); do
   case $name in
-    PATH | HOME | XDG_CACHE_HOME | TMPDIR | NODE_OPTIONS | GOCACHE | GOMODCACHE | GOGC | GOMEMLIMIT | LEGION_TEST_PG_DSN | LEGION_E2E_NATS_BIN | LEGION_TEST_OMP | LIVE_STOP_ONLY | LIVE_STOP_BASE_COMMIT | LIVE_STOP_OLD_WEB_COMMIT | LIVE_STOP_RELEASED_PI_ENVOY | LIVE_STOP_CHROMIUM | LIVE_STOP_BUILD_CACHE) ;;
+    PATH | HOME | XDG_CACHE_HOME | TMPDIR | NODE_OPTIONS | GOCACHE | GOMODCACHE | GOGC | GOMEMLIMIT | LEGION_TEST_PG_DSN | LEGION_E2E_NATS_BIN | LEGION_TEST_OMP | LIVE_STOP_ONLY | LIVE_STOP_BASE_COMMIT | LIVE_STOP_RELEASED_PI_ENVOY | LIVE_STOP_CHROMIUM | LIVE_STOP_BUILD_CACHE) ;;
     LIVE_STOP_CLAUDE_GATEWAY | ANTHROPIC_BASE_URL | LIVE_STOP_CLAUDE_KEY_FILE | LIVE_STOP_CLAUDE_MODEL | LIVE_STOP_CLAUDE_TMUX | LIVE_STOP_CLAUDE_KIND) ;;
     *) unset "$name" ;;
   esac
@@ -164,17 +164,17 @@ for tool in bun go git jq curl psql tar python3 sha256sum; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL with pgvector'
-[ -n "${LIVE_STOP_OLD_WEB_COMMIT:-}" ] || fail 'LIVE_STOP_OLD_WEB_COMMIT must name the production Dispatch healthz commit'
 head=$(git -C "$root" rev-parse HEAD)
 plugin_without_stop=73ef500901ef80b19ee88ad03fed922b9a44f586
+page_without_stop=$plugin_without_stop
 page_without_no_answer_cause=10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346
 base=${LIVE_STOP_BASE_COMMIT:-$plugin_without_stop}
 base=$(git -C "$root" rev-parse --verify "$base^{commit}") || fail 'no base commit; set LIVE_STOP_BASE_COMMIT'
-old_web=$(git -C "$root" rev-parse --verify "$LIVE_STOP_OLD_WEB_COMMIT^{commit}") || fail 'LIVE_STOP_OLD_WEB_COMMIT is not in this checkout'
-no_responder_tree=old-web
-if selected no-responder-page-negative-control && [ "$old_web" != "$page_without_no_answer_cause" ]; then
+if selected old-page-ignores-turn-frame; then
+  git -C "$root" cat-file -e "$page_without_stop^{commit}" || fail 'the page from before Stop is not in this checkout'
+fi
+if selected no-responder-page-negative-control; then
   git -C "$root" cat-file -e "$page_without_no_answer_cause^{commit}" || fail 'the Stop page without the no-answer cause is not in this checkout'
-  no_responder_tree=no-responder-web
 fi
 released=${LIVE_STOP_RELEASED_PI_ENVOY:-21.71.0}
 [[ $released =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'LIVE_STOP_RELEASED_PI_ENVOY must be an exact release version'
@@ -208,7 +208,7 @@ if [ -z "${LEGION_E2E_NATS_BIN:-}" ]; then
 fi
 [ -x "$nats_bin" ] || fail "LEGION_E2E_NATS_BIN is not executable: $nats_bin"
 if [ -d "$natives" ]; then cp -aL --reflink=auto "$natives/." "$HOME/.omp/natives/"; fi
-note "checkout $head, base $base, production SPA $old_web"
+note "checkout $head, base $base, SPA from before Stop $page_without_stop"
 note "released @sjawhar/pi-envoy@$released: $tag at $released_commit"
 note "Oh My Pi $omp; Chromium $chromium; $("$nats_bin" --version)"
 sha256sum -- "$omp" >"$evidence/omp.sha256"
@@ -249,19 +249,19 @@ pack() {
 }
 archive "$head" "$work/head"
 archive "$base" "$work/base"
-archive "$old_web" "$work/old-web"
-if [ "$no_responder_tree" = no-responder-web ]; then archive "$page_without_no_answer_cause" "$work/$no_responder_tree"; fi
-for part in dispatch-live-stop dispatch-log-line live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services session-settings-session-file; do
+for part in delivery-mode dispatch-live-stop dispatch-log-line live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services session-settings-session-file; do
   cp -- "$root/scripts/e2e/lib/$part.ts" "$work/head/scripts/e2e/lib/"
 done
 cp -- "$root/scripts/e2e/claude-bridge-stop-probe.ts" "$work/head/scripts/e2e/"
-for tree in head base old-web; do install_tree "$tree"; done
+for tree in head base; do install_tree "$tree"; done
 web head "$head"
-web old-web "$old_web"
-if [ "$no_responder_tree" = no-responder-web ]; then
-  install_tree "$no_responder_tree"
-  web "$no_responder_tree" "$page_without_no_answer_cause"
-fi
+comparison_web() {
+  archive "$2" "$work/$1"
+  install_tree "$1"
+  web "$1" "$2"
+}
+if selected old-page-ignores-turn-frame; then comparison_web old-web "$page_without_stop"; fi
+if selected no-responder-page-negative-control; then comparison_web no-responder-web "$page_without_no_answer_cause"; fi
 pack head
 pack base
 if selected queue-withdrawal-negative-control; then
@@ -294,7 +294,7 @@ release_dir=$work/released/node_modules/@sjawhar/pi-envoy
   cd -- "$work/head/packages/envoy" &&
     go build -o "$work/envoy-listener" ./cmd/listener &&
     go build -tags testhooks -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch &&
-    go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+    go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 ) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch, the listener or fixturebuckets did not build; see build-go.log'
 
 claude_manifest=null
@@ -396,7 +396,7 @@ od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/dispatch-token"
 printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header"
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 root="$work/head" dispatch_identity_start
-listener_port='' dispatch_port='' old_dispatch_port=''
+listener_port='' dispatch_port='' old_dispatch_port='' no_responder_dispatch_port=''
 listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1
   ENVOY_MACHINE_ID="live-stop-$$" NATS_URLS="$nats_url"
@@ -415,7 +415,7 @@ start_dispatch() {
     DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User
     DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$signing_key"
     DISPATCH_WEB_DIST="$work/$3/packages/dispatch/web/dist" ENVOY_URL="$envoy_url"
-    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"
+    ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
     "${dispatch_identity_dispatch_env[@]}")
   setting_flags "${settings[@]}"
   start_held "$1" "$2" DISPATCH_LISTEN_FD "${setting_flags[@]}" \
@@ -423,17 +423,15 @@ start_dispatch() {
   until_true 120 "$1 to serve with NATS" dispatch_ready "${!2}"
 }
 start_dispatch dispatch dispatch_port head
-start_dispatch old_dispatch old_dispatch_port old-web
-no_responder_origin=''
+old_origin='' no_responder_origin=''
+if selected old-page-ignores-turn-frame; then
+  start_dispatch old_dispatch old_dispatch_port old-web
+  old_origin=http://127.0.0.1:$old_dispatch_port
+fi
 if selected no-responder-page-negative-control; then
-  if [ "$no_responder_tree" = old-web ]; then
-    no_responder_origin=http://127.0.0.1:$old_dispatch_port
-  else
-    no_responder_dispatch_port=''
-    start_dispatch no_responder_dispatch no_responder_dispatch_port "$no_responder_tree"
-    no_responder_origin=http://127.0.0.1:$no_responder_dispatch_port
-  fi
-  note "no-responder page control: Stop SPA without the no-answer cause $page_without_no_answer_cause against backend $head at $no_responder_origin (not the production-SPA comparison)"
+  start_dispatch no_responder_dispatch no_responder_dispatch_port no-responder-web
+  no_responder_origin=http://127.0.0.1:$no_responder_dispatch_port
+  note "no-responder page control: Stop SPA without the no-answer cause $page_without_no_answer_cause against backend $head at $no_responder_origin"
 fi
 
 start_process model bun "$work/head/scripts/e2e/lib/live-stop-model.ts" "$work/model-port" "$evidence/model-requests.jsonl"
@@ -457,7 +455,7 @@ EOF
 } >"$work/agent/config.yml"
 
 jq -n --arg work "$work" --arg evidence "$evidence" --arg omp "$omp" --arg chromium "$chromium" \
-  --arg dispatch "http://127.0.0.1:$dispatch_port" --arg old "http://127.0.0.1:$old_dispatch_port" \
+  --arg dispatch "http://127.0.0.1:$dispatch_port" --arg old "$old_origin" \
   --arg envoy "$envoy_url" --arg nats "$nats_url" --arg released "$release_dir" \
   --arg no_responder "$no_responder_origin" --argjson claude "$claude_manifest" '{
     work: $work, evidence: $evidence, omp: $omp, chromium: $chromium, dispatchUrl: $dispatch,
@@ -469,7 +467,7 @@ jq -n --arg work "$work" --arg evidence "$evidence" --arg omp "$omp" --arg chrom
     tmp: ($work + "/tmp"), envoyTokenFile: ($work + "/envoy-token"),
     dispatchTokenFile: ($work + "/dispatch-token"), pidFile: ($work + "/omp.pids")
   }' >"$work/rig.json"
-note "NATS $nats_url, listener $envoy_url, Dispatch ports $dispatch_port and $old_dispatch_port, model port $model_port"
+note "NATS $nats_url, listener $envoy_url, Dispatch port $dispatch_port, model port $model_port"
 check=checks
 bun "$work/head/scripts/e2e/lib/dispatch-live-stop.ts" "$work/rig.json" || fail 'the driver failed (see the named check above)'
 run_end

@@ -1,17 +1,7 @@
-import type {
-  DeclareWaitAnswer,
-  LauncherAgentIdentity,
-  LauncherSocket,
-  StartTaskAnswer,
-} from "./launcher-client";
-import {
-  LAUNCHER_SOCKET_VARIABLE,
-  requestAgent,
-  requestDeclareWait,
-  requestStartTask,
-} from "./launcher-client";
+import type { DeclareWaitAnswer, LauncherAgentIdentity, LauncherSocket } from "./launcher-client";
+import { LAUNCHER_SOCKET_VARIABLE, requestAgent, requestDeclareWait } from "./launcher-client";
 
-export type { DeclareWaitAnswer, LauncherAgentIdentity, StartTaskAnswer };
+export type { DeclareWaitAnswer, LauncherAgentIdentity };
 export { LAUNCHER_SOCKET_VARIABLE };
 
 export function launcherSocketPath(
@@ -28,10 +18,6 @@ export function isLauncherManaged(env: Readonly<Record<string, string | undefine
 
 export async function queryAgentIdentity(socket: LauncherSocket): Promise<LauncherAgentIdentity> {
   return requestAgent(socket);
-}
-
-export async function queryStartTask(socket: LauncherSocket): Promise<StartTaskAnswer> {
-  return requestStartTask(socket);
 }
 
 export async function declareWait(socket: LauncherSocket, key: string): Promise<DeclareWaitAnswer> {

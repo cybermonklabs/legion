@@ -1,0 +1,15 @@
+# nats-account-gate-takes-the-first-of-two-pods: the output of one pod counts, though the Job has two.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRunsOneJobOfItsOwn
+--- a/packages/envoy/infra/accountgate/job.go
++++ b/packages/envoy/infra/accountgate/job.go
+@@ -141,9 +141,6 @@
+ 	if len(pods) == 0 {
+ 		return "", nil
+ 	}
+-	if len(pods) > 1 {
+-		return "", errors.New("the Job has more than one pod")
+-	}
+ 	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{Container: container}).Stream(ctx)
+ 	if err != nil {
+ 		return "", kubeclient.WithoutAddress(err)

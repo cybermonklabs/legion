@@ -59,7 +59,7 @@ export function namedShortRegistryRemovals(
   return exact;
 }
 
-function isInboxOrRoleTopic(topic: string): boolean {
+export function isInboxOrRoleTopic(topic: string): boolean {
   return topic.startsWith(AGENT_TOPIC_PREFIX) || topic.startsWith(ROLE_TOPIC_PREFIX);
 }
 
@@ -137,6 +137,15 @@ export function registrationTopics(
       ),
     ]),
   ];
+}
+
+export function refusingEmptyTopics(topics: readonly string[]): {
+  readonly named: readonly string[];
+  readonly refusals: readonly string[];
+} {
+  const named = topics.filter((topic) => topic !== "");
+  const refusals = named.length === topics.length ? [] : ['Envoy refused the empty topic ""'];
+  return { named, refusals };
 }
 
 export function warningsForNamedTopics(

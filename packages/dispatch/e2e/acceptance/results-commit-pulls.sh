@@ -41,7 +41,6 @@ readonly -A sha
 readonly key_commits=(X1 X2 X3 X4 X5 N1 G1 P1) fork_commits=(F1 F2)
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 [[ -z "$evidence" ]] || mkdir -p "$evidence"
 baseline_signin_key="$(openssl rand -hex 32)"
 
@@ -105,17 +104,25 @@ wait_value() {
 
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 
+pull_request_id() {
+  bun -e '
+    const { pullRequestIdOf } = await import(process.argv[1]);
+    console.log(pullRequestIdOf(Number(process.argv[2]), Number(process.argv[3])));
+  ' "$e2e_dir/fake-github-ids.ts" "$widgets_id" "$1"
+}
+
 pull_request_event() {
   jq -c --arg action "$1" --argjson number "$2" --arg sha "$3" --arg state "$4" --arg body "$5" \
-    --arg repo "$repo" --argjson id "$widgets_id" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    def here: .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
-    .action = $action | .number = $number | .installation.id = 1 | .repository |= (here | .id = $id)
-    | .pull_request |= (.number = $number | .state = $state | .merged = false | .merged_at = null
+    --arg repo "$repo" --argjson id "$widgets_id" --argjson pull_id "$(pull_request_id "$2")" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    def here: .id = $id | .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
+    .action = $action | .number = $number | .installation.id = 1 | .repository |= here
+    | .pull_request |= (.id = $pull_id | .number = $number | .state = $state | .merged = false | .merged_at = null
         | .merge_commit_sha = null | .closed_at = (if $state == "closed" then $at else null end)
         | .title = "the held commits driver, pull request \($number)" | .body = $body
         | .updated_at = $at | .html_url = "https://github.com/\($repo)/pull/\($number)"
         | .head.sha = $sha | .head.ref = "topic-\($number)" | .head.repo |= here
-        | .base.ref = "main" | .base.repo |= (here | .id = $id))' "$fixture"
+        | .base.ref = "main" | .base.repo |= here)' "$fixture"
 }
 
 deliver() {
@@ -292,12 +299,12 @@ for pair in "RCP $repo" "RCF $fork_repo"; do
   on a POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
     '{key: $k, name: "The held commits driver, \($k)", default_assignee: $l, actor: $a}')"
   want_status 201 setup "create the project $project"
-  person_send PUT "/api/v1/projects/$project/default-repository" "$(jq -cn --arg r "$project_repo" '{repo: $r}')"
+  person_send PATCH "/api/v2/projects/$project" "$(jq -cn --arg r "$project_repo" '{default_repository: $r}')"
   want_status 200 setup "set $project_repo as $project's default repository"
   pass setup "created the project $project, whose default repository is $project_repo"
 done
 checked() {
-  on a POST /api/v1/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
+  on a POST /api/v2/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
     '{project: $p, title: "The held commits driver", spec: "Results whose commits GitHub is asked about.", force: true, actor: $a}')"
   want_status 201 setup "create an issue in $1"
   checked="$(jq -er '.key' "$work/body")" || fail setup "create an issue in $1" "no key: $(body)"

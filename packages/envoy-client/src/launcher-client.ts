@@ -15,7 +15,6 @@ import {
   type LauncherEndReason,
   type LauncherExistingMessage,
   type LauncherMayStart,
-  LauncherMayStartSchema,
   type LauncherMustWait,
   type LauncherProof,
   type LauncherRefusal,
@@ -25,10 +24,9 @@ import {
   LauncherTurnBusySchema,
   LauncherTurnRefusedSchema,
   LauncherTurnStartedSchema,
-  type LauncherWaitAnswered,
-  LauncherWaitAnsweredSchema,
   type LauncherWaitSaved,
 } from "@legion/contracts/launcher";
+import { cutText } from "@legion/contracts/text-cut";
 
 export type {
   AcpContentBlock,
@@ -44,10 +42,16 @@ export type {
   LauncherRefusal,
   LauncherStopOutcome,
   LauncherTurnAnswer,
-  LauncherWaitAnswered,
   LauncherWaitSaved,
 };
 export { LAUNCHER_SOCKET_VARIABLE };
+
+export class LauncherConnectionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LauncherConnectionError";
+  }
+}
 
 const RECONNECT_MS = 250;
 
@@ -126,7 +130,7 @@ export class LauncherSocket {
       if (this.socket === socket) this.connectionLost();
     });
     socket.on("error", (error) =>
-      this.fail(new Error(`launcher socket ${this.socketPath}: ${error.message}`))
+      this.fail(new LauncherConnectionError(`launcher socket ${this.socketPath}: ${error.message}`))
     );
     socket.on("close", () => {
       if (this.socket === socket) this.connectionLost();
@@ -138,7 +142,7 @@ export class LauncherSocket {
     try {
       parsed = JSON.parse(text) as LauncherWireLine;
     } catch {
-      throw new Error(`launcher sent invalid JSON: ${text.slice(0, 200)}`);
+      throw new Error(`launcher sent invalid JSON: ${cutText(text, 200)}`);
     }
     const { id } = parsed;
     if (typeof id !== "string") throw new Error("launcher answer has no id");
@@ -155,8 +159,8 @@ export class LauncherSocket {
   }
 
   send(request: Record<string, unknown>): Promise<LauncherWireLine> {
-    if (this.ended) return Promise.reject(new Error("launcher socket is closed"));
-    const id = request.id as string;
+    if (this.ended) return Promise.reject(new LauncherConnectionError("launcher socket is closed"));
+    const id = request["id"] as string;
     const { promise, resolve, reject } = Promise.withResolvers<LauncherWireLine>();
     this.pending.set(id, { id, resolve, reject });
     this.writeRequest(request);
@@ -179,8 +183,8 @@ export class LauncherSocket {
     request: Record<string, unknown>,
     update: (line: LauncherWireLine) => void
   ): () => void {
-    if (this.ended) throw new Error("launcher socket is closed");
-    const id = request.id as string;
+    if (this.ended) throw new LauncherConnectionError("launcher socket is closed");
+    const id = request["id"] as string;
     const reject = (error: Error): void => {
       update({ id, state: "error", error: error.message });
     };
@@ -201,7 +205,7 @@ export class LauncherSocket {
   private connectionLost(): void {
     if (this.ended) return;
     this.socket = undefined;
-    const error = new Error(`launcher socket ${this.socketPath} closed`);
+    const error = new LauncherConnectionError(`launcher socket ${this.socketPath} closed`);
     const oldPending = [...this.pending.values()];
     const oldStreams = [...this.streams.values()];
     this.pending.clear();
@@ -248,7 +252,7 @@ export class LauncherSocket {
     this.clearReconnect();
     this.socket?.destroy();
     this.socket = undefined;
-    const error = new Error("launcher socket destroyed");
+    const error = new LauncherConnectionError("launcher socket destroyed");
     const oldPending = [...this.pending.values()];
     const oldStreams = [...this.streams.values()];
     this.pending.clear();
@@ -642,51 +646,9 @@ export function requestAgent(socket: LauncherSocket): Promise<LauncherAgentIdent
     });
 }
 
-export type StartTaskAnswer =
-  | {
-      readonly state: "may-start";
-      readonly issue: string;
-      readonly task: string;
-      readonly attempt: string;
-      readonly launch: number;
-      readonly binding_id: string;
-      readonly earlier_report?: string;
-    }
-  | { readonly state: "wait"; readonly reason: string }
-  | { readonly state: "none" };
-
-export function requestStartTask(socket: LauncherSocket): Promise<StartTaskAnswer> {
-  const id = randomUUID();
-  return socket
-    .send({ v: LAUNCHER_VERSION, id, kind: "start-task" })
-    .then((line): StartTaskAnswer => {
-      const s = line.state as string;
-      if (s === "may-start") {
-        const parsed = LauncherMayStartSchema.parse(line);
-        const rawReport = (line as Record<string, unknown>).earlier_report;
-        return {
-          state: "may-start",
-          issue: parsed.issue,
-          task: parsed.task,
-          attempt: parsed.attempt,
-          launch: parsed.launch,
-          binding_id: parsed.binding_id,
-          ...(typeof rawReport === "string" ? { earlier_report: rawReport } : {}),
-        };
-      }
-      if (s === "wait") {
-        return { state: "wait", reason: line.reason as string };
-      }
-      if (s === "none") {
-        return { state: "none" };
-      }
-      throw new Error(`start-task refused: ${s}${line.code ? ` (${line.code})` : ""}`);
-    });
-}
-
 export type DeclareWaitAnswer =
-  | { readonly state: "answered"; readonly status: number; readonly body: string }
-  | { readonly state: "saved" };
+  | { readonly state: "saved" }
+  | { readonly state: "refused"; readonly code: "not-readable" };
 
 export function requestDeclareWait(
   socket: LauncherSocket,
@@ -697,14 +659,13 @@ export function requestDeclareWait(
     .send({ v: LAUNCHER_VERSION, id, kind: "declare-wait", key })
     .then((line): DeclareWaitAnswer => {
       const s = line.state as string;
-      if (s === "answered") {
-        const parsed = LauncherWaitAnsweredSchema.parse(line);
-        return { state: "answered", status: parsed.status, body: parsed.body };
-      }
       if (s === "saved") {
         return { state: "saved" };
       }
-      throw new Error(`declare-wait refused: ${s}${line.code ? ` (${line.code})` : ""}`);
+      if (s === "refused" && line["code"] === "not-readable") {
+        return { state: "refused", code: "not-readable" };
+      }
+      throw new Error(`declare-wait refused: ${s}${line["code"] ? ` (${line["code"]})` : ""}`);
     });
 }
 
@@ -736,15 +697,14 @@ export interface LauncherClient {
   ): ConversationWatcher;
   stop(conversation: string, turn: string): Promise<StopAnswer>;
   agent(): Promise<LauncherAgentIdentity>;
-  startTask(): Promise<StartTaskAnswer>;
   declareWait(key: string): Promise<DeclareWaitAnswer>;
   destroy(): void;
 }
 
 export function createLauncherClient(options: LauncherClientOptions): LauncherClient {
   const socket = new LauncherSocket(options.socketPath, {
-    onError: options.onError,
-    onDisconnected: options.onDisconnected,
+    ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    ...(options.onDisconnected !== undefined ? { onDisconnected: options.onDisconnected } : {}),
   });
   const watchers = new Set<ConversationWatcher>();
   let abortHandler: (() => void) | undefined;
@@ -790,7 +750,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
         conversation,
         messageId,
         blocks,
-        existing,
+        ...(existing !== undefined ? { existing } : {}),
         onConfirmed(turn, proof) {
           resolve({ outcome: "confirmed", turn, proof });
         },
@@ -808,7 +768,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
         onAborted() {
           reject(new Error("launcher delivery aborted"));
         },
-        signal: options.signal,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
       void delivery.request();
       return promise;
@@ -821,10 +781,10 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
       if (destroyed) throw new Error("launcher client destroyed");
       const w = new ConversationWatcher({
         socket,
-        after,
+        ...(after !== undefined ? { after } : {}),
         onState,
         onError: options.onError ?? (() => {}),
-        signal: options.signal,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
       const protoStop = w.stop.bind(w);
       w.stop = () => {
@@ -843,11 +803,6 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
     agent(): Promise<LauncherAgentIdentity> {
       if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestAgent(socket);
-    },
-
-    startTask(): Promise<StartTaskAnswer> {
-      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
-      return requestStartTask(socket);
     },
 
     declareWait(key: string): Promise<DeclareWaitAnswer> {

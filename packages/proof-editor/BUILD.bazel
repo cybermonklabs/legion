@@ -67,6 +67,7 @@ _EDITOR_TEST_DATA = glob(
     ],
 ) + [
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
     "//packages/test-fixtures:srcs",
 ]
@@ -109,7 +110,8 @@ bun_test_parts(
         "//packages/envoy/going:reads_proof_editor",
     ],
     parts = [
-        [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "e"],
+        [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "c"],
+        [path for path in _MAIN_TESTS if path.startswith("tests/") and "c" <= path[6] and path[6] < "e"],
         [path for path in _MAIN_TESTS if path.startswith("tests/") and "e" <= path[6] and path[6] < "m"],
         [path for path in _MAIN_TESTS if path.startswith("tests/") and "m" <= path[6] and path[6] < "t"],
         [path for path in _MAIN_TESTS if path.startswith("tests/task-")],
@@ -159,6 +161,7 @@ bun_test(
         "tests/table-actions.ts",
         "tests/table-alignment-room.ts",
         "tests/two-editors.ts",
+        "tests/window-resize-observer.ts",
     ],
     tags = ["resources:memory:1200"],
 )
@@ -173,6 +176,7 @@ bun_test_parts(
         "tests/progressive-build-fixture.ts",
         "tests/table-actions.ts",
         "tests/two-editors.ts",
+        "tests/window-resize-observer.ts",
     ],
     parts = [
         [
@@ -266,6 +270,7 @@ test_suite(
         ":bun_test_main_3",
         ":bun_test_main_4",
         ":bun_test_main_5",
+        ":bun_test_main_6",
         ":bun_test_markdown",
         ":bun_test_markdown_parsers",
         ":bun_test_markdown_paste",
@@ -285,6 +290,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
         "//packages/test-fixtures:srcs",
     ],
     tools = ["node"],
@@ -303,10 +309,12 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "package.json",
+        "tests/failing-store.ts",
         "tests/pending-fixture.ts",
         "tests/pending-raw.ts",
         "tsconfig.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
     ],
     visibility = ["//visibility:public"],
 )
@@ -316,22 +324,18 @@ with_tools_test(
     size = "small",
     args = [
         "bazel/bun/proof-sdk-offline.sh",
-        "check",
         "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
     ],
     data = [
         "//:bazel_pins",
         "//:bun_install_inputs",
         "//bazel/bun:ci-fault-proxy.py",
+        "//bazel/bun:npm-archives.ts",
         "//bazel/bun:proof-sdk-offline.sh",
         "@proof_sdk_offline_fetch//:fetch",
     ],
     test = "//bazel/sh:harness.sh",
-    tools = [
-        "bun",
-        "tar",
-        "zstd",
-    ],
+    tools = ["bun"],
 )
 
 filegroup(
@@ -342,6 +346,7 @@ filegroup(
         "tests/live-paste.ts",
         "tests/marks-editor.ts",
         "tests/paste.ts",
+        "//packages/test-fixtures:srcs",
     ],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )

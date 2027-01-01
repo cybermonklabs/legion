@@ -12,6 +12,26 @@
   another agent's `dispatch claim` and release are refused naming the state and since when, which `dispatch read --issue` prints with the takeable time;
   a `SIGKILL`ed session is `unresponsive` until a 90-second gone horizon and then `gone`, the latency measured and printed, its role claim released only then, while `/clear` and `new_session` leave the id each replaces `gone` at once and `claude --resume` gets its topics back;
   both hosts show their model the peer's state and `last_seen`;
-  a listener of the run's own raising `ENVOY_SESSION_MAX_AGE` to 2 h reaches both running listeners' `/healthz`, a session stalled seven minutes after that raise reading `unresponsive` where the 5 minutes of a bucket an older listener created would already have dropped its key, and the rollback reaching both the same way;
-  and in `unchanged-heartbeats`, a session of each host, started and given no turn, is held through an 11-minute quiet window in which the run starts, stops and changes nothing, and the window passes only when listener A's `envoy_listener_registrations_total{path="full"}` did not rise, `{path="unchanged"}` rose by at least 200, the two sessions' entry writes in `envoy_sessions` inside the window, as a watcher of `$KV.envoy_sessions.<session id>` subscribed before the window's first read saw them, together passed that rise by no more than the four heartbeats that may straddle its two reads, one of each session at each read, each session's entry writes, less the writes other than unchanged registrations that this total and that rise leave room for (the total less the rise plus two, the most heartbeats of the other session that the rise can hold and the watcher not see inside the window, one at each read, and never fewer than 0), reached 100, each session's `last_seen` at the end read is at most 15 seconds old, and the revisions of each session's interest row (`envoy_interests`) and known record (`envoy_known_sessions`) on the run's own NATS did not move — an unchanged registration is one compare-and-swap of the session's entry, so with the full count and both revisions flat each session's entry writes are its own unchanged registrations, which the counter, having no session label, cannot tell apart, and at most as many other writes as the total and the rise leave room for — with both reads, the watcher's lines and their tally kept as JSON under the evidence directory's `answers/`.
+  and a listener of the run's own raising `ENVOY_SESSION_MAX_AGE` to 2 h reaches both running listeners' `/healthz`, a session stalled seven minutes after that raise reading `unresponsive` where the 5 minutes of a bucket an older listener created would already have dropped its key, and the rollback reaching both the same way.
+  Legion pod only
+
+- `envoy-session-states.sh --checks unchanged-heartbeats`
+
+  one check of the script above, which a run without `--checks` makes too: a session that changes nothing keeps its heartbeats on the unchanged path, and takes the full path only when the listener's trust in its kept registration ends.
+  A session of each host is started, given no turn, and held through a 16-minute window in which the run starts, stops and changes nothing.
+  A listener trusts a kept registration for 10 to 15 minutes from the session's last full registration, so that trust ends inside the window for both sessions.
+  A watcher of the session's key in the buckets `envoy_sessions`, `envoy_interests` and `envoy_known_sessions`, started before the window's first read, sees each write that a bucket stored, and none that it refused.
+  Each session must take a full registration in the window, and can take a second one, since its trust can already be some minutes old when the window starts.
+  Listener A's counter `envoy_listener_registrations_total` has no session label, so the check tells a session's full registration by the write of its known record, which a full registration makes once the trust has ended.
+  Each such write must come 10 to 15 minutes after the one before it, plus at most 15 seconds for the heartbeat that takes the full path.
+  A session's interest row may not be written more often than its known record.
+  Neither record may be written more often than the counter's `{path="full"}` rose, and `{path="full"}` may not rise by more than the number of writes of the two known records.
+  The known record's writes count until the watcher stops, a moment after the end read, since the counter rises before a full registration writes that record.
+  The counter's `{path="unchanged"}` must rise by at least 290, which is 145 for each session.
+  The two sessions' entry writes in `envoy_sessions` may together pass the rise of both paths by at most four, one heartbeat of each session at each of the window's two reads.
+  An unchanged registration is one compare-and-swap of the session's entry, so each session must also have at least 145 entry writes after the writes that may be something else are taken off.
+  Those are the two sessions' total less the rise of `{path="unchanged"}`, plus two, and never fewer than 0: the two are the other session's heartbeats that the rise can hold and the watcher not see inside the window, one at each read.
+  Each session's `last_seen` at the end read must be at most 15 seconds old.
+  The check's last line says for each full registration how long it came after the previous write of its session's known record.
+  Both reads, the watcher's lines and their tally are kept as JSON under the evidence directory's `answers/`.
   Legion pod only

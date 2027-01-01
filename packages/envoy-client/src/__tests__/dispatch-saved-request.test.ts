@@ -56,10 +56,16 @@ function sampleReport(overrides: Partial<SavedReportFields> = {}): SavedReportFi
 }
 
 function sampleWait(overrides: Partial<SavedWaitFields> = {}): SavedWaitFields {
+  const key = overrides.key ?? newIdempotencyKey();
   return {
-    key: newIdempotencyKey(),
+    key,
     kind: "wait",
-    body: JSON.stringify({ waiting_on: "approval from reviewer", wake_at: "2026-12-29T12:00:00Z" }),
+    method: "PUT",
+    path: `/api/v2/issues/INFRA-100/workflow/waits/${key}`,
+    body: JSON.stringify({
+      task_wait: { waiting_on: "approval from reviewer", wake_at: "2026-12-29T12:00:00Z" },
+    }),
+    own_job: false,
     issue: "INFRA-100",
     attempt: "attempt-1",
     launch: 1,
@@ -163,16 +169,40 @@ describe("saveRequest and readSavedRequest", () => {
     const saved = saveRequest(dir, fields);
     expect(saved.v).toBe(1);
     expect(saved.kind).toBe("wait");
-    expect(saved.method).toBeUndefined();
-    expect(saved.path).toBeUndefined();
+    expect(saved.method).toBe("PUT");
+    expect(saved.path).toContain("/workflow/waits/");
 
     const filePath = join(dir, `${fields.key}.json`);
     const read = readSavedRequest(filePath);
     expect(read.kind).toBe("wait");
     const parsedBody = JSON.parse(read.body);
-    expect(parsedBody.waiting_on).toBe("approval from reviewer");
-    expect(parsedBody.wake_at).toBe("2026-12-29T12:00:00Z");
+    expect(parsedBody.task_wait.waiting_on).toBe("approval from reviewer");
+    expect(parsedBody.task_wait.wake_at).toBe("2026-12-29T12:00:00Z");
   });
+
+  test("an older wait retains its body without an ownership flag or number", () => {
+    const dir = tempDir();
+    const { own_job: _flag, ...fields } = sampleWait();
+    const file = join(dir, `${fields.key}.json`);
+    writeFileSync(file, JSON.stringify({ v: 1, ...fields }));
+    const read = readSavedRequest(file);
+    expect(read.body).toBe(fields.body);
+    expect(read.own_job).toBeUndefined();
+    expect(read.number).toBeUndefined();
+    expect(listPendingWaits(dir)).toEqual([file]);
+  });
+
+  for (const field of ["method", "path"] as const) {
+    test(`a wait without its ${field} cannot be read as a saved request`, () => {
+      const dir = tempDir();
+      const saved = saveRequest(dir, sampleWait());
+      const file = join(dir, `${saved.key}.json`);
+      const record = JSON.parse(readFileSync(file, "utf8"));
+      delete record[field];
+      writeFileSync(file, JSON.stringify(record));
+      expect(() => readSavedRequest(file)).toThrow(`missing field ${field}`);
+    });
+  }
 
   test("the saved file holds no credential", () => {
     const dir = tempDir();

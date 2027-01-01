@@ -11,6 +11,7 @@ import (
 	"maps"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1093,7 +1095,7 @@ func lateIntrospection(t *testing.T, token string, answer ciphertoken.Introspect
 			return nil, r.Context().Err()
 		case <-t.Context().Done():
 			return nil, t.Context().Err()
-		case <-time.After(6 * time.Second):
+		case <-time.After(5500 * time.Millisecond):
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
 		}
 	}), &asked
@@ -1183,11 +1185,11 @@ func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
 						t.Fatalf("the joined reader = %+v, %v; want the original broker answer", got, err)
 					}
 				default:
-					time.Sleep(5 * time.Second)
+					time.Sleep(4500 * time.Millisecond)
 					synctest.Wait()
 				}
-				if took := time.Since(began); took != 6*time.Second || asked.Load() != 1 || armed.Load() != 1 || released.Load() != 1 {
-					t.Fatalf("finished after %s with %d requests, %d arms and %d releases; want 6s and one of each", took, asked.Load(), armed.Load(), released.Load())
+				if took := time.Since(began); took != 5500*time.Millisecond || asked.Load() != 1 || armed.Load() != 1 || released.Load() != 1 {
+					t.Fatalf("finished after %s with %d requests, %d arms and %d releases; want 5.5s and one of each", took, asked.Load(), armed.Load(), released.Load())
 				}
 			})
 		})
@@ -1220,6 +1222,36 @@ func TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter(t *testing.T) {
 				t.Fatalf("RetryAfter(%v) = %s, %t, want %s, %t", err, wait, carried, row.wait, row.carried)
 			}
 		})
+	}
+}
+
+func TestARedirectOfTheBrokersAddressIsNoAnswerAndTheQuestionGoesNoFurther(t *testing.T) {
+	const presented = "a-token-whose-question-is-sent-on"
+	for name, client := range map[string]*http.Client{"the verifier's own client": nil, "a client that the caller gives": {}} {
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+			t.Run(fmt.Sprintf("%s, %d", name, status), func(t *testing.T) {
+				caller := newSigner(t)
+				var arrived atomic.Int64
+				elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					arrived.Add(1)
+					_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+				}))
+				testcleanup.Add(t, elsewhere.Close)
+				rig := newRig(t, func(o *ciphertoken.Options) { o.HTTP = client })
+				rig.broker.Answers(presented, func(w http.ResponseWriter) {
+					w.Header().Set("Location", elsewhere.URL+ciphertoken.IntrospectPath)
+					w.WriteHeader(status)
+				})
+
+				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, presented))
+				if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+					t.Errorf("a broker's address that redirects answered %+v, %v, want ErrBrokerUnreachable and no refusal", decided, err)
+				}
+				if arrived.Load() != 0 {
+					t.Errorf("%d requests arrived at the other address, want none", arrived.Load())
+				}
+			})
+		}
 	}
 }
 
@@ -1419,7 +1451,7 @@ func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	})
 	caller := newSigner(t)
 	const (
-		longToken  = "a-token-whose-answer-holds-eight-seconds"
+		longToken  = "a-token-whose-old-answer-names-eight-seconds"
 		shortToken = "a-token-whose-answer-holds-three-seconds"
 	)
 	start := rig.clock.now()
@@ -1435,7 +1467,7 @@ func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	}
 	moved := time.Second
 	rig.clock.advance(moved)
-	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
+	longValidity := 6 * time.Second
 	wantLong := start.Add(longValidity)
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) || rig.broker.Count() != 1 {
 		t.Fatalf("LiveKeptUntil on cached long token = %v, %v after %d introspections; want %v and 1", got, err, rig.broker.Count(), wantLong)

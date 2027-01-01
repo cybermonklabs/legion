@@ -8,13 +8,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The sources the wrong builds change, under packages/envoy.
 const (
-	migrationSource = "internal/dispatch/store/migrations/20261224022140_embeddings_write_counts.up.sql"
-	sweepSource     = "internal/dispatch/store/embeddings_write_counts.go"
-	triggersSource  = "internal/dispatch/store/embeddings_write_counts_triggers.go"
+	migrationsDirectory = "internal/dispatch/store/migrations"
+	migrationSource     = migrationsDirectory + "/20261224022140_embeddings_write_counts.up.sql"
+	sweepSource         = "internal/dispatch/store/embeddings_write_counts.go"
+	triggersSource      = "internal/dispatch/store/embeddings_write_counts_triggers.go"
 )
 
 // change replaces one text of a source, which must hold it exactly once. A change whose old is
@@ -125,8 +129,7 @@ const installSignature = "func InstallEmbeddingsWriteCountsTriggers(ctx context.
 // duplicate from the attempt's caller.
 const retriedInstall = `func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (time.Time, bool, error) {
 	at, created, err := installOnce(ctx, pool)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "42710" {
+	if ReadSQLState(err).Is(pgerrcode.DuplicateObject) {
 		return installOnce(ctx, pool)
 	}
 	return at, created, err
@@ -218,6 +221,10 @@ func writeMutants(root, output string) error {
 		sources[path] = string(data)
 		return string(data), nil
 	}
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		return err
+	}
 	type written struct {
 		build   wrongBuild
 		changed map[string]string // absolute source path to its changed text
@@ -270,6 +277,15 @@ func writeMutants(root, output string) error {
 			}
 			replace[path] = copied
 			digest.Write([]byte(w.changed[path]))
+		}
+		var changed []int
+		for _, migration := range migrations {
+			if _, ok := w.changed[filepath.Join(root, "packages/envoy", migrationsDirectory, migration.Name)]; ok {
+				changed = append(changed, migration.Version)
+			}
+		}
+		for _, baseline := range pgmigrate.BaselinesCovering(migrations, changed...) {
+			replace[filepath.Join(root, "packages/envoy", migrationsDirectory, baseline)] = ""
 		}
 		overlay := filepath.Join(directory, "overlay.json")
 		if _, err := writeJSON(overlay, map[string]map[string]string{"Replace": replace}); err != nil {

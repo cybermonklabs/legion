@@ -2,15 +2,90 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseStopClaim, at time.Time,
+	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
+	var asked []PauseStopClaim
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := LockPauseTx(ctx, tx, pause)
+		if err != nil {
+			return err
+		}
+		asked, err = askPauseStopsTx(ctx, tx, held, claims, at, stopRow)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ask pause %d's stops: %w", pause, err)
+	}
+	return asked, nil
+}
+
+func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time,
+	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
+	var asked []PauseStopClaim
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := LockPauseTx(ctx, tx, pause)
+		if err != nil {
+			return err
+		}
+		token, err := claim.ProjectToken(held.Project)
+		if err != nil {
+			return err
+		}
+		live, err := liveClaimsOf(ctx, tx, token, held.HoldsController())
+		if err != nil {
+			return err
+		}
+		asked, err = askPauseStopsTx(ctx, tx, held, live, at, stopRow)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ask pause %d's stops of the live claims: %w", pause, err)
+	}
+	return asked, nil
+}
+
+func askPauseStopsTx(ctx context.Context, tx pgx.Tx, held Pause, claims []PauseStopClaim, at time.Time,
+	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
+	if held.Ended() {
+		return nil, nil
+	}
+	var asked []PauseStopClaim
+	for _, stop := range claims {
+		var stopped bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from project_pause_stops where pause_id = $1 and claim = $2)`,
+			held.ID, string(stop.Claim)).Scan(&stopped); err != nil {
+			return nil, fmt.Errorf("read pause %d's stop of %s: %w", held.ID, stop.Claim, err)
+		}
+		if stopped {
+			continue
+		}
+		opened, err := OpenPauseStopTx(ctx, tx, held, stop, at)
+		if err != nil {
+			return nil, err
+		}
+		if !opened {
+			continue
+		}
+		if err := queuePauseStopRow(ctx, tx, held, stop, stopRow, at); err != nil {
+			return nil, err
+		}
+		asked = append(asked, stop)
+	}
+	return asked, nil
+}
 
 func stopsAsked(stops []PauseStopClaim) []claim.Token {
 	tokens := make([]claim.Token, len(stops))

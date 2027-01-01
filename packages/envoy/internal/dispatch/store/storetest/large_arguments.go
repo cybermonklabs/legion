@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package storetest
 
 import (
@@ -28,12 +30,6 @@ func (r *LargeArguments) Begin(write string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.write = write
-}
-
-func (r *LargeArguments) Largest(write string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.largest[write]
 }
 
 func (r *LargeArguments) RequireLarge(t testing.TB, writes ...string) {

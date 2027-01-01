@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+const hocuspocusAuth = 2
+
 func capablePage(count string) url.Values {
 	query := earlierPage(count)
 	query.Set(contracts.WebCapabilitiesParam, contracts.WebCapabilityDocumentDelete)
@@ -22,7 +24,7 @@ func capablePage(count string) url.Values {
 }
 
 func earlierPage(count string) url.Values {
-	query := page(pmdoc.SchemaVersion(), -1)
+	query := page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
 	if count != "" {
 		query.Set(deleteCountParameter, count)
 	}

@@ -9,6 +9,7 @@ import type { EnvoyModule } from "./envoy-module";
 import {
   createPi,
   type PassClock,
+  plainIntervals,
   rowProbe,
   rowSessionShutdown,
   sessionContext,
@@ -54,6 +55,7 @@ export function removal(issue: string, topic: string): string {
     payload: JSON.stringify({
       issue_key: issue,
       type: "subscription.removed",
+      created_at: new Date().toISOString(),
       actor: by,
       notify: true,
       payload: { session_id: SESSION, by, topics: [topic] },
@@ -111,10 +113,11 @@ export async function bootConsumer(
     ) => Response | undefined | Promise<Response | undefined>;
     readonly hostSessionID?: () => string;
     readonly refuseCard?: (message: SentCard) => boolean;
+    readonly losesRow?: (message: SentCard) => boolean;
     readonly unsubscribe?: () => Response;
     readonly clock?: PassClock;
     readonly registry?: InterestEntry;
-    readonly refuseEntry?: (customType: string) => boolean;
+    readonly refuseEntry?: (customType: string, data: unknown) => boolean;
   } = {}
 ) {
   const ownRow = rowCheck();
@@ -235,11 +238,11 @@ export async function bootConsumer(
       if (options.refuseCard?.(message) === true) throw new Error("the host refused the card");
       fixture.pi.sendMessage(message, sendOptions);
       events.push(`handed ${message.details?.event_id ?? message.content}`);
-      if (turn === "idle") void write(message);
-      else held.push(message);
+      if (turn !== "idle") held.push(message);
+      else if (options.losesRow?.(message) !== true) void write(message);
     },
     appendEntry: (customType: string, data: unknown) => {
-      if (options.refuseEntry?.(customType) === true) {
+      if (options.refuseEntry?.(customType, data) === true) {
         throw new Error("the session file could not be written");
       }
       fixture.pi.appendEntry(customType, data);
@@ -316,6 +319,7 @@ export async function bootConsumer(
         readonly subject?: string;
         readonly delivered?: number;
         readonly storedAt?: Date;
+        readonly streamID?: string;
       } = {}
     ): string => {
       stillOn(ownRow, `relaying stored message ${seq}`);
@@ -326,7 +330,7 @@ export async function bootConsumer(
       controls.push(data, inbox, {
         [RelayHeader.subject]: frame.subject ?? AGENT,
         [RelayHeader.streamSeq]: String(seq),
-        [RelayHeader.streamID]: STREAM,
+        [RelayHeader.streamID]: frame.streamID ?? STREAM,
         [RelayHeader.delivered]: String(frame.delivered ?? 1),
         [RelayHeader.storedAt]: (frame.storedAt ?? new Date()).toISOString(),
       });
@@ -339,18 +343,18 @@ export async function bootConsumer(
     tick: async (clock?: PassClock) => {
       stillOn(ownRow, "ticking the consumer session's heartbeat");
       const before = registrations.length;
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
       await untilFact("the heartbeat's registration", () => registrations.length > before, clock);
       await settle();
     },
     beat: () => {
       stillOn(ownRow, "ticking the consumer session's heartbeat");
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
     },
     tickWithoutNats: async () => {
       stillOn(ownRow, "ticking the consumer session's heartbeat");
       const dials = natsState.failConnects;
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
       await until(
         "the tick's NATS dial",
         rowProbe(() => natsState.failConnects < dials)

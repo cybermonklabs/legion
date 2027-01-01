@@ -219,19 +219,11 @@ async function stored() {
     counts: { agent_tokens: agentTokens.length, agent_read_tokens: agentReadTokens.length },
   };
 }
-async function tokenLists() {
-  const v1 = await person("GET", "/api/v1/me/agent-tokens");
-  const v2 = await person("GET", "/api/v2/me/agent-tokens");
-  const one = z.array(tokenSchema).parse(v1.data);
-  const two = z.object({ items: z.array(tokenSchema), total: z.number() }).parse(v2.data);
-  need(
-    v1.status === 200 && v2.status === 200 && two.items.length === two.total,
-    "read-both-real-token-api-lists"
-  );
-  const ordered = (rows: z.infer<typeof tokenSchema>[]) =>
-    rows.slice().sort((a, b) => a.id.localeCompare(b.id));
-  need(same(ordered(one), ordered(two.items)), "both-token-api-lists-agree");
-  return { v1: ordered(one), v2: ordered(two.items) };
+async function tokenList() {
+  const answer = await person("GET", "/api/v2/me/agent-tokens?limit=200");
+  const page = z.object({ items: z.array(tokenSchema), total: z.number() }).parse(answer.data);
+  need(answer.status === 200 && page.items.length === page.total, "read-whole-real-token-api-list");
+  return page.items.slice().sort((a, b) => a.id.localeCompare(b.id));
 }
 async function storedToken(
   id: string,
@@ -239,11 +231,11 @@ async function storedToken(
   assertion: string,
   answer?: Answer
 ): Promise<boolean> {
-  const [collections, lists] = await Promise.all([stored(), tokenLists()]);
+  const [collections, list] = await Promise.all([stored(), tokenList()]);
   const rows = [...collections.agent_tokens, ...collections.agent_read_tokens].filter(
     (row) => row.id === id
   );
-  const listed = lists.v1.filter((row) => row.id === id);
+  const listed = list.filter((row) => row.id === id);
   const body = answer === undefined ? undefined : tokenSchema.safeParse(answer.data);
   const ok =
     rows.length === 1 &&
@@ -256,7 +248,7 @@ async function storedToken(
     status: answer?.status,
     returned_scopes: body?.success ? body.data.scopes : null,
     stored: rows,
-    lists,
+    list,
   });
   return ok;
 }
@@ -358,13 +350,8 @@ async function create(
     actor_ok: actorOK,
   });
 }
-async function mint(
-  version: string,
-  name: string,
-  scopes: string[],
-  assertion: string
-): Promise<Token | undefined> {
-  const answer = await person("POST", `/api/${version}/me/agent-tokens`, { name, scopes });
+async function mint(name: string, scopes: string[], assertion: string): Promise<Token | undefined> {
+  const answer = await person("POST", "/api/v2/me/agent-tokens", { name, scopes });
   const parsed = mintedSchema.safeParse(answer.data);
   const ok = answer.status === 201 && parsed.success && exact(parsed.data.scopes, scopes);
   record(assertion, ok, {
@@ -461,16 +448,16 @@ async function whoami(label: string, credential: Credential, expected: string[])
   return ok;
 }
 async function unrelated() {
-  const answer = await person("GET", "/api/v1/projects");
-  const parsed = z.array(z.object({ key: z.string() })).safeParse(answer.data);
+  const answer = await person("GET", "/api/v2/projects?limit=200");
+  const parsed = z.object({ items: z.array(z.object({ key: z.string() })) }).safeParse(answer.data);
   record(
     "clients-unrelated-public-project-read",
     answer.status === 200 &&
       parsed.success &&
-      parsed.data.some((project) => project.key === "CLNT"),
+      parsed.data.items.some((project) => project.key === "CLNT"),
     {
       status: answer.status,
-      project_keys: parsed.success ? parsed.data.map((project) => project.key) : [],
+      project_keys: parsed.success ? parsed.data.items.map((project) => project.key) : [],
     }
   );
 }
@@ -484,24 +471,24 @@ async function seed() {
     ["old-p0", ["p0"]],
     ["old-all", ["person", "approve", "p0"]],
   ] as [string, string[]][]) {
-    const token = await mint("v1", name, scopes, `producer-mint-${name}`);
+    const token = await mint(name, scopes, `producer-mint-${name}`);
     need(token, `producer-populates-${name}`);
     tokens.push(token);
   }
   await privateJSON("old-tokens.json", tokens);
-  const project = await person("POST", "/api/v1/projects", {
+  const project = await person("POST", "/api/v2/projects", {
     key: "CLNT",
     name: "Client proof",
     default_assignee: input.person,
   });
   need(project.status === 201, "producer-creates-public-project");
-  const parent = await person("POST", "/api/v1/issues", {
+  const parent = await person("POST", "/api/v2/issues", {
     project: "CLNT",
     title: "Client proof ordinary parent",
     force: true,
     priority: 2,
   });
-  const p0 = await person("POST", "/api/v1/issues", {
+  const p0 = await person("POST", "/api/v2/issues", {
     project: "CLNT",
     title: "Client proof P0 parent",
     force: true,
@@ -563,13 +550,14 @@ async function oldCLI() {
   }
   await unrelated();
 }
-async function screenshot(name: string, target: Locator): Promise<void> {
+async function screenshot(name: string, target: Locator, secret?: Locator): Promise<void> {
   const activePage = page;
   need(activePage, "browser-cookie-context-for-screenshot");
+  if (secret) need((await secret.count()) === 1, `one-secret-field-to-mask-for-${name}`);
   const image = await target.screenshot({
     animations: "disabled",
     mask: [
-      activePage.locator("#machine-code"),
+      ...(secret ? [secret] : []),
       activePage.locator("code, pre"),
       activePage.locator("td").filter({ hasText: /dsp_/ }),
     ],
@@ -669,10 +657,11 @@ async function consent() {
     consentEnv,
     async (code) => {
       await activePage.goto("/credentials/machine");
-      await activePage.getByLabel("Code shown on the machine").fill(code);
+      const typed = activePage.getByLabel("Code shown on the machine");
+      await typed.fill(code);
       const lookup = activePage.waitForResponse(
         (response) =>
-          new URL(response.url()).pathname === "/api/v1/credential-requests/machine-lookup" &&
+          new URL(response.url()).pathname === "/api/v2/machine-login-lookups" &&
           response.request().method() === "POST"
       );
       await activePage.getByRole("button", { name: "Look up", exact: true }).click();
@@ -700,7 +689,8 @@ async function consent() {
         "machine-consent",
         activePage.locator("section").filter({
           has: activePage.getByRole("heading", { name: "Enter machine login code", exact: true }),
-        })
+        }),
+        typed
       );
       const approving = activePage.waitForResponse(
         (response) =>
@@ -782,53 +772,45 @@ async function consent() {
       });
   }
 }
-async function tokenSequence(version: string) {
-  const token = await mint(
-    version,
-    `API ${version}`,
-    ["issue-create"],
-    `api-${version}-mint-issue-create-only`
-  );
-  need(token, `api-${version}-real-mint-prerequisite`);
-  await whoami(`api-${version}-issue-create-only-whoami`, token.token, ["issue-create"]);
+async function tokenSequence() {
+  const token = await mint("API v2", ["issue-create"], "api-v2-mint-issue-create-only");
+  need(token, "api-v2-real-mint-prerequisite");
+  await whoami("api-v2-issue-create-only-whoami", token.token, ["issue-create"]);
   for (const issueVersion of ["v1", "v2"])
     await create(
-      `api-${version}-initial-${issueVersion}-creates-once`,
+      `api-v2-initial-${issueVersion}-creates-once`,
       token.token,
       issueVersion,
-      `clients-api-${version}`,
+      "clients-api-v2",
       201
     );
-  const removed = await person("PATCH", `/api/${version}/me/agent-tokens/${token.id}`, {
-    scopes: [],
-  });
-  await storedToken(token.id, [], `api-${version}-remove-stored`, removed);
+  const removed = await person("PATCH", `/api/v2/me/agent-tokens/${token.id}`, { scopes: [] });
+  await storedToken(token.id, [], "api-v2-remove-stored", removed);
   for (const issueVersion of ["v1", "v2"])
     await create(
-      `api-${version}-removed-${issueVersion}-refuses`,
+      `api-v2-removed-${issueVersion}-refuses`,
       token.token,
       issueVersion,
-      `clients-api-${version}`,
+      "clients-api-v2",
       403,
       { code: "ISSUE_CREATE_SCOPE_REQUIRED" }
     );
-  const restored = await person("PATCH", `/api/${version}/me/agent-tokens/${token.id}`, {
+  const restored = await person("PATCH", `/api/v2/me/agent-tokens/${token.id}`, {
     scopes: ["issue-create"],
   });
-  await storedToken(token.id, ["issue-create"], `api-${version}-restore-stored`, restored);
+  await storedToken(token.id, ["issue-create"], "api-v2-restore-stored", restored);
   for (const issueVersion of ["v1", "v2"])
     await create(
-      `api-${version}-restored-${issueVersion}-creates-once`,
+      `api-v2-restored-${issueVersion}-creates-once`,
       token.token,
       issueVersion,
-      `clients-api-${version}`,
+      "clients-api-v2",
       201
     );
 }
 async function settings() {
   need(page, "browser-cookie-context-for-settings");
   const token = await mint(
-    "v1",
     "Settings preservation",
     ["issue-create"],
     "settings-mint-issue-create-only"
@@ -863,7 +845,7 @@ async function settings() {
       .waitFor();
     const response = page.waitForResponse(
       (answer) =>
-        new URL(answer.url()).pathname === `/api/v1/me/agent-tokens/${token.id}` &&
+        new URL(answer.url()).pathname === `/api/v2/me/agent-tokens/${token.id}` &&
         answer.request().method() === "PATCH"
     );
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
@@ -912,28 +894,23 @@ async function settings() {
       201
     );
 }
-async function invalidMint(version: string) {
+async function invalidMint() {
   const before = await stored();
-  const answer = await person("POST", `/api/${version}/me/agent-tokens`, {
-    name: `Invalid ${version}`,
+  const answer = await person("POST", "/api/v2/me/agent-tokens", {
+    name: "Invalid v2",
     scopes: ["read", "issue-create"],
   });
   const after = await stored();
-  const lists = await tokenLists();
+  const list = await tokenList();
   const wire = refusal(answer);
   record(
-    `api-${version}-read-plus-issue-create-refuses`,
+    "api-v2-read-plus-issue-create-refuses",
     answer.status === 400 && wire.code === "TOKEN_SCOPES_INPUT" && same(before, after),
-    { ...wire, before, after, lists }
+    { ...wire, before, after, list }
   );
 }
 async function boundaries() {
-  const token = await mint(
-    "v1",
-    "Boundary writer",
-    ["issue-create"],
-    "boundary-mint-issue-create-only"
-  );
+  const token = await mint("Boundary writer", ["issue-create"], "boundary-mint-issue-create-only");
   need(token, "boundary-real-token-prerequisite");
   await whoami("boundary-issue-create-only-whoami", token.token, ["issue-create"]);
   for (const version of ["v1", "v2"]) {
@@ -945,18 +922,19 @@ async function boundaries() {
       403,
       { code: "OAUTH_SCOPE_REQUIRED", extra: { priority: 0 } }
     );
-    const before = await stored();
-    const answer = await authenticated(token.token, "POST", `/api/${version}/me/agent-tokens`, {
-      name: `Forbidden delegation ${version}`,
-      scopes: ["issue-create"],
-    });
-    const after = await stored();
-    record(
-      `issue-create-only-${version}-mint-refuses`,
-      answer.status === 403 && same(before, after),
-      { ...refusal(answer), before, after, lists: await tokenLists() }
-    );
   }
+  const before = await stored();
+  const answer = await authenticated(token.token, "POST", "/api/v2/me/agent-tokens", {
+    name: "Forbidden delegation v2",
+    scopes: ["issue-create"],
+  });
+  const after = await stored();
+  record("issue-create-only-v2-mint-refuses", answer.status === 403 && same(before, after), {
+    ...refusal(answer),
+    before,
+    after,
+    list: await tokenList(),
+  });
   const parents = z
     .object({ normal: z.string(), p0: z.string() })
     .parse(JSON.parse(await readFile(join(input.private, "parents.json"), "utf8")));
@@ -988,7 +966,7 @@ async function boundaries() {
   }
 }
 async function readOnly() {
-  const token = await mint("v1", "Personal read only", ["read", "person"], "mint-read-plus-person");
+  const token = await mint("Personal read only", ["read", "person"], "mint-read-plus-person");
   need(token, "read-only-real-token-prerequisite");
   await whoami("read-plus-person-whoami", token.token, ["person", "read"]);
   for (const version of ["v1", "v2"])
@@ -1020,11 +998,9 @@ try {
   else if (mode === "clients") {
     await section("browser-sign-in", signIn);
     await section("browser-cli-consent", consent);
-    for (const version of ["v1", "v2"])
-      await section(`api-${version}-mint-remove-restore`, () => tokenSequence(version));
+    await section("api-v2-mint-remove-restore", tokenSequence);
     await section("browser-settings", settings);
-    for (const version of ["v1", "v2"])
-      await section(`api-${version}-invalid-mint`, () => invalidMint(version));
+    await section("api-v2-invalid-mint", invalidMint);
     await section("authority-boundaries", boundaries);
     await section("read-only-fence", readOnly);
     await section("unrelated-read", unrelated);

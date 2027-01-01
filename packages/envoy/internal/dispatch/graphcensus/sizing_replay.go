@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -122,7 +121,7 @@ func installStoreBlockSchema(ctx context.Context, tx pgx.Tx) error {
 
 type censusSnapshot struct{ tx pgx.Tx }
 
-func (s censusSnapshot) BeginTx(ctx context.Context, _ pgx.TxOptions) (pgx.Tx, error) {
+func (s censusSnapshot) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	return s.tx.Begin(ctx)
 }
 
@@ -133,7 +132,7 @@ type blockTextChange struct {
 
 type placedVersion struct {
 	markdown        string
-	blocks          []model.ArtifactBlock
+	blocks          []pmdoc.BlockOffset
 	placed, parents []int
 }
 
@@ -149,11 +148,7 @@ func placeVersion(refKey string, markdown *string, declared int) *placedVersion 
 	if err != nil {
 		return nil
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
-	}
-	nodes, placed, parents := refs.PlaceBlocks(refKey, blocks)
+	nodes, placed, parents := refs.PlaceBlocks(refKey, offsets)
 	return &placedVersion{markdown: rendered, blocks: nodes, placed: placed, parents: parents}
 }
 

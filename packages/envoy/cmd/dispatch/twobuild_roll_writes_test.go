@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -185,9 +188,11 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 		t.Errorf("Postgres detected %d deadlock(s) in the database while the two builds wrote it (pg_stat_database.deadlocks), want none", deadlocks)
 	}
 	for _, process := range []*dispatchProcess{previous, current} {
-		for _, failure := range []string{"40P01", "deadlock detected"} {
-			if lines := process.logLines(failure); len(lines) > 0 {
-				t.Errorf("the %s logged %q:\n%s", builds.buildName(process), failure, strings.Join(lines, ""))
+		for _, failure := range []string{pgerrcode.DeadlockDetected, "deadlock detected"} {
+			if lines := process.linesMatching(logLineStarting("").where(fmt.Sprintf("holding %q", failure), func(line dispatchlog.Line) bool {
+				return strings.Contains(line.Raw, failure)
+			})); len(lines) > 0 {
+				t.Errorf("the %s logged %q:\n%s", builds.buildName(process), failure, rawLines(lines))
 			}
 		}
 	}
@@ -425,7 +430,7 @@ func rollRequireProcessBackends(t *testing.T, database *store.Store) {
 		var backends int
 		if err := database.Pool.QueryRow(testwait.Context(t), `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and backend_type = 'client backend' and application_name = $1`, application).Scan(&backends); err != nil || backends == 0 {
+			where datname = current_database() and backend_type = 'client backend' and starts_with(application_name, $1)`, application).Scan(&backends); err != nil || backends == 0 {
 			t.Fatalf("the database lists %d backend(s) named %q (%v), want the backends of that build's process", backends, application, err)
 		}
 	}

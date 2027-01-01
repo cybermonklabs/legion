@@ -37,9 +37,9 @@ func mergeWindowTail(ctx context.Context, args []string, env settingValues, out,
 		fmt.Fprintln(errOut, "merge-window-tail: DATABASE_URL is required")
 		return 1
 	}
-	conn, err := store.Connect(ctx, databaseURL, "envoy-dispatch merge-window-tail")
+	conn, err := store.ConnectSnapshots(ctx, databaseURL, "envoy-dispatch merge-window-tail")
 	if err != nil {
-		fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
+		_, _ = fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
 		return 1
 	}
 	defer conn.Close(ctx)

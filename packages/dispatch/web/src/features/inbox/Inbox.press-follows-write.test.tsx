@@ -9,6 +9,7 @@ import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import {
+  type AskSnoozeMark,
   answerAskAnswers,
   answerAskDeclines,
   answerAskHandOns,
@@ -19,7 +20,7 @@ import {
 import { ApiError, answerAskRequest, api } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Ask, AskSnooze, Comment, InboxRow, Issue } from "../../api/types";
+import type { Ask, Comment, InboxRow, Issue } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -237,7 +238,7 @@ const MAY_TAKES: Record<MayTakeKind, () => MayTake> = {
       press: async (user, pane) => {
         await menuItemFromKeys(user, pane, "Hand this question to…");
         const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-        const bob = await within(picker).findByRole("button", { name: /^bob\b/ });
+        const bob = await within(picker).findByRole("option", { name: /^bob\b/ });
         act(() => bob.focus());
         await user.keyboard("{Enter}");
         await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
@@ -280,7 +281,7 @@ const MAY_TAKES: Record<MayTakeKind, () => MayTake> = {
     const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
     const y = inboxIssue("ask-b", "CORE-2", "Which format?");
     const later = inboxIssue("ask-later", "CORE-3", "Already snoozed", { snoozed_until: soon() });
-    const saved = Promise.withResolvers<AskSnooze>();
+    const saved = Promise.withResolvers<AskSnoozeMark>();
     let until = "";
     const snoozeAsk = answerAskSnoozes().mockImplementation((_id, { snoozed_until }) => {
       until = snoozed_until;
@@ -501,7 +502,6 @@ test("a Priority pick that may have been made takes its row, so the last row a l
     act(() => priority.focus());
     await user.keyboard("{Enter}");
     await user.keyboard("P2");
-    await user.keyboard("{Enter}");
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
     await act(() => stopped(save));
@@ -738,7 +738,7 @@ test("below the column's width, the bar's Snooze of the open row that may have b
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
   const getAsk = mockAskReads([x, y, later]);
   const getIssue = mockIssueReads();
-  const saved = Promise.withResolvers<AskSnooze>();
+  const saved = Promise.withResolvers<AskSnoozeMark>();
   let until = "";
   const snoozeAsk = answerAskSnoozes().mockImplementation((_id, { snoozed_until }) => {
     until = snoozed_until;

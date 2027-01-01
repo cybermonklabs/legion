@@ -18,13 +18,13 @@ func mintTokens(ctx context.Context, a *api) (personTokens, error) {
 	tokens := personTokens{}
 	for n := range routePeople {
 		login := routePerson(n)
-		res := a.callRetry(ctx, "POST", "/api/v1/me/agent-tokens", who{person: login},
+		res := a.callRetry(ctx, "POST", "/api/v2/me/agent-tokens", who{person: login},
 			map[string]any{"name": "loadtest " + login})
 		if res.err != nil {
-			return nil, fmt.Errorf("mint %s's agent token: POST /api/v1/me/agent-tokens: %w", login, res.err)
+			return nil, fmt.Errorf("mint %s's agent token: POST /api/v2/me/agent-tokens: %w", login, res.err)
 		}
 		if res.status != http.StatusCreated {
-			return nil, fmt.Errorf("mint %s's agent token: POST /api/v1/me/agent-tokens answered %d %s", login, res.status, trunc(res.body))
+			return nil, fmt.Errorf("mint %s's agent token: POST /api/v2/me/agent-tokens answered %d %s", login, res.status, trunc(res.body))
 		}
 		var answer struct {
 			Token string `json:"token"`
@@ -42,24 +42,28 @@ func writeTokens(path string, tokens personTokens) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if _, err := f.Write(append(b, '\n')); err != nil {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(f.Name())
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		_ = os.Remove(f.Name())
+	if err := writePrivateFile(path, append(b, '\n')); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
+}
+
+func writePrivateFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 func readTokens(path string) (personTokens, error) {

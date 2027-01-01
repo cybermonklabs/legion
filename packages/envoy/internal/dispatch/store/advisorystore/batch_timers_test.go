@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -179,9 +181,8 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 		ran := false
 		batch.Queue(`select 1`).Exec(func(pgconn.CommandTag) error { ran = true; return nil })
 		err := locks.Send(r.ctx, waiter, batch).Close()
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-			t.Fatalf("the batch answered %v, want SQLSTATE 57014 at its take's bound of 300 ms", err)
+		if !sqlstate.Read(err).Is(pgerrcode.QueryCanceled) {
+			t.Fatalf("the batch answered %v, want SQLSTATE %s at its take's bound of 300 ms", err, pgerrcode.QueryCanceled)
 		}
 		if ran {
 			t.Error("the statement after the failed take ran")
@@ -204,9 +205,8 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 		batch.Queue(`select pg_sleep(1)`)
 		batch.Queue(`select 1/0`)
 		err := locks.Send(r.ctx, tx, batch).Close()
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
-			t.Fatalf("the batch answered %v, want SQLSTATE 22012 from its last statement", err)
+		if !sqlstate.Read(err).Is(pgerrcode.DivisionByZero) {
+			t.Fatalf("the batch answered %v, want SQLSTATE %s from its last statement", err, pgerrcode.DivisionByZero)
 		}
 		r.counts(&IssueRank, 1, 0)
 		must(t, tx.Rollback(r.ctx))
@@ -396,6 +396,42 @@ func (r *splitResults) Close() error {
 	return r.BatchResults.Close()
 }
 
+type copyingSender struct{ q BatchSender }
+
+func (s copyingSender) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	copies := &pgx.Batch{}
+	for _, q := range batch.QueuedQueries {
+		item := *q
+		copies.QueuedQueries = append(copies.QueuedQueries, &item)
+	}
+	return s.q.SendBatch(ctx, copies)
+}
+
+// The store's pools send a batch as copies of its items. Two takes of issue-rank with different
+// keys, in one batch so sent, have the same text: they observe two waits and two holds, and the
+// recorder writes the first as taken with nothing held and the second as taken behind the first.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestATakeThatItsSenderCopiesIsTimedAndRecorded(t *testing.T) {
+	r := instrumented(t, testPool(t, true))
+	dir := recordInto(t)
+	tx := r.tx()
+	batch := &pgx.Batch{}
+	var locks Batch
+	locks.Queue(batch, LockIssueRank("COPY-A"))
+	batch.Queue(`select 1`)
+	locks.Queue(batch, LockIssueRank("COPY-B"))
+	must(t, locks.Send(r.ctx, copyingSender{tx}, batch).Close())
+	must(t, tx.Rollback(r.ctx))
+	r.counts(&IssueRank, 2, 2)
+	records, _, err := ReadRecords(dir)
+	must(t, err)
+	if len(records) != 2 || len(records[0].Takes) != 1 || len(records[0].Held) != 0 ||
+		len(records[1].Takes) != 1 || records[1].Takes[0] == records[0].Takes[0] || !slices.Equal(records[1].Held, records[0].Takes) {
+		t.Errorf("the recorder wrote %+v, want the take of %s at the first Queue, then the one at the second with the first held", records, IssueRank.Name)
+	}
+}
+
 // A sender may send one batch of the registry's as several pgx batches. A take whose statement
 // runs in a later pgx batch of its transaction is timed and recorded there, and a take whose
 // transaction ends before its statement runs is not. In the first case, the batch goes out as two
@@ -425,9 +461,8 @@ func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
 		batch.Queue(`select 1/0`)
 		locks.Queue(batch, LockSpecTerms("SPLIT"))
 		err := locks.Send(r.ctx, splitSender{t, tx, first, func() { r.pause(time.Second) }}, batch).Close()
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
-			t.Fatalf("the batch answered %v, want SQLSTATE 22012 from the statement between its takes", err)
+		if !sqlstate.Read(err).Is(pgerrcode.DivisionByZero) {
+			t.Fatalf("the batch answered %v, want SQLSTATE %s from the statement between its takes", err, pgerrcode.DivisionByZero)
 		}
 		r.pause(time.Second)
 		must(t, tx.Rollback(r.ctx))

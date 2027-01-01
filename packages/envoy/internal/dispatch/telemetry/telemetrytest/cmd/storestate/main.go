@@ -39,12 +39,23 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
+	baseState := flag.String("base-state", "", "the state file of a change_base (bazel/change_base.bzl): apply the migrations whose versions the -base-name files have (telemetrytest.MigrateBase)")
+	var base []string
+	flag.Func("base-name", "the name of a schema file that the change's base has; give it once for each", func(name string) error {
+		base = append(base, name)
+		return nil
+	})
 	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
 	out := flag.String("out", "", "the directory that receives the fixture backup")
 	memory := flag.Int64("memory", 0, "the max_server_memory_usage, in bytes, of the server that migrates and fills the store")
 	restore := flag.String("restore", "", "restore this fixture into a new running server")
+	holdViews := flag.Bool("hold-views", false, "with -restore: the server holds its refreshable views from its start "+
+		"(stop_refreshable_materialized_views_on_startup); start none of them (telemetrytest.RestoreHeldFixture)")
 	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture")
 	flag.Parse()
+	if *holdViews && *restore == "" {
+		return errors.New("-hold-views needs -restore")
+	}
 	if *restore != "" {
 		if *endpoint == "" {
 			return errors.New("-url is required with -restore")
@@ -52,10 +63,22 @@ func run() error {
 		if err := awaitServer(*endpoint, nil); err != nil {
 			return err
 		}
-		return restoreBackup(context.Background(), *endpoint, *restore)
+		if *holdViews {
+			return telemetrytest.RestoreHeldFixture(context.Background(), *endpoint, *restore)
+		}
+		return telemetrytest.RestoreFixture(context.Background(), *endpoint, *restore)
 	}
 	if *memory <= 0 {
 		return errors.New("-memory is required: the max_server_memory_usage, in bytes, of the server that migrates and fills the store")
+	}
+	if *baseState != "" {
+		state, err := os.ReadFile(*baseState)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(state)) == "base" && len(base) == 0 {
+			return errors.New("the change's base holds no event-store migration, so this store would hold all but the two newest: _SCHEMA in bazel/clickhouse/state.bzl and the paths of @envoy_migrations_base in MODULE.bazel name the directory of the schema files")
+		}
 	}
 	buildStart := time.Now().Unix()
 	paths := map[string]*string{"launcher": launcher, "clickhouse": clickhouse, "config": config, "users": users,
@@ -117,10 +140,13 @@ func run() error {
 			return err
 		}
 		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
-		if *before > 0 {
-			_, err = telemetry.MigrateBefore(ctx, schema, *before)
-		} else {
-			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+		switch {
+		case *baseState != "":
+			_, err = telemetrytest.MigrateBase(ctx, schema, base)
+		case *before > 0:
+			_, err = telemetrytest.MigrateBefore(ctx, schema, *before)
+		default:
+			_, err = telemetry.Migrate(ctx, schema, telemetrytest.Unlocked)
 		}
 		if err != nil {
 			return err
@@ -153,7 +179,12 @@ func run() error {
 	}
 	env = append(env, "TEST_TMPDIR="+filepath.Join(logs, "restored"))
 	restoreEnv := append(slices.Clone(env), "CLICKHOUSE_INTERSERVER_PORT="+ports[5], "CLICKHOUSE_PAUSE_VIEWS=1")
-	if err := serve(*launcher, restoreEnv, log, url, func(<-chan error) error { return restoreBackup(ctx, url, *out) }); err != nil {
+	if err := serve(*launcher, restoreEnv, log, url, func(<-chan error) error {
+		if err := requireMergesHeld(ctx, admin); err != nil {
+			return err
+		}
+		return telemetrytest.RestoreFixture(ctx, url, *out)
+	}); err != nil {
 		return err
 	}
 	restart := append(env, "CLICKHOUSE_INTERSERVER_PORT="+ports[6])
@@ -173,6 +204,17 @@ func fillStore(ctx context.Context, admin *telemetry.Client, path string) error 
 		if err := admin.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("fill the store from %s: %w", path, err)
 		}
+	}
+	return nil
+}
+
+func requireMergesHeld(ctx context.Context, admin *telemetry.Client) error {
+	limit, err := admin.Query(ctx, "SELECT value FROM system.replicated_merge_tree_settings WHERE name = 'max_replicated_merges_in_queue' FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("read the restored server's merge limit: %w", err)
+	}
+	if limit = strings.TrimSpace(limit); limit != "0" {
+		return fmt.Errorf("the restored server holds max_replicated_merges_in_queue at %q, want 0: it did not read hold-merges.xml", limit)
 	}
 	return nil
 }

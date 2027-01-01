@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -137,7 +136,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}
 	posted := make(chan error, 1)
 	go func() {
-		_, err := killed.trySend(http.MethodPost, "/api/v1/definitions",
+		_, err := killed.trySend(http.MethodPost, "/api/v2/definitions",
 			fmt.Sprintf(`{"ask_id":%q,"words":["store"]}`, ask.ID), asUser(dispatchTestLogin))
 		posted <- err
 	}()
@@ -176,14 +175,15 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	if committed.writer != writer || committed.question == "" || committed.claimedAt == nil {
 		t.Fatalf("the definition before SIGKILL = %+v, want the writer %q and a claimed side question", committed, writer)
 	}
-	if n := len(stand.Requests()); n != 0 {
-		t.Fatalf("the stopped process already made %d model calls, want none while the side question's send is held", n)
-	}
 	wantKey := "definition:" + committed.id
+	killed.awaitLinesQueuedSoFar(t)
 	if err := killed.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL Dispatch: %v", err)
 	}
 	<-killed.Exited
+	if n := len(stand.Requests()); n != 0 {
+		t.Fatalf("the killed process made %d model calls, want none", n)
+	}
 	if strings.Contains(killed.Output.String(), "dispatch: send a definition's side question") {
 		t.Fatalf("the side question's send ended before SIGKILL; this is not a process killed between the commit and the send:\n%s", killed.Output.String())
 	}
@@ -223,17 +223,18 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		}
 		received := definitionFrames()
 		var latest time.Time
-		for line := range strings.Lines(next.Output.String()) {
-			if strings.Contains(line, `msg="dispatch: delivery sweep failed"`) {
-				t.Fatalf("delivery sweep failed before the qualifying pass: %s", line)
+		passRan := logLine("dispatch duty: leased pass ran", "lease", "suggestion-outcomes")
+		for _, line := range next.serverLines() {
+			if line.Message == "dispatch: delivery sweep failed" {
+				t.Fatalf("delivery sweep failed before the qualifying pass: %s", line.Raw)
 			}
-			if !holdsAll(line, `msg="dispatch duty: leased pass ran"`, "lease=suggestion-outcomes") {
+			if !passRan.holds(line) {
 				continue
 			}
-			stamp, _ := horizontest.Field(line, "due")
+			stamp, _ := line.Field("due")
 			due, err := time.Parse(time.RFC3339Nano, stamp)
 			if err != nil {
-				t.Fatalf("read the completed maintenance pass's due: %v: %s", err, line)
+				t.Fatalf("read the completed maintenance pass's due: %v: %s", err, line.Raw)
 			}
 			latest = due
 			afterFrame := len(received) > 0 && due.After(received[0].arrived)
@@ -246,7 +247,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}).read
 
 	received := definitionFrames()
-	read, readErr := next.trySend(http.MethodGet, "/api/v1/definitions/"+committed.id, "", asUser(dispatchTestLogin))
+	read, readErr := next.trySend(http.MethodGet, "/api/v2/definitions/"+committed.id, "", asUser(dispatchTestLogin))
 	var defined struct {
 		ID    string `json:"id"`
 		Agent struct {

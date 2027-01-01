@@ -3,17 +3,21 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -35,18 +39,61 @@ Implement the change.
 	})
 }
 
+func TestAWorkerReportStartsTheReadySuccessorWhileTheArchitectIsStopped(t *testing.T) {
+	t.Parallel()
+	r, client := newTypedPlanRig(t)
+	built := "dispatch://" + r.key + "/artifact/plan-md#b-a"
+	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false"}
+Implement the change.
+:::
+
+:::plan_task{#c role="tester" needs=%[1]q attests=%[1]q}
+Check the implementation.
+:::
+`, built))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan version 1 = %d %s, want 200", status, body)
+	}
+	approveTypedPlan(r)
+	agent, start := takeTypedPlanTask(r, "a")
+	architect := r.token(claim.RoleArchitect)
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/agents/stop", api.ClaimRequest{
+		GrantID: (&handoffRow{t: t, d: r.d}).controllerGrant(), Issue: r.key, Role: string(claim.RoleArchitect),
+	}, false); status != http.StatusOK {
+		t.Fatalf("stop the architect of %s = %d %s, want 200", r.key, status, body)
+	}
+	testwait.Eventually(t, "the architect's process to end", func() bool {
+		held := r.d.claim(architect)
+		return held.State == "queued" && held.Locator == nil
+	})
+	launches := r.launchesOfRole(claim.RoleArchitect)
+	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"a.txt": "implemented a\n"}, "implement a")
+	submitTypedPlanReport(t, client, agent, start, report.Facts{Summary: "Implemented a.", Commit: head, Body: `{"summary":"Implemented a."}`})
+	testwait.Eventually(t, "the tester of the ready task c to start", func() bool {
+		return typedPlanSlot(t, readTypedPlan(t, client, r.key), "c").Attempt != "" &&
+			slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+				return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && call.Spec.Role == claim.RoleTester
+			})
+	})
+	if held, again := r.d.claim(architect), r.launchesOfRole(claim.RoleArchitect); held.State != "queued" || held.Locator != nil || len(again) != len(launches) {
+		t.Fatalf("the architect of %s is %s with process %v after launches %v, want it still stopped after %v", r.key, held.State, held.Locator, again, launches)
+	}
+	t.Logf("with the architect %s stopped after launches %v, the report of a at %s started the tester of c", architect, launches, head)
+}
+
 func TestPlanVersionCanDeleteOnlyReader(t *testing.T) {
 	t.Parallel()
 	r, client := newTypedPlanRig(t)
 	const work = ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nImplement the change.\n:::\n\n"
-	artifact := r.document("plan.md", work+`:::plan_task{#c role="tester" needs="a" attests="a"}
+	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	artifact := r.document("plan.md", work+fmt.Sprintf(`:::plan_task{#c role="tester" needs=%[1]q attests=%[1]q}
 Check the implementation.
 :::
 
-:::plan_task{#m role="joiner" needs="a c" merges="false"}
+:::plan_task{#m role="joiner" needs=%[2]q merges="false"}
 Integrate the work.
 :::
-`)
+`, block+"a", block+"a "+block+"c"))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register_plan version 1 = %d %s, want 200", status, body)
 	}
@@ -56,10 +103,10 @@ Integrate the work.
 	if reader := typedPlanSlot(t, before, "c"); reader.Ready || reader.Attempt != "" {
 		t.Fatalf("the reader of work in progress already acquired an attempt: %+v", reader)
 	}
-	updateTypedPlan(r, artifact, 2, work+`:::plan_task{#m role="joiner" needs="a" merges="false"}
+	updateTypedPlan(r, artifact, 2, work+fmt.Sprintf(`:::plan_task{#m role="joiner" needs=%q merges="false"}
 Integrate the work.
 :::
-`, http.StatusOK)
+`, block+"a"), http.StatusOK)
 	after := readTypedPlan(t, client, r.key)
 	implementation := typedPlanSlot(t, after, "a")
 	join := typedPlanSlot(t, after, "m")
@@ -68,18 +115,21 @@ Integrate the work.
 		t.Fatalf("version 2 lost the running implementer or advanced its dependent: plan %+v, implementer %+v, join %+v", after.Plan, implementation, join)
 	}
 	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"a.txt": "implemented a\n"}, "implement a")
-	submitTypedPlanReport(t, client, agent, start, report.Facts{Summary: "Implemented a.", Commit: head})
+	submitTypedPlanReport(t, client, agent, start, report.Facts{Summary: "Implemented a.", Commit: head, Body: `{"summary":"Implemented a."}`})
 }
 
-func newTypedPlanRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
+func newTypedPlanRig(t *testing.T, configure ...func(*tasksRig)) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
+	for _, setup := range configure {
+		setup(r)
+	}
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
 	r.registerArchitects()
@@ -97,7 +147,7 @@ func typedPlanDispatchClient(t *testing.T, cfg config.Config) *dispatch.HTTPClie
 	if err != nil {
 		t.Fatalf("authenticate to scratch Dispatch for %s: %v", cfg.Project, err)
 	}
-	return daemonDispatchClient(cfg, transport, "", quietLogger())
+	return daemonDispatchClient(cfg, transport, "")
 }
 
 func approveTypedPlan(r *tasksRig) {

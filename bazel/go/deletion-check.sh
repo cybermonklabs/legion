@@ -90,7 +90,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 change_gone() (
-  local parent="${workspace:?}/${gone%/*}" name=${gone##*/}
+  local parent="${workspace:?}/${gone%/*}" name=${gone##*/} index
   cd -P -- "$parent" && [[ $PWD == "$parent" ]] ||
     cannot_run "the fixture parent is not the directory at $parent"
   rm -rf -- "$name" || cannot_run "could not delete $gone"
@@ -103,6 +103,9 @@ change_gone() (
         if ! { echo 'package gone' >"$name/gone.go" && echo 'package below' >"$name/below/below.go"; }; then
           cannot_run "could not restore the fixture Go files at $gone"
         fi
+        for index in {1..31}; do
+          echo 'package gone' >"$name/extra$index.go" || cannot_run "could not populate $gone"
+        done
       fi
       ;;
     replace) : >"$name" || cannot_run "could not create the replacement file at $gone" ;;
@@ -185,9 +188,24 @@ listed() {
 
 scenario() {
   local source=$1 mode=$2
-  local dir release repo file parent child kept marker written current stage
+  local dir release repo file parent child kept marker written current stage index
   dir=$(mktemp -d "$scratch/scenario.XXXXXX") || cannot_run "could not create a scenario directory"
   setup "$source" "$dir"
+  if [[ $kind == vet_tags && $mode == rule ]]; then
+    export RUNNER_ENVIRONMENT=github-hosted GITHUB_WORKFLOW_REF=cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/fixture
+    for index in {1..32}; do
+      echo 'package sibling' >"$workspace/kept/deep/sibling/file$index.go" || cannot_run "could not populate sibling"
+    done
+    mkdir "$workspace/kept/deep/sibling/testdata" && ln -s .. "$workspace/kept/deep/sibling/testdata/cycle" ||
+      cannot_run "could not create a symlink cycle in testdata"
+  fi
+  if [[ $kind == workspace_packages && $mode == rule ]]; then
+    mkdir -p "$workspace/kept/x.go" &&
+      : >"$workspace/kept/x.go/directory-fixture" &&
+      : >"$workspace/kept/deep/sibling/real.go" &&
+      : >"$workspace/kept/deep/sibling/file-fixture" ||
+      cannot_run "could not create the Go file and directory fixtures"
+  fi
   fetch "with $gone present" || cannot_run "the first fetch failed"
   release=$(run_bazel info --lockfile_mode=off release) ||
     cannot_run "bazel info release failed"
@@ -207,9 +225,25 @@ scenario() {
   [[ ${#repos[@]} == 1 && -d ${repos[0]} && ! -L ${repos[0]} ]] ||
     cannot_run "expected one repository directory for @legion_$kind in $output_base/external"
   repo=${repos[0]}
+  if [[ $kind == workspace_packages && $mode == rule ]]; then
+    local gazelle_paths=$repo/gazelle_paths.bzl
+    listed "$gazelle_paths" '"kept/deep/sibling/file-fixture"' ||
+      cannot_run "Gazelle's input list lacks a file beside a Go source file"
+    if listed "$gazelle_paths" '"kept/x.go/directory-fixture"'; then
+      echo "FAIL: a directory named x.go added its contents to Gazelle's input list" >&2
+      exit 1
+    fi
+  fi
   file=$repo/$file
   marker=$output_base/external/@${repo##*/}.marker
   [[ -f $marker && ! -L $marker ]] || cannot_run "no regular marker file at $marker"
+  if [[ $kind == vet_tags && $mode == rule ]]; then
+    listed "$marker" "DIRTREE:@@//$gone " "FILE:@@//$gone/gone.go " ||
+      cannot_run "expected a tree watch and the original file watch for $gone"
+    if listed "$marker" 'DIRTREE:@@//kept/deep/sibling '; then
+      cannot_run "a tree watch followed a symlink in testdata"
+    fi
+  fi
   listed "$file" "$parent" "$child" "$kept" || cannot_run "the output lacks part of the fixture before the change"
   cp -- "$marker" "$scratch/marker.before" || cannot_run "could not copy $marker"
   touch -m -d '1 day ago' -- "$marker" || cannot_run "could not set a baseline timestamp on $marker"

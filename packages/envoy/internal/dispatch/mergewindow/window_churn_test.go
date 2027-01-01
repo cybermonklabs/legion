@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package mergewindow_test
 
 import (
@@ -30,6 +32,7 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	heads := map[int]string{}
 	var prs []mergewindow.PullRequest
 	for n := 1; n <= 4; n++ {

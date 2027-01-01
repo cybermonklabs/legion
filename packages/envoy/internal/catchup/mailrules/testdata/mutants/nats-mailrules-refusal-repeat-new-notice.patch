@@ -1,0 +1,10 @@
+# nats-mailrules-refusal-repeat-new-notice: a repeated refusal tells the sender under another identity.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARefusalTellsTheSender
+--- a/packages/envoy/internal/catchup/mailrules/refusal.go
++++ b/packages/envoy/internal/catchup/mailrules/refusal.go
+@@ -37,3 +37,3 @@
+ 		if saved.Seq == seq {
+-			return RefusalDecision{Status: "reserved", Notice: saved.Notice, Reservations: slices.Clone(f.Reservations)}
++			return RefusalDecision{Status: "reserved", Notice: random, Reservations: slices.Clone(f.Reservations)}
+ 		}

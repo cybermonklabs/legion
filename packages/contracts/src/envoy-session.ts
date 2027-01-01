@@ -2,8 +2,6 @@ export const SESSION_HEARTBEAT_MS = 90_000;
 
 export const SESSION_LIVE_WINDOW_MS = 300_000;
 
-export const SESSION_CLAIM_STALE_MS = 300_000;
-
 export const LISTENER_CALL_TIMEOUT_MS = 5_000;
 
 export const LISTENER_CALL_RETRY_DELAY_MS = 250;

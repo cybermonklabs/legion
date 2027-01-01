@@ -32,7 +32,7 @@ type UnsubscribeIssue struct {
 // Health is what the server answers GET /healthz with, or why it does not answer.
 func (i UnsubscribeIssue) Health(t testing.TB) string {
 	t.Helper()
-	answer, err := trySendUnsubscribe(t, http.MethodGet, i.Dispatch+"/healthz", nil, nil)
+	answer, err := trySend(t, http.MethodGet, i.Dispatch+"/healthz", nil, nil)
 	if err != nil {
 		return err.Error()
 	}
@@ -45,7 +45,7 @@ func NewUnsubscribeIssue(t testing.TB, in UnsubscribeIssue, project, title strin
 	var made struct {
 		Key string `json:"key"`
 	}
-	sendUnsubscribe(t, http.MethodPost, in.Dispatch+"/api/v1/issues", in.person, map[string]any{
+	send(t, http.MethodPost, in.Dispatch+"/api/v2/issues", in.person, map[string]any{
 		"project": project, "title": title, "force": true,
 	}).decode(t, http.StatusCreated, &made)
 	in.Key = made.Key
@@ -55,7 +55,7 @@ func NewUnsubscribeIssue(t testing.TB, in UnsubscribeIssue, project, title strin
 // RouteTo makes session the issue's route.
 func (i UnsubscribeIssue) RouteTo(t testing.TB, session string) {
 	t.Helper()
-	sendUnsubscribe(t, http.MethodPatch, i.Dispatch+"/api/v1/issues/"+i.Key, i.person, map[string]string{
+	send(t, http.MethodPatch, i.Dispatch+"/api/v2/issues/"+i.Key, i.person, map[string]string{
 		"route": "session:" + session,
 	}).decode(t, http.StatusOK, new(struct{}))
 }
@@ -63,7 +63,7 @@ func (i UnsubscribeIssue) RouteTo(t testing.TB, session string) {
 // NewUnsubscribeProject makes a project.
 func NewUnsubscribeProject(t testing.TB, in UnsubscribeIssue, key string) {
 	t.Helper()
-	answer := sendUnsubscribe(t, http.MethodPost, in.Dispatch+"/api/v1/projects", in.person, map[string]string{"key": key, "name": key})
+	answer := send(t, http.MethodPost, in.Dispatch+"/api/v1/projects", in.person, map[string]string{"key": key, "name": key})
 	if answer.Status != http.StatusCreated {
 		t.Fatalf("make the project %s: %s", key, answer)
 	}
@@ -94,14 +94,14 @@ func (i UnsubscribeIssue) PressUnder(t testing.TB, session, key string) Unsubscr
 // TryPress is Press for a server that may end before it answers.
 func (i UnsubscribeIssue) TryPress(t testing.TB, session string) error {
 	t.Helper()
-	_, err := trySendUnsubscribe(t, http.MethodDelete, i.subscribersURL()+"/"+session, i.person, nil)
+	_, err := trySend(t, http.MethodDelete, i.subscribersURL()+"/"+session, i.person, nil)
 	return err
 }
 
 // Remove is the subscriber DELETE of session with credential.
 func (i UnsubscribeIssue) Remove(t testing.TB, session string, credential func(*http.Request)) UnsubscribeAnswer {
 	t.Helper()
-	return sendUnsubscribe(t, http.MethodDelete, i.subscribersURL()+"/"+session, credential, nil)
+	return send(t, http.MethodDelete, i.subscribersURL()+"/"+session, credential, nil)
 }
 
 // Requested is the id of the one request that answer, a 202, made of session.
@@ -176,7 +176,7 @@ func (i UnsubscribeIssue) Marked(t testing.TB, session string) (listed, requeste
 		} `json:"items"`
 		Total int `json:"total"`
 	}
-	sendUnsubscribe(t, http.MethodGet, i.subscribersURL()+"?limit=200", i.person, nil).decode(t, http.StatusOK, &page)
+	send(t, http.MethodGet, i.subscribersURL()+"?limit=200", i.person, nil).decode(t, http.StatusOK, &page)
 	if page.Total != len(page.Items) {
 		t.Fatalf("%s's subscriber list has %d rows on its first page of %d", i.Key, len(page.Items), page.Total)
 	}
@@ -227,7 +227,7 @@ func (i UnsubscribeIssue) RequireEnded(t testing.TB, when, session string, follo
 // Touch writes a later event on the issue and returns its id once every destination has it.
 func (i UnsubscribeIssue) Touch(t testing.TB) string {
 	t.Helper()
-	answer := sendUnsubscribe(t, http.MethodPatch, i.Dispatch+"/api/v1/issues/"+i.Key, i.person, map[string]string{"title": i.Key + " touched"})
+	answer := send(t, http.MethodPatch, i.Dispatch+"/api/v2/issues/"+i.Key, i.person, map[string]string{"title": i.Key + " touched"})
 	if answer.Status != http.StatusOK {
 		t.Fatalf("write a later event on %s: %s", i.Key, answer)
 	}

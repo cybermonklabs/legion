@@ -15,6 +15,11 @@ export function focusedRowIn(tree: HTMLElement | null): HTMLElement | null {
   return row !== null && tree?.contains(row) === true ? row : null;
 }
 
+export function focusedTreeItem(tree: HTMLElement): HTMLElement | null {
+  const item = document.activeElement?.closest<HTMLElement>('[role="treeitem"]') ?? null;
+  return tree.contains(item) ? item : null;
+}
+
 export interface FocusedRowNote {
   readonly index: number;
   readonly key: string;

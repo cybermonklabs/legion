@@ -16,3 +16,16 @@ export function subscribeReload(listener: (reason: ReloadReason) => void): () =>
     listeners.delete(listener);
   };
 }
+
+const endedRouteListeners = new Set<() => void>();
+
+export function noteEndedRoute(): void {
+  for (const listener of endedRouteListeners) listener();
+}
+
+export function subscribeEndedRoute(listener: () => void): () => void {
+  endedRouteListeners.add(listener);
+  return () => {
+    endedRouteListeners.delete(listener);
+  };
+}

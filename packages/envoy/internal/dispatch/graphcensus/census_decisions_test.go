@@ -9,11 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -301,19 +305,10 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 		t.Errorf("the session row side reads graph_tuples through %d scan(s), want none: the stored authors are bound", keyed)
 	}
 
-	for _, read := range []struct {
-		name      string
-		statement string
-		arguments []any
-	}{
-		{"the store-only read", storeOnlyRead, nil},
-		{"the dangling-citation counter", danglingRead, []any{[]string{}, []string{}}},
-	} {
-		if keyed := requireKeyedTupleReads(t, keys, read.name,
-			planWithoutSeqScans(t, database, read.statement, read.arguments...), "graph_tuples_current"); keyed != 3 {
-			t.Errorf("%s reads graph_tuples through %d keyed scan(s), want 3: the walk's first node of each kind, its next node and the probe of each node's tuples",
-				read.name, keyed)
-		}
+	if keyed := requireKeyedTupleReads(t, keys, "the store-only read",
+		planWithoutSeqScans(t, database, storeOnlyRead), "graph_tuples_current"); keyed != 3 {
+		t.Errorf("the store-only read reads graph_tuples through %d keyed scan(s), want 3: the walk's first node of each kind, its next node and the probe of each node's tuples",
+			keyed)
 	}
 
 	var edges []string
@@ -409,6 +404,39 @@ func TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved(t *testing.T) {
 	}
 }
 
+func openBlockAsk(t *testing.T, database *store.Store, artifactID, blockID, question string) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the ask of block %.20s: %v", blockID, err)
+	}
+	defer tx.Rollback(ctx)
+	issue := "CORE-1"
+	lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(issue))
+	if err != nil {
+		t.Fatalf("hold %s: %v", issue, err)
+	}
+	writes := writequeue.New(tx, writequeue.Hooks{})
+	defer writes.Discard()
+	ask, opened, err := asks.Open(ctx, asks.NewUnsent(writes, text.Origins{}), lock, asks.New{
+		IssueKey: &issue, Author: model.Actor{Kind: "user", ID: "alice"}, Kind: "question", Question: question, Urgency: "med",
+		Block: &asks.Block{ID: blockID, Document: model.AskBlockArtifact{ID: artifactID, Slug: "asks"}},
+	})
+	if err != nil {
+		t.Fatalf("open the ask of block %.20s: %v", blockID, err)
+	}
+	if err := writes.Queue(func(b *store.WriteBatch) error {
+		return opened.Append(b, events.NewBroker(), func(model.Event) {})
+	}); err != nil {
+		t.Fatalf("queue the event of the ask of block %.20s: %v", blockID, err)
+	}
+	if err := writes.Commit(ctx); err != nil {
+		t.Fatalf("commit the ask of block %.20s: %v", blockID, err)
+	}
+	return ask.ID
+}
+
 func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -436,17 +464,10 @@ func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk
 	longID := "a" + strings.Repeat("x", 199)
 	asked := map[string]string{}
 	for _, block := range []struct{ id, question string }{{"a1", "Which transport?"}, {"a2", "Which region?"}, {longID, "Which shelf?"}} {
-		var ask string
-		if err := database.Pool.QueryRow(ctx, `
-			insert into asks (issue_key, author, question, block_artifact_id, block_id)
-			values ('CORE-1', '{"kind":"user","id":"alice"}', $1, $2::uuid, $3) returning id::text
-		`, block.question, source.artifactID, block.id).Scan(&ask); err != nil {
-			t.Fatalf("write the ask of block %.20s: %v", block.id, err)
-		}
-		asked[block.id] = ask
+		asked[block.id] = openBlockAsk(t, database, source.artifactID, block.id, block.question)
 	}
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the asks: %v", err)
+		t.Fatalf("backfill the documents: %v", err)
 	}
 	copyBlock, reading, longReading := copied.refKey+"#a1", copied.refKey+"#g1", long.refKey+"#g2"
 	if len(long.refKey+"#"+longID) <= graphstore.MaxAddressBytes || len(longReading) > graphstore.MaxAddressBytes {
@@ -564,5 +585,21 @@ func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
 		if held := censusKind(t, report, kind); held.PastBound != 1 {
 			t.Errorf("the census counts %d row(s) of kind %s past the bound, want the shaped row", held.PastBound, kind)
 		}
+	}
+}
+
+func writeTestTuples(t *testing.T, database *store.Store, nodes []graphstore.Node, tuples []graphstore.Tuple) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the store write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatalf("write the store: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the store write: %v", err)
 	}
 }

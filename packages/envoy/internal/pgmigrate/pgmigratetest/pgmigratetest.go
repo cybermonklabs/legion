@@ -51,23 +51,55 @@ func CheckEmbedsEveryFile(embedded fs.FS, dir string) error {
 	return nil
 }
 
-func CheckNumberedOneToN(fsys fs.FS, dir string) error {
+// Gaps names the versions below a numbered set's highest that it may leave without a file.
+type Gaps struct {
+	// Withdrawn versions are taken by a migration the set held and took out: a database that ran it
+	// records it and refuses another file of that version, so no file may take it again
+	// (cmd/edited-migrations keeps it taken too), and the next file takes the number after it.
+	Withdrawn []int
+	// Pending versions are held by a migration of a change that has not merged yet, which the owner
+	// of the set's numbers gave that number: the set may go on past one without its file, and the
+	// file may take it when that change merges.
+	Pending []int
+}
+
+// CheckNumberedOneToN holds a numbered set to the rule pgmigrate.Load states: every version from 1
+// to the highest is taken once, except the gaps named.
+func CheckNumberedOneToN(fsys fs.FS, dir string, gaps Gaps) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
 		return err
 	}
-	for i, migration := range migrations {
-		if migration.Version != i+1 {
+	gone := make(map[int]bool, len(gaps.Withdrawn))
+	for _, version := range gaps.Withdrawn {
+		gone[version] = true
+	}
+	pending := make(map[int]bool, len(gaps.Pending))
+	for _, version := range gaps.Pending {
+		pending[version] = true
+	}
+	next := 1
+	for _, migration := range migrations {
+		if gone[migration.Version] {
+			return fmt.Errorf(
+				"migration %s is numbered %d, which stays taken by a migration this set withdrew: a database that ran that one records the version and refuses another file of it; take the next free number on main",
+				migration.Name, migration.Version)
+		}
+		for gone[next] || (pending[next] && migration.Version != next) {
+			next++
+		}
+		if migration.Version != next {
 			return fmt.Errorf(
 				"migration %s is numbered %d where %d comes next: every version from 1 to the highest is taken once, or a lower number could merge after a higher one and run after it in production, before it everywhere else; take the next free number on main",
-				migration.Name, migration.Version, i+1)
+				migration.Name, migration.Version, next)
 		}
+		next++
 	}
 	return nil
 }
 
 var (
-	createTable         = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
+	createTable         = regexp.MustCompile(`(?is)\bcreate\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
 	renameTable         = regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`)
 	versionControlNames = []string{".git", ".hg", ".svn", ".bzr"}
 )
@@ -107,6 +139,12 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 	if err != nil {
 		return err
 	}
+	if _, err := conn.Exec(ctx, `create table public.schema_migrations (
+		version bigint primary key,
+		applied_at timestamptz not null default now(),
+		`+pgmigrate.IdentityColumns+`)`); err != nil {
+		return fmt.Errorf("create the replay's migration history: %w", err)
+	}
 	for _, migration := range migrations {
 		if migration.Baseline != nil {
 			continue
@@ -115,10 +153,11 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 				return err
 			}
-			continue
-		}
-		if err := auditFirstLocks(ctx, conn, migration); err != nil {
+		} else if err := auditFirstLocks(ctx, conn, migration); err != nil {
 			return err
+		}
+		if err := pgmigrate.Record(ctx, conn, "schema_migrations", migration); err != nil {
+			return fmt.Errorf("record the replayed migration: %w", err)
 		}
 	}
 	return nil

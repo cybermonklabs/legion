@@ -23,6 +23,8 @@ const settlementResumeAge = time.Minute
 
 const settlementResumeBatch = 50
 
+const fullDocumentResumeWait = 10 * time.Minute
+
 const settlementResumptionLease = "settlement-resumption"
 
 func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases, interval time.Duration) {
@@ -42,6 +44,7 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 	rows, err := s.store.Pool.Query(ctx, `
 		select p.artifact_id::text from doc_settlements_pending p
 		where p.marked_at <= now() - make_interval(secs => $1)
+			and (p.tried_at is null or p.tried_at <= now())
 			and not exists (
 				select from artifact_deletions d
 				where d.artifact_id = p.artifact_id and d.deleted_at is not null
@@ -63,6 +66,7 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 		with picked as (
 			select artifact_id from doc_settlements_pending
 			where artifact_id = any($1::uuid[]) and marked_at <= now() - make_interval(secs => $2)
+				and (tried_at is null or tried_at <= now())
 			for update skip locked
 		)
 		update doc_settlements_pending p set tried_at = now()
@@ -93,4 +97,15 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 		s.log().Info("dispatch: resumed owed document settlements", "documents", len(rooms))
 	}
 	return nil
+}
+
+func (s *Service) postponeFullDocument(ctx context.Context, room string) {
+	if err := pgx.BeginFunc(ctx, s.store.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			update doc_settlements_pending set tried_at = now() + make_interval(secs => $2) where artifact_id = $1
+		`, room, fullDocumentResumeWait.Seconds())
+		return err
+	}); err != nil {
+		s.log().Warn("dispatch: the next resumption tries a full document again, because its wait could not be stored", "room", room, "error", err)
+	}
 }

@@ -1,0 +1,5 @@
+package core
+
+type DefinitionRecovery struct {
+	DefinitionID string `json:"definition_id"`
+}

@@ -9,6 +9,7 @@ import {
   EditorMenu,
   insertControl,
   type MenuChoice,
+  onMenuControlResize,
   positionMenuControl,
   registerMenuShortcut,
 } from "./editor-menu";
@@ -67,6 +68,7 @@ class TableMenu {
   private readonly button: HTMLButtonElement;
   private readonly choices: Map<TableItem, MenuChoice> = new Map();
   private readonly unregisterShortcut: () => void;
+  private readonly stopWatchingSize: () => void;
   private opened: OpenTable | undefined;
 
   constructor(
@@ -74,7 +76,7 @@ class TableMenu {
     private readonly box: HTMLElement,
     ctx: Ctx
   ) {
-    this.button = insertControl(box, "Edit table", "M3 4h14v12H3zM3 8h14M8 4v12M12 4v12");
+    this.button = insertControl(box, "Edit table", "table");
     this.button.addEventListener("click", this.open);
     this.unregisterShortcut = registerMenuShortcut(view, this.open);
     for (const [item, label] of Object.entries(LABELS) as [TableItem, string][]) {
@@ -88,6 +90,7 @@ class TableMenu {
       });
     }
     this.update();
+    this.stopWatchingSize = onMenuControlResize(view, this.button, () => this.update());
   }
 
   private open = (): boolean => {
@@ -117,7 +120,10 @@ class TableMenu {
       if (!firstCell) return left - width;
       const style = firstCell.ownerDocument.defaultView?.getComputedStyle(firstCell);
       const paddingLeft = Number.parseFloat(style?.paddingLeft ?? "") || 0;
-      return firstCell.getBoundingClientRect().left + firstCell.clientLeft + paddingLeft - width;
+      const cellLeft = firstCell.getBoundingClientRect().left + caret.table.scrollLeft;
+      const textLeft = cellLeft + firstCell.clientLeft + paddingLeft;
+      const caretLeft = this.view.coordsAtPos(this.view.state.selection.head).left;
+      return Math.max(left, Math.min(textLeft, caretLeft)) - width;
     });
     if (!opened?.menu.isOpen) return;
     const choices: MenuChoice[] = [];
@@ -132,6 +138,7 @@ class TableMenu {
   destroy(): void {
     this.opened?.menu.close();
     this.unregisterShortcut();
+    this.stopWatchingSize();
     this.button.remove();
   }
 }

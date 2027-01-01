@@ -1,5 +1,6 @@
 import { hashKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import {
+  Children,
   Fragment,
   type KeyboardEvent,
   type ReactNode,
@@ -49,10 +50,12 @@ import { standsFailed } from "../../refs/reference-target";
 import {
   buildReferencePath,
   type PagedReferenceRoute,
+  pagedRoute,
   parseNodeReference,
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { focusIsLoose } from "../../shell/roving";
+import { treeItemOf, useAddressActed, useAddressLanding } from "../address-landing";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
@@ -60,7 +63,7 @@ import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
 import { type BriefCounts, ChecksNumber, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
-import { CLEARANCE } from "../identity-block";
+import { CLEARANCE, partToPlace, useHeldInRoom } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
@@ -94,6 +97,7 @@ import {
   type FocusedRowNote,
   focusedRowIn,
   focusedRowNote,
+  focusedTreeItem,
   nearestRowIn,
   nodeRowSelectorOf,
   TAB_STOP_ROW,
@@ -103,9 +107,8 @@ import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
-import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
-import { focusedTreeItem, statementWordsAt } from "./pressed-words";
+import { statementWordsAt } from "./pressed-words";
 import {
   type SpecDecision,
   type SpecGroup,
@@ -455,7 +458,7 @@ export function SpecFilterBody({
     };
   };
   const drawnBody = (
-    <div className="mt-3.5 mb-[120px] flex w-full min-w-0 flex-col" data-spec-body="">
+    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col" data-spec-body="">
       {}
       {unreadable.map(({ failed, line, message, refusals, speaks }) => (
         <FailedReadLine
@@ -481,18 +484,18 @@ export function SpecFilterBody({
       ))}
       <Legend />
       <div
-        className={`sticky top-[var(--issue-identity-height,0px)] z-[6] grid grid-cols-[280px_minmax(0,1fr)] gap-x-5 border-b pt-2 pb-1.5 max-[901px]:hidden ${pageLineBorder} ${pagePaperBg}`}
+        className={`sticky top-[var(--issue-identity-height,0px)] z-(--layer-page-bar) grid grid-cols-[280px_minmax(0,1fr)] gap-x-4 border-b pt-2 pb-1 max-[901px]:hidden ${pageLineBorder} ${pagePaperBg}`}
         data-spec-head=""
       >
         <span className={CAP} {...pageChrome}>
           {SPEC_WORDS.decided_by}
         </span>
-        <span className={`pl-[26px] ${CAP}`} {...pageChrome}>
+        <span className={`pl-indent ${CAP}`} {...pageChrome}>
           {sentenceCase(NODE_TYPE_NAMES.requirement)}
         </span>
       </div>
       {}
-      <div className="mt-[18px] ml-[300px] min-w-0 max-[901px]:ml-0">
+      <div className={`mt-4 min-w-0 ${BESIDE_THE_CELLS}`}>
         <IssueThreeThings
           counts={counts}
           issueKey={issue.key}
@@ -600,7 +603,13 @@ export function SpecFilterBody({
       >
         {groups.map((group) => (
           <Group
-            drawStatement={(statement, decision) => (
+            group={group}
+            key={group.parent?.id ?? group.runs[0]?.statements[0]?.node.id ?? ""}
+            known={decidedHeld}
+            onCellFocus={focusCell}
+            openCell={openCell}
+          >
+            {(statement, decision) => (
               <Statement
                 {...rowProps(statement.node)}
                 context={context.has(statement.node.id)}
@@ -611,12 +620,7 @@ export function SpecFilterBody({
                 wordsPress={wordsPressRow === statement.node.id}
               />
             )}
-            group={group}
-            key={group.parent?.id ?? group.runs[0]?.statements[0]?.node.id ?? ""}
-            known={decidedHeld}
-            onCellFocus={focusCell}
-            openCell={openCell}
-          />
+          </Group>
         ))}
         {others.map((node) => (
           <OtherRow {...rowProps(node)} key={node.id} node={node} />
@@ -644,6 +648,8 @@ function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
   };
 }
 
+const BESIDE_THE_CELLS = "ml-auto w-[calc(100%-296px)] max-[901px]:w-full";
+
 const INLINE_LINK = "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
 
 const CELL_STEPS: Readonly<Partial<Record<string, 1 | -1>>> = {
@@ -659,6 +665,7 @@ function useOnScreenUnderHeads(
   placesItself = true
 ): () => void {
   const placeByRule = useRowOnScreen(item, focused, undefined, placesItself);
+  const seen = useHeldInRoom(item, focused);
   const pressed = useRef(false);
   const placing = useRef(placesItself);
   placing.current = placesItself;
@@ -666,14 +673,14 @@ function useOnScreenUnderHeads(
     const element = item.current;
     if (!focused || element === null) return;
     const place = () => {
-      if (placing.current && !pressed.current) clearOfHeads(element);
+      if (placing.current && !pressed.current) clearOfHeads(partToPlace(element, seen.current));
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
     const grown = new ResizeObserver(place);
     grown.observe(element);
     return () => grown.disconnect();
-  }, [focused, item]);
+  }, [focused, item, seen]);
   return () => {
     placeByRule();
     pressed.current = true;
@@ -738,15 +745,11 @@ function markWord(mark: SpecMark): string {
 function Legend(): ReactNode {
   return (
     <p
-      className={`mb-1 ml-[300px] flex flex-wrap gap-[14px] text-xs leading-5 max-[901px]:ml-0 ${pageQuietText}`}
+      className={`mb-1 flex flex-wrap gap-3 text-xs ${BESIDE_THE_CELLS} ${pageQuietText}`}
       data-spec-legend=""
     >
       {MARK_ORDER.map((mark) => (
-        <span
-          className="inline-flex items-center gap-[5px]"
-          data-spec-legend-mark={mark}
-          key={mark}
-        >
+        <span className="inline-flex items-center gap-1" data-spec-legend-mark={mark} key={mark}>
           <NodeGlyph className={`size-3 shrink-0 ${MARK_TONES[mark]}`} token={markToken(mark)} />
           <span {...pageChrome}>{markWord(mark)}</span>
         </span>
@@ -803,35 +806,26 @@ function Quote({ decision }: { decision: SpecDecision }): ReactNode {
 function routeOf(decision: SpecDecision | undefined): PagedReferenceRoute | undefined {
   const route =
     decision?.reference === undefined ? undefined : parseNodeReference(decision.reference);
-  return route?.kind === "person" ? undefined : route;
+  return route === undefined ? undefined : pagedRoute(route);
 }
 
-interface LinePart {
-  readonly drawn?: boolean;
-  readonly key: string;
-  readonly part: ReactNode;
-}
-
-function dotted(parts: readonly LinePart[]): ReactNode {
-  const drawn = parts.map(({ drawn: shown, part }) => shown ?? part !== null);
-  return parts.map(({ key, part }, place) => (
-    <Fragment key={key}>
-      {drawn[place] === true && drawn.slice(0, place).includes(true) ? (
-        <span {...pageChrome}> · </span>
-      ) : null}
+function Dotted({ children }: { children: ReactNode }): ReactNode {
+  return Children.map(Children.toArray(children), (part, place) => (
+    <>
+      {place === 0 ? null : <span {...pageChrome}> · </span>}
       {part}
-    </Fragment>
+    </>
   ));
 }
 
 function Group({
-  drawStatement,
+  children,
   group,
   known,
   onCellFocus,
   openCell,
 }: {
-  drawStatement: (statement: SpecStatement, decision: SpecDecision | undefined) => ReactNode;
+  children: (statement: SpecStatement, decision: SpecDecision | undefined) => ReactNode;
   group: SpecGroup;
   known: boolean;
   onCellFocus: (
@@ -843,7 +837,7 @@ function Group({
 }): ReactNode {
   return (
     <section
-      className="mt-[18px] min-w-0"
+      className="mt-4 min-w-0"
       data-parent-id={group.parent?.id}
       data-spec-group=""
       role="presentation"
@@ -851,7 +845,7 @@ function Group({
       {group.parent === undefined ? null : <GroupHeading parent={group.parent} />}
       {group.runs.map((run) => (
         <div
-          className="grid min-w-0 grid-cols-[280px_minmax(0,1fr)] gap-x-5 max-[901px]:grid-cols-[minmax(0,1fr)]"
+          className="grid min-w-0 grid-cols-[280px_minmax(0,1fr)] gap-x-4 max-[901px]:grid-cols-[minmax(0,1fr)]"
           data-spec-run=""
           key={run.statements[0]?.node.id ?? ""}
           role="presentation"
@@ -860,13 +854,13 @@ function Group({
             decision={run.decision}
             focused={openCell !== undefined && openCell === run.statements[0]?.node.id}
             known={known}
-            onFocus={(cell, itself) =>
-              onCellFocus(cell, run.decision, itself ? run.statements[0]?.node.id : undefined)
+            onFocus={(cell, opens) =>
+              onCellFocus(cell, run.decision, opens ? run.statements[0]?.node.id : undefined)
             }
             statements={run.statements}
           />
           <div className="flex min-w-0 flex-col" role="presentation">
-            {run.statements.map((statement) => drawStatement(statement, run.decision))}
+            {run.statements.map((statement) => children(statement, run.decision))}
           </div>
         </div>
       ))}
@@ -877,19 +871,19 @@ function Group({
 function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
   return (
     <div
-      className="mb-1 ml-[300px] flex min-w-0 flex-col pl-[26px] max-[901px]:ml-0 max-[901px]:pl-0"
+      className={`mb-1 flex min-w-0 flex-col pl-indent max-[901px]:pl-0 ${BESIDE_THE_CELLS}`}
       data-spec-group-heading=""
       role="presentation"
     >
-      <p className={`min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}>
-        {dotted([
-          { key: "kind", part: <span {...pageChrome}>{NODE_TYPE_NAMES[parent.type]}</span> },
-          { drawn: parent.by !== undefined, key: "author", part: <Author actor={parent.by} /> },
-          { key: "day", part: parent.at === undefined ? null : <Day at={parent.at} /> },
-        ])}
+      <p className={`min-w-0 text-xs [overflow-wrap:anywhere] ${pageQuietText}`}>
+        <Dotted>
+          <span {...pageChrome}>{NODE_TYPE_NAMES[parent.type]}</span>
+          {parent.by === undefined ? null : <Author actor={parent.by} />}
+          {parent.at === undefined ? null : <Day at={parent.at} />}
+        </Dotted>
       </p>
       <p
-        className={`min-w-0 text-[15px] leading-6 font-semibold break-words ${pageInkText}`}
+        className={`min-w-0 text-sm leading-prose font-semibold break-words ${pageInkText}`}
         {...(parent.line === "" ? pageChrome : authorText)}
       >
         {parent.line === "" ? NODE_TYPE_NAMES[parent.type] : parent.line}
@@ -908,7 +902,7 @@ function DecisionCell({
   decision: SpecDecision | undefined;
   focused: boolean;
   known: boolean;
-  onFocus: (cell: HTMLElement, itself: boolean) => void;
+  onFocus: (cell: HTMLElement, opens: boolean) => void;
   statements: readonly SpecStatement[];
 }): ReactNode {
   const words = useRef<HTMLDivElement | null>(null);
@@ -919,7 +913,7 @@ function DecisionCell({
   return (
     <div
       aria-level={1}
-      className={`relative self-stretch rounded-l-[4px] border-r-2 pt-1 pr-3.5 pb-2 pl-0.5 text-xs leading-[18px] max-[901px]:my-1.5 max-[901px]:rounded-none max-[901px]:border-r-0 max-[901px]:border-l-2 max-[901px]:py-0.5 max-[901px]:pr-0 max-[901px]:pl-2.5 ${
+      className={`relative self-stretch rounded-l-md border-r-2 pt-1 pr-3 pb-2 pl-1 text-xs max-[901px]:my-2 max-[901px]:rounded-none max-[901px]:border-r-0 max-[901px]:border-l-2 max-[901px]:py-1 max-[901px]:pr-0 max-[901px]:pl-2 ${
         decision?.said === "agent" ? "border-dashed" : ""
       } ${rule} ${pageMutedText}`}
       data-decision-id={decision?.id}
@@ -933,7 +927,7 @@ function DecisionCell({
       }}
       onFocus={(event) => {
         setHoldsFocus(true);
-        onFocus(event.currentTarget, event.target === event.currentTarget);
+        onFocus(event.currentTarget, focused || event.target === event.currentTarget);
       }}
       onPointerDown={press}
       role="treeitem"
@@ -948,7 +942,7 @@ function DecisionCell({
         className={`absolute -right-0.5 bottom-0 h-0.5 w-2 max-[901px]:hidden ${cap}`}
       />
       <div
-        className="sticky top-[calc(var(--issue-identity-height,0px)+44px)] flex min-w-0 flex-col gap-[3px] max-[901px]:static"
+        className="sticky top-[calc(var(--issue-identity-height,0px)+44px)] flex min-w-0 flex-col gap-1 max-[901px]:static"
         data-spec-cell-words=""
         ref={words}
       >
@@ -967,14 +961,14 @@ function DecisionCell({
             </p>
             {decision.words === undefined ? (
               <p
-                className={`min-w-0 text-sm leading-[21px] [overflow-wrap:anywhere] ${pageInkText}`}
+                className={`min-w-0 text-sm leading-prose [overflow-wrap:anywhere] ${pageInkText}`}
                 data-spec-quote=""
               >
                 <Quote decision={decision} />
               </p>
             ) : (
               <div className="flex min-w-0 flex-col [overflow-wrap:anywhere]" data-spec-quote="">
-                <div className={`text-sm leading-[21px] ${pageInkText}`} data-node-words="">
+                <div className={`text-sm leading-prose ${pageInkText}`} data-node-words="">
                   <RowText
                     focused={holdsFocus}
                     markdown={decision.words.markdown}
@@ -986,7 +980,7 @@ function DecisionCell({
             )}
             {focused && decision.whole !== undefined ? (
               <p
-                className={`min-w-0 text-sm leading-[21px] whitespace-pre-wrap [overflow-wrap:anywhere] ${pageInkText}`}
+                className={`min-w-0 text-sm leading-prose whitespace-pre-wrap [overflow-wrap:anywhere] ${pageInkText}`}
                 data-spec-whole-answer=""
                 {...authorText}
               >
@@ -994,56 +988,36 @@ function DecisionCell({
               </p>
             ) : null}
             <p className={`min-w-0 [overflow-wrap:anywhere] ${pageQuietText}`} data-spec-source="">
-              {dotted([
-                {
-                  key: "question",
-                  part:
-                    decision.question === undefined ? null : (
-                      <span data-spec-question="" {...authorText}>
-                        {}
-                        {decision.question}
-                      </span>
-                    ),
-                },
-                {
-                  drawn: decision.by !== undefined || focused,
-                  key: "author",
-                  part:
-                    decision.by === undefined && focused ? (
-                      <UnknownAuthor />
-                    ) : (
-                      <Author actor={decision.by} />
-                    ),
-                },
-                { key: "day", part: decision.at === undefined ? null : <Day at={decision.at} /> },
-                {
-                  key: "chose",
-                  part:
-                    decision.chose.length === 0 ? null : (
-                      <>
-                        <span {...pageChrome}>{SPEC_WORDS.chose} </span>
-                        <span {...authorText}>{decision.chose.join(", ")}</span>
-                      </>
-                    ),
-                },
-                {
-                  key: "state",
-                  part:
-                    decision.state === undefined ? null : (
-                      <span data-node-state={decision.state} {...pageChrome}>
-                        {nodeStateWord(decision.state)}
-                      </span>
-                    ),
-                },
-                {
-                  key: "unsure",
-                  part: decision.unsure ? (
-                    <span data-node-unsure="" {...pageChrome}>
-                      {CONTROL_LABELS.unsure}
-                    </span>
-                  ) : null,
-                },
-              ])}
+              <Dotted>
+                {decision.question === undefined ? null : (
+                  <span data-spec-question="" {...authorText}>
+                    {}
+                    {decision.question}
+                  </span>
+                )}
+                {decision.by !== undefined ? (
+                  <Author actor={decision.by} />
+                ) : focused ? (
+                  <UnknownAuthor />
+                ) : null}
+                {decision.at === undefined ? null : <Day at={decision.at} />}
+                {decision.chose.length === 0 ? null : (
+                  <>
+                    <span {...pageChrome}>{SPEC_WORDS.chose} </span>
+                    <span {...authorText}>{decision.chose.join(", ")}</span>
+                  </>
+                )}
+                {decision.state === undefined ? null : (
+                  <span data-node-state={decision.state} {...pageChrome}>
+                    {nodeStateWord(decision.state)}
+                  </span>
+                )}
+                {decision.unsure ? (
+                  <span data-node-unsure="" {...pageChrome}>
+                    {CONTROL_LABELS.unsure}
+                  </span>
+                ) : null}
+              </Dotted>
             </p>
             <WholeOf decision={decision} />
           </>
@@ -1112,7 +1086,7 @@ function Statement({
   const edges = edged.alsoUnder.length > 0 || edged.chips.length > 0 || edged.gaps.length > 0;
   const trail = edges ? (
     <span
-      className={`ml-1.5 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
+      className={`ml-2 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs ${pageQuietText}`}
       data-node-trail=""
     >
       <NodeEdges node={edged} />
@@ -1123,7 +1097,7 @@ function Statement({
       aria-level={1}
       className={`grid min-w-0 ${
         toChecks === undefined ? STATEMENT_COLUMNS.plain : STATEMENT_COLUMNS.counted
-      } items-start gap-x-2 rounded-md py-[3px] pr-1.5 outline-none max-[761px]:gap-x-1.5 ${
+      } items-start gap-x-2 rounded-md py-1 pr-1 outline-none max-[761px]:gap-x-1 ${
         focused ? pageFocusedRow : ""
       }`}
       data-editable={editable ? "" : undefined}
@@ -1140,7 +1114,7 @@ function Statement({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <span className="flex h-6 w-[18px] items-center justify-center max-[761px]:w-4">
+      <span className="flex h-6 w-5 items-center justify-center max-[761px]:w-4">
         <i
           aria-hidden="true"
           className={`block size-[7px] rounded-full ${
@@ -1150,7 +1124,7 @@ function Statement({
       </span>
       <div className="flex min-w-0 flex-col">
         <div
-          className={`text-[15px] leading-6 ${context ? pageQuietText : pageWordsText}`}
+          className={`text-sm leading-prose ${context ? pageQuietText : pageWordsText}`}
           data-node-words=""
           ref={words}
         >
@@ -1179,7 +1153,7 @@ function Statement({
       {}
       {marked ? (
         <NodeGlyph
-          className={`mx-auto mt-[5px] size-3.5 shrink-0 ${MARK_TONES[statement.mark]}`}
+          className={`mx-auto mt-1 size-3.5 shrink-0 ${MARK_TONES[statement.mark]}`}
           token={markToken(statement.mark)}
         />
       ) : null}
@@ -1189,14 +1163,14 @@ function Statement({
 
 const STATEMENT_COLUMNS = {
   counted:
-    "grid-cols-[18px_minmax(0,1fr)_auto_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_auto_22px]",
-  plain: "grid-cols-[18px_minmax(0,1fr)_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_22px]",
+    "grid-cols-[20px_minmax(0,1fr)_auto_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_auto_22px]",
+  plain: "grid-cols-[20px_minmax(0,1fr)_26px] max-[761px]:grid-cols-[16px_minmax(0,1fr)_22px]",
 } as const;
 
 function CheckCount({ count, to }: { count: number; to: string }): ReactNode {
   return (
     <Link
-      className={`${INLINE_LINK} text-xs leading-6 whitespace-nowrap ${pageQuietText}`}
+      className={`${INLINE_LINK} text-xs leading-prose whitespace-nowrap ${pageQuietText}`}
       data-spec-checks={count}
       tabIndex={-1}
       to={to}
@@ -1233,7 +1207,7 @@ function OtherRow({
   return (
     <div
       aria-level={1}
-      className={`mt-[18px] ml-[300px] min-w-0 rounded-md py-[3px] pr-1.5 pl-[26px] outline-none max-[901px]:ml-0 max-[901px]:pl-0 ${
+      className={`mt-4 min-w-0 rounded-md py-1 pr-1 pl-indent outline-none max-[901px]:pl-0 ${BESIDE_THE_CELLS} ${
         focused ? pageFocusedRow : ""
       }`}
       data-editable={editable ? "" : undefined}
@@ -1248,13 +1222,13 @@ function OtherRow({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <p className={`text-xs leading-5 ${pageQuietText}`} {...pageChrome}>
+      <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
         {NODE_TYPE_NAMES[node.type]}
       </p>
       {editing !== undefined ? (
         <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
       ) : (
-        <div className={`text-[15px] leading-6 ${pageWordsText}`} data-node-words="" ref={words}>
+        <div className={`text-sm leading-prose ${pageWordsText}`} data-node-words="" ref={words}>
           <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
         </div>
       )}
@@ -1266,12 +1240,7 @@ function OtherRow({
 function RowReport({ line }: { line: string | undefined }): ReactNode {
   if (line === undefined) return null;
   return (
-    <p
-      className={`text-xs leading-5 ${pageMutedText}`}
-      data-row-report=""
-      role="status"
-      {...pageChrome}
-    >
+    <p className={`text-xs ${pageMutedText}`} data-row-report="" role="status" {...pageChrome}>
       {line}
     </p>
   );
@@ -1291,7 +1260,7 @@ function Because({
   const after = decision?.by !== undefined || decision?.at !== undefined || changed;
   return (
     <p
-      className={`mb-0.5 min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}
+      className={`mb-1 min-w-0 text-xs [overflow-wrap:anywhere] ${pageQuietText}`}
       data-spec-because=""
     >
       {decision === undefined ? null : (
@@ -1318,22 +1287,15 @@ function Because({
             </Link>
           )}
           {after ? <span {...pageChrome}> — </span> : null}
-          {dotted([
-            {
-              drawn: decision.by !== undefined,
-              key: "author",
-              part: <Author actor={decision.by} />,
-            },
-            { key: "day", part: decision.at === undefined ? null : <Day at={decision.at} /> },
-            {
-              key: "changed",
-              part: changed ? (
-                <span data-spec-changed-since="" {...pageChrome}>
-                  {SPEC_WORDS.changed_since}
-                </span>
-              ) : null,
-            },
-          ])}
+          <Dotted>
+            {decision.by === undefined ? null : <Author actor={decision.by} />}
+            {decision.at === undefined ? null : <Day at={decision.at} />}
+            {changed ? (
+              <span data-spec-changed-since="" {...pageChrome}>
+                {SPEC_WORDS.changed_since}
+              </span>
+            ) : null}
+          </Dotted>
         </>
       )}
       {statement.alsoShapedBy.length === 0 ? null : (

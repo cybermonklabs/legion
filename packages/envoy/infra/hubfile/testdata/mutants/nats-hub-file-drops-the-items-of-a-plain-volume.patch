@@ -1,0 +1,14 @@
+# nats-hub-file-drops-the-items-of-a-plain-volume: a volume that is one ConfigMap is read by the keys auth.conf and nats.conf, not by the keys that its items name.
+# package: ./infra/hubfile/
+# must fail: TestAFileThatIsNotOneWholeFileIsRefused/another_key_than_the_one_that_an_item_of_a_plain_volume_names
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -224,7 +224,7 @@
+ 	}
+ 	switch volume := volumes[0]; {
+ 	case volume.ConfigMap != nil:
+-		return volume.Name, []corev1.VolumeProjection{{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: volume.ConfigMap.LocalObjectReference, Items: volume.ConfigMap.Items}}}, nil
++		return volume.Name, []corev1.VolumeProjection{{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: volume.ConfigMap.LocalObjectReference}}}, nil
+ 	case volume.Projected != nil:
+ 		return volume.Name, volume.Projected.Sources, nil
+ 	}

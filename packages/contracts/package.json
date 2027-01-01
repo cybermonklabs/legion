@@ -26,6 +26,18 @@
       "browser": "./src/agent-stream.ts",
       "default": "./dist/agent-stream.js"
     },
+    "./agent-stream-constants": {
+      "types": "./src/agent-stream-constants.ts",
+      "bun": "./src/agent-stream-constants.ts",
+      "browser": "./src/agent-stream-constants.ts",
+      "default": "./dist/agent-stream-constants.js"
+    },
+    "./agent-stream-tools": {
+      "types": "./src/agent-stream-tools.ts",
+      "bun": "./src/agent-stream-tools.ts",
+      "browser": "./src/agent-stream-tools.ts",
+      "default": "./dist/agent-stream-tools.js"
+    },
     "./check-results-words": {
       "types": "./src/check-results-words.ts",
       "bun": "./src/check-results-words.ts",
@@ -170,6 +182,18 @@
       "browser": "./src/dispatch-api-v2.ts",
       "default": "./dist/dispatch-api-v2.js"
     },
+    "./dispatch-api-internal": {
+      "types": "./src/dispatch-api-internal.ts",
+      "bun": "./src/dispatch-api-internal.ts",
+      "browser": "./src/dispatch-api-internal.ts",
+      "default": "./dist/dispatch-api-internal.js"
+    },
+    "./dispatch-api-test-hooks": {
+      "types": "./src/dispatch-api-test-hooks.ts",
+      "bun": "./src/dispatch-api-test-hooks.ts",
+      "browser": "./src/dispatch-api-test-hooks.ts",
+      "default": "./dist/dispatch-api-test-hooks.js"
+    },
     "./dispatch-tools": {
       "types": "./src/dispatch-tools.ts",
       "bun": "./src/dispatch-tools.ts",
@@ -199,6 +223,12 @@
       "bun": "./src/legion-api.ts",
       "browser": "./src/legion-api.ts",
       "default": "./dist/legion-api.js"
+    },
+    "./legion-wake-report": {
+      "types": "./src/legion-wake-report.ts",
+      "bun": "./src/legion-wake-report.ts",
+      "browser": "./src/legion-wake-report.ts",
+      "default": "./dist/legion-wake-report.js"
     },
     "./launcher": {
       "types": "./src/launcher.generated.ts",
@@ -265,17 +295,24 @@
       "bun": "./src/text-cut.ts",
       "browser": "./src/text-cut.ts",
       "default": "./dist/text-cut.js"
+    },
+    "./whole-list": {
+      "types": "./src/whole-list.ts",
+      "bun": "./src/whole-list.ts",
+      "browser": "./src/whole-list.ts",
+      "default": "./dist/whole-list.js"
     }
   },
   "main": "dist/index.js",
   "types": "src/index.ts",
   "scripts": {
     "gen:go": "bun run scripts/gen-go.ts",
+    "gen:go:envoy-web": "bun run scripts/gen-go.ts --envoy-web-only",
     "check:go": "bun run scripts/gen-go.ts --check",
     "gen:api": "bun run scripts/gen-api.ts",
-    "build": "bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/lazy-schema.ts src/legion-api.ts src/launcher.generated.ts src/envoy-native.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/check-results-words.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/going.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts --root src --outdir dist --target bun --format esm",
-    "build:dispatch": "bun build src/index.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/actor-label.ts src/agent-stream.ts src/check-results-words.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/going.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/http-status.ts src/legion-api.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts --root src --outdir dist --target bun --format esm",
-    "typecheck": "bun scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
+    "build": "bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-api-internal.ts src/dispatch-api-test-hooks.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/lazy-schema.ts src/legion-api.ts src/legion-wake-report.ts src/launcher.generated.ts src/envoy-native.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/agent-stream-constants.ts src/agent-stream-tools.ts src/check-results-words.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/going.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts src/whole-list.ts --root src --outdir dist --target bun --format esm",
+    "build:dispatch": "bun build src/index.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-api-internal.ts src/dispatch-api-test-hooks.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/actor-label.ts src/agent-stream.ts src/agent-stream-constants.ts src/agent-stream-tools.ts src/check-results-words.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/going.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/http-status.ts src/legion-api.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts src/whole-list.ts --root src --outdir dist --target bun --format esm",
+    "typecheck": "bun scripts/gen-api.ts && bun x --no-install tsgo --noEmit && bun x --no-install tsgo --noEmit -p tsconfig.readers.json",
     "test": "bun test --timeout 20000 --preload @legion/test-fixtures/row-deadline",
     "lint": "bunx biome check src/ schemas/"
   },

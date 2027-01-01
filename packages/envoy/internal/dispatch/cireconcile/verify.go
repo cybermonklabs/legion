@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -108,6 +107,7 @@ type verifyFailure struct {
 	stream        int64
 	claimID       string
 	failures      int
+	jobs          int
 	retryAt       time.Time
 	gaveUp        bool
 	unmarked      bool
@@ -177,8 +177,8 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // after a failed answer, and verifyRetry as the longest wait after a held one.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
-// has not finished, quiet long enough that the webhook of its end may be lost, or on a suite whose
-// re-run ended short of the runs GitHub counts in it.
+// has not finished, or for what a suite of it lacks, quiet long enough that the webhook of its end
+// may be lost, or on a suite whose re-run ended short of the runs GitHub counts in it.
 //
 // For a suite short in a later attempt (cistore.HeadRecord.ShortReruns) the answer also lists the
 // jobs of its workflow run's latest attempt, once, and writes onto each check run it read the
@@ -188,10 +188,12 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // other ids, so it places none of the runs read, and the head stays held. A job list GitHub
 // refuses for good (a 403 that is no rate limit, a 404) is logged and leaves the runs unplaced:
 // what was read is written, and the listener asks again on its own waits. Any other failure of the
-// list has the head read again after the backoff, and is passed over in the same way once the
-// request has failed rerunJobsTries times in a row, so a list that keeps failing is read only as
-// long as the listener asks. A verify request passes it over at once: the settlement it holds back
-// waits on no job's attempt. A rate limit is never passed over.
+// list has the head read again after the backoff, and is passed over in the same way at its
+// rerunJobsTries-th failure since the head was last read whole, so a list that keeps failing is
+// read only as long as the listener asks. Until then the read writes nothing, so what else it
+// found, such as the end of another run, waits for those tries too. A verify request passes the
+// list over at once: the settlement it holds back waits on no job's attempt. A rate limit is never
+// passed over.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	clock, interval := r.deadlineClock(), r.every(VerifyInterval)
 	next := clock.Now().Add(interval)
@@ -334,7 +336,9 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 func (r *Reconciler) queueRequests(places []verifyPlace, reads []contracts.CIReadRequest) answerQueue {
 	queue := answerQueue{waiting: make([]waitingRequest, 0, len(places)+len(reads))}
 	for _, place := range places {
-		queue.waiting = append(queue.waiting, r.waitingVerify(place.Request, place.At()))
+		waiting := r.waitingVerify(place.Request, place.At())
+		waiting.alreadyAnswered = place.Answered
+		queue.waiting = append(queue.waiting, waiting)
 	}
 	for _, request := range reads {
 		waiting := waitingRequest{at: request.Created, head: request.Head, revision: request.Revision, read: true, readRequest: request}
@@ -379,9 +383,7 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 			if queue.busy == 0 {
 				break
 			}
-			if hooks := r.hooks; hooks != nil && hooks.answersWait != nil {
-				hooks.answersWait(queue.busy)
-			}
+			r.hooks.runBeforeAnswerWait(queue.busy)
 			queue.end(<-ended)
 			continue
 		}
@@ -400,13 +402,17 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 				queue.requeue(r.waitingVerify(request, written))
 				continue
 			}
-			answer = func(ctx context.Context) bool { return r.verify(ctx, writer, request) }
+			answer = func(ctx context.Context) bool {
+				if taken.alreadyAnswered {
+					r.doneVerifying(ctx, writer, request)
+					return true
+				}
+				return r.verify(ctx, writer, request)
+			}
 		}
 		end := heads.begin(taken.head)
 		queue.start(taken.limited)
-		if hooks := r.hooks; hooks != nil && hooks.takenUp != nil {
-			hooks.takenUp(taken.head, taken.read)
-		}
+		r.hooks.runAfterTakenUp(taken.head, taken.read)
 		var limitedBy time.Time
 		if taken.limited {
 			limitedBy = startBy
@@ -495,16 +501,17 @@ func (r *Reconciler) finishAttempt(ctx context.Context, request waitingRequest, 
 }
 
 type waitingRequest struct {
-	at          time.Time
-	due         time.Time
-	tried       time.Time
-	head        contracts.CIHead
-	revision    uint64
-	read        bool
-	limited     bool
-	taken       bool
-	verify      contracts.CIVerifyRequest
-	readRequest contracts.CIReadRequest
+	at              time.Time
+	due             time.Time
+	tried           time.Time
+	head            contracts.CIHead
+	revision        uint64
+	read            bool
+	limited         bool
+	taken           bool
+	alreadyAnswered bool
+	verify          contracts.CIVerifyRequest
+	readRequest     contracts.CIReadRequest
 }
 
 type answerQueue struct {
@@ -627,6 +634,7 @@ func verifyHeadKey(head contracts.CIHead) string {
 type requestedRead struct {
 	what     string
 	err      error
+	jobs     bool
 	stopped  bool
 	goOn     bool
 	changed  bool
@@ -648,11 +656,13 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	}
 	pull := pullHead{token: token, scope: scope, owner: head.Owner, repo: head.Repo, number: head.Number, sha: head.SHA, statuses: statuses}
 	answer, err := r.readWhole(ctx, pull, c)
+	jobs := false
 	if err == nil {
 		held, _ := writer.ReadHead(head.Owner, head.Repo, head.Number, head.SHA)
 		err = r.readWorkflowRuns(ctx, pull, held, &answer, c)
 		if err == nil {
 			err = r.readRerunJobs(ctx, pull, held, lastTry, &answer, c)
+			jobs = err != nil
 		}
 	}
 	if err != nil {
@@ -662,7 +672,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		if ctx.Err() != nil {
 			return requestedRead{stopped: true}
 		}
-		return requestedRead{what: "GitHub's answer for the head was not read whole", err: err}
+		return requestedRead{what: "GitHub's answer for the head was not read whole", err: err, jobs: jobs}
 	}
 	// The answer of a verify request is two writes in this order, never one: what GitHub answered
 	// (record, the runs in one compare-and-swap), and then V0 as the record's verified_rev
@@ -702,7 +712,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 			if ctx.Err() != nil {
 				return requestedRead{stopped: true}
 			}
-			return requestedRead{what: "the pull request's head was not read under its lock", err: err}
+			return requestedRead{what: "the pull request's head was not read under its lock, or the lock ended before the write did", err: err}
 		}
 		if !wrote {
 			return requestedRead{changed: true, standing: standing}
@@ -1293,7 +1303,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return true
 	}
 	var c counts
-	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.failures+1 >= rerunJobsTries, &c, nil)
+	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.jobs+1 >= rerunJobsTries, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
 	if !read.stopped && read.err == nil {
 		decided = true
@@ -1310,6 +1320,9 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return read.goOn
 	}
 	if read.err != nil {
+		if read.jobs {
+			failed.jobs++
+		}
 		fail(read.what, read.err)
 		return true
 	}
@@ -1432,11 +1445,10 @@ func verifyRetryAfter(failures int) time.Duration {
 // behind it (githubapp.ErrRepositoryUnreadable, which githubapp.CheckRepositoryResponse makes of
 // both, so no *githubapp.StatusError carries them), or 410, a page past githubapp's response
 // limit, a listing that does not end within maxPages, or the bound's refusal of the answer's own
-// write (bus.ErrTooLarge from MarkVerified, where the stamp alone would take the record past its
-// bound, and the store writes it marked Overflowed). A write of what GitHub answered past the
-// record's bound never reaches here: record takes it as written (refused), the store writes the
-// record marked Overflowed, and what ends that episode is the listener letting its claim go on an
-// Overflowed record (cistore's checkVerify).
+// write (bus.ErrTooLarge from MarkVerified, where the record is Overflowed already, or the stamp
+// alone would take it past its bound and the store writes it marked Overflowed). A write of what
+// GitHub answered past the record's bound never reaches here: record takes it as written
+// (refused), and the store writes the record marked Overflowed.
 func permanentVerifyFailure(err error) bool {
 	var tooLarge *githubapp.ResponseTooLargeError
 	var status *githubapp.StatusError

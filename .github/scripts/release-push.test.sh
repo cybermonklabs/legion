@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for release support: validated assets, provider releases, comparison pins,
-# notices, private-name checks and Changie fragment checks.
+# notices and Changie fragment checks.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -19,52 +19,6 @@ trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
-
-# The leak guard's engine seam. .github/scripts/release-push.sh runs this
-# repository's private-name rules over what each write to GitHub publishes,
-# through the gitleaks it fetches unless $RELEASE_PUSH_LEAK_ENGINE names an
-# engine to run instead. The archive-reuse cases package this stand-in in a
-# fixture archive. The other cases run it directly. It reads the flags the
-# lane passes and exits 1 when the rule file is missing or holds no `title =`
-# line, as gitleaks exits 1 when it
-# cannot load its configuration, and otherwise exits the --exit-code value when
-# standard input holds $LEAK_REFUSE and 0 when it does not. It writes a line of
-# its own on stderr when it refuses, which no refusal of the lane's may repeat.
-# $leak_refuse is what the harness puts in LEAK_REFUSE for the next run; empty,
-# which is how every case but the leak-guard ones leaves it, passes everything.
-mkdir -p "$work/bin"
-cat > "$work/bin/leak-engine" <<'ENGINE'
-#!/usr/bin/env bash
-config='' code=1
-while [ $# -gt 0 ]; do
-  case $1 in
-    --config) config=$2; shift 2 ;;
-    --exit-code) code=$2; shift 2 ;;
-    *) shift ;;
-  esac
-done
-material=$(cat)
-grep -q '^title = ' "$config" 2> /dev/null || exit 1
-if [ -n "${LEAK_REFUSE:-}" ] && [[ $material == *"$LEAK_REFUSE"* ]]; then
-  echo "the stand-in engine found something" >&2
-  exit "$code"
-fi
-exit 0
-ENGINE
-chmod +x "$work/bin/leak-engine"
-export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
-leak_refuse=''
-# A private internal host the rule file refuses, invented and spelled in
-# pieces so no line of this file carries it whole, as
-# check-private-names.test.sh spells its own fixtures. The refusing cases plant
-# it in what a write publishes.
-leak_internal="internal"
-leak_host="quartz-lantern.$leak_internal.marble-otter"
-leak_rules_file="$script_dir/../private-names.toml"
-leak_rules_into() {
-  mkdir -p "$1/.github"
-  cp "$leak_rules_file" "$1/.github/private-names.toml"
-}
 
 identity() {
   git -C "$1" config user.name "release test"
@@ -163,7 +117,6 @@ deploy_run() {
   left=$(find "$dir/tmp" -mindepth 1 | wc -l)
 }
 
-echo "Case 11: release creates a missing release, publishes a draft, and reuses a published one"
 # The stub gh, first on PATH. It logs each call to $GH_TEST_DIR/calls as one
 # line, each argument in brackets, so an argument the script splits or joins
 # shows up as a different log line. The REST tag route (`gh api
@@ -182,9 +135,7 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # where the case wrote $GH_TEST_DIR/views, answers its n-th read with the n-th
 # line of that file (the last line again once they run out): `404` refuses the
 # read as gh refuses a release GitHub does not show, and any other line names
-# the file under $GH_TEST_DIR that read prints; and
-# `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
-# the lane reads back before it publishes it. An upload, edit or create fails
+# the file under $GH_TEST_DIR that read prints. An upload, edit or create fails
 # when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
 # asset name taken since gh read the release (422, already_exists) where it is
 # upload-taken. An upload without --clobber of a file named as one of
@@ -241,9 +192,7 @@ case "$1 $2" in
       esac
     fi ;;
   "release view")
-    if [[ " $* " == *" --json name,body "* ]]; then
-      cat "$GH_TEST_DIR/name.md" "$GH_TEST_DIR/body.md"
-    elif [[ " $* " == *" --json body -q .body "* ]]; then
+    if [[ " $* " == *" --json body -q .body "* ]]; then
       if [ -s "$GH_TEST_DIR/views" ]; then
         reads=$(grep -c '^\[release\]\[view\].*\[--json\]\[body\]' "$GH_TEST_DIR/calls")
         answers=$(wc -l < "$GH_TEST_DIR/views")
@@ -257,7 +206,7 @@ case "$1 $2" in
         cat "$GH_TEST_DIR/body.md"
       fi
     else
-      echo "view without --json name,body or --json body: $*" >&2
+      echo "view without --json body: $*" >&2
       exit 3
     fi ;;
   "release upload" | "release edit" | "release create")
@@ -289,16 +238,6 @@ GH
 chmod +x "$work/bin/gh"
 argv() { printf '[%s]' "$@"; }
 rest_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq .draft)
-# The assets these cases name, as the files they are: the leak guard lists an
-# asset's members, and an asset it cannot list is a setup failure, not a pass.
-# The draft the lane reads back before publishing is $work/name.md and
-# $work/body.md, which the release-section cases below overwrite for their own.
-mkdir -p "$work/asset-tree/dist"
-printf 'built\n' > "$work/asset-tree/dist/index.js"
-tar -czf "$work/a.tgz" -C "$work/asset-tree" dist
-cp "$work/a.tgz" "$work/b.tgz"
-printf 'Pkg v1.0.1\n' > "$work/name.md"
-printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
 echo "Case 11, add-asset: one new asset on a published release, never over one it holds"
 # The same stub gh. add_asset_run <state> <fail> <arg>... runs `release-push.sh add-asset <arg>...`
 # with the published release holding the assets $held_assets names and answering $draft_field for
@@ -313,7 +252,7 @@ add_asset_run() {
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
     GH_TEST_FAIL="$fail" GH_TEST_ASSETS="${held_assets:-}" GH_TEST_DRAFT="${draft_field:-}" \
-    LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
+    PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
@@ -602,7 +541,7 @@ git -C "$pp/a" config user.name "pin fixture"
 git -C "$pp/a" config user.email "pin-fixture@example.com"
 git -C "$pp/a" commit -q --allow-empty -m "before the release"
 old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
-printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
+printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nBASE_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
   > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" add -A
 git -C "$pp/a" commit -q -m "the release"
@@ -669,17 +608,7 @@ cat > "$pp/bin/rm" <<'RM'
 git --version > /dev/null
 exec "$PIN_REAL_RM" "$@"
 RM
-cat > "$pp/bin/leak-engine" <<'ENGINE'
-#!/usr/bin/env bash
-git --version > /dev/null
-if [ -s "$PIN_GIT_KEYS" ]; then
-  printf 'key\n' >> "$PIN_GUARD_CALLS"
-else
-  printf 'guard\n' >> "$PIN_GUARD_CALLS"
-fi
-exec "$PIN_REAL_LEAK_ENGINE" "$@"
-ENGINE
-chmod +x "$pp/bin/git" "$pp/bin/rm" "$pp/bin/leak-engine"
+chmod +x "$pp/bin/git" "$pp/bin/rm"
 pin_real_git=$(command -v git)
 pin_real_rm=$(command -v rm)
 push_pin() {
@@ -689,17 +618,13 @@ push_pin() {
   : > "$pp/fetches"
   : > "$pp/lookups"
   : > "$pp/git-keys"
-  : > "$pp/guard-calls"
   deploy_run "${pin_clone:-$pp/a}" GITHUB_SHA="$release" PATH="$pp/bin:$PATH" PIN_REAL_GIT="$pin_real_git" PIN_REAL_RM="$pin_real_rm" \
     PIN_TAG="$tag" PIN_LOOKUPS="$pp/lookups" PIN_LOOKUP_MODE= PIN_FETCH_FAIL= \
-    PIN_FETCH_KEYS="$pp/fetch-keys" PIN_FETCHES="$pp/fetches" PIN_GIT_KEYS="$pp/git-keys" PIN_SOURCE_READ= PIN_SOURCE_MODE= \
-    RELEASE_PUSH_LEAK_ENGINE="$pp/bin/leak-engine" PIN_REAL_LEAK_ENGINE="$work/bin/leak-engine" \
-    PIN_GUARD_CALLS="$pp/guard-calls" "$@" -- push-pin "$tag"
+    PIN_FETCH_KEYS="$pp/fetch-keys" PIN_FETCHES="$pp/fetches" PIN_GIT_KEYS="$pp/git-keys" PIN_SOURCE_READ= PIN_SOURCE_MODE= "$@" -- push-pin "$tag"
   fetch_keys=$(<"$pp/fetch-keys")
   fetches=$(<"$pp/fetches")
   lookups=$(<"$pp/lookups")
   git_keys=$(<"$pp/git-keys")
-  guard_calls=$(<"$pp/guard-calls")
 }
 # The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
 # and takes one with the key there.
@@ -737,10 +662,8 @@ check "pushes: the clone's HEAD, index and work tree are as they were" \
   "$(is "$(git -C "$pp/a" rev-parse HEAD)|$(git -C "$pp/a" status --porcelain)" "$release|")"
 check "pushes: the key and the pinned host keys were owner-only while the push ran" \
   "$(contains "$seen" '^600 key$')"
-check "pushes: the Git observer sees the key after the guard permits the push" \
+check "pushes: the Git observer sees the key while the push runs" \
   "$(contains "$git_keys" '/key$')"
-check "pushes: no Git call during initial construction or the guard sees the key" \
-  "$([ -n "$guard_calls" ] && [[ $guard_calls != *key* ]] && echo true || echo false)"
 check "pushes: nothing is left in TMPDIR, so the key is gone" "$(is "$left" 0)"
 push_pin legion-envoy-v9.9.9 PIN_LOOKUP_MODE=fail PIN_FETCH_FAIL=1
 check "an existing local tag needs no origin lookup or fetch and produces the same pin commit" \
@@ -867,8 +790,8 @@ for later_tag in legion-envoy-v9.9.10 legion-envoy-v9.9.25; do
     "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
   check "$later_tag: verifies the exact remote tag object without changing remote tags or acquiring unrelated tags" \
     "$(is "$(git -C "$tagless" show-ref --verify --hash "refs/tags/$later_tag")|$(git -C "$pp/origin.git" for-each-ref --format='%(objectname) %(refname)' refs/tags/)|$(git -C "$tagless" tag --list --no-contains "$after")" "$(git -C "$pp/origin.git" show-ref --verify --hash "refs/tags/$later_tag")|$remote_tags|legion-envoy-v9.9.9")"
-  check "$later_tag: the guard still runs, and a rerun that pushes nothing writes no key" \
-    "$([ -n "$guard_calls" ] && is "$git_keys" '' || echo false)"
+  check "$later_tag: a rerun that pushes nothing writes no key" \
+    "$(is "$git_keys" '')"
 done
 for failure in lookup empty peeled-only fetch source malformed head; do
   case $failure in
@@ -951,7 +874,7 @@ partial_pins=packages/envoy/scripts/dispatch-build-pins.txt
 mkdir -p "$partial_pin/source/packages/envoy/scripts" "$partial_pin/tmp"
 git init -q -b main "$partial_pin/source"
 identity "$partial_pin/source"
-printf 'PREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=%s\n' "$old_pin" "$old_pin" \
+printf 'PREVIOUS_RELEASE_COMMIT=%s\nBASE_COMMIT=%s\n' "$old_pin" "$old_pin" \
   > "$partial_pin/source/packages/envoy/scripts/dispatch-build-pins.txt"
 printf 'This unrelated release input must stay absent from the partial clone.\n' > "$partial_pin/source/unrelated"
 git -C "$partial_pin/source" add -A
@@ -981,111 +904,11 @@ check "partial pin construction: only the pins file changes" \
   "$(is "$(git -C "$partial_pin/filtered" diff-tree --no-commit-id --name-only -r "$partial_source" "$filtered_pin")" "$partial_pins")"
 check "partial pin construction: the new pins blob preserves the other pin" \
   "$(is "$(git -C "$partial_pin/filtered" cat-file blob "$filtered_pin:$partial_pins")" \
-    "PREVIOUS_RELEASE_COMMIT=$partial_source"$'\n'"FIRST_ROLLOUT_COMMIT=$old_pin")"
+    "PREVIOUS_RELEASE_COMMIT=$partial_source"$'\n'"BASE_COMMIT=$old_pin")"
 check "partial pin construction: unrelated blob remains unfetched" \
   "$(is "$(contains "$partial_after" "^$unrelated_blob$")" false)"
 
 echo
-echo "Case: the leak guard refuses each write to GitHub, and lets a clean one through"
-# Each write runs this repository's own private-name rules over what it is about to
-# publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
-# the same material: once with a stand-in that finds $leak_host in it, as the rule file's
-# host rule finds it, and once with the same stand-in finding nothing. Refused, the write
-# never reaches gh (or, for the tag and pin pushes, origin), and nothing of the material is published.
-# An asset carrying it in a member name, one carrying it in its own file name and one that is no
-# archive at all, whose bytes are read, each stand for a release's assets: the four archives and
-# the SHA256SUMS a legion or envoy-infra release ships.
-mkdir -p "$work/leak-tree/dist"
-: > "$work/leak-tree/dist/$leak_host.txt"
-tar -czf "$work/leaky-member.tgz" -C "$work/leak-tree" dist
-cp "$work/a.tgz" "$work/$leak_host.tgz"
-printf 'd41d8cd98f00b204e9800998ecf8427e  legion-%s.tar.gz\n' "$leak_host" > "$work/SHA256SUMS"
-printf 'not a gzipped tar at all\n' > "$work/broken.tgz"
-printf 'Pkg v1.0.1\n' > "$work/name.md"
-leak_refuse=$leak_host
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
-check "add-asset's upload, refused over the asset's file name: exits 1, the stub logged the read alone" \
-  "$(is "$rc|$calls" "1|$rest_view")"
-leak_refuse=''
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
-check "add-asset's upload, a passing engine: uploaded, without --clobber" \
-  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo)")"
-
-scan() {
-  set +e
-  out=$(LEAK_REFUSE="$leak_refuse" "${scanner:-$release_push}" scan-release pkg-v1.0.1 "$@" 2>&1)
-  rc=$?
-  set -e
-}
-printf 'Notes naming %s.\n' "$leak_host" > "$work/leaky-notes"
-printf 'Public notes.\n' > "$work/clean-notes"
-leak_refuse=$leak_host
-scan "$work/leaky-notes" "$work/a.tgz"
-check "private names in release notes refuse publishing without printing the name" \
-  "$(is "$rc|$(contains "$out" 'private-name rules refused')|$(contains "$out" "$leak_host")" '1|true|false')"
-scan "$work/clean-notes" "$work/leaky-member.tgz"
-check "private names in archive member names refuse publishing" "$(is "$rc" 1)"
-scan "$work/clean-notes" "$work/SHA256SUMS"
-check "private names in non-archive contents refuse publishing" "$(is "$rc" 1)"
-leak_refuse=''
-scan "$work/clean-notes" "$work/broken.tgz"
-check "an unreadable archive refuses publishing and names its position, not its name" \
-  "$(is "$rc|$(contains "$out" 'asset 1 of 1 could not be listed')|$(contains "$out" 'broken\.tgz')" '1|true|false')"
-scan "$work/clean-notes" "$work/a.tgz"
-check "the same scanner accepts a valid public archive and notes" "$(is "$rc" 0)"
-
-# The network fails after the first write. Change only the archive pin in a
-# fixture copy so the test can use the packaged stand-in without the network.
-mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
-leak_rules_into "$work/scanner-checkout"
-cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
-cp "$work/bin/leak-engine" "$work/gitleaks"
-tar -czf "$work/scanner.tar.gz" -C "$work" gitleaks
-scanner_digest=$(sha256sum "$work/scanner.tar.gz")
-scanner_digest=${scanner_digest%% *}
-scanner_script="$work/scanner-checkout/.github/scripts/release-push.sh"
-while IFS= read -r line; do
-  case $line in
-    leak_engine_sha256=*) printf 'leak_engine_sha256=%s\n' "$scanner_digest" ;;
-    *) printf '%s\n' "$line" ;;
-  esac
-done < "$release_push" > "$scanner_script"
-chmod +x "$scanner_script"
-cat > "$work/bin/curl" <<'CURL'
-#!/usr/bin/env bash
-set -euo pipefail
-while [[ $1 != --output ]]; do shift; done
-[[ ! -e "$GH_TEST_DIR/downloaded-scanner" ]] || exit 22
-touch "$GH_TEST_DIR/downloaded-scanner"
-cp "$GH_TEST_DIR/scanner.tar.gz" "$2"
-CURL
-chmod +x "$work/bin/curl"
-cached_scan() {
-  GITHUB_ACTIONS=true GH_TEST_DIR="$work" PATH="$work/bin:$PATH" RUNNER_TEMP="$1" \
-    RELEASE_PUSH_LEAK_ENGINE='' scanner="$scanner_script" scan "$work/clean-notes" "$work/a.tgz"
-}
-cached_scan "$work/runner"
-check "the first scan downloads and uses a pinned scanner" "$(is "$rc" 0)"
-cached_scan "$work/runner"
-check "another scan in that job reuses the pinned archive" "$(is "$rc" 0)"
-cached_scan "$work/cold-runner"
-check "a separate job refuses a scan during the outage" "$(is "$rc" 1)"
-printf 'not the pinned archive\n' > "$work/runner/release-push-gitleaks-$scanner_digest.tar.gz"
-cached_scan "$work/runner"
-check "the archive bytes are checked again before scanning" \
-  "$(is "$rc|$(contains "$out" 'archive is not the pinned bytes')" '1|true')"
-rm -f "$work/bin/curl"
-
-# The pin push puts the branch's name and the commit's message on GitHub, both of which name the tag.
-leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
-git -C "$pp/a" tag "$leak_pin_tag" "$release"
-pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
-push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
-check "the private-name guard runs and refuses before any key exists, leaving release-pin unchanged" \
-  "$([ "$rc" = 1 ] && [[ $out == *'private-name rules refused'* ]] && [ -n "$guard_calls" ] && [[ $guard_calls != *key* ]] && is "$git_keys|$seen|$left|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "||0|$pin_head_before" || echo false)"
-push_pin "$leak_pin_tag"
-check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
-  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
 echo "Case: check-built accepts a build of the Claude Envoy plugin and refuses what no build holds, writing nothing"
 # The tars are made as a build job makes them (`tar -cf … -C <tree> dist legion`), from a tree
 # each case fills and may doctor. Each run is from an empty directory outside any repository,
@@ -1460,10 +1283,10 @@ legion_targets_run '[]'
 check "an empty list: exits 1 printing nothing, saying so" "$(is "$rc|$out|$err" "1||$empty_list")"
 # Each entry is named as JSON, so an empty one, a padded one and one holding a newline are seen.
 for entry in '""' '" darwin/arm64"' '"darwin/arm64 "' '"/arm64"' '"darwin/"' '"linux/amd64/v3"' \
-  '"Linux/amd64"' '"linux/amd64\ndarwin/arm64"' '1' 'null' '["darwin/arm64"]'; do
+  '"Linux/amd64"' '"linux/amd64\ndarwin/arm64"' '"darwin/arm64\n"' '1' 'null' '["darwin/arm64"]'; do
   legion_targets_run "[\"linux/amd64\", $entry]"
   check "the entry $entry: exits 1 printing nothing, naming it" \
-    "$(is "$rc|$out|$err" "1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list")"
+    "$(is "$rc|$out|$err" "1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, a name of lower-case letters and digits on each side of one /; refusing the list")"
 done
 legion_targets_run '"linux/amd64"'
 check "a legion key that is no list: exits 1 printing nothing, saying it could not read it" \
@@ -1490,6 +1313,124 @@ rc=$?
 set -e
 check "an argument: exits 1 printing nothing, with the usage" \
   "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets$')" '1||true')"
+legion_targets_run '["linux/amd64", "darwin/arm64", "darwin/arm64"]'
+check "a target listed twice: exits 1 printing nothing, naming it" \
+  "$(is "$rc|$out|$err" '1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target "darwin/arm64" is listed twice, and each target is built once; refusing the list')"
+legion_targets_run '["darwin/arm64", "linux/arm64"]'
+check "no linux/amd64: exits 1 printing nothing, saying the smoke test needs it" \
+  "$(is "$rc|$out|$err" '1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no linux/amd64 legion target, and the release smoke-tests the legion build of linux/amd64; refusing the list')"
+
+echo
+echo "Case: infra-targets prints the envoy-infra targets with the checks of legion-targets"
+infra_targets_run() {
+  printf '{\n  "envoy-infra": %s\n}\n' "$1" > "$lt/.github/envoy-infra-targets.json"
+  set +e
+  out=$("$lt/.github/scripts/release-push.sh" infra-targets 2>"$lt/err")
+  rc=$?
+  set -e
+  err=$(<"$lt/err")
+}
+infra_refusal='::error file=.github/envoy-infra-targets.json::release-push.sh infra-targets:'
+infra_targets_run '["linux/amd64", "darwin/arm64"]'
+check "the real shape: exits 0, printing each target on a line of its own in the list's order" \
+  "$(is "$rc|$out|$err" $'0|linux/amd64\ndarwin/arm64|')"
+infra_targets_run '["darwin/arm64"]'
+check "no linux/amd64: exits 1 printing nothing, saying the smoke test needs it" \
+  "$(is "$rc|$out|$err" "1||$infra_refusal .github/envoy-infra-targets.json lists no linux/amd64 envoy-infra target, and the release smoke-tests the envoy-infra build of linux/amd64; refusing the list")"
+printf '{"envoy-infra": ["linux/amd64"]}\n{"envoy-infra": ["darwin/arm64"]}\n' > "$lt/.github/envoy-infra-targets.json"
+set +e
+out=$("$lt/.github/scripts/release-push.sh" infra-targets 2>"$lt/err")
+rc=$?
+set -e
+check "a file of two JSON documents: exits 1 printing nothing, saying so" \
+  "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error file=\.github/envoy-infra-targets\.json::release-push\.sh infra-targets: could not read the envoy-infra targets of .*it holds 2 JSON documents, not one')" '1||true')"
+
+echo
+echo "Case: gather-assets moves exactly the archives of each artifact, named by its target's index, into a new directory"
+ga="$work/gather-assets"
+gather_run() {
+  local layout=$1 entry
+  shift
+  rm -rf "$ga" && mkdir -p "$ga"
+  [ "$layout" = absent ] || mkdir "$ga/dl"
+  for entry in $layout; do
+    [ "$entry" != absent ] || continue
+    if [[ $entry == */ ]]; then
+      mkdir -p "$ga/dl/$entry"
+      continue
+    fi
+    mkdir -p "$(dirname "$ga/dl/${entry%:empty}")"
+    if [[ $entry == *:empty ]]; then
+      : > "$ga/dl/${entry%:empty}"
+    else
+      printf '%s\n' "$entry" > "$ga/dl/$entry"
+    fi
+  done
+  set +e
+  out=$(cd "$ga" && "$release_push" gather-assets "$@" 2>&1)
+  rc=$?
+  set -e
+  gathered=$(cd "$ga" && { [ ! -d out ] || find out -type f -o -type d -empty; } | LC_ALL=C sort | tr '\n' ' ')
+  downloaded=$(cd "$ga" && { [ ! -d dl ] || find dl -type f; } | LC_ALL=C sort | tr '\n' ' ')
+}
+ga_args=(dl out a- 'x-{}.tgz' 'y-{}.tgz' -- linux/amd64 darwin/arm64)
+ga_good='a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-1/x-darwin-arm64.tgz a-1/y-darwin-arm64.tgz'
+gather_run "$ga_good" "${ga_args[@]}"
+check "each artifact holds its target's archives: exits 0, moving all four into out" \
+  "$(is "$rc|$out|$gathered|$(<"$ga/out/x-darwin-arm64.tgz")" '0||out/x-darwin-arm64.tgz out/x-linux-amd64.tgz out/y-darwin-arm64.tgz out/y-linux-amd64.tgz |a-1/x-darwin-arm64.tgz')"
+gather_run "$ga_good a-extra/x-linux-amd64.tgz" "${ga_args[@]}"
+check "an artifact of another name, holding an archive of the same name: refused, naming it, nothing moved" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds artifacts the build does not upload: a-extra|")"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz" "${ga_args[@]}"
+check "an artifact missing: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl lacks the artifacts a-1|")"
+gather_run absent "${ga_args[@]}"
+check "nothing downloaded, so no dl: refused, naming every artifact" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl lacks the artifacts a-0 a-1|")"
+gather_run "$ga_good a-0/z.tgz" "${ga_args[@]}"
+check "a file the build does not make: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl/a-0 holds what the build of linux/amd64 does not make: z.tgz|")"
+gather_run "a-0/x-darwin-arm64.tgz a-0/y-darwin-arm64.tgz a-1/x-linux-amd64.tgz a-1/y-linux-amd64.tgz" "${ga_args[@]}"
+check "each artifact holding another target's archives: refused" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push\.sh gather-assets: dl/a-0 lacks x-linux-amd64\.tgz y-linux-amd64\.tgz$')|$gathered" "1|true|")"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-1/x-darwin-arm64.tgz a-1/y-darwin-arm64.tgz:empty" "${ga_args[@]}"
+check "an empty archive: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl/a-1/y-darwin-arm64.tgz is empty|")"
+gather_run "$ga_good" "${ga_args[@]}"
+set +e
+out=$(cd "$ga" && "$release_push" gather-assets "${ga_args[@]}" 2>&1)
+rc=$?
+set -e
+check "a directory to gather into that is there already: refused" \
+  "$(is "$rc|$out" "1|::error::release-push.sh gather-assets: out is there already; gather-assets makes it")"
+ga_one=(dl out a- 'x-{}.tgz' 'y-{}.tgz' -- linux/amd64)
+gather_run "x-linux-amd64.tgz y-linux-amd64.tgz" "${ga_one[@]}"
+check "one target, its one artifact downloaded straight into dl, as download-artifact does for one match: exits 0, moving both" \
+  "$(is "$rc|$out|$gathered" '0||out/x-linux-amd64.tgz out/y-linux-amd64.tgz ')"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz" "${ga_one[@]}"
+check "one target, its artifact in a directory of its own: exits 0, moving both" \
+  "$(is "$rc|$out|$gathered" '0||out/x-linux-amd64.tgz out/y-linux-amd64.tgz ')"
+gather_run "x-linux-amd64.tgz y-linux-amd64.tgz z.tgz" "${ga_one[@]}"
+check "one target, one artifact straight in dl with a file the build does not make: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds what the build of linux/amd64 does not make: z.tgz|")"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-extra/x-linux-amd64.tgz" "${ga_one[@]}"
+check "one target and an artifact of another name: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds artifacts the build does not upload: a-extra|")"
+ga_refusal='::error::release-push.sh gather-assets:'
+ga_usage='usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>...'
+ga_kept='dl/a-0/x-linux-amd64.tgz dl/a-0/y-linux-amd64.tgz dl/a-1/x-darwin-arm64.tgz dl/a-1/y-darwin-arm64.tgz '
+gather_run "$ga_good" dl out a- 'x-{}.tgz' linux/amd64
+check "no -- before the targets: refused with the usage, nothing made or moved" \
+  "$(is "$rc|$out|$gathered|$downloaded" "1|$ga_refusal $ga_usage||$ga_kept")"
+gather_run "$ga_good" dl out
+check "fewer than three arguments: refused with the usage, nothing made or moved" \
+  "$(is "$rc|$out|$gathered|$downloaded" "1|$ga_refusal $ga_usage||$ga_kept")"
+gather_run '' dl out a- 'x-{}.tgz' --
+check "no target after --: refused, saying so, nothing made" \
+  "$(is "$rc|$out|$gathered" "1|$ga_refusal no <target> follows --; $ga_usage|")"
+gather_run 'a-0/' dl out a- -- linux/amd64
+check "no file before --: refused, saying so, nothing made" \
+  "$(is "$rc|$out|$gathered" "1|$ga_refusal no <file> comes before --; $ga_usage|")"
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"

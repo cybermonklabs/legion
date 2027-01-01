@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A retry of a worker that holds a task launch now ends the Dispatch wait that the launch declared also before the daemon has stored the wait's deadline, and after a deadline that Dispatch did not take. Before, such a retry answered 202 and started nothing, because the wait still held the next launch.
+time: 2026-12-31T07:36:56Z
+custom:
+  Issue: task-retry-wait

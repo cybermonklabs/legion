@@ -5,7 +5,6 @@ import {
   LAUNCHER_SOCKET_VARIABLE,
   launcherSocketPath,
   queryAgentIdentity,
-  queryStartTask,
 } from "../dispatch-launcher-identity";
 import type { LauncherSocket, LauncherWireLine } from "../launcher-client";
 
@@ -120,101 +119,8 @@ describe("queryAgentIdentity", () => {
   });
 });
 
-describe("queryStartTask", () => {
-  test("returns authorized with issue, task, attempt, launch and binding_id on may-start", async () => {
-    const socket = fakeSocket(() => ({
-      id: "req-1",
-      state: "may-start",
-      issue: "INFRA-200",
-      task: "dispatch-identity",
-      attempt: "attempt-abc",
-      launch: 1,
-      binding_id: "bind-xyz",
-    }));
-
-    const result = await queryStartTask(socket);
-    expect(result.state).toBe("may-start");
-    if (result.state === "may-start") {
-      expect(result.issue).toBe("INFRA-200");
-      expect(result.task).toBe("dispatch-identity");
-      expect(result.attempt).toBe("attempt-abc");
-      expect(result.launch).toBe(1);
-      expect(result.binding_id).toBe("bind-xyz");
-    }
-  });
-
-  test("returns wait with reason on wait state", async () => {
-    const socket = fakeSocket(() => ({
-      id: "req-1",
-      state: "wait",
-      reason: "project paused",
-    }));
-
-    const result = await queryStartTask(socket);
-    expect(result.state).toBe("wait");
-    if (result.state === "wait") {
-      expect(result.reason).toBe("project paused");
-    }
-  });
-
-  test("returns none when no task is waiting", async () => {
-    const socket = fakeSocket(() => ({
-      id: "req-1",
-      state: "none",
-    }));
-
-    const result = await queryStartTask(socket);
-    expect(result.state).toBe("none");
-  });
-
-  test("task read only after may-start: start-task before agent refuses", async () => {
-    let agentCalled = false;
-    const socket = fakeSocket((kind) => {
-      if (kind === "start-task") {
-        if (!agentCalled) {
-          return { id: "req-1", state: "none" };
-        }
-        return {
-          id: "req-1",
-          state: "may-start",
-          issue: "INFRA-300",
-          task: "t1",
-          attempt: "r1",
-          launch: 1,
-          binding_id: "b1",
-        };
-      }
-      agentCalled = true;
-      return {
-        id: "req-1",
-        state: "ok",
-        issue: "INFRA-300",
-        task_issue: "INFRA-300",
-        role: "implementer",
-        session: "s1",
-        attempt: "r1",
-        launch: 1,
-        binding_id: "b1",
-        saved: "/tmp/saved",
-      };
-    });
-
-    const firstTry = await queryStartTask(socket);
-    expect(firstTry.state).toBe("none");
-
-    await queryAgentIdentity(socket);
-    const secondTry = await queryStartTask(socket);
-    expect(secondTry.state).toBe("may-start");
-  });
-
-  test("throws when socket is destroyed (kill)", async () => {
-    const socket = rejectingSocket(new Error("launcher socket destroyed"));
-    await expect(queryStartTask(socket)).rejects.toThrow("destroyed");
-  });
-});
-
 describe("declareWait", () => {
-  test("returns answered with status and body", async () => {
+  test("rejects the obsolete launcher answer", async () => {
     const socket = fakeSocket((_kind, _fields) => ({
       id: "req-1",
       state: "answered",
@@ -222,11 +128,9 @@ describe("declareWait", () => {
       body: '{"ok":true}',
     }));
 
-    const result = await declareWait(socket, "wait-key-1");
-    expect(result.state).toBe("answered");
-    if (result.state === "answered") {
-      expect(result.status).toBe(200);
-    }
+    await expect(declareWait(socket, "wait-key-1")).rejects.toThrow(
+      "declare-wait refused: answered"
+    );
   });
 
   test("returns saved when no immediate answer", async () => {

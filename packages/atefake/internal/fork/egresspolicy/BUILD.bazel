@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "egresspolicy",
+    srcs = ["egresspolicy.go"],
+    importpath = "github.com/sjawhar/legion/atefake/internal/fork/egresspolicy",
+    visibility = ["//packages/atefake:__subpackages__"],
+    deps = ["@io_k8s_apimachinery//pkg/api/validate/content"],
+)
+
+filegroup(
+    name = "srcs",
+    srcs = glob(["*.go"]),
+    visibility = ["//packages/atefake:__pkg__"],
+)

@@ -16,9 +16,11 @@ import {
   commandFlags,
   commandName,
   parseCommand,
+  retiredCommand,
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
+import { shellWords } from "@legion/envoy-client/test/shell-words"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
@@ -264,7 +266,7 @@ describe("Codex dispatch tool subcommand classification", () => {
   const BEHAVIORAL_LAUNCHER_COVERAGE: Record<string, true> = {
     agent: true,
     report: true,
-    "start-task": true,
+    "task start": true,
     "declare-wait": true,
   }
   const nonSpecAllowed = new Set(
@@ -281,6 +283,35 @@ describe("Codex dispatch tool subcommand classification", () => {
       (name) => !Object.hasOwn(BEHAVIORAL_LAUNCHER_COVERAGE, name),
     )
     expect(uncovered).toEqual([])
+  })
+
+  test("a command that went is refused with what a Codex session can run in its place, and a write with none says so", () => {
+    const reads = ["constraints", "lenses", "proposed"]
+    const texts = ["constraint", "finding", "lens", "risk"]
+    const changes = ["pointer", "premortem-convert", "settle", "state"]
+    for (const name of [...reads, ...texts, ...changes]) {
+      const method = retiredCommand(name)?.method
+      expect({ name, read: method === undefined }).toEqual({ name, read: reads.includes(name) })
+      const refusal = dispatchToolRefusal([name, "--issue", "DSP-1"]) ?? ""
+      expect(dispatchToolRefusal([name, "--help"])).toBe(refusal)
+      expect(refusal.split("\n")).toHaveLength(1)
+      expect(refusal).not.toContain(`run \`dispatch ${name}\` again`)
+      const calls = [...refusal.matchAll(/: (dispatch .*)$/g)].map((match) =>
+        shellWords(match[1] ?? "").slice(1),
+      )
+      expect({ name, calls: calls.map(([command]) => command) }).toEqual({
+        name,
+        calls: reads.includes(name) ? ["api"] : texts.includes(name) ? ["comment"] : [],
+      })
+      expect(refusal.includes("a Codex session cannot do its job")).toBe(!reads.includes(name))
+      for (const call of calls) {
+        expect(dispatchToolRefusal(call)).toBeUndefined()
+        const readText = (path: string): string => {
+          throw new Error(`unexpected read ${path}`)
+        }
+        expect(parseCommand(call, { readText }).kind).toBe("call")
+      }
+    }
   })
 
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
@@ -423,10 +454,10 @@ describe("Codex dispatch tool subcommand classification", () => {
         "tryExec's call of that exec, bounded in time; its only callers are the three fixed-argv lookups below",
       "../envoy-client/src/dispatch-proxy.ts: started = Bun.spawn([...run.command], {":
         "dispatch proxy's caller-named command, which the tool refuses (`proxy.process`)",
-      '../envoy-client/src/dispatch-launcher-cli.ts: const gitChild = execFile("git", ["ls-remote", "--heads", "--", repository], {':
-        'gitLsRemote, called from checkCommitPushed; the only caller is runReportCommand for implementer role; the repository argument is validated by isValidRepoPath (/^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/, no . or .. segments) and prefixed with "https://github.com/"; argv is the fixed ["ls-remote", "--heads", "--", url]; execFile runs without shell',
-      '../envoy-client/src/dispatch-launcher-cli.ts: const ghChild = execFile("gh", [':
-        'ghQueryPull, called from checkCommitPushed; the only caller is runReportCommand for implementer role; the repository argument is validated by isValidRepoPath and feeds into a fixed API path "repos/{validated}/pulls/{int}"; argv is the fixed ["api", path, "--jq", "{merged: .merged, head_sha: .head.sha}"]; GH_HOST is pinned to "github.com"; execFile runs without shell',
+      '../envoy-client/src/dispatch-launcher-commit-check.ts: const gitChild = spawn("git", ["ls-remote", "--heads", "--", repository], {':
+        'gitLsRemoteHasCommit, called from checkCommitPushed; the only caller is checkReportCommit for implementer role; the repository argument is validated by isValidRepoPath (/^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/, no . or .. segments) and prefixed with "https://github.com/"; argv is the fixed ["ls-remote", "--heads", "--", url]; spawn runs without shell; timeout kills the child',
+      '../envoy-client/src/dispatch-launcher-commit-check.ts: const ghChild = execFile("gh", [':
+        'ghQueryPull, called from checkCommitPushed; the only caller is checkReportCommit for implementer role; the repository argument is validated by isValidRepoPath and feeds into a fixed API path "repos/{validated}/pulls/{int}"; argv is the fixed ["api", path, "--jq", "{merged: .merged, head_sha: .head.sha}"]; GH_HOST is pinned to "github.com"; execFile runs without shell',
     }
     const reviewedExecCalls = [
       'const remoteList = await tryExec(exec, "jj", ["git", "remote", "list"], cwd, REMOTE_LOOKUP_MS);',
@@ -444,7 +475,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect(childProcessImporters.sort()).toEqual(
       [
         "../envoy-client/src/dispatch-cwd.ts",
-        "../envoy-client/src/dispatch-launcher-cli.ts",
+        "../envoy-client/src/dispatch-launcher-commit-check.ts",
       ].sort(),
     )
 
@@ -458,7 +489,7 @@ describe("Codex dispatch tool subcommand classification", () => {
       const steering = commandFlags(tool).filter(
         (flag) =>
           steeringFlag.test(flag) &&
-          !(["deploy", "deploys"].includes(name) && reviewedSteering.includes(flag)),
+          !(["check", "deploy", "deploys"].includes(name) && reviewedSteering.includes(flag)),
       )
       expect({ command: name, steering }).toEqual({ command: name, steering: [] })
     }
@@ -484,7 +515,7 @@ describe("Codex dispatch tool subcommand classification", () => {
       const syntheticAlias = "execFile_control"
       const importLine = `import { execFile as ${syntheticAlias} } from "child_process";`
       const callLine = `    const injectedChild = ${syntheticAlias}("node", ["--version"], {`
-      const launcherMarker = "// ../envoy-client/src/dispatch-launcher-cli.ts"
+      const launcherMarker = "// ../envoy-client/src/dispatch-launcher-commit-check.ts"
       const markerIdx = bundleText.indexOf(launcherMarker)
       expect(markerIdx).toBeGreaterThan(0)
       const afterMarker = bundleText.indexOf("\n", markerIdx) + 1
@@ -529,7 +560,18 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(dispatchToolRefusal(["login", "--device"])).toContain('"login"')
     expect(dispatchToolRefusal(["resend", "/tmp/saved/key.json"])).toContain("not supported")
     expect(dispatchToolRefusal(["agent"])).toBeUndefined()
-    expect(dispatchToolRefusal(["start-task"])).toBeUndefined()
+    expect(dispatchToolRefusal(["start-task"])).toContain("task start")
+    expect(dispatchToolRefusal(["task start"])).toContain("separate element")
+    expect(dispatchToolRefusal(["task start", "extra"])).toContain("separate element")
+    expect(dispatchToolRefusal(["task", "start"])).toBeUndefined()
+    expect(dispatchToolRefusal(["task"])).toContain("not supported")
+    expect(dispatchToolRefusal(["task", "read"])).toContain("not supported")
+    expect(dispatchToolRefusal(["task", "start", "extra"])).toContain(
+      "does not accept extra arguments",
+    )
+    expect(dispatchToolRefusal(["task", "start", "--flag"])).toContain(
+      "does not accept extra arguments",
+    )
     expect(dispatchToolRefusal(["declare-wait", "my-key"])).toBeUndefined()
     expect(dispatchToolRefusal(["logout"])).toContain('"logout"')
     expect(dispatchToolRefusal(["exec", "sh"])).toContain('"exec"')
@@ -739,7 +781,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
         const key = request.headers.get("Idempotency-Key")
         const writeInit =
           key === null ? { status: 201 } : { headers: { "Idempotency-Key": key }, status: 201 }
-        if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
           return Response.json(
             {
               advice: {
@@ -767,7 +809,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
             writeInit,
           )
         }
-        if (request.method === "POST" && /^\/api\/v1\/agents\/[^/]+\/messages$/.test(pathname)) {
+        if (request.method === "POST" && /^\/api\/v2\/agents\/[^/]+\/messages$/.test(pathname)) {
           return Response.json(
             {
               body: "note",
@@ -938,7 +980,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
     const messagePost = dispatchRequests.find(
-      (req) => req.method === "POST" && req.path === "/api/v1/issues/DSP-1/messages",
+      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/messages",
     )
     expect(messagePost?.sessionFromToken).toBe(CALLING_THREAD)
     expect(messagePost?.body).toMatchObject({
@@ -1013,20 +1055,53 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(result.text).toContain("not supported")
   })
 
-  test("allows launcher-socket commands (agent, report, start-task, declare-wait) and spawns a child", async () => {
-    for (const subcommand of ["agent", "report", "start-task", "declare-wait"]) {
+  test("allows launcher-socket commands (agent, report, task start, declare-wait) and spawns a child", async () => {
+    const cases: { label: string; args: string[] }[] = [
+      { label: "agent", args: ["agent"] },
+      { label: "report", args: ["report"] },
+      { label: "task start", args: ["task", "start"] },
+      { label: "declare-wait", args: ["declare-wait"] },
+    ]
+    for (const { label, args } of cases) {
       await rm(runsFile, { force: true })
-      const result = await dispatchAnswer(server?.client, [subcommand])
+      const result = await dispatchAnswer(server?.client, args)
       const runs = await readChildRuns(runsFile)
-      expect({ subcommand, childSpawned: runs.length > 0 }).toEqual({
-        subcommand,
+      expect({ label, childSpawned: runs.length > 0 }).toEqual({
+        label,
         childSpawned: true,
       })
-      expect(runs[0]?.args[0]).toBe(subcommand)
-      expect({ subcommand, toolRefused: result.text.includes("not supported by Codex") }).toEqual({
-        subcommand,
+      expect(runs[0]?.args).toEqual(args)
+      expect({ label, toolRefused: result.text.includes("not supported by Codex") }).toEqual({
+        label,
         toolRefused: false,
       })
+    }
+  })
+
+  test("refuses old spelling start-task, names dispatch task start and spawns no child", async () => {
+    const result = await dispatchAnswer(server?.client, ["start-task"])
+    expect(await readChildRuns(runsFile)).toEqual([])
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain("task start")
+  })
+
+  test("refuses joined single token, unsupported task verbs, extra positionals and flags without spawning a child", async () => {
+    for (const args of [
+      ["task start"],
+      ["task"],
+      ["task", "read"],
+      ["task", "start", "extra"],
+      ["task", "start", "--flag"],
+      ["task start", "extra"],
+      ["task start", "--flag"],
+    ]) {
+      await rm(runsFile, { force: true })
+      const result = await dispatchAnswer(server?.client, args)
+      expect({ args, childRuns: await readChildRuns(runsFile) }).toEqual({
+        args,
+        childRuns: [],
+      })
+      expect(result.isError).toBe(true)
     }
   })
 
@@ -1201,7 +1276,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       CALLING_THREAD,
     ])
     const msgPost = dispatchRequests.find(
-      (req) => req.method === "POST" && req.path === "/api/v1/issues/DSP-1/messages",
+      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/messages",
     )
     expect(msgPost?.body).toMatchObject({ actor: { id: CALLING_THREAD, kind: "session" } })
   })
@@ -1498,7 +1573,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
       fetch(request) {
         const pathname = new URL(request.url).pathname
         requests.push({ method: request.method, path: pathname })
-        if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
           const key = request.headers.get("Idempotency-Key")
           return Response.json(
             {
@@ -1562,7 +1637,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
     expect(existsSync(systemRan) ? await readFile(systemRan, "utf8") : "").toBe(
       `${systemTmux} display-message -p -t %1 #S:#I.#P #{pane_id}\n`,
     )
-    expect(requests).toContainEqual({ method: "POST", path: "/api/v1/issues/DSP-1/messages" })
+    expect(requests).toContainEqual({ method: "POST", path: "/api/v2/issues/DSP-1/messages" })
     expect({ isError: result.isError, stderr: server?.stderr() }).toMatchObject({ isError: false })
     expect(result.text).toContain("[exit 0]")
   })
