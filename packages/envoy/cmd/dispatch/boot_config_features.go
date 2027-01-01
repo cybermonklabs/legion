@@ -154,11 +154,8 @@ func callerAt(choice, asked string, boot bootConfig, problems *settingProblems) 
 		return dispatchenvoy.RoleCaller{}
 	}
 	caller, err := dispatchenvoy.NewRoleCaller(boot.MachineID)
-	if err == nil && bus.ListenerSpelling(boot.MachineID) != boot.MachineID {
-		err = errors.New("its NATS grant names it in an escaped form")
-	}
 	if err != nil {
-		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s, where it is one word with no dot and no slash: %w", machineIDSetting, choice, err))
+		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s, where it is one word with no dot: %w", machineIDSetting, choice, err))
 	}
 	return caller
 }
