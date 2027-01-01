@@ -50,6 +50,9 @@ func Begin(t testing.TB, database *store.Store, hold *Hold) {
 	}
 	hold.Tx = tx
 	testcleanup.Add(t, hold.Release)
+	if _, err := tx.Exec(context.Background(), fmt.Sprintf(`set local lock_timeout = %d`, Wait.Milliseconds())); err != nil {
+		t.Fatalf("bound the waits of the transaction holding %s: %v", hold.Name, err)
+	}
 }
 
 func (h *Hold) Release() {

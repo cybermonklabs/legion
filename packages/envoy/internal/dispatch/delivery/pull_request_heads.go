@@ -636,6 +636,9 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	if err := lockUnfoundItemSources(ctx, tx, []string{head.Repo}, []int{head.Number}, head.itemSources()); err != nil {
 		return headWritten{}, err
 	}
+	if err := lockHeadCommits(ctx, tx, head); err != nil {
+		return headWritten{}, fmt.Errorf("lock the commits of %s#%d: %w", head.Repo, head.Number, err)
+	}
 	if !stored && head.attributionCheck != nil {
 		credited, uncredited := head.attributionRules()
 		if _, err := tx.Exec(ctx, insertHeadForAttribution,
@@ -726,7 +729,7 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 			return headWritten{}, err
 		}
 	} else if applied && head.AttributionComplete {
-		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
+		if err := followHeadIssue(ctx, tx, head); err != nil {
 			return headWritten{}, err
 		}
 	}
@@ -991,19 +994,27 @@ func writeHeadAttributionAndLinkRead(
 	return changes, nil
 }
 
-var followHeadIssue = `
-	with moved as materialized (
-		select stored.repo, stored.number
+var deliveriesToFollow = `select stored.repo, stored.number
 		from delivery_pull_requests stored
 		` + followedHeadJoin("stored") + `
 		where lower(stored.repo) = lower($1) and stored.number = $2 and h.repo = $1
-			and stored.issue_key is distinct from $3::text
-	)` + rowsAheadOfDeliveries + `
-	update delivery_pull_requests pr
-	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
-		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
-	from moved, (select count(*) from runs) held
-	where pr.repo = moved.repo and pr.number = moved.number and pr.issue_key is distinct from $3::text`
+			and stored.issue_key is distinct from $3::text`
+
+func followHeadIssue(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+	var follows bool
+	if err := tx.QueryRow(ctx, `select exists (`+deliveriesToFollow+`)`, head.Repo, head.Number, head.IssueKey).Scan(&follows); err != nil || !follows {
+		return err
+	}
+	batch := &store.LockBatch{}
+	queuePullRequestRowLocks(batch, PullRequestKey{Repo: head.Repo, Number: head.Number})
+	batch.QueueExec("give the delivery the issue of its head", `
+		update delivery_pull_requests pr
+		set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
+			updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
+		from (`+deliveriesToFollow+`) moved
+		where pr.repo = moved.repo and pr.number = moved.number and pr.issue_key is distinct from $3::text`, head.Repo, head.Number, head.IssueKey)
+	return store.SendBatch(ctx, tx, batch)
+}
 
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {

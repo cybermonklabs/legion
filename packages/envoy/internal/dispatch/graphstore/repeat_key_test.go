@@ -285,7 +285,7 @@ func TestAClaimWithOneRepeatedStepWritesNoneOfItsSteps(t *testing.T) {
 				{"a claim that moves it back", heldBy(role, "b", last), []Tuple{step("c", last, false), step("b", last, true)}},
 				{"another claim of the third event, whose retraction is stored", heldBy(role, "d", third), nil},
 			} {
-				arms, params, err := WriteArms(1, nil, nil, []Claim{row.claim})
+				arms, params, err := WriteArms(ctx, 1, nil, nil, []Claim{row.claim})
 				if err != nil {
 					t.Fatalf("build %s: %v", row.name, err)
 				}
@@ -398,14 +398,14 @@ func racedFrame(event int64) Tuple {
 var (
 	racedArms = repeatStatement{name: "the relation, conditional, value and claim arms", build: func(event int64) (string, []any, error) {
 		relation, conditional, value := racedTuples(event)
-		return armsStatement(WriteArmsWhere(1, nil, []Tuple{relation, value}, []Claim{racedClaim(event)},
+		return armsStatement(WriteArmsWhere(context.Background(), 1, nil, []Tuple{relation, value}, []Claim{racedClaim(event)},
 			ConditionalTuples{Where: "true", Tuples: []Tuple{conditional}}))
 	}}
 	racedNodeArm = repeatStatement{name: "the arm of a node", build: func(event int64) (string, []any, error) {
-		return armsStatement(WriteArms(1, []Node{racedNode(event)}, nil, nil))
+		return armsStatement(WriteArms(context.Background(), 1, []Node{racedNode(event)}, nil, nil))
 	}}
 	racedAttributeArm = repeatStatement{name: "the arm of its attributes' values", build: func(event int64) (string, []any, error) {
-		return armsStatement(WriteArms(1, nil, racedAttributes(event), nil))
+		return armsStatement(WriteArms(context.Background(), 1, nil, racedAttributes(event), nil))
 	}}
 	racedFrameAppend = repeatStatement{name: "QueueFrameTuple", build: func(event int64) (string, []any, error) {
 		var batch pgx.Batch
@@ -420,7 +420,7 @@ var (
 )
 
 func claimBefore(event int64) (string, []any, error) {
-	return armsStatement(WriteArms(1, nil, nil, []Claim{heldBy(racedRole(event), "before", event-1)}))
+	return armsStatement(WriteArms(context.Background(), 1, nil, nil, []Claim{heldBy(racedRole(event), "before", event-1)}))
 }
 
 func storesFrame(event int64) []Tuple { return []Tuple{racedFrame(event)} }

@@ -1540,6 +1540,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The repository lock and correction writes share that transaction's 15-second deadline.
   Only the refresh writes the later batches, each in a transaction of its own, and `repository_default_branches.corrections_after` keeps the place, so a request that changes a branch waits for one batch however many finished pull requests the repository has.
   They need no answer of GitHub, so a repository that the App has lost still gets them.
+  A plan that binds pull requests takes their repositories' shared locks in a fixed order before the pull request and issue-owner locks, since a default-branch correction takes its repository's exclusive lock before correcting the issues' events.
+  A pull request that the plan finds bound already needs no such lock.
+
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
@@ -1594,6 +1597,33 @@ The four share one module, which pins their dependency versions, and one image; 
   Dispatch and a listener that does not know the notes pass over them.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
+
+- The triggers that give a row its keys are made from one list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), and nothing reads those keys yet.
+  The stamp of a link starts with a short way (`store/row_security_stamp_plain.go`): a new row takes the project of its own item, and that of the item it names, at once where neither has an owner, a second project or a marker.
+  A new link to a row without keys stays without keys until the fill of its table, which gives it those of the full way.
+  Every other row goes the full way, which finds the locks of the short way held in the same order.
+  A write that states nodes, tuples or references first locks the rows that their stamps read, in one statement and in the order of that list (`store.QueueGraphSourceLocks`), so two writes that cite each other's items cannot deadlock in their stamps.
+
+- A row that finds its source by a value alone, such as a commit or a pull request's number, can be stored while another transaction stores the source.
+  Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
+  A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
+  Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work holds no keys: `pull_request_link_reads` (`RowSecurityBeside`).
+  Every writer about a pull request takes its locks in one order, or two of them deadlock: the lock on its head, the owners of the issues that it credits or notifies, its head rows, the lock on its number, those on its commits by key, its item, the commits that the item retains, the merge groups from the front of the queue, the stagings, the runs of all these with their deploys, the locks on the issues and links that it names and nobody has stored, the heads that task workflows carry of it, the CI rows (workflow runs, check runs, suites, statuses, jobs), and last the change log (`delivery/item_locks.go`, `store/pull_request_item_locks.go`, `cievents/handlers.go`).
+  The stamp of a row about a pull request takes the lock on its item too, which is late where the transaction already holds a row that comes after the item.
+  So a transaction of the merge bot or of the merge window that locks a staging, a merge, an undecided event or a stack lending, and then stores such a row, takes the items of its pull requests before all of them (`store.LockItemsOfRows`).
+  A writer of several rows of CI or several deploys takes the locks on all their commits, groups and runs before the first of them.
+  A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
+
+- A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
+  It stores the projects whose issues claim a pull request that it is about, and two flags: whether no own word of a pull request names an issue, and whether some of those words are not read yet.
+  A null flag means that the row is not filled.
+  The server writes a pull request's stored row with an insert that turns into an update, and PostgreSQL stamps the proposed row first, so that stamp takes the keys of the stored row (`Upserted`).
+
+- A row that names an item which is not found takes a marker as its target, and no project's key can be one.
+  `*` stands on a link whose source is not found (`refs`, `priority_tuples`, `graph_tuples`), and on an event that has no issue, document or project although its type is about one: such a row can name a hidden item, so it is for a reader who sees every project.
+  `!` stands on a copy of an item's words whose item is not found (`embeddings`, `embedding_window_states`, `search_text_versions`): it is for nobody, because the words can be from a direct message between other people.
+  A stored marker counts as not filled, so the row's next stamp gives it its real keys once the item exists.
+  The server writes a link's source before the link, so `*` hides no link that is still being written.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
   No server runs a statement as `dispatch_app` or `dispatch_open`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
@@ -1894,6 +1924,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
+  A results or checks read may omit an observed head's store after 100 ms of lock waiting; a result or status write may omit it after 1 s.
+  Its head stores share that budget across the evidence, repository, head, owner and item locks and across restarted attempts.
+  A plan save cannot omit its head or binding, so neither plan route takes this optional-store budget.
 
 - A close of a Verification that nobody approved, where the close does not write that document itself, starts from the block index and only takes results away.
   Where the document is what its latest version holds and that version is indexed, each check keeps its row.
@@ -2037,17 +2070,28 @@ The four share one module, which pins their dependency versions, and one image; 
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
 
+- A stored row that knows only a commit, such as a deploy, a run or a CI check, follows the source rule of its repository until a pull request has the commit.
+  The first head with that commit gives the row its projects in its own transaction.
+  A merge group takes the projects of the groups in front of it, because it holds their pull requests too, and the walk ends at a commit of the default branch.
+  A push to that branch, a run of it or the tip that the merge window read says that a commit is there.
+  The name of the branch is the one that `RepositoryDefaultBranch` gives, and it is proof for an hour after Dispatch read it.
+  A group keeps what it took when the group in front of it lands later: it can hide too much and never too little.
+  A merge group stays after it has ended, with the time of its end (`destroyed_at`), because the runs and deploys of its commit take their pull requests from it.
+
 - Head writers take the shared repository lock before pull-request and owner locks, so a default-branch correction can take it exclusively before acquiring event owners.
 
 - Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`store.PullRequestHeadLockOf`).
   The writes that change only when something was read or is read again, or why it cannot be read, take none.
+
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
   `pull_request_moves_owed`, the nearest table, says only that a pull request is owed, while a mark also keeps what a deleted row named.
-  A transaction that locks head rows and their item takes the heads first, in the order of their names, and a write under another spelling locks no head but its own.
+  A transaction that locks head rows and their item takes the heads first, in the order of their names, even where it holds the item's own key.
+  A write under another spelling locks no head but its own; the writer under the item's own name locks every spelling before the item's commits.
   While something is hidden from somebody, a request that left a mark through the request pool settles it after its commit, for at most 2 seconds.
   No server opens that pool yet, so a `worker` settles every mark.
+
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
 
 - A write that changes stored runs or deliveries locks their heads, their items, their runs and then the stored deliveries, in that order, before the lock of the delivery change log.
@@ -2072,10 +2116,6 @@ The four share one module, which pins their dependency versions, and one image; 
   A write that stores a head first ends the holds of the head's commits (`commit_pull_reads`), which two pull requests can share.
   The insert of links takes its locks once every row of the statement is in, so the order in which a server stores them makes no difference.
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
-  Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.
-  An observed-word write uses that complete prepared set after locking its rows and takes no new owner there.
-  If the final event set needs another owner, a head write or stored-credit pass rolls back and tries again with the larger set, for at most three attempts; a task-plan save returns a stale conflict instead.
-  None of those paths acquires another event owner while holding its rows.
 
 - `DISPATCH_SESSION_COPY_FORM=on` moves every copy that Dispatch addresses to one session from the session's agent subject onto Dispatch's own form, `notifications.dispatch.agent.<project>.<sid>`; unset, the default, moves none.
   One function chooses the stored subject and envelope topic for every writer (`contracts.DispatchSessionCopyNames`).

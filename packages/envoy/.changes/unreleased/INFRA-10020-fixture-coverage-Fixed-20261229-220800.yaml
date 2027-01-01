@@ -1,0 +1,5 @@
+kind: Fixed
+body: Restore repository, graph and workflow key-maintenance coverage in the staged row-security tests, keep copied-key forgery controls effective, and compare installed functions with the complete registry.
+time: 2026-12-29T22:08:00Z
+custom:
+  Issue: INFRA-10020

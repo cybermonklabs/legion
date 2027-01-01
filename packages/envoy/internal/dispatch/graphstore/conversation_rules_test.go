@@ -474,8 +474,8 @@ func TestTheStatementArmsRefuseRequirementsAndChecks(t *testing.T) {
 		{"a requirement's tuple", nil, []Tuple{r.tuple(id, AttributeText, KindValue, "A rule.", true, alice)}, nil},
 		{"a check's claim", nil, nil, []Claim{{FromKind: KindCheck, FromID: id, Kind: TupleServes, ToKind: KindRequirement, ToID: id, At: r.at, Who: alice}}},
 	} {
-		_, _, armsErr := WriteArms(1, write.nodes, write.tuples, write.claims)
-		_, _, _, uncausedErr := WriteArmsUncaused(1, write.nodes, write.tuples, write.claims)
+		_, _, armsErr := WriteArms(t.Context(), 1, write.nodes, write.tuples, write.claims)
+		_, _, _, uncausedErr := WriteArmsUncaused(t.Context(), 1, write.nodes, write.tuples, write.claims)
 		for _, err := range []error{armsErr, uncausedErr} {
 			if err == nil || !strings.Contains(err.Error(), "never by the arms of a caller's statement") {
 				t.Errorf("%s in a caller's statement arms: %v, want the refusal that sends it to Write", write.name, err)

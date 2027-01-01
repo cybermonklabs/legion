@@ -39,7 +39,7 @@ func readStatedRelations(t *testing.T, database *Store) map[string]statedRelatio
 }
 
 func classProblems(stated string, relations map[string]statedRelation) []string {
-	classes := []string{"project", "owned", "link", "server", "none", "asker", "open"}
+	classes := []string{"project", "owned", "link", "beside", "server", "none", "asker", "open"}
 	areas := []string{"issues", "content", "repositories", "operations"}
 	var problems, names []string
 	for line := range strings.Lines(stated) {

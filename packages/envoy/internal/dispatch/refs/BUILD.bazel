@@ -223,6 +223,7 @@ go_test(
         "node_loads_one_trip_test.go",
         "nohooks_test.go",
         "one_hop_fixture_test.go",
+        "ordinary_save_stamps_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
         "prefix_test.go",
@@ -264,6 +265,9 @@ go_test(
         "scope_test.go",
         "short_card_sources_test.go",
         "source_access_test.go",
+        "source_locks_test.go",
+        "stale_excerpts_meeting_test.go",
+
         "statement_access_test.go",
         "statement_bounds_hooks_test.go",
         "statement_bounds_test.go",
@@ -334,6 +338,8 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/dispatch/text/mentions",

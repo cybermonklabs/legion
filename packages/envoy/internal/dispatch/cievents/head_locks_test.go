@@ -70,8 +70,8 @@ func TestABatchLocksThePullRequestsOfItsCIRowsBeforeItWritesThem(t *testing.T) {
 		newName = "octo-org/new-name"
 		parent  = "upstream/octo-repo"
 	)
-	renamed, filled := newTestRun(9401), newTestRun(9403)
-	renamed.repo, filled.repo = newName, newName
+	renamed, filled, spelled := newTestRun(9401), newTestRun(9403), newTestRun(9405)
+	renamed.repo, filled.repo, spelled.repo = newName, newName, "Octo-Org/Spelled.git"
 	renamedStored, filledStored := renamed, filled
 	renamedStored.repo, renamedStored.sha = oldName, headSHA(3)
 	filledStored.repo, filledStored.sha = oldName, ""
@@ -94,6 +94,8 @@ func TestABatchLocksThePullRequestsOfItsCIRowsBeforeItWritesThem(t *testing.T) {
 	retained := `insert into pull_request_item_heads (repo, number, head_sha, read_via) values ($1, $2, $3, $4)`
 	w.exec(retained, newName, 7, renamed.sha, "")
 	w.exec(retained, parent, 8, renamed.sha, newName)
+	w.exec(retained, "octo-org/spelled", 16, spelled.sha, "")
+	w.exec(retained, parent, 17, spelled.sha, "octo-org/spelled")
 	w.openHead(testRepo, 11, stored.sha)
 	w.openHead(testRepo, 12, headSHA(12))
 	w.openHead(testRepo, 13, headSHA(13))
@@ -102,6 +104,8 @@ func TestABatchLocksThePullRequestsOfItsCIRowsBeforeItWritesThem(t *testing.T) {
 	w.openHead(newName, 90, headSHA(97))
 	w.openHead(parent, 91, renamed.sha)
 	w.exec(retained, parent, 92, renamed.sha, "")
+	w.exec(retained, "octo-org/spelled.git", 93, spelled.sha, "")
+	w.exec(retained, parent, 94, spelled.sha, "octo-org/spelled.git")
 
 	requireBatchLocks(t, w.pool, Default(), []Message{
 		delivery(t, recorded(t, "completed", renamed, nil), 10),
@@ -111,7 +115,8 @@ func TestABatchLocksThePullRequestsOfItsCIRowsBeforeItWritesThem(t *testing.T) {
 		jobDeliveryOf(t, 9503, 9504, 1, headSHA(91), "completed", stamp(1), 14),
 		testStatus{headSHA(14), "ci/lint", "success", 1, stamp(1), nil}.delivery(t, 15),
 		newTestAttempt(stored.suite+1, 1, stored.suite, headSHA(92), stamp(1)).delivery(t, 16),
-	}, "", []int32{1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15})
+		delivery(t, recorded(t, "completed", spelled, nil), 17),
+	}, "", []int32{1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17})
 }
 
 func TestABatchWithNoHandlerLocksOnlyThePullRequestsOfTheReadsItRecords(t *testing.T) {

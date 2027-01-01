@@ -949,7 +949,8 @@ func seedOpenPullRequest(t *testing.T, database *store.Store) {
 }
 
 // The map head of a repository takes the file of its default branch alone: CORE's source of
-// legion/arch is on main and OPS's on release, whose files differ. Main's version is the head, and
+// legion/arch is on main and OPS's on release, whose files differ, and a fork has a main of its
+// own. Main's version is the head, and
 // OPS's syncs, of a moved head and of an unchanged one, store no version, write no head row and
 // mark no check state, however the two sources' passes alternate. Once the repository's default
 // branch is release and the hour the importers believe the default branch they read has passed,
@@ -978,6 +979,9 @@ func TestOnlyTheDefaultBranchMovesTheHeadRow(t *testing.T) {
 	sync(core, "CORE")
 	requireMapHeadOf(t, database, onMain, commitOne)
 	takeMarks(t, database)
+	if err := core.Pushed(ctx, "contributor/arch", "main"); err != nil {
+		t.Fatalf("a push to the main of a fork: %v", err)
+	}
 	for round := range 3 {
 		before := headRowVersion(t, database)
 		sync(ops, "OPS")

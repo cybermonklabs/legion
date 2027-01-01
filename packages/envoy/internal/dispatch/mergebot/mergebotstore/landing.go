@@ -33,7 +33,12 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 	if err != nil {
 		return 0, err
 	}
-	ids, err := duty.CollectFenced(ctx, s.pool, pgx.RowTo[int64], `with authority as (
+	var ids []int64
+	err = inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		if err := lockItemsOfStaging(ctx, tx, repo, staging); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `with authority as (
 		select s.repo,s.id from merge_bot_stagings s
 		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.verdict in ('passed','lands')
 		and s.discarded_at is null and s.landing_failure=''
@@ -45,6 +50,12 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 		on conflict (repo,staging,((layers->0->>'number')::integer)) where action in ('merge','success_posted') and confirmed_at is null
 		do update set main_before=excluded.main_before
 		returning id`, repo, staging, string(encoded), main)
+		if err != nil {
+			return err
+		}
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -113,6 +124,9 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 // the pass that made the call may be the only one that knows. A landing that ended keeps its end.
 func (s *Store) ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []mergebot.MergeLayer, reason string) error {
 	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
+		if err := lockItemsOfMerge(ctx, tx, id); err != nil {
+			return err
+		}
 		if _, err := stopLandingTx(ctx, tx, repo, staging, reason); err != nil {
 			return err
 		}
@@ -261,6 +275,9 @@ func inTx(ctx context.Context, begin func(context.Context) (pgx.Tx, error), writ
 }
 
 func updateMergeTx(ctx context.Context, tx pgx.Tx, id int64, layers []mergebot.MergeLayer, update func(mergebot.MergeAction, []mergebot.MergeLayer) error) error {
+	if err := lockItemsOfMerge(ctx, tx, id); err != nil {
+		return err
+	}
 	rows, err := scanMerges(tx.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where id=$1 and staging is not null for update`, id))
 	if err != nil {
 		return err

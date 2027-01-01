@@ -82,7 +82,7 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 		name    string
 		classes RowSecurityList
 	}{
-		{"final_content", contentFinalRegistry()},
+		{"joined", joinedPropagationRegistry()},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			want := renderInRolledBackTx(t, stage.classes)
@@ -104,7 +104,7 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 	}
 
 	t.Run("control_a_table_that_is_gone_changes_its_parents_function", func(t *testing.T) {
-		classes := contentFinalRegistry()
+		classes := joinedPropagationRegistry()
 		delete(classes, "comment_mentions")
 		var changed []string
 		for name, definition := range renderInRolledBackTx(t, classes) {
@@ -124,4 +124,12 @@ func propagationFunctionOnly(rendered string) string {
 		return function + "\n"
 	}
 	return rendered
+}
+
+func joinedPropagationRegistry() RowSecurityList {
+	classes := repositoryEventRegistry.withIssueListKeys()
+	for _, name := range issueListTables {
+		delete(classes, name)
+	}
+	return classes
 }

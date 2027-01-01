@@ -992,7 +992,8 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
-Four more counters count events worth watching.
+Five more counters count events worth watching.
+
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
 every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
@@ -1578,6 +1579,10 @@ What a reader sees while two servers are serving:
   `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
 - Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
   command bar recorded before this version its interaction node, and it clears each `gone` line.
+  While it runs, a request that creates an item other than an issue may fail once with a server
+  error, if the references of a document already name that item: repeat the request. When a batch of
+  references meets such a creation five times in a row, the command stops and names the batch's first
+  reference. Run it again; it goes on from that batch.
 - A comment that a server of the earlier version writes during the rollout, and a document block
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run

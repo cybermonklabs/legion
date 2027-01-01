@@ -1,10 +1,12 @@
 package cievents
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -72,7 +74,7 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 			byKind[d.msg.Kind] = append(byKind[d.msg.Kind], d.msg)
 		}
 	}
-	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+	for _, kind := range batchLockKinds(byKind) {
 		for _, handler := range registry.Handlers(kind) {
 			if handler.Lock == nil {
 				continue
@@ -83,6 +85,26 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 		}
 	}
 	return nil
+}
+
+var lockedTables = map[string]string{
+	contracts.GithubWorkflowRun: "ci_workflow_runs",
+	contracts.GithubCheckRun:    "ci_check_runs",
+	contracts.GithubCheckSuite:  "ci_check_suites",
+	contracts.GithubStatusKind:  "ci_commit_statuses",
+	contracts.GithubWorkflowJob: "ci_workflow_jobs",
+}
+
+func batchLockKinds(byKind map[string][]Message) []string {
+	place := func(kind string) int {
+		if table, locked := lockedTables[kind]; locked {
+			return store.RowSecurityClasses[table].LockOrder
+		}
+		return math.MaxInt
+	}
+	return slices.SortedFunc(maps.Keys(byKind), func(a, b string) int {
+		return cmp.Or(cmp.Compare(place(a), place(b)), strings.Compare(a, b))
+	})
 }
 
 // ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison

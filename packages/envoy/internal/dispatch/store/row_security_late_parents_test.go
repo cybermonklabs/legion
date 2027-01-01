@@ -1,12 +1,15 @@
 package store
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type judgedEdge struct {
@@ -52,6 +55,11 @@ var judgedEdges = []judgedEdge{
 		why:      "the server makes the row from an item that it has read, and the item gives the row the keys that its node holds",
 	},
 	{
+		children: []string{"search_coverage_issues"},
+		parents:  []string{"issues"},
+		why:      "the refresh of an issue's coverage deletes the row of an issue that is absent",
+	},
+	{
 		children: []string{"embedding_window_states", "embeddings"},
 		parents:  []string{"issues"},
 		why:      "the server makes an issue's copy from the stored issue",
@@ -72,11 +80,10 @@ var judgedEdges = []judgedEdge{
 		why:      "a step comes after its key, and the step's insert stamps the key through its Changes",
 	},
 	{
-		children: []string{"embedding_issue_sources", "issue_facts", "issue_filings", "issue_sessions", "issue_task_progress_rules", "priority_members",
-			"question_owner_revisions", "search_coverage_issues"},
-		parents: []string{"issues"},
-		on:      "p.key = t.",
-		why:     "no insert of an issue passes its key on yet, so a row that names a missing issue stays closed until it is written again",
+		children: []string{"priority_members"},
+		parents:  []string{"issues"},
+		on:       "p.key = t.",
+		why:      "no insert of an issue passes its key on yet, so a row that names a missing issue stays closed until it is written again",
 	},
 	{
 		children: []string{"graph_nodes"},
@@ -102,6 +109,12 @@ var judgedEdges = []judgedEdge{
 		why:      "the server writes a document's node from the stored document, and a foreign key holds the project of a document",
 	},
 	{
+		children: []string{"graph_tuples"},
+		parents:  []string{"projects"},
+		on:       "t.who",
+		why:      "a token can name a project that Dispatch gets later, and the item that the tuple speaks of shows its writer then too",
+	},
+	{
 		children: []string{"graph_tuples", "refs"},
 		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages"},
 		on:       "t.from_id",
@@ -118,7 +131,7 @@ var judgedEdges = []judgedEdge{
 		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs"},
 		parents:  []string{"graph_nodes"},
 		on:       "case t.to_kind",
-		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk and a constraint " +
+		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk, a constraint, a requirement and a check " +
 			"get a new uuid with their node, a link to a person or a role follows the node that its own writer states, " +
 			"a session gives the same target without a node, a migration writes each supertag before its attributes, and nothing links to a page",
 	},
@@ -169,11 +182,12 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	classes := graphPropagationClasses()
+	classes := cloneRowSecurityClasses(RowSecurityClasses)
 	for name, table := range classes {
 		table.FixedKeys = ""
 		classes[name] = table
 	}
+	judgedEdges := slices.Concat(judgedEdges, judgedRepositoryEdges)
 	needed := make([][]string, len(judgedEdges))
 	for _, child := range activePropagationTables(classes) {
 		for _, parent := range slices.Sorted(maps.Keys(classes)) {
@@ -195,6 +209,89 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 		for _, table := range slices.Concat(judged.children, judged.parents) {
 			if !slices.Contains(needed[at], table) {
 				t.Errorf("no edge needs %s in the reason %q", table, judged.why)
+			}
+		}
+	}
+}
+
+// TestARowThatNamesAParentInTextLocksItsName: a text can name an issue, a document, a component or a project before it is stored.
+// Each edge that finds one by that name says by which text of the row, so the stamp takes the lock on the name.
+func TestARowThatNamesAParentInTextLocksItsName(t *testing.T) {
+	t.Parallel()
+	found := map[string]bool{}
+	for name, table := range RowSecurityClasses {
+		for _, edge := range table.edges() {
+			parent, named := parentsNamedInText[edge.Table]
+			byName := strings.Replace(parent.stored, "held.", "p.", -1)
+			if !named || !edge.Late || edge.Copy || !strings.Contains(edge.On, byName+" = ") {
+				continue
+			}
+			found[edge.Table] = true
+			if edge.Value == "" {
+				t.Errorf("%s finds a row of %s by %q and names no Value, so its stamp takes no lock on it", name, edge.Table, edge.On)
+			}
+		}
+	}
+	for parent := range parentsNamedInText {
+		if !found[parent] {
+			t.Errorf("no table finds a row of %s by its name", parent)
+		}
+	}
+}
+
+// TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored stores a link and the item that it names in two transactions at once,
+// in both orders. The link takes the item's project.
+func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
+	t.Parallel()
+	const link = `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'KEYCASE-1', $1, $2)`
+	for _, item := range []struct{ table, kind, id, insert string }{
+		{"issues", "issue", "KEYCASE-9", `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-9', 'SEEDB', 9, 'late', 'V', '{"kind":"user","id":"dave"}')`},
+		{"artifacts", "artifact", "KEYCASE-2/late", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by) values ('KEYCASE-2', 'SEEDB', 'late', 'late.md', 'doc', '{"kind":"user","id":"dave"}')`},
+		{"components", "component", "SEEDB/late", `insert into components (project_key, id, title, prose, snapshot_id, source_id) select 'SEEDB', 'late', 'Late', '', 900, id from architecture_sources`},
+	} {
+		for _, linkFirst := range []bool{true, false} {
+			for _, control := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, link first %t, control %t", item.table, linkFirst, control), func(t *testing.T) {
+					t.Parallel()
+					ctx := testwait.Context(t)
+					database := openTestStore(t)
+					seedContentProjects(t, database)
+					changeRow(t, database, `insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ('SEEDB', 'acme/widgets', 'main', 1, '{"kind":"user","id":"dave"}')`)
+					changeRow(t, database, `insert into architecture_snapshots (id, project_key, commit, files) values (900, 'SEEDB', 'c1', '{}')`)
+					if control {
+						changeRow(t, database, fmt.Sprintf(`drop trigger %[1]s_value_lock on %[1]s`, item.table))
+					}
+					first, firstPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+					second, secondPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+					statements := []struct {
+						sql  string
+						args []any
+					}{{link, []any{item.kind, item.id}}, {item.insert, nil}}
+					if !linkFirst {
+						slices.Reverse(statements)
+					}
+					ownerExec(t, first, statements[0].sql, statements[0].args...)
+					stored := startRowSecurityStatement(t, ctx, second, statements[1].sql, statements[1].args...)
+					err, early := awaitBlockedBy(t, database, firstPID, secondPID, stored)
+					if early != control {
+						t.Fatalf("the second statement answered before the first transaction ended: %t (%v), want %t", early, err, control)
+					}
+					if err := first.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if !early {
+						if err := testwait.Receive(t, "the second statement", stored); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := second.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					targets := rowsAsStored(t, database, `select unnest(target_project_keys) from refs where to_id = '`+item.id+`'`)
+					if takes := slices.Contains(targets, "SEEDB"); takes == control {
+						t.Errorf("the link targets %q, want the item's project: %t", targets, !control)
+					}
+				})
 			}
 		}
 	}

@@ -547,6 +547,9 @@ func TestEveryStepOfTheKeyFillKnowsTheTriggersThatItRuns(t *testing.T) {
 	met := map[string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
 		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.statement == "" && fill.places == "", fill.writes...)
+		if fill.settles {
+			guard.allowItemClaims(RowSecurityClasses)
+		}
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if err := guard.begin(t.Context(), tx); err != nil {
 				return err

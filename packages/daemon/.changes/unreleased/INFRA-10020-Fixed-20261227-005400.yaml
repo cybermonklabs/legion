@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The issue pod's non-superuser test login can set log_statement_stats and
+  log_planner_stats for tests that count PostgreSQL plans. The test server's
+  ensure command restores missing grants without restarting the server.
+time: 2026-12-27T00:54:00Z
+custom:
+  Issue: INFRA-10020

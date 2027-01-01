@@ -191,6 +191,5 @@ func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return nil, err
 	}
-	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)
-	return appended, err
+	return appended, followHeadIssue(ctx, tx, head)
 }
