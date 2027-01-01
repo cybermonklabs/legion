@@ -20,3 +20,16 @@ Such a test passes on a statement that reads a whole table unless four things ho
   Put the plain join, or the statement without its narrowing condition, back into the code, and watch the test fail.
 
 A small database can hold a sort or a hash in memory that a large one writes to disk, so `ReadAtTheCut` (`packages/envoy/internal/dispatch/api/apitest/testserver/as_of_threads.go`) also counts temporary blocks, and a run at full size still looks for them.
+
+## A page that checks candidates in order
+
+A read that fills a page by checking candidates, newest first, costs what it passes over, not what it shows.
+Data whose newest candidates are all rows makes each way to choose the next check look good.
+So put many candidates that give no row in front as well, and limit how many the read checks.
+`TestReferencedByFirstPageChecksOnlyItsOwnCandidates` (`packages/envoy/internal/dispatch/refs/referenced_by_test.go`) does both.
+
+## A read that must take all it needs from an index
+
+A plan names the index also when the read still fetches each row from the table for one column that the index lacks.
+Where a read must leave the table alone, ask the plan for the node type `Index Only Scan`, as `TestTheLinksIntoANodeAreReadByTheIndexesThatHoldTheirSources` (`packages/envoy/internal/dispatch/refs/link_targets_test.go`) does.
+To ask for no heap fetches too, run `apitest.VacuumUntilAllVisible` on the table first: one vacuum can leave pages that are not marked all-visible.
