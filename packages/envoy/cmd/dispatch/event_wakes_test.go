@@ -308,10 +308,12 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 // TestALockedSearchQueueHoldsNoEventBackFromTheOutbox locks the search queue in a session of its own, as a
 // vacuum full of it does, and commits events that queue no search item, each while the reads of the
 // queue of both processes wait for that lock. The outbox publishes each of them while the queue stays
-// locked. That needs no limit in seconds: where the look at the log needs the queue, no event is
-// published before the lock ends, and the wait for the first one gives up.
+// locked, and within a second of its commit. The test fails for an event that needs the lock to end, and
+// for one that comes out later than testwait.LateSlack after that second. It prints how long each took,
+// so an event that is late by less than the slack is in its log and fails nothing.
 func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 	t.Parallel()
+	meter := testwait.StartStallMeter(t)
 	rig := newWakesRig(t, 1)
 	waitForEveryEventPublished(t, rig.database)
 	ctx := testwait.Context(t)
@@ -322,16 +324,20 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 		for n, during := 0, 0; during < 5; n++ {
 			reads := awaitQueueReadsAtALock(t, rig.database, 2)
 			var id int64
+			var committed time.Time
 			if err := rig.commit(ctx, func(tx pgx.Tx) (err error) {
-				id, err = appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n))
-				return err
+				if id, err = appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n)); err != nil {
+					return err
+				}
+				return tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&committed)
 			}); err != nil {
 				t.Fatalf("write event %d: %v", n, err)
 			}
 			if stillAtTheLock(ctx, t, rig.database, reads) {
 				during++
 			}
-			rig.published(t, id)
+			testwait.EndedOnTime(t, meter, fmt.Sprintf("the publication of event %d, while another session locks the search queue", n),
+				committed, rig.published(t, id), wakesWithin, testwait.LateSlack)
 		}
 		return nil
 	}); err != nil {
