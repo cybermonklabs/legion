@@ -152,11 +152,11 @@ func readIdentifiedTaskPullHead(ctx context.Context, q store.Queryer, pull repor
 	return scanTaskPullHead(q.QueryRow(ctx, taskPullHeadFields+`, `+ambiguous+taskPullHeadIdentityFields+`
 		cross join (select $1::integer as number, $2::bigint as repository_id, $3::bigint as pull_id, $4::text as repo) s
 		where h.number = s.number and h.pull_repository_id = s.repository_id and h.pull_request_id = s.pull_id
-		  and not (`+taskPullSupersededByIncomplete+`)
+		  and ($5::boolean or not (`+taskPullSupersededByIncomplete+`))
 		order by h.event_at desc nulls last,
 			((`+store.PullRequestRepositoryProof+`) is false) desc,
 			h.checked_at desc nulls last, (h.base_ref <> '') desc, h.repo collate "C" limit 1`,
-		pull.Number, pull.RepositoryID, pull.PullID, strings.ToLower(pull.Repository)))
+		pull.Number, pull.RepositoryID, pull.PullID, strings.ToLower(pull.Repository), checkAliases))
 }
 
 var taskPullSupersededByIncomplete = `exists (
