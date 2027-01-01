@@ -70,7 +70,7 @@ describe("keepNatsCredential with a refused live token", () => {
       const next = (credential.authenticator("nonce-3") as { auth_token: string }).auth_token;
       expect(next).not.toBe(first);
       const headers = await brokerCredential(env, "ses_a").headers("GET", "http://listener.test/");
-      expect(headers.Authorization).toBe(`DPoP ${next}`);
+      expect(headers["Authorization"]).toBe(`DPoP ${next}`);
       expect(warnings).toEqual([]);
       for (const one of broker.state.minted) expect(logged.join("\n")).not.toContain(one.value);
 
@@ -812,7 +812,7 @@ describe("a broker token of another list of projects", () => {
     try {
       expect(credential.listDiffers()).toBe("projects access");
       const headers = await brokerCredential(env, "ses_a").headers("GET", "http://dispatch.test/");
-      expect(headers.Authorization).toBe(`DPoP ${broker.state.minted[1]?.value}`);
+      expect(headers["Authorization"]).toBe(`DPoP ${broker.state.minted[1]?.value}`);
       broker.state.pathProblem = "";
       broker.state.listDiffers = "";
       jest.advanceTimersByTime(299_999);

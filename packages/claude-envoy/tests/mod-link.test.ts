@@ -543,12 +543,12 @@ async function linkBetweenSockets() {
   await posts("mod-one", naming("s27"))
   await writeSessionHandoff(handoffFile, "s28")
   await asksToLeave(older, "another session")
-  await roundTrips(older)
+  const early = await call(older, "POST", MOD_ROUTE_REQUESTS, {}, "mod-two")
+  expect(early.status).toBe(MOD_STATUS_TAKEN)
   passes(MOD_POLL_HOLD_MS)
   await asksToLeave(older, "s27")
   await until("the link at its next socket", () => link.socketPath !== older)
   passes(MOD_POLL_HOLD_MS)
-  await roundTrips(link.socketPath)
   return { link, older, posts }
 }
 

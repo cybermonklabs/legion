@@ -1,4 +1,4 @@
-import type { AgentStateRow } from "../../../../web/src/api/types";
+import type { AgentStateRow } from "../../../web/src/api/types";
 import { type Endpoint, getEndpoint, UnmodelledQuery } from "../endpoint";
 import type { AgentSession } from "../world";
 

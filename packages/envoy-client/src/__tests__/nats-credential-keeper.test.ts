@@ -579,7 +579,7 @@ describe("keepNatsCredential with a refused live token", () => {
       const next = (credential.authenticator("nonce-3") as { auth_token: string }).auth_token;
       expect(next).not.toBe(first);
       const headers = await brokerCredential(env, "ses_a").headers("GET", "http://listener.test/");
-      expect(headers.Authorization).toBe(`DPoP ${next}`);
+      expect(headers["Authorization"]).toBe(`DPoP ${next}`);
       expect(logged).toHaveLength(2);
       expect(logged[1]).toContain("(Authorization Violation)");
       for (const one of broker.state.minted) expect(logged.join("\n")).not.toContain(one.value);
