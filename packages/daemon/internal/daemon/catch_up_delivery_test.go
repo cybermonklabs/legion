@@ -374,7 +374,7 @@ func TestACatchUpRetryDoesNotPublishAnAnswerTakenBackAfterItsFailedSend(t *testi
 
 func TestAnUnreadCatchUpDoesNotBringBackAnAnswerTakenBackAfterItSettled(t *testing.T) {
 	t.Parallel()
-	c := queuePublishedCatchUp(t)
+	c := newPublishedCatchUp(t)
 	c.sends(notify.Published{}, nil)
 	if left := keptDecisions(t, c.pool, c.runner.records, c.answer.Issue); len(left) != 0 {
 		t.Fatalf("the first catch-up left %+v, want both decisions settled", left)
