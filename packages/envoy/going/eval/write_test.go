@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -37,10 +38,12 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
+	facts.DropHandWrittenRows(t, database.Pool)
 	written, err := WriteSeed(ctx, database, seed)
 	if err != nil || !written {
 		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
 	}
+	storetest.RequireItemsFollowTheGraph(t, database)
 
 	for _, want := range seed.Issues {
 		var title, status, route, claimedBy string
