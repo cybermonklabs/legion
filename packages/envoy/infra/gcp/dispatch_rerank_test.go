@@ -6,14 +6,14 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/searchbound"
 )
 
 func TestDispatchRerankerRequiresFederationAndCompleteInputs(t *testing.T) {
 	endpoint := pulumi.String("https://example.com")
 	deployment := pulumi.String("example-rerank")
 	timeout := "500ms"
-	zero, past := "0s", RerankTimeoutBound.String()
+	zero, past := "0s", searchbound.Statement.String()
 	for _, tc := range []struct {
 		name string
 		args DispatchArgs
@@ -39,12 +39,5 @@ func TestDispatchRerankerRequiresFederationAndCompleteInputs(t *testing.T) {
 	azure, err := newDispatchAzure(&args)
 	if err != nil || !azure.keyless || azure.embedder || azure.rerankTimeout.String() != timeout {
 		t.Fatalf("reranker should use shared federation without enabling embedding: %+v, %v", azure, err)
-	}
-}
-
-func TestTheRerankTimeoutBoundIsTheServersOwn(t *testing.T) {
-	if RerankTimeoutBound != searchkit.SearchStatementBound {
-		t.Fatalf("the component bounds rerankTimeout at %s and the server bounds DISPATCH_RERANK_TIMEOUT at %s: a stack this component takes would stop that server at boot",
-			RerankTimeoutBound, searchkit.SearchStatementBound)
 	}
 }

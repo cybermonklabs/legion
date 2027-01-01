@@ -464,7 +464,7 @@ func legionHandoffWindow() time.Duration {
 const legionHandedOffDeliveryStatus = "handed_off"
 
 func forwardsDispatchEvent(item contracts.Envelope) bool {
-	return item.Source == "dispatch" && namesDispatchEvent(item) && strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
+	return item.Source == "dispatch" && bus.NamesDispatchEvent(item.SourceEventID) && strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
 }
 
 func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (bool, legionEntryRead) {

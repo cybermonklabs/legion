@@ -85,6 +85,11 @@
 // Run reports the number of per-test databases made, the time spent acquiring admin connections,
 // creating databases and opening pools, and the wall time with at least one database being made.
 // The summary excludes template creation (including filled templates) and teardown.
+//
+// The entries that run a package's tests (Main, Run and the others) also hold each statement that a
+// request pool sent as store.RequestRole to the index search of the tables' owner once the tests end
+// (checkRequestIndexes), and end the binary with 1 where one is lost or could not be judged. A test
+// judges its own statements with WithOwnRequestStatements and RequestStatements.LostIndexes.
 package storetest
 
 import (
@@ -302,7 +307,7 @@ func templateLocking(end time.Time, bounded bool) pgmigrate.Locking {
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
 // directory laid out as the embedded one (MigrateSet), on production's lock
 // discipline, and then runs each of templateSteps on it, in order (runTemplateSteps): a build of
-// OpenAtSendRequestKeyColumn's template and of the question revision templates, over the sets of
+// OpenAtSendRequestKeyColumn's template and of the question revision template, over the sets of
 // their database histories. It closes its pool before it returns, so the database is left with no
 // connection.
 func migrateWith(databaseURL string, set fs.FS) error {
@@ -415,6 +420,10 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
+		// A Fill's requests are sent before any clone of its template opens.
+		if err := learnOwnerRunFunctions(ctx, key, opened.Pool); err != nil {
+			return err
+		}
 		idle, err := idleConnections(ctx, opened.Pool)
 		if err != nil {
 			return err
@@ -558,8 +567,8 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
 // searchItemsStatistics turns autovacuum off for search_items in each template storetest builds
-// (Open's, which OpenFilled and OpenBuilt copy, OpenAtSendRequestKeyColumn's and the two question
-// revision templates), and so in each clone of them, for the reason embeddingsStatistics turns it
+// (Open's, which OpenFilled and OpenBuilt copy, OpenAtSendRequestKeyColumn's and the question
+// revision template), and so in each clone of them, for the reason embeddingsStatistics turns it
 // off for embeddings: the table's statistics are then only the template's and any analyze the
 // test runs itself. A template whose OpenFrom migrate does not call migrateWith,
 // Built{From: Template1} and Empty keep autovacuum on.
@@ -585,7 +594,7 @@ const readRoleColumnsVersion = "20261224052013"
 
 // templateSteps are the statements storetest runs, each in turn and in this order, on each
 // template it builds, after the migrations: Open's template (migrateTemplate), and
-// OpenAtSendRequestKeyColumn's template and the two question revision templates (migrateWith).
+// OpenAtSendRequestKeyColumn's template and the question revision template (migrateWith).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
 var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
@@ -687,6 +696,10 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	database.FileSearch = store.FileSearchAll
+	if err := learnOwnerRunFunctions(context.Background(), template, database.Pool); err != nil {
+		database.Pool.Close()
+		t.Fatal(err)
+	}
 	if withoutOwableIndexes {
 		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
 			database.Pool.Close()
@@ -1703,6 +1716,7 @@ func RunEagerBuilt(run func() int, built ...Built) int {
 // and the listing of the server's templates.
 func runPackage(most, fewest int, run func(processes int) int, makeTemplates func(raw string, atOnce int)) int {
 	shared.main = true
+	observeRequests()
 	processes := most
 	if raw, ok := eagerServer(); ok {
 		slots, ok := testdb.MainSlots(raw, most, fewest)
@@ -1728,6 +1742,9 @@ func runPackage(most, fewest int, run func(processes int) int, makeTemplates fun
 	code = templatesBeside.end(code)
 	clones.print(os.Stderr, tests)
 	bound := testdb.TeardownDeadline(started)
+	if !checkRequestIndexes(bound, os.Stderr) {
+		code = max(code, 1)
+	}
 	ended := true
 	if shared.admin != nil {
 		templates.Lock()

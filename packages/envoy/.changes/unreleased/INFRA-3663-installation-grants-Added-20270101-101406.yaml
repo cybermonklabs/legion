@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The listener publishes the GitHub installation grants: `installation` `created`,
+  `new_permissions_accepted` and `unsuspend` on `notifications.github.unknown.unknown.installation`,
+  and `installation_repositories` `added` on `.installation_repositories`, one envelope a delivery,
+  as it publishes `deleted`, `suspend` and `removed`. The event's `Grants()` is true, and Dispatch
+  ends no authority on it. Release Dispatch with INFRA-3663's #19722 before this listener.
+time: 2027-01-01T10:14:06Z
+custom:
+  Issue: INFRA-3663

@@ -585,15 +585,15 @@
     "valid": [
       {
         "kind": "message",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[\"HIDE\",\"PRIV\"],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       },
       {
         "kind": "too_large",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"\",\"protected_projects\":[],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       },
       {
         "kind": "message",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"agent\",\"mention_dedupe_keys\":{\"10\":\"mention-b\",\"9\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{}\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"agent\",\"mention_dedupe_keys\":{\"10\":\"mention-b\",\"9\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{}\"}"
       },
       {
         "kind": "project_removed",
@@ -607,7 +607,7 @@
       },
       {
         "kind": "message",
-        "text": "{\"first_at\":0,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+        "text": "{\"first_at\":0,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       },
       {
         "kind": "project_removed",
@@ -619,7 +619,7 @@
       },
       {
         "kind": "project_removed",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       },
       {
         "kind": "project_removed",
@@ -631,31 +631,31 @@
       },
       {
         "kind": "message",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"bad\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"bad\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       },
       {
         "kind": "message",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":null},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":null},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       },
       {
         "kind": "message",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"\\ud800\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"\\ud800\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       },
       {
         "kind": "message",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"a.b\":\"key\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"a.b\":\"key\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       },
       {
         "kind": "future",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       },
       {
         "kind": "message",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"agent\",\"mention_dedupe_keys\":{\"9\":\"mention-a\",\"10\":\"mention-b\",\"9\":\"mention-c\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{}\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"agent\",\"mention_dedupe_keys\":{\"9\":\"mention-a\",\"10\":\"mention-b\",\"9\":\"mention-c\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{}\"}"
       },
       {
         "kind": "message",
-        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"\",\"origin_project\":\"ACME\",\"body\":\"{}\"}"
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"\",\"origin_project\":\"ACME\",\"protected_projects\":[],\"body\":\"{}\"}"
       },
       {
         "kind": "project_removed",
@@ -664,6 +664,26 @@
       {
         "kind": "project_removed",
         "text": "{\"first_at\":1798500000000,          \"origin_project\":\"ACME\"}"
+      },
+      {
+        "kind": "message",
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+      },
+      {
+        "kind": "message",
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[\"PRIV\",\"HIDE\"],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+      },
+      {
+        "kind": "message",
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[\"PRIV\",\"PRIV\"],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+      },
+      {
+        "kind": "message",
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":[\"priv\"],\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
+      },
+      {
+        "kind": "message",
+        "text": "{\"first_at\":1798500000000,\"publication_digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"},\"origin_subject\":\"notifications.dispatch.ACME.events\",\"origin_project\":\"ACME\",\"protected_projects\":null,\"body\":\"{ \\\"event_id\\\" : \\\"message\\\" }\"}"
       }
     ]
   },
@@ -819,7 +839,8 @@
         "{\"reason\":\"copy_missing\",\"last_lost_log_seq\":\"10\",\"log_seq\":\"10\",\"log_time\":\"1798499999000000001\",\"since\":1798499999000}",
         "{\"reason\":\"stood_still\",\"log_seq\":\"10\",\"log_time\":\"1798499999000000001\",\"since\":1798499999000}",
         "{\"reason\":\"future\",\"log_seq\":\"10\",\"since\":1}",
-        "{\"reason\":\"stood_still\",\"since\":1,\"since\":2}"
+        "{\"reason\":\"stood_still\",\"since\":1,\"since\":2}",
+        "{\"reason\":\"stood_still\",\"since\":1,\"sinc\\u0065\":2}"
       ]
     }
   },

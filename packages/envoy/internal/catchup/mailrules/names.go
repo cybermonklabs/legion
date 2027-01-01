@@ -38,9 +38,10 @@ type TakenNames struct {
 	Stands  bool
 }
 
-// OpenNames lets a session take names again once its own new list stands. Nobody has counted a name of unfinished that
-// n lacks, since it came while n was closed: it goes in as the oldest, or counts in LeftOut and stands in out where there
-// is no room. Without room one of stated is passed over, since TakeNames takes it. now is the time of the first name.
+// OpenNames lets a session take names again once its own list stands: its new one after a handover, or its old one where
+// the handover never came, as LeftClosed says. Nobody has counted a name of unfinished that n lacks, since it came while
+// n was closed: it goes in as the oldest, or counts in LeftOut and stands in out where there is no room. Without room one
+// of stated is passed over, since TakeNames takes it. now is the time of the first name.
 func OpenNames(own string, n Names, unfinished, stated []string, now int64) (next Names, out []string, write bool) {
 	if n.ClosedAt == 0 {
 		return n, nil, false

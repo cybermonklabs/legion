@@ -100,6 +100,26 @@ func TestAnOldTopicWithoutRoomIsRefused(t *testing.T) {
 	require.Equal(t, first.List.Topics, again.List.Topics)
 }
 
+func TestTheLargestListOfAMoveIsTakenWhole(t *testing.T) {
+	r := startRig(t)
+	const session, last = "ses_a", "notifications.dispatch.issue.BETA-7."
+	topics := []string{ownTopic}
+	for _, topic := range wideTopics(400) {
+		if native.ListedTopicsSize(append(topics, topic, last+"x")) > native.ListedTopicsMaxBytes {
+			break
+		}
+		topics = append(topics, topic)
+	}
+	topics = append(topics, last+"x")
+	topics[len(topics)-1] += strings.Repeat("x", native.ListedTopicsMaxBytes-native.ListedTopicsSize(topics))
+	require.Equal(t, native.ListedTopicsMaxBytes, native.ListedTopicsSize(topics))
+	r.moved(session, movedHere(7, 0, topics...))
+	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+	first := r.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic))
+	require.Empty(t, first.Refused)
+	require.Equal(t, topics, append(first.List.Topics, first.Later.Topics...))
+}
+
 func TestOnlyTheFirstListNeedsTheRecordOfTheMove(t *testing.T) {
 	r := startRig(t)
 	const session = "ses_a"

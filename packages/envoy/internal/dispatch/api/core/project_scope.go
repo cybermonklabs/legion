@@ -44,6 +44,9 @@ func TiedTo(project string) ProjectTie { return ProjectTie{project: project} }
 // Tied reports whether the credential is bound at all.
 func (tie ProjectTie) Tied() bool { return tie.gone || tie.project != "" }
 
+// Lost reports whether the credential is bound to a project that it lost.
+func (tie ProjectTie) Lost() bool { return tie.gone }
+
 // Is reports whether the credential is bound to exactly this project. One that is bound to none
 // meets the empty project of a record that names none, and one that lost its project meets no
 // record at all.
@@ -65,19 +68,27 @@ func (tie ProjectTie) Named() string {
 }
 
 // Credential is what the binding covers for reader, the person of token as the request reads them. A
-// token that writes by its list alone (access.WritesByItsListAlone) reaches its project whether or not reader
-// sees it. Token is nil where reader already holds such a token's project (HoldListed).
+// results token reaches its project whether or not reader sees it. Token is nil where reader already holds
+// such a token's project (HoldListed).
 func (tie ProjectTie) Credential(reader model.Viewer, token *model.Credential) access.Credential {
 	if tie.gone {
 		return access.Credential{Lost: true, Restricted: reader.Restricted}
 	}
-	return access.CredentialOf(token, reader, tie.project)
+	return access.Credential{
+		Listed:     []string{tie.project},
+		Restricted: reader.Restricted,
+		Unseen:     (token == nil || !token.ResultsOnly) && !reader.Reads(tie.project),
+	}
 }
 
-// TieOf is the project that an admitted caller's credential is bound to. Of the tokens that lost
-// their projects a named one and a results one are, since no other was bound to its list.
+func boundToItsList(projectScope string, resultsOnly bool) bool {
+	return projectScope == cipheroauth.ProjectScopeNamed || resultsOnly
+}
+
+// TieOf is the project that an admitted caller's credential is bound to. A token that lost its
+// project stays bound if its kind was.
 func TieOf(actor model.Actor) ProjectTie {
-	if token := actor.Credential; token != nil && token.LostProjects && (token.ProjectScope == cipheroauth.ProjectScopeNamed || token.ResultsOnly) {
+	if token := actor.Credential; token.LostEveryProject() && boundToItsList(token.ProjectScope, token.ResultsOnly) {
 		return ProjectTie{gone: true}
 	}
 	return TiedTo(Deref(actor.Project))

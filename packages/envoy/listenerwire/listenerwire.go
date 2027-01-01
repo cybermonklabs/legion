@@ -43,7 +43,7 @@
 // It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
 // CheckMoveBackSender a move-back request's decoded header against its raw length, and
 // ParseStoredHeaderBlock, CheckStoredHeaderBlock and CheckOperatorEndKey a block as a stream stores
-// it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder stops at a block's
+// it (bus.ReadExactValue reads one whole), since nats.go's decoder stops at a block's
 // first empty line, past which nats-server appends a direct get's headers.
 //
 // It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
@@ -61,8 +61,9 @@ import (
 )
 
 // IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
-// steer - which a frame's delivery.mode names and a session's capabilities declare. The listener
-// reads the modes that a session's record declares with it (DeclaresDeliveryMode).
+// steer - which a frame's delivery.mode names and a session's capabilities declare. Dispatch judges
+// the delivery that a message or a mention names with it, and the listener the modes that a session's
+// record declares (DeclaresDeliveryMode). native.DeliveryMode reads a frame's mode.
 // DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
 // for the TypeScript clients.
 func IsDeliveryMode(value string) bool {
@@ -266,6 +267,13 @@ const (
 	// CodeBodyBudgetFull: a webhook delivery's body found no room in the listener's webhook body
 	// budget within the route's wait for room, so the delivery was not taken and nothing published.
 	CodeBodyBudgetFull = "body_budget_full"
+	// CodePathElsewhere: the session moves to another path, or is on one, so this listener serves it
+	// nothing and stops what it ran for it.
+	CodePathElsewhere = "path_elsewhere"
+	// CodePathUnknown: which path serves the session is not known now, so the listener keeps what stands
+	// for the session and makes nothing new. The message says whether the record of the session's moves
+	// or the sign-in service's answer is missing.
+	CodePathUnknown = "path_unknown"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -314,6 +322,8 @@ var codes = map[string]struct{}{
 	CodeRolePassUnavailable:       {},
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
+	CodePathElsewhere:             {},
+	CodePathUnknown:               {},
 }
 
 const (

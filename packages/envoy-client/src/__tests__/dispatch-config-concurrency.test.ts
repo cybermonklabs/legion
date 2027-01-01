@@ -28,14 +28,13 @@ test("config list reads each real path once concurrently and preserves order and
   release();
   const result = await pending;
   const rows = JSON.parse(result.text) as { setting: string; value?: unknown; error?: string }[];
-  expect(started).toBe(7);
+  expect(started).toBe(6);
   expect(paths.sort()).toEqual([
     "/api/v1/projects/CORE/spec-sources",
     "/api/v2/projects/CORE/architecture-sources?limit=200&offset=0",
     "/api/v2/projects/CORE/legion/daemon",
     "/api/v2/projects?include=default_assignee&limit=200&offset=0",
     "/api/v2/projects?limit=200&offset=0",
-    "/api/v2/settings/delivery",
     "/api/v2/settings/new-issue",
   ]);
   expect(rows.map((row) => row.setting)).toEqual([
@@ -47,10 +46,9 @@ test("config list reads each real path once concurrently and preserves order and
     "architecture-sources",
     "spec-sources",
     "new-issue",
-    "delivery",
   ]);
   expect(rows.find((row) => row.setting === "architecture-sources")?.error).toBe("probe refused");
-  expect(rows.find((row) => row.setting === "delivery")?.value).toBe("/api/v2/settings/delivery");
+  expect(rows.find((row) => row.setting === "new-issue")?.value).toBe("/api/v2/settings/new-issue");
 });
 
 function shrinkingProjects() {
