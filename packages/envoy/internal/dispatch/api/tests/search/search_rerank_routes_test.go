@@ -350,6 +350,74 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 	}
 }
 
+// TestTheRerankerReordersASearchOnEitherKeywordList searches with a reranker that reverses its input, on a
+// server that makes a keyword list for each kind and on one that makes the one keyword list
+// (DISPATCH_SEARCH_KEYWORD_LIST=one). On each, the search reads its keywords on that server's list, calls
+// the reranker once, records a reranked step, and finds the exact reverse of the same search without it.
+func TestTheRerankerReordersASearchOnEitherKeywordList(t *testing.T) {
+	t.Parallel()
+	const word = "Sanderling"
+	for name, lists := range map[string]core.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
+			apitest.CreateInteractionIssue(t, handler, "SAND", word+" roster", "Nothing of note.")
+			apitest.CreateSearchIssue(t, handler, "SAND", word+" census", "Nothing of note.")
+			apitest.CreateSearchIssue(t, handler, "SAND", word+" tally", "Nothing of note.")
+			testserver.AwaitBackgroundWrites(t, served)
+			var calls atomic.Int32
+			path := "/api/v1/search?" + url.Values{"q": {word}}.Encode()
+			search := func(what string) (order []string, called int32, reranked, reads []string) {
+				t.Helper()
+				calls.Store(0)
+				response := apitest.ServeSearch(handler, apitest.SearchAs(path, "alice", ""))
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s: %s on %s answered %d %s, want 200", what, path, name, response.Code, response.Body.String())
+				}
+				called = calls.Load()
+				id := apitest.SearchIDOf(t, path, response)
+				api.ServerDetachedForTest(served).Wait()
+				for _, step := range oneSearchRecord(t, database, "id = $1::uuid", id).Steps {
+					switch step.Name {
+					case core.SearchStepRerankForTest:
+						reranked = append(reranked, step.Outcome)
+					case core.SearchStepBM25ReadForTest:
+						reads = append(reads, step.Path)
+					}
+				}
+				answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+				if answer.RerankFallback != "" {
+					t.Errorf("%s: %s on %s fell back %q, want no fallback", what, path, name, answer.RerankFallback)
+				}
+				return searchOrder(answer.Results), called, reranked, reads
+			}
+			api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+				calls.Add(1)
+				return reverseRerank(ctx, q, inputs)
+			})}
+			order, called, reranked, reads := search("the search with the reranker")
+			if called != 1 || !slices.Equal(reranked, []string{"reranked"}) {
+				t.Errorf("%s on %s called the reranker %d times and recorded the rerank steps %q, want 1 and [\"reranked\"]", path, name, called, reranked)
+			}
+			onTheOneList := func(read string) bool { return strings.HasPrefix(read, "one-") }
+			if len(reads) == 0 || slices.ContainsFunc(reads, func(read string) bool { return onTheOneList(read) != (lists == oneList) }) {
+				t.Errorf("%s on %s read its keywords on the paths %q, want one or more, each on the one list: %t", path, name, reads, lists == oneList)
+			}
+			api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{}
+			unranked, called, reranked, _ := search("the same search without the reranker")
+			if len(unranked) < 2 || called != 0 || len(reranked) != 0 {
+				t.Fatalf("%s on %s without the reranker found %q, called it %d times and recorded the rerank steps %q, want two or more hits, no call and no rerank step",
+					path, name, unranked, called, reranked)
+			}
+			want := slices.Clone(unranked)
+			slices.Reverse(want)
+			if !slices.Equal(order, want) {
+				t.Errorf("%s on %s found %q with the reranker and %q without it, want %q", path, name, order, unranked, want)
+			}
+		})
+	}
+}
+
 // searchOrder is the kind and id of each result, in the answer's order.
 func searchOrder(results []displaymodel.SearchResult) []string {
 	order := make([]string, 0, len(results))

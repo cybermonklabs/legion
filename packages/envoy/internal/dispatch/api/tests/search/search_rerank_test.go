@@ -695,22 +695,24 @@ func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
 	if !held {
 		t.Fatal("no kind document")
 	}
-	for _, kinds := range []core.SearchKinds{0, documents} {
-		off := core.SearchParametersStatementsForTest(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Kinds: kinds}))
-		on := core.SearchParametersStatementsForTest(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Kinds: kinds, Rerank: true}))
-		for name, pair := range map[string][2]string{
-			"keyword":                   {core.SearchStatementsKeywordForTest(off), core.SearchStatementsKeywordForTest(on)},
-			"keyword, several projects": {core.SearchStatementsKeywordSeveralForTest(off), core.SearchStatementsKeywordSeveralForTest(on)},
-			"meaning":                   {core.SearchStatementsMeaningEveryForTest(off), core.SearchStatementsMeaningEveryForTest(on)},
-			"meaning, one project":      {core.SearchStatementsMeaningScopedForTest(off), core.SearchStatementsMeaningScopedForTest(on)},
-			"meaning, filtered":         {core.SearchStatementsMeaningJoinedForTest(off), core.SearchStatementsMeaningJoinedForTest(on)},
-		} {
-			where := fmt.Sprintf("%s, kinds %d", name, kinds)
-			if n := strings.Count(pair[0], read); n != 1 || strings.Contains(pair[0], once) {
-				t.Errorf("%s without the reranker holds %d hit texts, and reads one once=%t: want 1 and false", where, n, strings.Contains(pair[0], once))
-			}
-			if n := strings.Count(pair[1], once); n != 1 || strings.Contains(pair[1], read) {
-				t.Errorf("%s with the reranker reads %d hit texts once, and holds one read again=%t: want 1 and false", where, n, strings.Contains(pair[1], read))
+	for listsName, lists := range map[string]core.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
+		for _, kinds := range []core.SearchKinds{0, documents} {
+			off := core.SearchParametersStatementsForTest(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists}))
+			on := core.SearchParametersStatementsForTest(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists, Rerank: true}))
+			for name, pair := range map[string][2]string{
+				"keyword":                   {core.SearchStatementsKeywordForTest(off), core.SearchStatementsKeywordForTest(on)},
+				"keyword, several projects": {core.SearchStatementsKeywordSeveralForTest(off), core.SearchStatementsKeywordSeveralForTest(on)},
+				"meaning":                   {core.SearchStatementsMeaningEveryForTest(off), core.SearchStatementsMeaningEveryForTest(on)},
+				"meaning, one project":      {core.SearchStatementsMeaningScopedForTest(off), core.SearchStatementsMeaningScopedForTest(on)},
+				"meaning, filtered":         {core.SearchStatementsMeaningJoinedForTest(off), core.SearchStatementsMeaningJoinedForTest(on)},
+			} {
+				where := fmt.Sprintf("%s, kinds %d, on %s", name, kinds, listsName)
+				if n := strings.Count(pair[0], read); n != 1 || strings.Contains(pair[0], once) {
+					t.Errorf("%s without the reranker holds %d hit texts, and reads one once=%t: want 1 and false", where, n, strings.Contains(pair[0], once))
+				}
+				if n := strings.Count(pair[1], once); n != 1 || strings.Contains(pair[1], read) {
+					t.Errorf("%s with the reranker reads %d hit texts once, and holds one read again=%t: want 1 and false", where, n, strings.Contains(pair[1], read))
+				}
 			}
 		}
 	}
