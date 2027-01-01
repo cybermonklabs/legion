@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
+--- a/packages/envoy/internal/fanout/look/judge.go
++++ b/packages/envoy/internal/fanout/look/judge.go
+@@ -145,7 +145,7 @@
+ 	case j.young(storedAt, store):
+ 		return Sign
+ 	}
+-	return EndedByAge
++	return Sign
+ }
+ 
+ func (j Judge) young(at int64, store Bounds) bool {
