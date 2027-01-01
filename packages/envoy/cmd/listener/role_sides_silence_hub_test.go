@@ -3,10 +3,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,9 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const noMetaLeader = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`
 
 type silentHubRig struct {
 	*sidesRig
@@ -114,7 +120,7 @@ func TestASendAClaimAReleaseAndALookupWorkThroughAMinuteOfSilenceOnAHubWithoutAR
 func TestASendAClaimAReleaseAndALookupWorkWhileTheHubSaysThatItHasNoMetaLeader(t *testing.T) {
 	t.Parallel()
 	rig := newSilentHubRig(t)
-	testnats.RespondOn(t, rig.admin, "test.no-meta-leader", `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+	testnats.RespondOn(t, rig.admin, "test.no-meta-leader", noMetaLeader)
 	rig.infoOfTheStores(answersFrom("test.no-meta-leader"))
 	for since := time.Duration(0); since < time.Minute && !t.Failed(); since += roleKeyServes - time.Second {
 		rig.acts(t, fmt.Sprintf("%s after the meta leader went", since), http.StatusOK)
@@ -163,32 +169,57 @@ func TestASendAClaimAReleaseAndALookupStopTenSecondsAfterAServerHadNobodyForTheS
 	rig.acts(t, "after a minute of silence more", http.StatusServiceUnavailable)
 }
 
-func TestARealHubWithoutAMetaLeaderStopsNoRole(t *testing.T) {
-	t.Parallel()
+type leaderlessHub struct {
+	*testnats.Cluster
+	follower int
+	others   []int
+}
+
+func startLeaderlessHub(t *testing.T) *leaderlessHub {
+	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	leader := cluster.MetaLeader()
 	if leader < 0 {
 		t.Fatal("UNKNOWN: the hub has no meta leader from the start")
 	}
-	follower, others := (leader+1)%3, []int{leader, (leader + 2) % 3}
-	client, err := bus.Connect([]string{cluster.Servers[follower].URL()})
+	return &leaderlessHub{Cluster: cluster, follower: (leader + 1) % 3, others: []int{leader, (leader + 2) % 3}}
+}
+
+func (h *leaderlessHub) listener(t *testing.T, client *bus.Client, logs *logtest.Buffer) *roleSides {
+	t.Helper()
+	sides, err := newRoleSides(client, "test-machine", nil, metrics.New(), logging.NewWithWriter("test", logs), func(err error) { t.Errorf("the listener ends: %v", err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sides
+}
+
+func (h *leaderlessHub) connect(t *testing.T) *bus.Client {
+	t.Helper()
+	client, err := bus.Connect([]string{h.Servers[h.follower].URL()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	met, logs := metrics.New(), &logtest.Buffer{}
-	sides, err := newRoleSides(client, "test-machine", nil, met, logging.NewWithWriter("test", logs), func(err error) { t.Errorf("the listener ends: %v", err) })
-	if err != nil {
-		t.Fatal(err)
+	return client
+}
+
+func (h *leaderlessHub) loseTheMetaLeader(t *testing.T) {
+	t.Helper()
+	for _, member := range h.others {
+		h.Servers[member].Stop(t)
 	}
-	clk := clocktest.New(time.Now())
+}
+
+func TestARealHubWithoutAMetaLeaderStopsNoRole(t *testing.T) {
+	t.Parallel()
+	hub, logs, clk := startLeaderlessHub(t), &logtest.Buffer{}, clocktest.New(time.Now())
+	sides := hub.listener(t, hub.connect(t), logs)
 	sides.clk = clk
 	if err := sides.lookAtAll(testwait.Context(t)); err != nil {
 		t.Fatalf("a look at a hub with a meta leader: %v", err)
 	}
-	for _, member := range others {
-		cluster.Servers[member].Stop(t)
-	}
+	hub.loseTheMetaLeader(t)
 	for since := time.Duration(0); since < time.Minute && !t.Failed(); since += roleKeyServes - time.Second {
 		clk.Advance(roleKeyServes - time.Second)
 		if err := sides.lookAtAll(testwait.Context(t)); err == nil {
@@ -200,14 +231,151 @@ func TestARealHubWithoutAMetaLeaderStopsNoRole(t *testing.T) {
 			}
 		}
 	}
-	for _, member := range others {
-		cluster.Servers[member].Start(t)
+	for _, member := range hub.others {
+		hub.Servers[member].Start(t)
 	}
-	cluster.AwaitReady(t)
+	hub.AwaitReady(t)
 	testwait.Until(t, "the meta leader that is back to say that there is no such store", func() (string, bool) {
 		err := sides.lookAtAll(testwait.Context(t))
 		return fmt.Sprint(err), err == nil
 	})
+}
+
+type heardKinds struct {
+	mu            sync.Mutex
+	silent, signs map[string]int
+}
+
+var heardNames = regexp.MustCompile(`"[^"]*"|KV_\w+|envoy_role\w*|ENVOY_ROLE\w*|group\.\w+`)
+
+func (h *heardKinds) note(err error) {
+	if err == nil || bus.BucketMissing(err) {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if kind := heardNames.ReplaceAllString(err.Error(), "…"); rolestore.Silent(err) {
+		h.silent[kind]++
+	} else {
+		h.signs[kind]++
+	}
+}
+
+func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
+	t.Parallel()
+	const (
+		away        = 32 * time.Second
+		connections = 8
+		listeners   = 5
+		shortest    = 3 * time.Millisecond
+	)
+	hub, logs, heard := startLeaderlessHub(t), &logtest.Buffer{}, &heardKinds{silent: map[string]int{}, signs: map[string]int{}}
+	ctx, stop := context.WithCancel(context.Background())
+	var ends sync.WaitGroup
+	defer ends.Wait()
+	defer stop()
+	var all []*roleSides
+	gone := make(chan struct{})
+	for range connections {
+		client := hub.connect(t)
+		for range listeners {
+			sides := hub.listener(t, client, logs)
+			inner := sides.read
+			sides.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {
+				read, err := inner(ctx, key)
+				heard.note(read.Stores[0].Why)
+				heard.note(read.Stores[1].Why)
+				return read, err
+			}
+			if err := sides.start(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, sides)
+			followed := sides.follow(ctx)
+			ends.Go(func() { <-followed })
+		}
+		sides := hub.listener(t, client, logs)
+		ends.Go(func() {
+			select {
+			case <-gone:
+			case <-ctx.Done():
+			}
+			for asked := 0; ctx.Err() == nil; asked++ {
+				wait := time.Duration(asked) * 7 * time.Microsecond % shortest
+				if asked%97 == 0 {
+					wait = time.Duration(asked) * 31 * time.Microsecond % roleKeyReadWait
+				}
+				within, cancel := context.WithTimeout(ctx, wait)
+				_, err := sides.others(within)
+				heard.note(err)
+				read, _ := sides.read(within, bus.RoleGroupSmall)
+				heard.note(read.Stores[0].Why)
+				heard.note(read.Stores[1].Why)
+				cancel()
+			}
+		})
+	}
+	hub.loseTheMetaLeader(t)
+	close(gone)
+	for began := time.Now(); time.Since(began) < away && !t.Failed(); testwait.Span(t, 200*time.Millisecond, "each listener has to serve at every moment of the outage, and nothing tells when a moment is over") {
+		for i, sides := range all {
+			if err := sides.serves(sidesRole); err != nil {
+				t.Errorf("listener %d stopped its roles %s after the meta leader went: %v", i, time.Since(began).Round(time.Second), err)
+			}
+		}
+	}
+	heard.mu.Lock()
+	defer heard.mu.Unlock()
+	if len(heard.signs) != 0 {
+		t.Errorf("while nobody could answer, looks took these for an answer: %q", heard.signs)
+	}
+	t.Logf("the looks heard these kinds of silence: %q", heard.silent)
+}
+
+func TestARecordThatWasReadBeforeItsStoreWentAwayStopsTheListener(t *testing.T) {
+	t.Parallel()
+	_, hub := testnats.StartConfig(t, "", []string{"-js"}, true)
+	first := testnats.StartUnansweredRelayOn(t, hub, "$JS.API.STREAM.INFO.KV_"+groupStores[0])
+	second := testnats.StartUnansweredRelayOn(t, first.URL(), "$JS.API.STREAM.INFO.KV_"+groupStores[1])
+	admin := testnats.Connect(t, hub)
+	testnats.RespondOn(t, admin, "test.no-meta-leader", noMetaLeader)
+	testnats.RespondOn(t, admin, "test.no-such-stream", `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`)
+	client, err := bus.Connect([]string{second.URL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	sides, err := newRoleSides(client, "test-machine", nil, metrics.New(), logging.New("test"), func(err error) { t.Errorf("the listener ends: %v", err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clocktest.New(time.Now())
+	sides.clk = clk
+	if err := sides.lookAtAll(testwait.Context(t)); err != nil {
+		t.Fatalf("a look at a hub without a role service: %v", err)
+	}
+	for _, relay := range []*testnats.UnansweredRelay{first, second} {
+		answersFrom("test.no-meta-leader")(relay)
+	}
+	clk.Advance(roleKeyServes - time.Second)
+	_ = sides.lookAtAll(testwait.Context(t))
+	clk.Advance(2 * time.Second)
+	if err := sides.serves(sidesRole); err != nil {
+		t.Fatalf("UNKNOWN: the silence alone stops the role: %v", err)
+	}
+
+	for _, bucket := range groupStores {
+		testnats.CreateStreamOn(t, admin, rolestoretest.Configs()["KV_"+bucket])
+	}
+	rolestoretest.Serve(t, admin, onListener(), onService())
+	first.Misdirect(2, 1<<30, "test.no-such-stream")
+	_ = sides.look(testwait.Context(t), bus.RoleGroupRest)
+	if rest := sides.now().rest; rest.remembered == 0 || !bus.BucketMissing(rest.stores[0].Why) {
+		t.Fatalf("UNKNOWN: the look gives %+v, want a record that was read and a store that is missing", rest)
+	}
+	if sides.serves(sidesRole) == nil {
+		t.Error("the listener serves a role of the service, whose record it has read")
+	}
 }
 
 func TestAListenerThatComesToAServerWithoutTheImportsOfTheStoresStops(t *testing.T) {

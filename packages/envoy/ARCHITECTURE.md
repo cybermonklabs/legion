@@ -3528,7 +3528,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   "The hub has no such stores" is the one answer that silence does not end, as long as the listener has read neither record and still looks.
   Only JetStream's meta leader can say it, and a stack that runs no role service must not stop its roles with that leader.
   Silence is a timeout, a lost connection of the listener, or the hub's word that JetStream has no leader (`rolestore.Silent`).
-  Everything else ends it for both records until the next real answer, and then the ten seconds count: no responder, a refused right, a store that is there without a leader, the other stores of the service, and any error that is none of these three.
+  Everything else is a sign and ends it for both records: no responder, a refused right, a store that is there without a leader, the other stores of the service, and any error that is none of these three.
+  A sign stands for its own record until that record is read again as having no such stores.
+  The ten seconds count from the last good answer, so a sign that comes after a longer silence stops every role at once.
   Each store of the two is judged by itself, so silence from one hides no sign from the other.
   An installation that is not finished keeps the ten seconds too.
   A listener that goes by that answer shows no number of a record, so whoever moves a group sees it, and has to wait for it.

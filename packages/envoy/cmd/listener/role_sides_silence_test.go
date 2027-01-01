@@ -122,7 +122,15 @@ func (r *silenceRig) showsNoNumber(t *testing.T, when string) {
 	}
 }
 
-func (r *silenceRig) lines(word string) int { return strings.Count(r.logs.String(), word) }
+func (r *silenceRig) linesAt(level, word string) int {
+	found := 0
+	for line := range strings.Lines(r.logs.String()) {
+		if strings.Contains(line, fmt.Sprintf("\"level\":%q", level)) && strings.Contains(line, word) {
+			found++
+		}
+	}
+	return found
+}
 
 func TestAMinuteOfSilenceStopsNoRoleOnAHubWithoutARoleService(t *testing.T) {
 	t.Parallel()
@@ -157,8 +165,8 @@ func TestAMinuteOfSilenceStopsNoRoleOnAHubWithoutARoleService(t *testing.T) {
 			if now := rig.now(); now.small.asked != answered.small.asked || now.rest.asked != answered.rest.asked {
 				t.Errorf("the silence made the last answer younger: from %s and %s to %s and %s", answered.small.asked, answered.rest.asked, now.small.asked, now.rest.asked)
 			}
-			if rig.lines("try again") != 0 || rig.lines("it goes on as on a hub without a role service, and asks again") != len(roleKeys) {
-				t.Errorf("want one line for each group that says that the listener goes on, and none of \"try again\":\n%s", rig.logs)
+			if strings.Contains(rig.logs.String(), "try again") || rig.linesAt("WARN", "it goes on as on a hub without a role service, and asks again") != len(roleKeys) {
+				t.Errorf("want one line at WARN for each group that says that the listener goes on, and none of \"try again\":\n%s", rig.logs)
 			}
 		})
 	}
@@ -170,6 +178,8 @@ func TestSilenceAfterAnyOtherSignStopsEachRoleTenSecondsAfterTheLastAnswer(t *te
 	spoiled.read.Stores[0].Said = roles.GroupSpoiled
 	empty := storesSay(errStoreMissing, nil)
 	empty.read.Stores[1].Said = roles.GroupAbsent
+	gone := storesSay(errStoreMissing, errStoreTimedOut)
+	gone.read.Remembered = 3
 	denied := storesSay(bus.ErrPublishDenied, bus.ErrPublishDenied)
 	denied.err = fmt.Errorf("%w: %w", rolestore.ErrGroupsDenied, denied.err)
 	for _, row := range []struct {
@@ -187,6 +197,7 @@ func TestSilenceAfterAnyOtherSignStopsEachRoleTenSecondsAfterTheLastAnswer(t *te
 		{name: "no responders for the first store alone", hears: storesSay(errStoreNobody, errStoreTimedOut)},
 		{name: "one store is silent and the other one refuses", hears: storesSay(errStoreTimedOut, bus.ErrPublishDenied)},
 		{name: "one store is missing and the other one is empty", hears: empty},
+		{name: "a record that was read before its store went away", hears: gone},
 		{name: "no responders for the other stores", hears: noSuchStore, othersIs: errStoreNobody},
 		{name: "a store that is offline", hears: storesSay(errStoreOffline, errStoreTimedOut)},
 		{name: "an answer that is not the leader's", hears: storesSay(errStoreTimedOut, bus.ErrNotFromLeader)},
@@ -235,8 +246,8 @@ func TestSilenceAfterAnyOtherSignStopsEachRoleTenSecondsAfterTheLastAnswer(t *te
 						late.servesNoRole(t, fmt.Sprintf("%s after a sign that came late", since))
 					}
 				})
-				if late.lines("try again") == 0 {
-					t.Errorf("no line says that calls hear \"try again\" once such a sign has come:\n%s", late.logs)
+				if late.linesAt("ERROR", "try again") == 0 || late.linesAt("WARN", "try again") != 0 {
+					t.Errorf("want a line at ERROR, and none at WARN, that says that calls hear \"try again\" once such a sign has come:\n%s", late.logs)
 				}
 			})
 		}

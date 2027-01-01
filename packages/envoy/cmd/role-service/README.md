@@ -228,7 +228,9 @@ A record serves for 10 seconds from the moment its read was sent.
 - That the hub has no such stores is the one answer that silence does not end, as long as the listener has read neither record and still looks.
   Only NATS's meta leader can say it, so without that leader each role of a stack that runs no role service goes on.
   Silence is a timeout, a lost connection of the listener, or the hub's word that JetStream has no leader.
-  Everything else ends it until the next real answer, and then the 10 seconds count: no responder, a refused right, a bucket that is there without a leader, another store of the service, and any error that is none of these three.
+  Everything else is a sign and ends it for both records: no responder, a refused right, a bucket that is there without a leader, another store of the service, and any error that is none of these three.
+  A sign stands for its own record until that record is read again as having no such stores.
+  The 10 seconds count from the last good answer, so a sign that comes after a longer silence stops every role at once.
   Each of the two buckets is judged by itself, so silence from one hides no sign from the other.
   An installation that is not finished keeps the 10 seconds too.
   A listener that goes by that answer has no sample of `envoy_listener_role_group_number`, so move no group while a listener of the stack has none.
@@ -274,6 +276,7 @@ The listener's `/metrics` say how it reads:
 | `envoy_listener_role_sends_too_large_for_service_total` | The sends that this service refuses for their size, by `caller_kind` and `side`. With `side` `listener` they are still delivered, and would not be once the group moves: look at it before a move. |
 
 One line in the listener's log names each change of a side, and one at ERROR says that no record counts.
+That line is at WARN while the listener goes on by the answer that the hub has no such stores.
 
 A listener can wait although both buckets hold a good record: it has read a higher `number` before, or another record under that one.
 Its `envoy_listener_role_group_number` stays at the highest number that it has read, and `said` is `older` for a bucket with a lower one.

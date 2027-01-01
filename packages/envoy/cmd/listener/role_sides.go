@@ -132,7 +132,7 @@ type roleKey struct {
 	remembered uint64
 
 	doubted, ended time.Time
-	goesOn         bool
+	saidToGoOn     bool
 }
 
 type roleSides struct {
@@ -220,18 +220,18 @@ func (s *roleSides) note(key string, next roleKey, err error) {
 		next.stores, next.why, next.remembered = stores, why, remembered
 	}
 	next.doubted, next.ended = doubted, s.clk.Now()
-	next.goesOn = s.with(key, next).goesOn()
+	next.saidToGoOn = s.with(key, next).goesOn()
 	s.keys[key] = next
 	s.mu.Unlock()
 	switch {
-	case why != "" && (before.why != why || before.goesOn != next.goesOn):
+	case why != "" && (before.why != why || before.saidToGoOn != next.saidToGoOn):
 		attrs := []slog.Attr{slog.String("group", key), slog.String("cause", string(why)), slog.Uint64("highest_number_read", next.remembered)}
 		if err != nil {
 			attrs = append(attrs, slog.String("error", err.Error()))
 		}
 		level, then := slog.LevelError, "it answers each call for such a role with \"try again\""
 		switch {
-		case next.goesOn:
+		case next.saidToGoOn:
 			level, then = slog.LevelWarn, "it goes on as on a hub without a role service, and asks again"
 		case stays && next.ended.Sub(next.asked) < roleKeyServes:
 			then = "it goes by what it read last for 10 seconds, and then answers each call for such a role with \"try again\""
@@ -368,12 +368,15 @@ func (n roleKeysNow) unfit(key roleKey) roleAway {
 	if n.goesOn() {
 		return ""
 	}
-	return key.unfit(n.at)
+	return key.unfitByAge(n.at)
 }
 
 func (k roleKey) read() bool { return k.answer && !k.none }
 
 func (k roleKey) doubts(err error) bool {
+	if k.remembered > 0 {
+		return true
+	}
 	if err == nil {
 		return !k.none || errors.Is(k.stores[0].Why, rolestore.ErrGroupsUnwritten)
 	}
@@ -391,7 +394,7 @@ func (k roleKey) doubts(err error) bool {
 
 func (n roleKeysNow) stated(small, rest native.RoleGroupState) bool {
 	same := func(key roleKey, state native.RoleGroupState) bool {
-		return !key.none && key.unfit(n.at) == "" && string(key.group.Side) == state.Side && key.group.Number == state.Number
+		return !key.none && key.unfitByAge(n.at) == "" && string(key.group.Side) == state.Side && key.group.Number == state.Number
 	}
 	return same(n.small, small) && same(n.rest, rest)
 }
@@ -406,7 +409,7 @@ func (n roleKeysNow) side(role string) roleSide {
 	group := n.small
 	if !slices.Contains(n.small.group.Roles, role) {
 		group = n.rest
-		why := n.rest.unfit(n.at)
+		why := n.rest.unfitByAge(n.at)
 		if why == "" && n.rest.none {
 			why = roleKeyMissing
 		}
@@ -424,7 +427,7 @@ func (n roleKeysNow) side(role string) roleSide {
 	return side
 }
 
-func (k roleKey) unfit(now time.Time) roleAway {
+func (k roleKey) unfitByAge(now time.Time) roleAway {
 	switch {
 	case !k.answer || now.Sub(k.asked) >= roleKeyServes:
 		return cmp.Or(k.why, roleKeyUnread)

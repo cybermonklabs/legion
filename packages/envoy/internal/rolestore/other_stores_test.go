@@ -96,6 +96,69 @@ func TestAnAnswerBeforeTheEndOfTheTimeIsNoSilence(t *testing.T) {
 	}
 }
 
+func TestAnAnswerAtTheEndOfATryIsNoSilence(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]error{"a refusal": bus.ErrPublishDenied, "a server that is not the leader": bus.ErrNotFromLeader} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+			defer cancel()
+			tries := 0
+			_, err := rolestore.AtLeader(ctx, func(ctx context.Context) (int, error) {
+				tries++
+				<-ctx.Done()
+				if tries == 1 {
+					return 0, answer
+				}
+				return 0, ctx.Err()
+			})
+			if tries < 2 {
+				t.Fatalf("UNKNOWN: the question went out %d times, want it repeated after the first try's end", tries)
+			}
+			if rolestore.Silent(err) || !errors.Is(err, answer) {
+				t.Errorf("the read says %v, want the answer that came at the end of its first try", err)
+			}
+		})
+	}
+}
+
+func TestTheEndOfTheTimeIsSilenceAtEveryMoment(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]string{
+		"nobody answers":          "",
+		"there is no meta leader": `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.StartConfig(t, "", nil, true)
+			hub := testnats.Connect(t, url)
+			if _, err := hub.Subscribe("$JS.API.STREAM.INFO.*", func(asked *nats.Msg) {
+				if answer != "" {
+					_ = asked.Respond([]byte(answer))
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := hub.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			conn := testnats.Connect(t, url)
+			signs := map[string]int{}
+			for wait := time.Duration(0); wait < 3*time.Millisecond; wait += 2 * time.Microsecond {
+				ctx, cancel := context.WithTimeout(testwait.Context(t), wait)
+				_, err := rolestore.HasOtherStores(ctx, conn)
+				cancel()
+				if !rolestore.Silent(err) {
+					signs[fmt.Sprint(err)]++
+				}
+			}
+			if len(signs) != 0 {
+				t.Errorf("the end of the time counts as an answer: %v", signs)
+			}
+		})
+	}
+}
+
 func TestAStoreThatIsThereIsNotSilentWhateverItsRecordSays(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.StartConfig(t, "", []string{"-js"}, true)
@@ -118,6 +181,11 @@ func TestAStoreThatIsThereIsNotSilentWhateverItsRecordSays(t *testing.T) {
 	}
 	infos.Arm(0)
 	rolestoretest.Make(t, &testnats.Cluster{Servers: []*testnats.Server{server}}, testnats.Connect(t, url), rolestoretest.Configs()["KV_"+bus.RoleGroupsBucket])
+	infos.PassThenDrop(1, 1<<30)
+	if why := first(); rolestore.Silent(why) {
+		t.Errorf("a store that answers its first question and then nothing says %v, want an answer", why)
+	}
+	infos.Arm(0)
 	records.Arm(1 << 30)
 	if why := first(); rolestore.Silent(why) || !errors.Is(why, context.DeadlineExceeded) {
 		t.Errorf("a store that is there and does not give its record says %v, want an answer that ran out of time", why)

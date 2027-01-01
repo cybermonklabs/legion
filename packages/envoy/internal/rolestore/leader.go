@@ -3,6 +3,7 @@ package rolestore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -22,13 +23,17 @@ func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) 
 	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
 	defer cancel()
 	var answer error
-	value, err := bus.AskLeader(ctx, func(ctx context.Context) (T, error) {
-		value, err := untilAnswered(ctx, ask)
+	noting := func(ctx context.Context) (T, error) {
+		value, err := ask(ctx)
+		if ended := ctx.Err(); ended != nil && errors.Is(err, bus.ErrPublishUnconfirmed) {
+			err = fmt.Errorf("%w: %w", ended, err)
+		}
 		if err != nil && !bus.BucketMissing(err) && !Silent(err) {
 			answer = err
 		}
 		return value, err
-	})
+	}
+	value, err := bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, noting) })
 	if answer != nil && Silent(err) {
 		err = fmt.Errorf("%w, though %w: %w", err, errAnswered, answer)
 	}

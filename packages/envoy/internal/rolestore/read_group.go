@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -37,25 +36,16 @@ var errAnswered = errors.New("the hub has answered")
 // that is not the stream's leader, or a store that exists and did not give its record.
 func Silent(err error) bool {
 	is := func(known error) bool { return errors.Is(err, known) }
-	if slices.ContainsFunc([]error{errAnswered, bus.ErrPublishDenied, bus.ErrNotFromLeader, nats.ErrNoResponders}, is) {
+	if slices.ContainsFunc([]error{errAnswered, bus.ErrBucketAnswered, bus.ErrPublishDenied, bus.ErrNotFromLeader, nats.ErrNoResponders}, is) {
 		return false
 	}
-	if code, answered := apiErrorCode(err); answered {
+	if code, answered := bus.APIErrorCode(err); answered {
 		return code == int(nats.JSErrCodeJetStreamNotAvailable)
 	}
 	return slices.ContainsFunc([]error{
-		context.DeadlineExceeded, nats.ErrTimeout, bus.ErrReconnecting, bus.ErrRequestLostWithConnection, nats.ErrConnectionClosed, bus.ErrNoServerVersion,
+		context.DeadlineExceeded, nats.ErrTimeout, bus.ErrWindowElapsed,
+		bus.ErrReconnecting, bus.ErrRequestLostWithConnection, nats.ErrConnectionClosed, nats.ErrDisconnected, bus.ErrNoServerVersion,
 	}, is)
-}
-
-func apiErrorCode(err error) (code int, answered bool) {
-	if legacy, is := errors.AsType[*nats.APIError](err); is {
-		return int(legacy.ErrorCode), true
-	}
-	if api, is := errors.AsType[*jetstream.APIError](err); is {
-		return int(api.ErrorCode), true
-	}
-	return 0, false
 }
 
 // GroupRead is what both stores say of a group. AskedAt is a moment before the first of them was asked.
