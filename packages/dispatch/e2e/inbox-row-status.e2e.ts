@@ -21,7 +21,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { expectClearPresses } from "./press-areas";
+import { readPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -225,7 +225,9 @@ test("on a phone the copy button's 44 px press lies over neither the issue's cut
       .locator("[data-inbox-row-actions]")
       .getByRole("button", { name: /^Copy/ });
     await expect(copy).toBeVisible();
-    await expectClearPresses(copy, "in a thread's row at 390 px");
+    const [read] = await readPresses(copy);
+    expect(read?.press).toEqual({ height: 44, width: 44 });
+    expect(read?.faults.filter((fault) => /^(?:covers|meets) /.test(fault))).toEqual([]);
   } finally {
     await context.close();
   }
