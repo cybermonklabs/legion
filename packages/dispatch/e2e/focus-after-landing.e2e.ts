@@ -491,6 +491,83 @@ for (const verdict of ["Approve", "Request changes"] as const) {
   });
 }
 
+function approvedRead(page: Page, artifactId: string): Promise<unknown> {
+  const pathname = `/api/v1/artifacts/${artifactId}`;
+  return page.waitForResponse(async (response) => {
+    if (response.request().method() !== "GET") return false;
+    if (new URL(response.url()).pathname !== pathname) return false;
+    const body: { approval?: { state?: string } } | null = await response.json().catch(() => null);
+    return body?.approval?.state === "approved";
+  });
+}
+
+for (const held of ["list read", "write's answer"] as const) {
+  // SLOW(>=2s): an approval and a question seeded, the drawer opened over the Agents page, and the approval's write answered or its list read held until a read of its document says approved.
+  test(`Approve pressed from the keyboard on an approval in the Inbox drawer at 1440 px keeps the focus on Answer when a read of its document says approved before the ${held}, then hands it to the next card's Select box`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await seedProject();
+    const next = await seedAsk("Replay mirror", "Which mirror?");
+    const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+    const documentId = issue.primary_artifact_id;
+    const { ask } = withOpenedAsk(await requestApproval(documentId, {}, asSession()));
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"]`);
+    await expect(card, "the approval's card in the drawer").toBeVisible();
+    await card.getByRole("radio", { name: /^Approve/ }).check();
+    const answer = card.getByRole("button", { exact: true, name: "Answer" });
+    const pressed = await captureControl(answer, "before the write");
+    const gate = Promise.withResolvers<void>();
+    let heldCount = 0;
+    const url =
+      held === "list read"
+        ? /\/api\/v2\/me\/inbox(?:\?|$)/
+        : new RegExp(`/api/v1/asks/${ask.id}/answer$`);
+    const hold = async (route: Route) => {
+      const request = route.request();
+      if (held === "list read") {
+        if (request.method() !== "GET" || !inboxRead(new URL(request.url()))) {
+          return route.fallback();
+        }
+        heldCount += 1;
+        await gate.promise;
+        return route.fallback();
+      }
+      if (request.method() !== "POST") return route.fallback();
+      const response = await route.fetch();
+      heldCount += 1;
+      await gate.promise;
+      return route.fulfill({ response });
+    };
+    await page.route(url, hold);
+    await untilRoutesSeeRequests(page);
+    const approved = approvedRead(page, documentId);
+    try {
+      await pressed.focus();
+      await expect(answer).toBeFocused();
+      await page.keyboard.press("Enter");
+      await approved;
+      await expect.poll(() => heldCount, { message: `the ${held} is held` }).toBeGreaterThan(0);
+      await afterPress(page);
+      await expect(card, `the card stays while its ${held} is held`).toHaveCount(1);
+      await expectRetainedFocus(pressed, `once its document reads approved before the ${held}`);
+    } finally {
+      gate.resolve();
+      await page.unroute(url, hold);
+    }
+    await expect(card, "the approval leaves the drawer").toHaveCount(0);
+    await expectHandoff(
+      drawer(page)
+        .locator(`[data-inbox-row="${next.ask.id}"]`)
+        .getByRole("checkbox", { name: `Select ${next.issue.key}: Which mirror?` }),
+      "the next card's Select box"
+    );
+    await expect(drawer(page), "the drawer stays open").toBeVisible();
+  });
+}
+
 async function expectInboxLanding(
   page: Page,
   askId: string,
