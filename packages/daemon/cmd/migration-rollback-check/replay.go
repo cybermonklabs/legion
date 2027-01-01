@@ -290,13 +290,13 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 // more, with its framing marker and newline, as output of the test that runs it (inBuffer in
 // go/src/cmd/internal/test2json/test2json.go), so a subtest whose name makes such a line has no result
 // of its own; a name, or its part before one of its # characters, that such an untouched line holds
-// stays in the run too. go test gives a later subtest of one name that name followed by #01, #02 and
-// so on (unique in match.go), so a new column's subtest can move an untouched subtest to such a name.
-// When a new column's subtest takes an untouched name, as go test names subtests for "launch failures"
-// and launch_failures both launch_failures, the comparison judges it as the untouched subtest of that
-// name; when both run, go test numbers the later one, which has no untouched result, and the comparison
-// refuses it. A name that holds / makes no skip of its own, since the skip pattern matches one element
-// of a subtest name.
+// stays in the run too. go test gives a later subtest of one name below one test that name followed by
+// #01, #02 and so on (unique in match.go), so a new column's subtest can move an untouched subtest to
+// such a name. When a new column's subtest takes an untouched name, as go test names subtests for
+// "launch failures" and launch_failures both launch_failures, the comparison judges it as the untouched
+// subtest of that name; when one test runs both, go test numbers the later one, which has no untouched
+// result, and the comparison refuses it. A name that holds / makes no skip of its own, since the skip
+// pattern matches one element of a subtest name.
 func newColumnSubtests(baseline replaySuite, added []string) []string {
 	untouched := map[string]bool{}
 	var long []string
