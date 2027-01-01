@@ -31,11 +31,15 @@ func (w *callerWorld) markProject(t *testing.T, project string) marksOnProject {
 	}
 	marked := marksOnProject{issue: issue, document: document("Plan"), unread: document("Notes"), session: "ses_marked_" + uuid.NewString()[:8]}
 	w.placeSession(t, marked.session, project)
-	opened := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
-		map[string]any{"question": "Which way does " + project + " go?"}, "alice")
-	apitest.RequireTaken(t, "open a question in "+project, opened, http.StatusCreated)
-	marked.ask = apitest.AnswerPartAsk(t, w.handler, apitest.DecodeBody[model.Ask](t, opened), "alice", nil, "Left.").ID
+	marked.ask = w.answeredByAlice(t, issue, "Which way does "+project+" go?")
 	return marked
+}
+
+func (w *callerWorld) answeredByAlice(t *testing.T, issue, question string) string {
+	t.Helper()
+	opened := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": question}, "alice")
+	apitest.RequireTaken(t, "open a question of "+issue, opened, http.StatusCreated)
+	return apitest.AnswerPartAsk(t, w.handler, apitest.DecodeBody[model.Ask](t, opened), "alice", nil, "Left.").ID
 }
 
 // markSessionFile stores a file of an agent's conversation and an answered question on it, which has no issue.
