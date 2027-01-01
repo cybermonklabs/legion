@@ -518,9 +518,9 @@
 ["TestAVersionCapturedWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom"]	300
 ["TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed"]	300
 ["TestAVersionHoldingARepeatedBlockIDCarriesNothing"]	300
+["TestAVersionKeepsTheAnswerThatTheReleaseBeforeWroteIntoTheRow"]	300
 ["TestAVersionNamesNoEditorWhoseTextItDoesNotHold"]	300
 ["TestAVersionNumberedAfterTheRetirementButDatedBeforeItIsOwed"]	300
-["TestAVersionShowsTheAnswerOfItsAsksNodeAndTheRowsWhereTheRowNamesNone"]	300
 ["TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore"]	300
 ["TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore"]	300
 ["TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore"]	300

@@ -194,7 +194,7 @@ func approvalOrigin(newest model.ArtifactReview) int {
 type versionAsks struct {
 	nodes   map[string]*pmdoc.Node
 	rows    map[string]asks.Ask
-	answers map[string]asks.NodeAnswer
+	answers map[string]askNodeAnswer
 	sources map[string]copiedSource
 }
 
@@ -348,14 +348,14 @@ func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode asks.
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
-	return showsItsAsksState(node, onNode, source.document)
+	return showsItsAsksState(node, source.ask, onNode, source.document)
 }
 
 func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode asks.Ask) bool {
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
-	if !showsItsAsksState(node, onNode, "") {
+	if !showsItsAsksState(node, ask, onNode, "") {
 		return false
 	}
 	if ask.State == asks.StateOpen {
@@ -365,10 +365,12 @@ func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode asks.Ask) bool {
 	return err == nil && block.asks(ask.Previous())
 }
 
-func showsItsAsksState(node *pmdoc.Node, onNode asks.Ask, copied string) bool {
+func showsItsAsksState(node *pmdoc.Node, ask, onNode asks.Ask, copied string) bool {
 	return !withoutStoredAskAttributes(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
-		!keptAskState(onNode, copied)(attributesOf(node))
+		!keptAskState(onNode, copied)(attributesOf(node)) ||
+		// kept for one release: stored-ask-state
+		!keptAskState(ask, copied)(attributesOf(node))
 }
 
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {

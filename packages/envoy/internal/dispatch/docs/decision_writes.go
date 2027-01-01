@@ -12,7 +12,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -358,7 +357,7 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]asks.NodeAnswer) (*pmdoc.Node, error) {
+func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
 	decided := restore.row.Previous()
 	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(restore.id)}
 	values := pmdoc.AskOfValues(&attrs.Block)
@@ -590,7 +589,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 		if err != nil {
 			return nil, err
 		}
-		keptAskState(onItsNode(source.ask, nodes), source.document)(node)
+		keptAskState(keptFromItsNode(source.ask, nodes), source.document)(node)
 	// kept for one release: stored-ask-state
 	case indexed:
 		withoutUnkeptAskAttributes(node)

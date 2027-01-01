@@ -69,7 +69,7 @@ func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
 }
 
 // kept for one release: stored-ask-state
-func onItsNode(ask asks.Ask, nodes map[string]asks.NodeAnswer) asks.Ask {
+func onItsNode(ask asks.Ask, nodes map[string]askNodeAnswer) asks.Ask {
 	held, stated := nodes[ask.ID]
 	if !stated {
 		return ask
@@ -85,12 +85,25 @@ func onItsNode(ask asks.Ask, nodes map[string]asks.NodeAnswer) asks.Ask {
 }
 
 // kept for one release: stored-ask-state
+func keptFromItsNode(ask asks.Ask, nodes map[string]askNodeAnswer) asks.Ask {
+	if held, stated := nodes[ask.ID]; stated && !held.planned && (held.State != ask.State || answeredOtherwise(ask, held.NodeAnswer)) {
+		return ask
+	}
+	return onItsNode(ask, nodes)
+}
+
+// kept for one release: stored-ask-state
+func answeredOtherwise(ask asks.Ask, node asks.NodeAnswer) bool {
+	return ask.State == asks.StateAnswered && ask.Answer != nil && !node.Gave(*ask.Answer)
+}
+
+// kept for one release: stored-ask-state
 func shownAsks(ctx context.Context, tx pgx.Tx, read blockAsks) (func(asks.Ask) asks.Ask, error) {
 	nodes, err := askNodeAnswers(ctx, tx, read.askIDs())
 	if err != nil {
 		return nil, err
 	}
-	return func(ask asks.Ask) asks.Ask { return onItsNode(ask, nodes) }, nil
+	return func(ask asks.Ask) asks.Ask { return keptFromItsNode(ask, nodes) }, nil
 }
 
 // kept for one release: stored-ask-state
