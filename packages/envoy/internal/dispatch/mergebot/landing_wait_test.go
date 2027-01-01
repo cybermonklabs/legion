@@ -1034,9 +1034,10 @@ func TestAMemberStaysForItsSecondCallAfterALongWaitForSomethingElse(t *testing.T
 	for _, row := range []struct {
 		name, left string
 		hold       func(*landingGitHub)
+		unanswered bool
 	}{
-		{"GitHub refuses the calls", "GitHub refused the merge of #1", func(g *landingGitHub) { g.refuse[1] = notMergeable }},
-		{"GitHub does not answer the calls", "no merge for 10 minutes: GitHub gave no answer to the merge call of #1", func(g *landingGitHub) { g.fail[1] = true }},
+		{"GitHub refuses the calls", "GitHub refused the merge of #1", func(g *landingGitHub) { g.refuse[1] = notMergeable }, false},
+		{"GitHub does not answer the calls", "no merge for 10 minutes: GitHub gave no answer to the merge call of #1", func(g *landingGitHub) { g.fail[1] = true }, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1057,6 +1058,13 @@ func TestAMemberStaysForItsSecondCallAfterALongWaitForSomethingElse(t *testing.T
 			w.step(t)
 			if got := w.g.merges(); len(got) < 2 || got[1] != "merge #1 head-1" {
 				t.Fatalf("the bot made the calls %v, want a second one of #1\n%s", got, w.logs.String())
+			}
+			if row.unanswered {
+				w.requireOpen(t, "after the second unanswered call")
+				row.hold(w.g)
+				w.stepAfter(t, mergebot.LandingWaitLimit-mergebot.MergeCallWait-time.Second)
+				w.requireOpen(t, "one second before #1's own limit")
+				w.stepAfter(t, time.Second)
 			}
 			w.requireLeft(t, 1, row.left)
 		})
