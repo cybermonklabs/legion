@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -243,10 +244,11 @@ func requireUnchangedKeyedWriteState(t *testing.T, what string, before, after ke
 // keyed layer before it asks for the daemon (gateDaemonWriter). So alice's personal token that sends
 // her daemon's body under the daemon's key reaches the daemon's stored 200 (control: her other body
 // under that key is 422 KEY_REUSED). The v2 step and commit-set rows ask her repeat what the handler
-// asks her write (authorizeStoredStepRun): the run is her daemon's, not one she made, so the repeat
-// is 403 STEP_WRITER, replays nothing and writes nothing. The daemon's own repeat is the stored 200.
-// The same body under a new key is no replay, and the handler refuses it: a person writes an
-// acceptance alone. A v1 PUT keeps no key (KeyedMethod).
+// asks her write (authorizeStoredStepRun), and the daemon's body names the daemon's session, which no
+// person's token may name as its own (refuseSessionOfAnotherPerson), so the repeat is 403
+// ACTOR_SESSION_MISMATCH, replays nothing and writes nothing. The daemon's own repeat is the stored
+// 200. The same body under a new key is no replay, and it is refused the same way. A v1 PUT keeps no
+// key (KeyedMethod).
 func TestAPersonsReplayOfItsDaemonsKeyedStepIsRefused(t *testing.T) {
 	const version = "/api/v2"
 	for _, route := range []struct {
@@ -273,14 +275,14 @@ func TestAPersonsReplayOfItsDaemonsKeyedStepIsRefused(t *testing.T) {
 			requireStoredAnswerReached(t, "the person's other body under the daemon's key",
 				sendKeyed(daemon, asPerson(apitest.WithFields(body, map[string]any{"generation": 2})), key))
 			before := readKeyedWriteState(t, database, issue)
-			requireRefusedReplay(t, "the person's request under the daemon's key", sendKeyed(daemon, asPerson(body), key), contracts.StepWriterCode)
+			requireRefusedReplay(t, "the person's request under the daemon's key", sendKeyed(daemon, asPerson(body), key), apicode.ActorSessionMismatch.V1Name())
 			requireUnchangedKeyedWriteState(t, "the person's refused repeat", before, readKeyedWriteState(t, database, issue))
 			requireReplayOf(t, "the daemon's repeat", sendKeyed(daemon, daemon.DaemonRequest(t, path, body), key), first)
 
 			fresh := sendKeyed(daemon, asPerson(body), "person-step-"+uuid.NewString())
-			if code, _ := testserver.RefusalOf(t, fresh); fresh.Code != http.StatusForbidden || code != contracts.StepWriterCode ||
+			if code, _ := testserver.RefusalOf(t, fresh); fresh.Code != http.StatusForbidden || code != apicode.ActorSessionMismatch.V1Name() ||
 				fresh.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
-				t.Errorf("the person's request under a new key: status=%d code=%q %s=%q body=%s, want 403 STEP_WRITER and no replay",
+				t.Errorf("the person's request under a new key: status=%d code=%q %s=%q body=%s, want 403 ACTOR_SESSION_MISMATCH and no replay",
 					fresh.Code, code, contracts.IdempotencyReplayedHeader, fresh.Header().Get(contracts.IdempotencyReplayedHeader), fresh.Body.String())
 			}
 		})
@@ -413,9 +415,10 @@ func TestAPersonsReplayOfItsOwnKeyedAcceptanceIsTheStoredAnswer(t *testing.T) {
 // TestAPersonsReplayOfItsDaemonsWriteToItsOwnRunIsRefused: the daemon may write a field a person
 // never states (fix_check) onto the acceptance she made, under its key, and her personal token
 // reaches that stored 200 (control: her other body under the key is 422 KEY_REUSED). She made the
-// run, and her write of that body is still refused, since a person states only an acceptance's own
-// fields (workflowstore.PutOwnAcceptance); so her repeat is 403 STEP_WRITER, replays nothing and
-// writes nothing. The daemon's own repeat is the stored 200.
+// run, and her write of that body is still refused: it names the daemon's session, which no person's
+// token may name as its own (refuseSessionOfAnotherPerson). So her repeat is 403
+// ACTOR_SESSION_MISMATCH, replays nothing and writes nothing. The daemon's own repeat is the stored
+// 200.
 func TestAPersonsReplayOfItsDaemonsWriteToItsOwnRunIsRefused(t *testing.T) {
 	daemon, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreateTestIssue(t, daemon, "LEG", "A replayed daemon write to her run")
@@ -440,7 +443,7 @@ func TestAPersonsReplayOfItsDaemonsWriteToItsOwnRunIsRefused(t *testing.T) {
 	}
 	requireStoredAnswerReached(t, "her other body under the daemon's key", sendKeyed(daemon, asPerson(apitest.WithFields(body, map[string]any{"fix_check": "k-other"})), key))
 	before := readKeyedWriteState(t, database, issue)
-	requireRefusedReplay(t, "her repeat of the daemon's write", sendKeyed(daemon, asPerson(body), key), contracts.StepWriterCode)
+	requireRefusedReplay(t, "her repeat of the daemon's write", sendKeyed(daemon, asPerson(body), key), apicode.ActorSessionMismatch.V1Name())
 	requireUnchangedKeyedWriteState(t, "her refused repeat", before, readKeyedWriteState(t, database, issue))
 	requireReplayOf(t, "the daemon's repeat", sendKeyed(daemon, daemon.DaemonRequest(t, path, body), key), first)
 }
