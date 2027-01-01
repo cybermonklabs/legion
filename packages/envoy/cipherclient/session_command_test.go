@@ -203,7 +203,8 @@ func TestSessionRequestReportsARevokedDeviceLoginAsARefusal(t *testing.T) {
 //nolint:paralleltest // the rig's requests send on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
 func TestTheInstalledCommandSendsTheDispatchTokenFilesAndPrintsNoSecret(t *testing.T) {
 	binary := buildSessionRequest(t)
-	rig := ciphertest.NewRig(t)
+	counter := &tradeCounter{}
+	rig := ciphertest.NewRig(t, counter.option())
 	o := newOrigin(t)
 	const session = "e2e-dispatch-files"
 	key := ciphertest.NewSigningKey(t)
@@ -225,8 +226,21 @@ func TestTheInstalledCommandSendsTheDispatchTokenFilesAndPrintsNoSecret(t *testi
 		"DISPATCH_URL":                  o.server.URL, "HOME": t.TempDir(),
 	}
 
+	beforeCommand := counter.trades.Load()
+	if beforeCommand < 1 {
+		t.Fatal("UNKNOWN: the rig's token-request counter did not see the setup trade, so it cannot show the command's")
+	}
 	run := runCommand(t, binary, env, o.server.URL+originPath)
 	seen := o.taken()
+	rigPosts, originPosts := counter.trades.Load()-beforeCommand, 0
+	for _, request := range seen {
+		if request.method == http.MethodPost && request.path == "/v1/oauth/token" {
+			originPosts++
+		}
+	}
+	if rigPosts != 0 || originPosts != 0 {
+		t.Errorf("the command made %d token-endpoint POSTs to the broker and %d to the origin, want none: the token files are read with no trade", rigPosts, originPosts)
+	}
 	secrets := keySecrets(t, "token file's key", key)
 	secrets["token file's key PEM"] = keyPEM
 	secrets["token file's token"] = answer.AccessToken

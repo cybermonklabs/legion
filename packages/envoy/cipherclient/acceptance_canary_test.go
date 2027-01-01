@@ -130,7 +130,14 @@ func TestCredentialCanaryCoversEveryRoute(t *testing.T) {
 			var refusing atomic.Bool
 			var exchanges atomic.Int64
 			var presentations atomic.Int64
+			var tokenPosts atomic.Int64
+			countTokenPost := func(r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/token" {
+					tokenPosts.Add(1)
+				}
+			}
 			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				countTokenPost(r)
 				if r.Method != http.MethodPost || r.URL.Path != "/v1/oauth/token" || r.ParseForm() != nil || r.Header.Get("DPoP") == "" {
 					w.WriteHeader(http.StatusBadRequest)
 					return
@@ -167,6 +174,7 @@ func TestCredentialCanaryCoversEveryRoute(t *testing.T) {
 			}))
 			t.Cleanup(broker.Close)
 			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				countTokenPost(r)
 				if r.Header.Get("Authorization") != "DPoP "+marker+"-session-access" || r.Header.Get("DPoP") == "" {
 					w.WriteHeader(http.StatusUnauthorized)
 					return
@@ -242,7 +250,7 @@ func TestCredentialCanaryCoversEveryRoute(t *testing.T) {
 						t.Fatal("could not remove the fixture credential")
 					}
 				}
-				beforeSends, beforeTrades := presentations.Load(), exchanges.Load()
+				beforeSends, beforeTrades, beforePosts := presentations.Load(), exchanges.Load(), tokenPosts.Load()
 				checkCredentialCanaryProcess(t, executable, env, service.URL, secrets, reject, credentialPath == "")
 				wantSends, wantTrades := int64(1), int64(1)
 				if reject {
@@ -253,6 +261,13 @@ func TestCredentialCanaryCoversEveryRoute(t *testing.T) {
 				}
 				if sends, trades := presentations.Load()-beforeSends, exchanges.Load()-beforeTrades; sends != wantSends || trades != wantTrades {
 					t.Errorf("reject=%t: got %d valid origin requests and %d accepted exchange inputs, want %d and %d", reject, sends, trades, wantSends, wantTrades)
+				}
+				posts := tokenPosts.Load() - beforePosts
+				if credentialPath == "" && posts < 1 {
+					t.Errorf("reject=%t: UNKNOWN: the token-endpoint counter saw no POST from a route that trades, so it cannot show a file-backed route's", reject)
+				}
+				if credentialPath != "" && posts != 0 {
+					t.Errorf("reject=%t: the file-backed credential made %d POSTs to a token endpoint, at the broker or the service, want none: it reads its files and trades nothing", reject, posts)
 				}
 				if route == "github-actions" && !reject {
 					requireCanaryCacheEntry(t, env["XDG_RUNTIME_DIR"], marker+"-session-access", secrets)
@@ -378,7 +393,6 @@ func configureCanaryTokenFiles(t *testing.T, env environment, route, marker, ser
 		env["DISPATCH_BROKER_DPOP_KEY_FILE"] = writeSecretFile(t, marker+"-key.pem", keyPEM)
 		return env["DISPATCH_BROKER_TOKEN_FILE"]
 	}
-	delete(env, "AGENT_SECRETS_URL")
 	data, err := json.Marshal(map[string]any{
 		"token_type": "DPoP", "access_token": marker + "-session-access",
 		"expires_at": time.Now().Add(time.Hour), "session": env["AGENT_SECRETS_SESSION"],
