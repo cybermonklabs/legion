@@ -88,6 +88,7 @@ export interface LinesPage {
   readonly onEdited?: (line: Line, edit: FrozenEdit, answer: unknown) => void;
   readonly live: string | null;
   readonly datePicker: RefObject<string | null>;
+  readonly optionsOf?: (key: string) => readonly string[] | undefined;
 }
 
 export interface LinesShown {
@@ -517,7 +518,8 @@ function createStore(login: string, issueKey: string): HeldStore {
             line,
             place.under,
             afterAddress(issueKey, line, place.under, tree, lines()),
-            respondsToAddress(issueKey, line, place.row, tree)
+            respondsToAddress(issueKey, line, place.row, tree),
+            page()?.optionsOf?.(line.key)
           );
     if (built === undefined) {
       patch(line.key, { failed: TREE_WORDS.notes.nowhere });

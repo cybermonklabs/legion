@@ -63,11 +63,13 @@ const TONES = {
 const QUIET_SHAPE = "flex items-start gap-2 text-sm leading-prose";
 
 function QuietOptionText({
+  children,
   chosen,
   option,
   renderText,
   source,
 }: {
+  children?: ((label: ReactNode) => ReactNode) | undefined;
   chosen: boolean;
   option: AskOptionWithTrees;
   renderText: AskTextRenderer;
@@ -80,18 +82,21 @@ function QuietOptionText({
     tree: option.label_tree,
     variant: "inline",
   });
+  const drawn = (
+    <span className="inline-grid" data-ask-option-label="">
+      <span aria-hidden className="invisible col-start-1 row-start-1 font-semibold">
+        {label}
+      </span>
+      <span
+        className={`col-start-1 row-start-1 ${chosen ? "font-semibold text-page-decision" : "text-page-ink"}`}
+      >
+        {label}
+      </span>
+    </span>
+  );
   return (
     <span className="min-w-0">
-      <span className="inline-grid" data-ask-option-label="">
-        <span aria-hidden className="invisible col-start-1 row-start-1 font-semibold">
-          {label}
-        </span>
-        <span
-          className={`col-start-1 row-start-1 ${chosen ? "font-semibold text-page-decision" : "text-page-ink"}`}
-        >
-          {label}
-        </span>
-      </span>
+      {children === undefined ? drawn : children(drawn)}
       {option.description === undefined || option.description === "" ? null : (
         <span className="text-page-muted" data-ask-option-description="">
           {" "}
@@ -218,6 +223,7 @@ export function AskChoiceRow({
 
 export function AskRecordRow({
   bare = false,
+  children,
   className = "",
   option,
   palette = "main",
@@ -227,6 +233,7 @@ export function AskRecordRow({
   source,
 }: {
   bare?: boolean;
+  children?: ((label: ReactNode) => ReactNode) | undefined;
   className?: string;
   option: AskOptionWithTrees;
   palette?: AskPalette;
@@ -247,12 +254,9 @@ export function AskRecordRow({
         >
           {selected ? "●" : "○"}
         </span>
-        <QuietOptionText
-          chosen={selected}
-          option={option}
-          renderText={renderText}
-          source={source}
-        />
+        <QuietOptionText chosen={selected} option={option} renderText={renderText} source={source}>
+          {children}
+        </QuietOptionText>
       </li>
     );
   }

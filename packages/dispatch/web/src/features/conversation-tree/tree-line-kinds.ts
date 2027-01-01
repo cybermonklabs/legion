@@ -29,6 +29,24 @@ export function kindsTyped(text: string, allowed: readonly LineKind[]): readonly
   return allowed.filter((kind) => kind !== "post" && kind.startsWith(start));
 }
 
+const OPTION_TAGS = [/^#option(?:[ \t]+|$)/u, /\s#option[ \t]?$/u];
+
+export function readOptionTag(text: string): string | undefined {
+  for (const pattern of OPTION_TAGS) {
+    const found = pattern.exec(text);
+    if (found === null) continue;
+    const at = found.index + found[0].indexOf("#");
+    return text.slice(0, at) + text.slice(found.index + found[0].length);
+  }
+  return undefined;
+}
+
+export function optionTyped(text: string): string | undefined {
+  const typing = KIND_TYPING.exec(text);
+  if (typing === null || !"option".startsWith(typing[2] ?? "")) return undefined;
+  return text.slice(0, typing.index + (typing[1]?.length ?? 0));
+}
+
 export function placeOfKind(
   key: string,
   kind: LineKind,

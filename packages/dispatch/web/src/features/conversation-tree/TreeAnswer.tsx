@@ -8,14 +8,13 @@ import { AnswerActionsSlot } from "../ask-body/answer-actions-slot";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { AskCard } from "../inbox/AskCard";
 import { useAnswersSent } from "../inbox/outstanding-answers";
+import { OptionLabel, useOptionsHeld } from "./TreeOptionList";
 import { TREE_WORDS } from "./tree-words";
 
 export const ANSWERING = "data-tree-answering";
 
-/** The place a question's row keeps for its Answer button, outside the answer's own box. */
 export const ANSWER_ACTIONS = "data-tree-answer-actions";
 
-/** Where the focus is in an answer: its own box, or its Answer button in the row. */
 export const IN_ANSWER = `[${ANSWERING}], [${ANSWER_ACTIONS}]`;
 
 export function TreeAnswer({
@@ -29,7 +28,6 @@ export function TreeAnswer({
   readonly askId: string;
   readonly issueKey: string;
   readonly answering: boolean;
-  /** The place the row keeps for the Answer button on a line it draws anyway. */
   readonly actionsSlot?: HTMLElement | null;
   readonly change?: boolean;
   readonly onClose: () => void;
@@ -128,18 +126,63 @@ export function TreeOptions({
     | undefined;
 }): ReactNode {
   const asks = useQuery(issueAsksQuery(issueKey));
+  const { edits, held } = useOptionsHeld();
   const ask = asks.data?.find((row) => row.id === askId);
-  const options = ask?.options ?? [];
-  if (ask === undefined || options.length === 0) return null;
-  const given = answer ?? ask.answer ?? undefined;
+  const draft = held.drafts.get(askId);
+  const options =
+    draft === undefined
+      ? (ask?.options ?? [])
+      : draft.options.map(({ description, label }) => ({
+          label,
+          ...(description === undefined ? {} : { description }),
+        }));
+  if (options.length === 0 && draft?.failed === undefined) return null;
+  const given = answer ?? ask?.answer ?? undefined;
   const chosen = given?.selected ?? [];
-  const other = ask.kind === "approval" ? [] : [{ label: ASK_FORM_WORDS.other }];
+  const other = ask?.kind === "approval" ? [] : [{ label: ASK_FORM_WORDS.other }];
   const inWords = chosen.length === 0 && (given?.text ?? "") !== "";
+  const writes = edits !== null && (edits.mayEdit(askId) || draft?.failed !== undefined);
+  const open = held.open?.list === askId ? held.open : null;
+  const noteAt = draft?.failed === undefined ? -1 : Math.min(draft.at, options.length - 1);
   return (
-    <AskOptionList
-      options={[...options, ...other]}
-      quiet
-      selected={inWords ? [ASK_FORM_WORDS.other] : chosen}
-    />
+    <div
+      // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css); the options are drawn at that size there too, so nothing moves when one becomes a field
+      className="basis-full max-xl:[&_li]:text-base max-xl:[&_li]:leading-6"
+      data-tree-options={askId}
+    >
+      <AskOptionList
+        options={[...options, ...other]}
+        quiet
+        selected={inWords ? [ASK_FORM_WORDS.other] : chosen}
+      >
+        {edits === null || (!writes && noteAt === -1)
+          ? undefined
+          : (at, label) =>
+              at >= options.length ? (
+                label
+              ) : (
+                <OptionLabel
+                  at={at}
+                  edits={edits}
+                  list={askId}
+                  note={at === noteAt ? draft?.failed : undefined}
+                  open={open}
+                  words={options[at]?.label ?? ""}
+                  writes={writes}
+                >
+                  {label}
+                </OptionLabel>
+              )}
+      </AskOptionList>
+      {options.length === 0 && draft?.failed !== undefined ? (
+        <span
+          className="block pt-1 text-xs text-page-failed"
+          data-tree-option-note=""
+          role="status"
+        >
+          {draft.failed}
+        </span>
+      ) : null}
+    </div>
   );
 }

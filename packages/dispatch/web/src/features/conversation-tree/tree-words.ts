@@ -10,6 +10,8 @@ export const TREE_WORDS = {
   decided: "decided",
   editLabel: "Row words",
   fieldLabel: "Row words",
+  optionLabel: (place: number) => `Words of option ${place}`,
+  optionTag: "#option",
   kindMenu: "Kind of this row",
   empty: "No questions or posts yet.",
   emptyLabel: "Tree empty state",

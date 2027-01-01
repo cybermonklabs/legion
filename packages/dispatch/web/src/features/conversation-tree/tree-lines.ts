@@ -390,7 +390,8 @@ export function createRequest(
   line: Line,
   under: string,
   after?: string,
-  respondsTo?: string
+  respondsTo?: string,
+  options: readonly string[] = []
 ): WriteRequest | undefined {
   const text = line.text.trim();
   const issue = encodeURIComponent(issueKey);
@@ -403,12 +404,14 @@ export function createRequest(
         method: "POST",
         path: `/api/v2/issues/${issue}/comments`,
       };
-    case "question":
+    case "question": {
+      const listed = options.length === 0 ? {} : { options: options.map((label) => ({ label })) };
       return {
-        body: { question: text, ...place, ...responds },
+        body: { question: text, ...listed, ...place, ...responds },
         method: "POST",
         path: `/api/v2/issues/${issue}/asks`,
       };
+    }
     case "requirement":
       return nodeOperationsRequest(issueKey, [
         { kind: "requirement", op: "create", text, ...place },

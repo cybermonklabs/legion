@@ -5,22 +5,27 @@ import type { AssembledTree } from "./assemble";
 import { ROW_ATTRIBUTE } from "./row-name";
 import type { BulletAct } from "./TreeBulletMenu";
 import type { LineHands } from "./TreeLine";
-import { kindsReachable, kindsTyped, placeOfKind, readKindTag } from "./tree-line-kinds";
+import {
+  kindsReachable,
+  kindsTyped,
+  optionTyped,
+  placeOfKind,
+  readKindTag,
+  readOptionTag,
+} from "./tree-line-kinds";
 import { type DrawnItem, holdsNoWords, type Line, type LineKind, storedRowId } from "./tree-lines";
 import { moveItems } from "./tree-move-items";
 import type { MoveWay } from "./tree-move-places";
+import type { OptionEdits } from "./tree-option-context";
 import type { FieldThroughMove } from "./useFieldThroughMove";
 import type { TreeLines } from "./useTreeLines";
 import type { WordsCut } from "./useWordsCut";
 
-/** Where a line stands: under `parent`, after the row or line `after` (null, first under it). */
 interface LinePlace {
   readonly after: string | null;
   readonly parent: string | null;
 }
 
-/** What the hands of the lines being written read: the tree's drawn items and lines, and the acts
- *  they hand on to. */
 export interface LineGround {
   readonly cut: WordsCut;
   readonly focusRowSoon: (id: string) => void;
@@ -31,6 +36,7 @@ export interface LineGround {
   readonly mayMove: (id: string, way: MoveWay) => boolean;
   readonly menuRow: string | null;
   readonly moveNow: RefObject<(id: string, way: MoveWay) => void>;
+  readonly options: Pick<OptionEdits, "into" | "make" | "takes">;
   readonly setMenuRow: (id: string | null) => void;
   readonly setSelected: (id: string | null) => void;
   readonly shown: readonly string[];
@@ -39,7 +45,6 @@ export interface LineGround {
   readonly zoom: string | null;
 }
 
-/** The hands of the lines being written: their keys, their words and the kind a `#` word picks. */
 export function useLineHands({
   cut,
   focusRowSoon,
@@ -50,6 +55,7 @@ export function useLineHands({
   mayMove,
   menuRow,
   moveNow,
+  options,
   setMenuRow,
   setSelected,
   shown,
@@ -84,7 +90,6 @@ export function useLineHands({
       line.stored === undefined
         ? undefined
         : treeNow.current.rows.get(storedRowId(line.stored))?.id;
-    /** Where the line goes when it moves that way, or undefined where it may not. */
     const placeOfLine = (key: string, way: MoveWay): LinePlace | undefined => {
       const { itemOf: items, kindsAt: kinds, lineOf: byKey, zoom: zoomed } = linesNow.current;
       const line = byKey.get(key);
@@ -120,8 +125,6 @@ export function useLineHands({
       if (line.stored === undefined) return placeOfLine(key, way) !== undefined;
       return saved !== undefined && linesNow.current.mayMove(saved, way);
     };
-    /** Moves the line, with its field keeping the focus and the caret; a saved line moves its row
-     *  too, and is drawn at once where it goes. */
     const moveLine = (key: string, way: MoveWay) => {
       const { lineOf: byKey, lines: held } = linesNow.current;
       const line = byKey.get(key);
@@ -164,6 +167,19 @@ export function useLineHands({
           event.preventDefault();
           pick(key, typed[0], "");
           return;
+        }
+        const before = line.stored === undefined ? optionTyped(line.text) : undefined;
+        const asOption = event.key === "Tab" && !event.shiftKey ? line.text : before;
+        const joins = event.key === "Enter" || event.key === "Tab";
+        if (joins && !event.shiftKey && asOption !== undefined && options.make(key, asOption)) {
+          event.preventDefault();
+          return;
+        }
+        if (event.key === "ArrowDown" && line.kind === "question" && onLastLine(event)) {
+          if (options.into(key)) {
+            event.preventDefault();
+            return;
+          }
         }
         if (cut.keyDown(event)) return;
         if (event.key === "Enter" && !event.shiftKey) {
@@ -228,18 +244,23 @@ export function useLineHands({
       holdDatePicker: (key, open) => linesNow.current.lines.holdDatePicker(key, open),
       typeNegative: (key: string, text: string) => linesNow.current.lines.setNegative(key, text),
       pickKind: (key: string, kind: LineKind) => pick(key, kind, ""),
+      pickOption: (key: string) => {
+        const line = linesNow.current.lineOf.get(key);
+        if (line !== undefined) options.make(key, optionTyped(line.text) ?? line.text);
+      },
+      takesOption: (key: string) => options.takes(key),
       type: (key: string, text: string) => {
         const { lines: held } = linesNow.current;
+        const words = readOptionTag(text);
+        if (words !== undefined && options.make(key, words)) return;
         const tag = readKindTag(text, reachable(key));
         if (tag !== undefined) pick(key, tag.kind, tag.rest);
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [cut, focusRowSoon, moveNow, setMenuRow, setSelected, through, treeNow]);
+  }, [cut, focusRowSoon, moveNow, options, setMenuRow, setSelected, through, treeNow]);
 }
 
-/** Where a line goes one step up or down among the items drawn beside it, or undefined past the
- *  first or the last of them; a question's answer row stands last, and no line passes it. */
 function stepOfLine(
   key: string,
   parent: string | null,
@@ -255,4 +276,12 @@ function stepOfLine(
   const at = beside.indexOf(key);
   if (at === -1 || (way === "up" ? at === 0 : at === beside.length - 1)) return undefined;
   return { after: way === "up" ? (beside[at - 2] ?? null) : (beside[at + 1] ?? null), parent };
+}
+
+function onLastLine(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
+  const box = event.currentTarget;
+  if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+  return (
+    box.selectionStart === box.selectionEnd && !box.value.slice(box.selectionEnd).includes("\n")
+  );
 }
