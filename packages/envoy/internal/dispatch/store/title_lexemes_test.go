@@ -11,7 +11,10 @@ import (
 func TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	finishFixture := storeOrphanPhase(t, "fixture")
 	store := openMigratedTestStore(t, 87)
+	finishFixture()
+	finishSeed := storeOrphanPhase(t, "seed")
 	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name) values ('CORE', 'Core')`); err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
@@ -29,10 +32,16 @@ func TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle(t *testing.T) {
 	}
 	searchBefore := issueSearchVectors(t, ctx, store)
 
+	finishSeed()
+	finishPrepare := storeOrphanPhase(t, "prepare")
 	nameADefaultAssigneeOnEveryProject(t, store)
+	finishPrepare()
+	finishReplay := storeOrphanPhase(t, "replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("apply 0088-0089: %v", err)
 	}
+	finishReplay()
+	defer storeOrphanPhase(t, "assertions")()
 
 	if searchAfter := issueSearchVectors(t, ctx, store); len(searchAfter) != len(searchBefore) {
 		t.Fatalf("search vectors: %d before, %d after", len(searchBefore), len(searchAfter))

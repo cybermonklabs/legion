@@ -100,13 +100,22 @@ func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	finishFixture := storeOrphanPhase(t, "fixture")
 	store := openMigratedTestStore(t, beforeRefsGrammar)
+	finishFixture()
+	finishSeed := storeOrphanPhase(t, "seed")
 	fixture := writeRefsGrammarFixture(t, store)
 
+	finishSeed()
+	finishPrepare := storeOrphanPhase(t, "prepare")
 	nameADefaultAssigneeOnEveryProject(t, store)
+	finishPrepare()
+	finishReplay := storeOrphanPhase(t, "replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	finishReplay()
+	defer storeOrphanPhase(t, "assertions")()
 
 	assertOwedIn(t, store, "refs_grammar_owed",
 		owedSource{"artifact", fixture.document},

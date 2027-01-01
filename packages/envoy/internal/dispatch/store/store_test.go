@@ -1380,11 +1380,31 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 // applying the history again.
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
+	finish1 := storeOrphanPhase(t, "fixture-admin")
 	admin := adminDatabaseURL(t)
+	finish1()
+	finish2 := storeOrphanPhase(t, "fixture-template")
 	template := migratedTemplates.template(t, admin, version)
+	finish2()
+	finish3 := storeOrphanPhase(t, "fixture-clone")
 	store := openTemplateCopy(t, admin, template)
+	finish3()
+	finish4 := storeOrphanPhase(t, "fixture-index-check")
 	requireNoOwableIndexStands(t, store, template)
+	finish4()
 	return store
+}
+
+func storeOrphanPhase(t *testing.T, phase string) func() {
+	switch t.Name() {
+	case "TestTheRefsGrammarSeedOwesTextStoredBeforeIt", "TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle":
+		started := time.Now()
+		return func() {
+			t.Logf("STORE_ORPHAN_PHASE case=%q phase=%s n=1 seconds=%.9f", t.Name(), phase, time.Since(started).Seconds())
+		}
+	default:
+		return func() {}
+	}
 }
 
 func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
