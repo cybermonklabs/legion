@@ -498,14 +498,15 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 func diesAtTheCancel(t *testing.T) *rig {
 	t.Helper()
 	r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
-		turn.Show()
-		if turn.Text() == "Do it." {
-			turn.Use("Bash", "make deploy", nil)
-			turn.Use("WebFetch", "the other page", nil)
-			turn.Hold()
-			time.Sleep(time.Minute)
+		if turn.Text() != "Do it." {
+			return showsItsPromptFirst(turn)
 		}
-		return showsItsPromptFirst(turn)
+		turn.Show()
+		turn.Use("Bash", "make deploy", nil)
+		turn.Use("WebFetch", "the other page", nil)
+		turn.Hold()
+		time.Sleep(time.Minute + 10*time.Second)
+		return agentruntest.Outcome{}
 	})
 	r.agent.Steering, r.agent.Unshown = true, true
 	r.launch()
@@ -587,6 +588,25 @@ func TestOneNewTurnNamesTwoCancelledCalls(t *testing.T) {
 		pass(3 * time.Hour)
 		wantReads(t, r.agent.Shown(r.opened), "Do it.", words+again, "the tool call `a page` (WebFetch)")
 		wantPrompts(t, r, "Do it.", wasCancelled)
+	})
+}
+
+// Nothing tells the watch that a call began, so it must look again in time by itself.
+func TestACallThatBeginsLateInATurnHasItsLimitWhenTheModelHasNone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		call := ""
+		r := limited(t, does(func(turn *agentruntest.Turn) {
+			time.Sleep(time.Minute)
+			call = turn.Use("Bash", "make", nil)
+		}))
+		r.settings.Limits = agentrun.CallLimits{Tool: time.Hour}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour + 59*time.Second)
+		r.wantNoCancel("a second before the limit of the call")
+		pass(2 * time.Second)
+		r.wantCancelFor(call, "Bash")
 	})
 }
 
