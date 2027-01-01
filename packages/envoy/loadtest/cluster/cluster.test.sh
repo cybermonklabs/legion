@@ -1914,7 +1914,7 @@ case $verb in
         echo '{"at":"2026-10-28T12:00:00Z","seconds":60,"conns":32,"bytes_per_s":4000000000}' | tee "$FAKE_DIR/runner/work/steps/shape/network-limit.json"
         ;;
       # The runner's own script runs here, so that the fake loadgen gets the login that the script composes.
-      "sh -c # server-round-trip"*)
+      "sh -c # server-round-trip"* | "sh -c # late-jobs"*)
         "${cmd[@]//\/work/$FAKE_DIR/runner/work}"
         exit $?
         ;;
@@ -2791,6 +2791,7 @@ case $verb in
       # input.
       "touch /work/"*) mkdir -p "$FAKE_DIR/runner${cmd[1]%/*}" && : >>"$FAKE_DIR/runner${cmd[1]}" ;;
       "sh -c cat >>/work/"*) cat >>"$FAKE_DIR/runner${cmd[2]#cat >>}" ;;
+      "mkdir -p /work/steps/shape") mkdir -p "$FAKE_DIR/runner/work/steps/shape" ;;
       chmod* | mkdir*) ;;
       # The stored-order check: the runner's own script, on the fake runner's /work (where cp put
       # the fake envoy-dispatch), with this call's standard input and its exit status.
@@ -3690,6 +3691,15 @@ case $1 in
       started: [{pod: "dispatch-5d9c", table: "public.meaning_vectors_p_acme", statement: "rebuild", index: "public.meaning_vectors_p_acme_issue_hnsw"}],
       rebuilds: [], refused: {}, no_gauge_pods: [], gauge: {state: "read"}}' >"$out" || exit 1
     ;;
+  late-jobs)
+    dsn="" prev=""
+    for a in "$@"; do
+      [ "$prev" != -dsn-file ] || dsn=$(<"$a")
+      prev=$a
+    done
+    sed 's|//[^@]*@|//LOGIN@|' <<<"$dsn" >>"$FAKE_DIR/late-jobs"
+    echo '{"at":"2026-10-28T09:00:00Z","jobs":[{"job":"delivery_changes","due":401093,"rows":401093},{"job":"request_keys","due":0,"rows":0}],"left_out":{"ci_receipt_debts":"relation does not exist"}}'
+    ;;
   # FAKE_ROUND_TRIP_LOST=N: the Nth reading of the run finds the instance refusing it.
   server-round-trip)
     dsn="" route="" prev=""
@@ -4471,7 +4481,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/late-jobs" "$fake/probe-visibility"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files" "$fake/load-starts"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"

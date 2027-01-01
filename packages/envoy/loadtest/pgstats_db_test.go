@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -216,6 +218,41 @@ func TestPGStatsReadsTheLogAndItsCheckpoints(t *testing.T) {
 	last := pgWritesBetween(&readings[0], &readings[len(readings)-1])
 	if got, want := last.Tables["parted"], (pgTableWrites{Inserted: 20, Deleted: 3}); got != want {
 		t.Errorf("a table in two partitions gives %+v, want %+v in its parent's name: %+v", got, want, last.Tables)
+	}
+}
+
+// A server's version can lack a table or a column that the query names: that job alone is left out, by its name.
+func TestLateJobsCountsWhatIsDueAndNamesAJobItCannotCount(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	for _, statement := range []string{
+		`delete from delivery_changes`,
+		`insert into delivery_changes (kind, at) values ('run', now() - interval '25 hours'), ('run', now() - interval '26 hours'), ('run', now())`,
+		`delete from embeddings_write_counts`,
+		`insert into embeddings_write_counts (class, n, at) select 'insert', 1, date_trunc('hour', now(), 'UTC') - interval '5 hours' from generate_series(1, 3)`,
+		`drop table merge_window_label_writes cascade`,
+		`alter table kept_delivery_expiries drop column recorded_at cascade`,
+	} {
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := lateJobsCommand([]string{"-dsn-file", serverNetworkTestDSN(t, pool.Config().ConnString())}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var got lateJobsCount
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []lateJob{{"delivery_changes", 2, 3}, {"embeddings_write_counts, fold", 3, 3}, {"request_keys", 0, 0}} {
+		if !slices.Contains(got.Jobs, want) {
+			t.Errorf("late-jobs printed %s, want it to hold %+v", &out, want)
+		}
+	}
+	if len(got.Jobs) != 22 || len(got.LeftOut) != 2 || !strings.Contains(got.LeftOut["merge_window_label_writes"], "does not exist") ||
+		!strings.Contains(got.LeftOut["kept_delivery_expiries"], "recorded_at") {
+		t.Errorf("late-jobs counted %d jobs and left out %v, want the other 22 counted and these two named with the server's message", len(got.Jobs), got.LeftOut)
 	}
 }
 

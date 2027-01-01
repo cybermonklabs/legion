@@ -125,6 +125,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "shape-failed-files",
     "shape-failed-handover",
     "shape-lost-records",
+    "shape-late-jobs",
     "long-histories",
     "sql-proxy-refusals",
     "sql-proxy-shape",

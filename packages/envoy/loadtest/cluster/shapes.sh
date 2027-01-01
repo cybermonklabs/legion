@@ -456,6 +456,7 @@ shape_run() {
   else
     copy_visibility_check shape public "no server was started; this run's clone goes with it, so give the next command a run whose up names $prepared, which the clone was made from"
   fi
+  shape_late_jobs
   reuse_copy_run "$reuse"
   [ -z "${OPT[drop-neighbours]:-}" ] || shape_drop_neighbours
   scratch_settings
@@ -1229,6 +1230,15 @@ shape_round_trip() {
   # shellcheck disable=SC2016 # jq's interpolation
   shape_reading "$file" '"\(.times) calls of SELECT 1 on one open connection (\(.route)) '"$when"' took \(.median_ms * 1000 | round / 1000) ms at the median and \(.p95_ms * 1000 | round / 1000) ms at p95"' \
     "$login" server-round-trip -route "$route"
+}
+
+# The servers do this work once they start, so a large count must reach the Job's log while the run can still be stopped.
+shape_late_jobs() {
+  runner_exec mkdir -p /work/steps/shape || die "shape: mkdir /work/steps/shape in the runner failed"
+  # shellcheck disable=SC2016 # jq's interpolation
+  shape_reading "$LATE_JOBS_BEFORE_FILE" '"overdue background work on the clone before its servers start: \([.jobs[] | select(.due > 0) | "\(.job) \(.due)"] | join("; ") | if . == "" then "none" else . end); left out: \((.left_out // {}) | keys | join(", ") | if . == "" then "none" else . end)"' \
+    $'DSN_DBNAME=dispatch\n' late-jobs
+  shape_readings_ship
 }
 
 # Google publishes no most bytes that an instance sends, so the run measures it.
