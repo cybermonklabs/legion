@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { AppDialog, AppDialogTitle } from "./AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "./AppDialog";
 import { loadDialogParts } from "./dialog-parts-store";
 import { type EarlyWords, type SayEarly, useLeaveCaret } from "./early-words";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
@@ -117,12 +117,12 @@ function NotOpened({
           {UNSAVED_HOLD_WORDS}
         </p>
       ) : null}
-      <div className="flex items-center justify-end gap-2">
+      <AppDialogActions>
         <Button onClick={onClose}>Close</Button>
         <Button aria-describedby={typed ? lostId : undefined} onClick={reload.press}>
           Reload
         </Button>
-      </div>
+      </AppDialogActions>
     </>
   );
 }

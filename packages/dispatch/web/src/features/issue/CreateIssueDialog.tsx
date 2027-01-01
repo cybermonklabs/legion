@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Field, Input } from "@legion/design/ui";
+import { Button, FIELD_LABEL, Field, Input } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FormEvent,
@@ -17,7 +17,7 @@ import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
 import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
+import { ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
@@ -26,9 +26,9 @@ import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-cl
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { buildIssuePath } from "../refs/page-routes";
-import { settingsFieldLabel, settingsFormListTrigger, settingsListText } from "../settings/classes";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
+import { AppDialogActions } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
+import { ModalForm } from "../shell/ModalForm";
 import { useCloseOnNavigation } from "../shell/useDialog";
 import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -56,7 +56,6 @@ export function CreateIssueDialog({
   const projects = useQuery(projectsQuery());
   const routeProject = useProjectHere(location.pathname, location.search);
   const [project, setProject] = useState<string | undefined>(undefined);
-  const [projectListOpen, setProjectListOpen] = useState(false);
   const [title, setTitle] = useState(early?.text ?? "");
   const [spec, setSpec] = useState("");
   const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
@@ -99,9 +98,6 @@ export function CreateIssueDialog({
   );
 
   const available = projects.data ?? [];
-  const projectLabels = new Map(
-    available.map((candidate) => [candidate.key, `${candidate.key} · ${candidate.name}`])
-  );
   const selectedProject =
     project ??
     available.find((candidate) => candidate.key === routeProject)?.key ??
@@ -146,48 +142,21 @@ export function CreateIssueDialog({
   };
 
   return (
-    <AppDialog
-      backdrop={50}
-      className="space-y-3"
+    <ModalForm
       initialFocusRef={titleRef}
-      label="Create issue"
-      onClose={onClose}
-      placement="top"
-      render={<form onSubmit={handleSubmit} />}
-      width="lg"
+      onCancel={onClose}
+      onSubmit={handleSubmit}
+      title="Create issue"
     >
-      <AppDialogTitle>Create issue</AppDialogTitle>
-      <div className={settingsFieldLabel}>
-        <span aria-hidden="true">Project</span>
-        <MultiSelect
-          disabled={mutation.isPending}
-          emptyMessage={
-            projects.isPending
-              ? "Loading projects…"
-              : projects.isError || available.length > 0
-                ? "No project matches that."
-                : "No projects yet"
-          }
-          error={projects.isError ? "Could not load projects." : null}
-          label="Project"
-          mode="single"
-          onOpenChange={setProjectListOpen}
-          onPick={setProject}
-          open={projectListOpen}
-          optionLabel={(key) => projectLabels.get(key)}
-          options={available.map((candidate) => candidate.key)}
-          searchLabel="Search projects"
-          triggerClassName={settingsFormListTrigger}
-          triggerTextClassName={settingsListText}
-          value={selectedProject === "" ? undefined : selectedProject}
-        >
-          {selectedProject === ""
-            ? projects.isPending
-              ? "Loading projects…"
-              : "Choose a project"
-            : undefined}
-        </MultiSelect>
-      </div>
+      <ProjectSelect
+        disabled={mutation.isPending}
+        error={projects.isError ? "Could not load projects." : null}
+        label="Project"
+        loading={projects.isPending}
+        onChange={setProject}
+        projects={available}
+        value={selectedProject}
+      />
       {projects.isSuccess && available.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`}>
           No projects yet — create one under Settings first.
@@ -219,7 +188,7 @@ export function CreateIssueDialog({
         fieldRef={specRef}
         held={held}
         label="Spec (optional)"
-        labelClassName="block text-xs font-semibold text-text-muted"
+        labelClassName={`block ${FIELD_LABEL}`}
         onChange={(change) => setSpec(change.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
         project={selectedProject}
@@ -278,6 +247,6 @@ export function CreateIssueDialog({
           {held ? "Creating…" : "Create"}
         </Button>
       </AppDialogActions>
-    </AppDialog>
+    </ModalForm>
   );
 }

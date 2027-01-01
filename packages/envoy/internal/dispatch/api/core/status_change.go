@@ -3,32 +3,14 @@ package core
 import (
 	"cmp"
 
-	"fmt"
-
 	"slices"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const (
 	OptionIncludeChildren = "include_children"
-	OptionUnlinkChildren  = "unlink_children"
 )
-
-type StatusChangeAnswer struct {
-	Issue   model.Issue         `json:"issue"`
-	Changed []StatusChangeEntry `json:"changed"`
-}
-
-type StatusChangeEntry struct {
-	Key             string       `json:"key"`
-	Status          string       `json:"status" closedset:"issue_status"`
-	Parent          *string      `json:"parent"`
-	PreviousLastSeq int          `json:"previous_last_seq"`
-	Issue           *model.Issue `json:"issue,omitempty"`
-}
 
 // and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type StatusChangeRefusal struct {
@@ -124,22 +106,4 @@ func (read StatusChangeRead) LeftOut(hidden func(key string) bool) map[string]bo
 		}
 	}
 	return out
-}
-
-type StatusChangeMove struct {
-	Key    string `json:"key"`
-	Option string `json:"option"`
-	From   string `json:"from,omitempty"`
-	To     string `json:"to,omitempty"`
-}
-
-func (move StatusChangeMove) Line(named string) string {
-	key := IssueBelowForComment(LegionProjectOf(named), move.Key)
-	if move.Option == OptionUnlinkChildren {
-		return fmt.Sprintf("- %s removed from %s (`%s`)", key, named, move.Option)
-	}
-	if key != move.Key {
-		return fmt.Sprintf("- %s moved (`%s`)", key, move.Option)
-	}
-	return fmt.Sprintf("- %s moved from `%s` to `%s` (`%s`)", move.Key, move.From, move.To, move.Option)
 }

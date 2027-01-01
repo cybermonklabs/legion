@@ -34,7 +34,7 @@ export function ShellDialogs({
 export function ShellSearch({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
   const parts = useDialogParts();
   const address = usePageAddress();
-  const [words, say] = useEarlyWords();
+  const [words, say] = useEarlyWords(open);
   const [openedAt, setOpenedAt] = useState<Opening>();
   if (open !== (openedAt !== undefined)) {
     setOpenedAt(open ? readOpening(address) : undefined);
@@ -101,7 +101,7 @@ function Shortcuts({
   snapshot: readonly KeyBindingDescription[] | null;
 }): ReactNode {
   const parts = useDialogParts();
-  const [words, say] = useEarlyWords();
+  const [words, say] = useEarlyWords(snapshot !== null);
   if (parts !== undefined) {
     return <parts.ShortcutHelp early={words} onClose={onClose} snapshot={snapshot} />;
   }
