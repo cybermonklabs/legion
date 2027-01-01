@@ -5,6 +5,7 @@
   The check `cf-write-counts` of the write counts of `embeddings` (`embeddings_write_counts`, migration `20261224022140_embeddings_write_counts`, and the triggers the maintenance sweep installs), against real `envoy-dispatch` processes built from the checkout and against thirteen compiled wrong builds.
 
 It builds the server and `cmd/dispatch-write-counts-test`, writes each wrong build's changed sources and `go build -overlay` file with the driver's `--mode mutants`, and builds a server and a driver from each, so a wrong build's driver runs that build's own install code.
+A wrong build that changes the migration is built without the baselines that cover it: a server refuses to start with a baseline whose covered file changed, and an empty database takes the baseline's SQL in place of the file.
 The driver's `--mode cases` makes a scratch database for each case on `DATABASE_URL`'s server, starts the server under test on it, which migrates it, and drives the case through SQL, reading every row each statement adds to the table.
 Every case but `i` and `g` starts once its server logged the triggers in place, which its maintenance pass does a minute after the boot.
 The cases:
@@ -54,6 +55,6 @@ Each wrong build runs the one case it must fail, and must exit 1 with every pred
 
 Case `c` waits for an hour boundary, more than an hour where it retries; the head, `write-time` and `read-time` wait for it at once, and the other wrong builds run meanwhile, one at a time, so at most fourteen servers share the scratch server.
 Each case writes `verdict.json` and its evidence under `arms/<build>/<case>/`, each server's log under its own directory there, keeps its database where it fails, and drops the database where it passes; `verdict.json` at the top names the head and every wrong build rejected, and the run fails unless it rejected every wrong build `wrong-builds.tsv` names, at least one.
-The script stops every driver still running when it exits, and each driver stops its servers; a server that exited before its driver stopped it, or exited any way other than by the SIGTERM the driver sent, fails its case with an error.
+The script stops every driver still running when it exits, and each driver stops its servers; a server that exited before its driver stopped it, or exited any way other than by the SIGTERM the driver sent, fails its case with an error, which holds the last error of the server's log where the server never served or exited while the driver waited for its triggers.
 Needs a builds Job with `go`, `git`, `jq`, `python3` and `sha256sum`, a disk-backed `TMPDIR`, and `DATABASE_URL` naming a loopback PostgreSQL 18 with pgvector, `dblink` among its extension files, `pg_textsearch` preloaded (`pg_textsearch.compress_segments=off` for pg_textsearch 1.5.1), local socket logins trusted for `dblink`, and `max_connections` of at least 2,000 (fourteen servers whose pools may each open up to 126 connections, and the driver's); its login is a superuser, which creates databases, extensions and the event trigger of case `i`.
 Never run it in an issue pod or on a GitHub-hosted runner.
