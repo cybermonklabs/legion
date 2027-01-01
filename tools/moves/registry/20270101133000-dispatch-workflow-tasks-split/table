@@ -1,0 +1,33 @@
+# The parts of packages/envoy/internal/dispatch/api/issues/workflow_tasks.go: one line per declaration
+# and per spec of a parenthesized var or const block, in file order: <part file> <start>.
+# - stays in the file: how a launch is read, allowed and prepared.
+- Server.getTaskLaunch
+- Server.authorizeTaskLaunch
+- authorizeCurrentTaskLaunch
+- taskLaunchHead
+- Server.prepareTaskLaunchHead
+- Server.readTaskLaunchHead
+task_launch_placement.go taskLaunchOpeningPull
+task_launch_placement.go mayTakeNewTaskPlace
+task_launch_placement.go retainedTaskLaunch
+task_launch_placement.go importedTaskWorktreePlacement
+task_launch_placement.go taskLaunchRepository
+task_launch_placement.go taskLaunchCapabilityRepository
+task_launch_binding.go bindTaskLaunch
+task_launch_placement.go runReportWrite.anchorTaskPlacement
+task_launch_placement.go unconfirmedLaunchPull
+task_launch_placement.go taskLaunchPlacement
+task_launch_placement.go launchRepositoryMatches
+task_launch_placement.go preparedTaskLaunchPlacement
+task_launch_placement.go preparedPullRefusal
+task_launch_binding.go taskPullHeadReader
+task_launch_binding.go readLockedTaskPullHead
+task_launch_binding.go readLockedTaskPullHeadForPull
+task_launch_binding.go lockTaskPullHead
+task_reports.go validateTaskMergeReport
+task_reports.go taskReportWrite
+task_reports.go taskReportFor
+task_reports.go requireTaskReportTeam
+task_reports.go Server.historicalTaskReport
+task_reports.go Server.noticeUndecidedHistoricalTest
+task_reports.go requireTaskArchitect

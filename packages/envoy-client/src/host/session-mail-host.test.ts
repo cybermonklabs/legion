@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AGENT_STREAM_INTERRUPT_ANSWER_MS } from "@legion/contracts";
+import { AGENT_STREAM_INTERRUPT_ANSWER_MS, type Envelope } from "@legion/contracts";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { gapIdOf } from "../../test/native/hex-id";
@@ -16,12 +16,14 @@ import {
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
-import type { RoleNotice } from "../native/host";
+import { systemClock } from "../native/clock";
+import type { CiWithoutText, RoleNotice } from "../native/host";
 import { readRoleCopy } from "../native/read-copy";
 import type { TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
 import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
+import { createNativeRegistry, type NativeRegistryOptions } from "./native-registry";
 import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
 import { type ConfirmedOutcome, type HostRecordPayloads, projectRecords } from "./records";
 import {
@@ -32,7 +34,7 @@ import {
 } from "./records-native";
 import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
-import type { CiWithoutText, SessionItem, SessionNews } from "./session-mail";
+import type { SessionItem, SessionNews } from "./session-mail";
 import type {
   HandledBefore,
   SessionMailHarness,
@@ -261,6 +263,16 @@ const DURABLE: readonly Row[] = [
     },
     reads: [
       "alerts is followed. It does not bring messages outside this session's projects (another public project, teams, meetings, a Slack channel).",
+    ],
+  },
+  {
+    what: "a followed topic that no stored message can match",
+    seeds: [follows("alerts")],
+    saves: {
+      list: { ...list("alerts"), leavesOut: [{ topic: "alerts", what: ["not_stored"] }] },
+    },
+    reads: [
+      "alerts is followed. It does not bring any message, because Envoy stores none under a name that it matches. To hear what agents publish, follow a notifications.team.<name> topic.",
     ],
   },
   {
@@ -519,6 +531,31 @@ describe("what the agent reads on native", () => {
       expect(await give(`m-${ciWithoutText.reason}`, { ciWithoutText })).toBe("handled");
     expect(world.read).toEqual(["the event's text", ...events.map(ciEventWords)]);
     for (const { rendered } of world.shown) expect(rendered.content).not.toContain("the reference");
+  });
+
+  test("a CI event without its text shows once, also where a later program gets it with its text, at whichever write the first one ends", async () => {
+    const event = (envelope: Partial<Envelope>, item: Parameters<typeof message>[2] = {}) => {
+      const { source_session: _, ...own } = message("ci").envelope;
+      return message("ci", "", { envelope: { ...own, ...envelope }, ...item });
+    };
+    const reference = event(
+      { source: "envoy" },
+      { ciWithoutText: ciEvent({ kind: "check_run", action: "completed", id: 4711 }, "ended") }
+    );
+    const withText = event({ event_id: "the-event", source: "github" });
+    const clean = new World();
+    const process = await clean.start();
+    const first = clean.writes + 1;
+    await process.handle(reference);
+    for (let at = first; at <= clean.writes; at += 1)
+      for (const when of ["before", "after"] as const)
+        for (const next of [withText, reference]) {
+          const world = new World();
+          world.kill = { at, when };
+          await (await world.start()).handle(reference);
+          await (await world.start()).handle(next);
+          expect({ at, when, read: world.read }).toEqual({ at, when, read: [expect.anything()] });
+        }
   });
 
   test("a role's gap names the role, and its content nowhere", async () => {
@@ -4561,6 +4598,49 @@ describe("what a start gives back", () => {
     return free;
   };
 
+  test("the first list leaves a topic that was followed on the relay alone, and the next registration asks Envoy for it", async () => {
+    const world = new World(follows("alerts", "deploys"));
+    const { host } = (await world.start()).mail;
+    const asked: string[] = [];
+    const registry = createNativeRegistry({
+      sessionID: BINDING.sessionId,
+      clientInstanceID: "instance",
+      native: {
+        change: async (changes: readonly Pick<TopicChange, "topic" | "kind">[]) => {
+          asked.push(...changes.map(({ kind, topic }) => `${kind} ${topic}`));
+        },
+      } as unknown as NativeRegistryOptions["native"],
+      view: () => world.view(),
+      directory: () => "/work",
+      listener: {} as NativeRegistryOptions["listener"],
+      wasNative: () => true,
+      clock: systemClock,
+      began: () => undefined,
+      ended: () => undefined,
+      roleMoved: () => undefined,
+    });
+    await registry.follow(["alerts", "deploys"]);
+    const beforeTheList = [...asked];
+    await host.save(news({ list: list("alerts") }));
+    await registry.follow(["alerts", "deploys"]);
+    expect({ beforeTheList, asked, saved: await topicsOf(world) }).toEqual({
+      beforeTheList: [],
+      asked: ["follow deploys"],
+      saved: ["alerts", "deploys"],
+    });
+  });
+
+  test.each([
+    ["as Envoy spells it", "notifications.dispatch.issue.CORE.CORE-1.message"],
+    ["in its older spelling", "notifications.dispatch.issue.CORE-1.message"],
+  ])("a topic that a person takes off with the first list ends, saved %s", async (_how, saved) => {
+    const topic = "notifications.dispatch.issue.CORE.CORE-1.message";
+    const world = new World(follows("alerts", saved));
+    const { host } = (await world.start()).mail;
+    await host.save(news({ list: list("alerts"), takenOff: [{ topic, reason: "person" }] }));
+    expect(await topicsOf(world)).toEqual(["alerts"]);
+  });
+
   test("a follow that the library makes is saved in one write with its list, until its own answer", async () => {
     const world = new World(follows("alerts", "deploys"));
     const { host } = (await world.start()).mail;
@@ -5538,7 +5618,8 @@ describe("what a start gives back", () => {
   test("a list without the session's own name does not end that name on the relay", async () => {
     const world = new World(follows(OWN_TOPIC, "alpha", "zeta"));
     const { host } = (await world.start()).mail;
-    await host.save(news({ list: list("alpha") }));
+    await host.save(news({ list: list("alpha", "zeta") }));
+    await host.save(news({ list: newer("alpha") }));
     expect(savedFollows(await world.view()).state).toEqual({
       topics: ["alpha"],
       unfollowed: ["zeta"],
@@ -5648,6 +5729,25 @@ describe("what a start gives back", () => {
     expect((await saved()).state).toMatchObject({ topics: [topic, wide], asked: [topic] });
     await handedOn(next, [{ topic, kind: "unfollow" }]);
     expect((await saved()).state).toEqual({ topics: [wide], unfollowed: [topic] });
+  });
+
+  test("a name that another process of the session saved stays, and an own one that the agent took back goes", async () => {
+    const [deploys, alerts] = ["notifications.team.deploys", "notifications.team.alerts"];
+    const world = new World();
+    const { mail } = await world.start();
+    const other = (await world.openBeside()).mail;
+    await handedOn(mail, [
+      { topic: deploys, kind: "follow" },
+      { topic: alerts, kind: "follow" },
+    ]);
+    const asked = async () => savedFollows(await world.view()).asked;
+    await mail.saveAsked([deploys]);
+    await other.saveAsked([alerts]);
+    expect(await asked()).toEqual([deploys, alerts]);
+    await other.saveAsked([]);
+    expect(await asked()).toEqual([deploys]);
+    await (await world.start()).mail.saveAsked([]);
+    expect(await asked()).toEqual([]);
   });
 
   describe("a role that moves from the session before", () => {
@@ -6165,6 +6265,18 @@ describe("a change that waits when the session goes back to the relay", () => {
     const saved = world.store.raw.length;
     await world.relayRecords().followsAnswered(["alerts"]);
     expect(world.store.raw).toHaveLength(saved);
+  });
+
+  test("a list ends what the one before had, and leaves what another process followed on the relay", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds", "deploys"] });
+    await mail.host.save(news({ list: list("alerts", "releases") }));
+    const { state } = savedFollows(await world.view());
+    expect(new Set(state?.topics)).toEqual(new Set(["alerts", "deploys", "releases"]));
   });
 
   test.each([

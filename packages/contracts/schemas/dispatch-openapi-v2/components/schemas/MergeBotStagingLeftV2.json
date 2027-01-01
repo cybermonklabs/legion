@@ -18,7 +18,8 @@
         "stale_stack",
         "not_ready",
         "failed_alone",
-        "layer_below_left"
+        "layer_below_left",
+        "check_not_proven"
       ],
       "type": "string"
     },
