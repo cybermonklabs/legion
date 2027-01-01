@@ -21,6 +21,7 @@ func TestARepeatOfAMessageIDIsStoredOnce(t *testing.T) {
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: "ONCE", Subjects: []string{"once.>"}, Replicas: 3})
 	require.NoError(t, err)
+	cluster.AwaitInterest(t, "once.a")
 	once := func(id, value string) uint64 {
 		t.Helper()
 		seq, err := kvpublish.Once(testnats.Context(t), conn, "ONCE", "once.a", id, []byte(value))
