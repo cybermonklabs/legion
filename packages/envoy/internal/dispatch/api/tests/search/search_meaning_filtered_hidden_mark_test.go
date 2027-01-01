@@ -167,28 +167,16 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 	return each
 }
 
+type filteredMarksRow struct {
+	name      string
+	add, twin func(t *testing.T, w *filteredWorld)
+	login     string
+	seen      bool
+}
+
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
-	var untouchedOnce sync.Once
-	var untouchedMarks []filteredMarks
-	untouched := func(t *testing.T) []filteredMarks {
-		t.Helper()
-		untouchedOnce.Do(func() {
-			world := newFilteredWorld(t)
-			world.takeAdded(t)
-			untouchedMarks = world.marksOfEach(t, filteredAuthor)
-		})
-		if untouchedMarks == nil {
-			t.Fatal("the row that read the marks without the added rows failed, so this row has none to compare with")
-		}
-		return untouchedMarks
-	}
-	for _, row := range []struct {
-		name      string
-		add, twin func(t *testing.T, w *filteredWorld)
-		login     string
-		seen      bool
-	}{
+	filteredSearchsMarksTellNothing(t, []filteredMarksRow{
 		{"a private project's", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, nil, filteredAuthor, false},
 		{"control: a private project's, as its owner", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, nil, "alice", true},
 		{"deleted", func(t *testing.T, w *filteredWorld) {
@@ -207,12 +195,37 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 			w.addNearestComments(t, issue)
 			w.addNearestDocuments(t, filteredNear, issue)
 		}, nil, filteredAuthor, true},
+	})
+}
+
+func TestAFilteredSearchsMarksTellNothingOfAStatusCommentsHiddenLines(t *testing.T) {
+	t.Parallel()
+	filteredSearchsMarksTellNothing(t, []filteredMarksRow{
 		{"a status comment's hidden lines", func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, 0) },
 			func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, filteredAddedFar) }, filteredAuthor, false},
 		{"a status comment's hidden lines, with the copies of the release before",
 			func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, 0) },
 			func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, filteredAddedFar) }, filteredAuthor, false},
-	} {
+	})
+}
+
+func filteredSearchsMarksTellNothing(t *testing.T, rows []filteredMarksRow) {
+	t.Helper()
+	var untouchedOnce sync.Once
+	var untouchedMarks []filteredMarks
+	untouched := func(t *testing.T) []filteredMarks {
+		t.Helper()
+		untouchedOnce.Do(func() {
+			world := newFilteredWorld(t)
+			world.takeAdded(t)
+			untouchedMarks = world.marksOfEach(t, filteredAuthor)
+		})
+		if untouchedMarks == nil {
+			t.Fatal("the row that read the marks without the added rows failed, so this row has none to compare with")
+		}
+		return untouchedMarks
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			subject := newFilteredWorld(t)

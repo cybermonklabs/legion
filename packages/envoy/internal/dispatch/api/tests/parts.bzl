@@ -219,10 +219,42 @@ _PARTS = {
             "source_tree",
         ],
     ),
+    "cut_asks_messages_test": _part(
+        ["cut_asks_messages"],
+        check = _SKIPS_CHECK,
+    ),
     "cut_bounds_test": _part(
         ["cut_bounds"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
+    ),
+    "cut_half_changed_test": _part(
+        ["cut_half_changed"],
+        check = _SKIPS_CHECK,
+    ),
+    "cut_nothing_changed_test": _part(
+        ["cut_nothing_changed"],
+        check = _SKIPS_CHECK,
+    ),
+    "cut_one_in_twenty_test": _part(
+        ["cut_one_in_twenty"],
+        check = _SKIPS_CHECK,
+    ),
+    "cut_one_project_test": _part(
+        ["cut_one_project"],
+        check = _SKIPS_CHECK,
+    ),
+    "cut_rankings_test": _part(
+        ["cut_rankings"],
+        check = _SKIPS_CHECK,
+    ),
+    "cut_vector_index_test": _part(
+        ["cut_vector_index"],
+        check = _SKIPS_CHECK,
+    ),
+    "cut_word_time_test": _part(
+        ["cut_word_time"],
+        check = _SKIPS_CHECK,
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
@@ -279,6 +311,42 @@ _PARTS = {
         ["issue_create_scope"],
         check = _SKIPS_CHECK,
     ),
+    "hidden_direct_messages_test": _part(
+        ["hidden_direct_messages"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_answers_test": _part(
+        ["hidden_full_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_routes_test": _part(
+        ["hidden_full_routes"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_mark_rows_test": _part(
+        ["hidden_mark_rows"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_mark_status_lines_test": _part(
+        ["hidden_mark_status_lines"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_meaning_lists_test": _part(
+        ["hidden_meaning_lists"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_meaning_stopped_test": _part(
+        ["hidden_meaning_stopped"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_plain_answers_test": _part(
+        ["hidden_plain_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_ties_test": _part(
+        ["hidden_ties"],
+        check = _SKIPS_CHECK,
+    ),
     "independent_attestation_test": _part(
         ["independent_attestation"],
         check = _SKIPS_CHECK,
@@ -320,6 +388,22 @@ _PARTS = {
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "main_answers_issues_documents_test": _part(
+        ["main_answers_issues_documents"],
+        check = _SKIPS_CHECK,
+    ),
+    "main_answers_other_kinds_test": _part(
+        ["main_answers_other_kinds"],
+        check = _SKIPS_CHECK,
+    ),
+    "main_answers_single_list_issues_documents_test": _part(
+        ["main_answers_single_list_issues_documents"],
+        check = _SKIPS_CHECK,
+    ),
+    "main_answers_single_list_other_kinds_test": _part(
+        ["main_answers_single_list_other_kinds"],
         check = _SKIPS_CHECK,
     ),
     "managing_close_test": _part(
@@ -385,6 +469,10 @@ _PARTS = {
     # run.
     "openapi_documents_test": _part(["openapi_documents"], **_NO_DATABASE),
     "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
+    "ownerless_comments_test": _part(
+        ["ownerless_comments"],
+        check = _SKIPS_CHECK,
+    ),
     "personal_tokens_test": _part(
         ["personal_tokens"],
         check = _SKIPS_CHECK,
@@ -395,6 +483,14 @@ _PARTS = {
     ),
     "private_projects_lists_test": _part(
         ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
+    "reader_cost_single_list_test": _part(
+        ["reader_cost_single_list"],
+        check = _SKIPS_CHECK,
+    ),
+    "reader_cost_test": _part(
+        ["reader_cost"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(

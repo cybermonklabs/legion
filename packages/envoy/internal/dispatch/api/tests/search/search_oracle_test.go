@@ -1677,15 +1677,20 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 }
 
 // If this test fails because it is brittle, delete it.
-func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
+func TestSearchAnswersMainsRowsOrderTotalAndReachableForIssuesAndDocuments(t *testing.T) {
 	t.Parallel()
-	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists, "issue", "document", "comment", "ask", "message")
+	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists, "issue", "document")
+}
+
+func TestSearchAnswersMainsRowsOrderTotalAndReachableForCommentsAsksAndMessages(t *testing.T) {
+	t.Parallel()
+	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists, "comment", "ask", "message")
 }
 
 // TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssuesAndDocuments compares the
 // same answers with DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind reaches the rows of
 // the one list. It sends one meaning statement for every project and one for one project, and names no
-// single kind that lacks the word: the test above holds the other forms, which take the keyword list the
+// single kind that lacks the word: the two tests above hold the other forms, which take the keyword list the
 // same way. The test below holds the words of the other three kinds.
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssuesAndDocuments(t *testing.T) {
 	t.Parallel()
