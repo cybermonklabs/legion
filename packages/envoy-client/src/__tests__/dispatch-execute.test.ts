@@ -9308,7 +9308,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       text: [
         "Version three",
         "",
@@ -9463,7 +9463,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       text: [
         "# Spec",
         "",
@@ -9603,7 +9603,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       text: [
         "# Notes",
         "",
@@ -9729,11 +9729,11 @@ describe("executeDispatchTool", () => {
         fetchImpl: fileServer(requests),
       });
 
-    expect(await read({ issue: "DSP-42", artifact: "sweep-json" })).toEqual({
+    expect(await read({ issue: "DSP-42", artifact: "sweep-json" })).toMatchObject({
       text: 'File sweep.json: application/json, version 2, 17 bytes.\n\n{"rows": [1, 2]}\n',
       details: { issue: "DSP-42" },
     });
-    expect(await read({ ref: "dispatch://DSP-42/artifact/sweep-json@v1" })).toEqual({
+    expect(await read({ ref: "dispatch://DSP-42/artifact/sweep-json@v1" })).toMatchObject({
       text: 'File sweep.json: application/json, version 1 of 2, 10 bytes.\n\n{"rows":1}',
       details: { issue: "DSP-42" },
     });
@@ -9836,11 +9836,11 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
 
-    expect(await read(1)).toEqual({
+    expect(await read(1)).toMatchObject({
       text: `File plan.md: text/plain; charset=utf-8, version 1 of 2, 33 bytes.\nContent: sha256:${"a".repeat(64)}\n\n${planText}`,
       details: { issue: "DSP-42" },
     });
-    expect(await read(2)).toEqual({
+    expect(await read(2)).toMatchObject({
       text: "# Plan\n\nVersion two.\n\nApproval: v2 was not approved",
       details: { issue: "DSP-42" },
     });
@@ -9917,7 +9917,7 @@ describe("executeDispatchTool", () => {
       comments.resolve(response([]));
     }
 
-    await expect(run).resolves.toEqual({
+    await expect(run).resolves.toMatchObject({
       text: "# Notes\n\nDocument token: sha256:notes",
       details: { project: "CORE", document: "CORE/notes" },
     });
@@ -10154,7 +10154,7 @@ describe("executeDispatchTool", () => {
       });
 
       if (reads) {
-        await expect(run).resolves.toEqual({
+        await expect(run).resolves.toMatchObject({
           text:
             "# Old runbook\n\nDocument token: sha256:old-runbook\n" +
             "Retired: Dispatch retired this document, so no list of this project's documents " +

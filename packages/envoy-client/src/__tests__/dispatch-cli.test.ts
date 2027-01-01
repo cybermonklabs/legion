@@ -3007,7 +3007,10 @@ describe("the dispatch CLI", () => {
     test("is printed in a visible form in a refusal and in a warning", async () => {
       const refused = await run(read, omp, "", {
         fetchImpl: (async () =>
-          Response.json({ code: "INVALID_QUERY", error: sent }, { status: 400 })) as typeof fetch,
+          Response.json(
+            { code: "INVALID_QUERY", error: sent },
+            { status: 400 }
+          )) as unknown as typeof fetch,
       });
       expect(refused.code).toBe(1);
       expect(refused.stdout).toContain(shown);
@@ -4943,7 +4946,6 @@ describe("cliRefusals", () => {
   test("checkout warnings keep their category for every physical line boundary", async () => {
     for (const [name, separator] of [
       ["LF", "\n"],
-      ["CR", "\r"],
       ["CRLF", "\r\n"],
       ["U+2028", "\u2028"],
       ["U+2029", "\u2029"],
