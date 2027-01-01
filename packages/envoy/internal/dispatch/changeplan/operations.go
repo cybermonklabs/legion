@@ -141,7 +141,7 @@ func (c chooser) choose() ([]string, []string, error) {
 		return nil, nil, nil
 	}
 	changes := []string{route}
-	if found.yes("several") {
+	if found["several"].Noul > perhaps {
 		questions := map[string]agentloop.Question{}
 		for number := 2; number <= maxWrites; number++ {
 			questions[changeID(number)] = c.choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
