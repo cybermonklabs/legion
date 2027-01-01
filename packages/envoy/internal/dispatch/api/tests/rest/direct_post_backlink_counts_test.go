@@ -4,7 +4,6 @@ package rest_test
 
 import (
 	"context"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -97,67 +96,32 @@ func issueBacklinkCounts(t *testing.T, reader backlinkCountReader, key, ask stri
 	return counts
 }
 
-func issueReferenceNodes(t *testing.T, reader backlinkCountReader, key string, ids ...string) ([]string, string) {
-	t.Helper()
-	path := "/api/v1/issues/" + key + "/references"
-	response := reader.read(path)
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s as %s: status=%d body=%s", path, reader.name, response.Code, response.Body.String())
-	}
-	read := apitest.DecodeBody[model.IssueReferences](t, response)
-	var nodes []string
-	for _, link := range slices.Concat(read.Links, read.LinkedFrom) {
-		if slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(link.Node.ID, id) }) {
-			nodes = append(nodes, link.Node.Kind+" "+link.Node.ID)
-		}
-	}
-	return nodes, response.Body.String()
-}
-
-func documentReferencedBy(t *testing.T, reader backlinkCountReader, id string) map[string][]string {
-	t.Helper()
-	sources := map[string][]string{}
-	for version, path := range map[string]string{
-		"v1": "/api/v1/artifacts/" + id + "/references",
-		"v2": "/api/v2/artifacts/" + id + "/references",
-	} {
-		response := reader.read(path)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s: status=%d body=%s", path, reader.name, response.Code, response.Body.String())
-		}
-		read := apitest.DecodeBody[struct {
-			ReferencedBy []model.ReferencedBy `json:"referenced_by"`
-			Items        []model.ReferencedBy `json:"items"`
-		}](t, response)
-		for _, source := range slices.Concat(read.ReferencedBy, read.Items) {
-			sources[version] = append(sources[version], source.Kind+" "+source.ID)
-		}
-	}
-	return sources
-}
-
 // TestADirectPostCountsTowardNoReferencedByCount: a reference whose source is a post of no issue
-// and no document, or the message of one, raises no referenced_by_count, for any reader.
+// and no document, or the message of one, raises no referenced_by_count and is in no list of what
+// references its target, for any reader, a reader of its conversation among them.
 // Issue K, its ask A and a direct message to S naming both by their dispatch:// addresses are
 // written as the release before this one stored them, and release 1's copy carries the message to
 // a comment; a release-1 direct post to S names both and a document D; a release-1 reply in the
-// carried conversation names K, and the test writes a refs row to K from the carried message by SQL,
-// since no build indexes a reference from a message with no issue. Each
-// post's references are drained. Then K's referenced_by_count at v1 and v2, and A's among K's
-// open_asks at each version, read as S, as T, a session outside the conversation, and as bob, a
-// person outside it, live before and while a private project exists and once the kept count's
-// worker has filled A's row, are each what they were before any post's references were written,
-// where an issue comment naming K, A and D raised K's and A's by one; A's filled row holds that
-// count. While the private project exists, K's reference list holds each post's comment node once
-// and no message node for S and none of the posts for T or bob, and D's referenced-by list at
-// both versions holds the direct post for S and not for T or bob, as the session rule admits each:
-// the lists let a direct post past main's drop of a node of no project (directPostIDs).
+// carried conversation names K. Each post's references are drained. By SQL the test then writes a
+// refs row to K from the carried message, since no build indexes a reference from a message with no
+// issue, and links to K, A and D from a further post to S that lie in none of its blocks
+// (apitest.SeedPostLink). Then K's referenced_by_count at v1 and v2, and A's among K's open_asks at
+// each version, read as S, as alice, who wrote the posts, as T, a session outside the conversation,
+// and as bob, a person outside it, live before and while a private project exists and once the kept
+// count's worker has filled A's row, are each what they were before any post's references were
+// written, where an issue comment naming K, A and D raised K's and A's by one; A's filled row holds
+// that count. Before and while the private project exists, each list of what references K, A or D
+// holds the issue comment and none of the posts for each of the four, and each total of such a list
+// is the number of its rows. Inside the carried conversation the reply stays listed, as a reply to
+// the carried post, for S and alice.
 //
 // Controls, each shown once: the count's arms counting a direct post's references, and bob's count
 // of K rises; the issue arm counting a source message of no issue, and bob's count of K rises by
-// the seeded row; the copy owing the carried post no reference queue, and S's list misses the
-// carried post; the reference list, or the referenced-by list, dropping a direct post as main drops
-// every node of no project, and S's list of K, or of D, misses the posts.
+// the seeded row.
+//
+// Production changes that fail it: a list that holds a direct post for a reader of its
+// conversation; one that leaves a post out only where one of its blocks holds the link; a total
+// that counts a post its list leaves out; a read of the carried post that leaves out its replies.
 func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -195,7 +159,10 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 	bob := backlinkCountReader{"bob, a person outside the conversation", func(path string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "bob")
 	}}
-	readers := []backlinkCountReader{s, outside, bob}
+	alice := backlinkCountReader{"alice, who wrote the posts", func(path string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
+	}}
+	readers := []backlinkCountReader{s, alice, outside, bob}
 	names := " dispatch://" + key + " and dispatch://" + key + "/ask/" + ask + "."
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Cited notes", "# Cited notes\n\nThe document the posts cite.\n")
 	cites := " dispatch://" + apitest.BrokerTestProject + "/artifact/" + document.Slug + "."
@@ -225,6 +192,7 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 		t.Fatalf("alice's reply in the carried conversation: status=%d body=%s, want 201", replied.Code, replied.Body.String())
 	}
 	reply := testserver.PostID(t, replied)
+	planted := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post whose text names nothing"))
 	testserver.AwaitIntentsSettled(t, rig.Database, reply)
 	testserver.ReconcileBlockIndexPass(t, (*api.ServerDepsForTest(rig.Served)))
 	posts := map[string]string{"the carried post": historical, "the direct post": post, "the reply": reply}
@@ -239,6 +207,10 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 	}
 	apitest.SeedExec(t, rig.Database, "the carried message's reference to K",
 		`insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('message', $1, 'mentions', 'issue', $2)`, historical, key)
+	for _, target := range [][2]string{{"issue", key}, {"ask", ask}, {"artifact", document.RefKey}} {
+		apitest.SeedPostLink(t, rig.Database, planted, target[0], target[1])
+	}
+	posts["the post whose links lie in no block"] = planted
 
 	requireCounts := func(when string) {
 		t.Helper()
@@ -251,43 +223,74 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 			}
 		}
 	}
-	requireList := func(when string, reader backlinkCountReader, seesPosts bool) {
+	read := func(when string, reader backlinkCountReader, path string) *httptest.ResponseRecorder {
 		t.Helper()
-		ids := slices.Collect(maps.Values(posts))
-		nodes, body := issueReferenceNodes(t, reader, key, ids...)
-		if !strings.Contains(body, issueComment) {
-			t.Errorf("%s: K's reference list as %s lists no issue comment %s: %s", when, reader.name, issueComment, body)
+		response := reader.read(path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: GET %s as %s: status=%d body=%s", when, path, reader.name, response.Code, response.Body.String())
 		}
-		var wantNodes []string
-		if seesPosts {
-			for _, id := range ids {
-				wantNodes = append(wantNodes, "comment "+id)
+		return response
+	}
+	listOfK, rowsOfK := "/issues/"+key+"/references", "?"+apitest.ReferenceRowsQuery("dispatch://"+key, "header").Encode()
+	lists := []string{
+		"/api/v1" + listOfK, "/api/v1" + listOfK + "?direction=in&limit=200",
+		"/api/v2" + listOfK + "?relation=linked_from&limit=200", "/api/v2" + listOfK + "?relation=mentions_in&limit=200",
+		"/api/v2/issues/" + key + "/reference-summary", "/api/v2/reference-rows" + rowsOfK + "&limit=200",
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		lists = append(lists, version+"/artifacts/"+document.ID+"/references")
+		for _, target := range []string{key, key + "/ask/" + ask, apitest.BrokerTestProject + "/artifact/" + document.Slug} {
+			lists = append(lists, version+"/references?to=dispatch://"+target)
+		}
+	}
+	type countedList struct {
+		Items             []any `json:"items"`
+		Total             int   `json:"total"`
+		More              bool  `json:"more"`
+		Count             int   `json:"count"`
+		ReferencedByCount int   `json:"referenced_by_count"`
+	}
+	requireLists := func(when string) {
+		t.Helper()
+		for _, reader := range readers {
+			for _, path := range lists {
+				body := read(when, reader, path).Body.String()
+				if !strings.Contains(body, issueComment) {
+					t.Errorf("%s: GET %s as %s lists no issue comment %s: %s", when, path, reader.name, issueComment, body)
+				}
+				for what, id := range posts {
+					if strings.Contains(body, id) {
+						t.Errorf("%s: GET %s as %s names %s %s: %s", when, path, reader.name, what, id, body)
+					}
+				}
+			}
+			linked := apitest.DecodeBody[countedList](t, read(when, reader, "/api/v1"+listOfK+"?direction=in&limit=200"))
+			counted := apitest.DecodeBody[countedList](t, read(when, reader, "/api/v1"+listOfK+"?counts=only")).ReferencedByCount
+			if linked.Total != len(linked.Items) || counted != len(linked.Items) {
+				t.Errorf("%s: as %s, the page of what links to K holds %d rows, its total is %d and the count is %d, want each the number of rows",
+					when, reader.name, len(linked.Items), linked.Total, counted)
+			}
+			drawn := apitest.DecodeBody[countedList](t, read(when, reader, "/api/v2/reference-rows"+rowsOfK+"&limit=200"))
+			rowCount := apitest.DecodeBody[countedList](t, read(when, reader, "/api/v2/reference-row-count"+rowsOfK)).Count
+			if drawn.More || rowCount != len(drawn.Items) {
+				t.Errorf("%s: as %s, one page holds %d of K's reference rows, more %t, and their count is %d, want the number of rows on one whole page",
+					when, reader.name, len(drawn.Items), drawn.More, rowCount)
 			}
 		}
-		slices.Sort(nodes)
-		slices.Sort(wantNodes)
-		if !slices.Equal(nodes, wantNodes) {
-			t.Errorf("%s: K's reference list as %s holds the nodes %v of the posts, want %v", when, reader.name, nodes, wantNodes)
-		}
-		if !seesPosts {
-			for what, id := range posts {
-				if strings.Contains(body, id) {
-					t.Errorf("%s: K's reference list as %s names %s %s: %s", when, reader.name, what, id, body)
+		for _, reader := range []backlinkCountReader{s, alice} {
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				if body := read(when, reader, version+"/references?to=dispatch://"+rig.Issue+"/comment/"+historical).Body.String(); !strings.Contains(body, reply) {
+					t.Errorf("%s: the read of the carried post at %s as %s lists no reply %s: %s", when, version, reader.name, reply, body)
 				}
 			}
 		}
-		sources := documentReferencedBy(t, reader, document.ID)
-		for _, version := range []string{"v1", "v2"} {
-			listed := sources[version]
-			if !slices.Contains(listed, "comment "+issueComment) {
-				t.Errorf("%s: D's referenced-by list at %s as %s lists no issue comment %s: %v", when, version, reader.name, issueComment, listed)
-			}
-			if got := slices.Contains(listed, "comment "+post); got != seesPosts {
-				t.Errorf("%s: D's referenced-by list at %s as %s lists the direct post %s: %t, want %t (%v)", when, version, reader.name, post, got, seesPosts, listed)
-			}
+		named := []string{"ask " + ask, "issue " + key}
+		if targets := referencedTargets(t, rig.Database, planted, key, ask); !slices.Equal(targets, named) {
+			t.Errorf("%s: the links of post %s that lie in no block name %v, want %v", when, planted, targets, named)
 		}
 	}
 	requireCounts("read live")
+	requireLists("with no private project")
 
 	rig.PrivateProject(t, "PRBC")
 	apitest.SeedExec(t, rig.Database, "the filled session pairs", `insert into session_projects_filled default values`)
@@ -296,9 +299,7 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 		t.Fatalf("tie S to alice: %v", err)
 	}
 	requireCounts("read live while a private project exists")
-	requireList("while a private project exists", s, true)
-	requireList("while a private project exists", outside, false)
-	requireList("while a private project exists", bob, false)
+	requireLists("while a private project exists")
 
 	workerContext, stopWorker := context.WithCancel(ctx)
 	stopped := make(chan struct{})

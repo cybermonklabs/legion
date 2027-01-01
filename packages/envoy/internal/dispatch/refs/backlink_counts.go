@@ -458,23 +458,8 @@ func liveNode(kindExpr, address, visible string) string {
 		offset 0)`
 }
 
-func directPost(id string) string {
-	return `coalesce((select direct_post.issue_key is null and direct_post.artifact_id is null
-		from comments direct_post where direct_post.id = ` + id + `), false)`
-}
-
 func ownedComment(alias string) string {
 	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null)`
-}
-
-func directPostSource(kindExpr, idExpr string) string {
-	return `(case when ` + kindExpr + ` in ('` + string(ItemComment) + `', '` + string(ItemMessage) + `') then ` +
-		directPost(store.CanonicalUUID(idExpr)) + ` else false end)`
-}
-
-func directPostsAmong(ids string) string {
-	return `select direct_post.id from comments direct_post
-		where direct_post.id = any(array(` + ids + `)) and direct_post.issue_key is null and direct_post.artifact_id is null`
 }
 
 // backlinkArm is one arm of graph_edges whose edge kind is a SQL literal rather than a column:
@@ -598,7 +583,7 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 			and ` + graphstore.AddressKindSQL(`t.from_kind`, `t.from_id`) + ` in (` + store.QuoteLiterals(a.storedFrom) + `)`
 	kept := `r.asserted and ` + liveVisibleNodeOf(`r.from_kind`, `r.from_id`)
 	if slices.Contains(a.storedFrom, graphstore.KindComment) {
-		kept += ` and not ` + directPostSource(`r.from_kind`, `r.from_id`)
+		kept += ` and not ` + DirectPostSource(`r.from_kind`, `r.from_id`)
 	}
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelations(target.kind, toIDIs, relations)
@@ -891,7 +876,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2) and ` + releaseOneEdge("r") + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+` and not `+directPostSource(`r.from_kind`, `r.from_id`))
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+` and not `+DirectPostSource(`r.from_kind`, `r.from_id`))
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a

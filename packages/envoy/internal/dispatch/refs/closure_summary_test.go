@@ -149,28 +149,40 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 	}
 }
 
-// TestASummaryKeepsADirectPostThatItsReaderSees cites an issue from a post of a direct conversation,
-// which has no project. Where seen refuses each node of no project, the summary and its pages list
-// and count the post for a reader of the conversation, and hold nothing of it for another reader.
-func TestASummaryKeepsADirectPostThatItsReaderSees(t *testing.T) {
+// TestASummaryHoldsNoMentionFromADirectPost cites an issue from a post of a direct conversation, and
+// the post from a comment of the issue. A direct post counts as no reference of what it names, so
+// Closure, the summary and its pages hold it among the links into the issue for no reader, and they
+// hold a comment of a project document that cites the issue too. The issue's own content names the
+// post, so the post is among the links out of the issue for a reader of the conversation, where seen
+// refuses each node of no project, and is not said to reference the issue.
+func TestASummaryHoldsNoMentionFromADirectPost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
-	if _, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', $2, 'mentions')`,
-		accessDirectMessage, accessIssue); err != nil {
-		t.Fatalf("cite %s from the direct post: %v", accessIssue, err)
+	if _, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values
+		('comment', $1, 'issue', $2, 'mentions'), ('message', $1, 'issue', $2, 'mentions'),
+		('comment', $3, 'issue', $2, 'mentions'), ('comment', $4, 'comment', $1, 'mentions')`,
+		accessDirectMessage, accessIssue, accessPublicDocComment, accessPublicComment); err != nil {
+		t.Fatalf("cite %s from the direct post and from a document's comment, and the post from the issue's comment: %v", accessIssue, err)
 	}
 	hasProject := func(project string) bool { return project != "" }
-	holds := func(links []SummaryLink) bool {
-		return slices.ContainsFunc(links, func(link SummaryLink) bool { return link.Node.ID == accessDirectMessage })
+	lists := func(links []model.ReferenceLink, id string) bool {
+		return slices.ContainsFunc(links, func(link model.ReferenceLink) bool { return link.Node.ID == id })
+	}
+	holds := func(links []SummaryLink, id string) bool {
+		return slices.ContainsFunc(links, func(link SummaryLink) bool { return link.Node.ID == id })
 	}
 	for _, reader := range []struct {
 		name string
 		who  model.Actor
 		sees bool
 	}{{"the insider alice", accessInsider, true}, {"the outsider bob", accessOutsider, false}} {
-		_, in, err := ClosureSummary(ctx, database.Pool, reader.who, accessIssue, hasProject, 1000, text.Origins{})
+		whole, err := Closure(ctx, database.Pool, reader.who, accessIssue, text.Origins{})
+		if err != nil {
+			t.Fatalf("read the whole lists for %s: %v", reader.name, err)
+		}
+		out, in, err := ClosureSummary(ctx, database.Pool, reader.who, accessIssue, hasProject, 1000, text.Origins{})
 		if err != nil {
 			t.Fatalf("read the summary for %s: %v", reader.name, err)
 		}
@@ -178,12 +190,24 @@ func TestASummaryKeepsADirectPostThatItsReaderSees(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the mentions for %s: %v", reader.name, err)
 		}
-		if holds(in.Mentions) != reader.sees || holds(page) != reader.sees {
-			t.Errorf("%s: the summary holds the direct post: %t, and its page: %t, want %t", reader.name, holds(in.Mentions), holds(page), reader.sees)
+		for id, want := range map[string]bool{accessDirectMessage: false, accessPublicDocComment: true} {
+			if listed, summed, paged := lists(whole.LinkedFrom, id), holds(slices.Concat(in.Deliberate, in.Mentions), id), holds(page, id); listed != want || summed != want || paged != want {
+				t.Errorf("%s: of the links into the issue, the whole list holds the comment %s: %t, the summary: %t, and its page: %t, want %t",
+					reader.name, id, listed, summed, paged, want)
+			}
 		}
 		if in.MentionCount != len(in.Mentions) || total != len(page) {
 			t.Errorf("%s: the summary counts %d of %d mentions and the page %d of %d, want each counted one listed",
 				reader.name, in.MentionCount, len(in.Mentions), total, len(page))
+		}
+		if listed, summed := lists(whole.Links, accessDirectMessage), holds(out.Mentions, accessDirectMessage); listed != reader.sees || summed != reader.sees {
+			t.Errorf("%s: of the links out of the issue, the whole list holds the direct post: %t, and the summary: %t, want %t",
+				reader.name, listed, summed, reader.sees)
+		}
+		for _, link := range out.Mentions {
+			if link.Node.ID == accessDirectMessage && link.AlsoReferences {
+				t.Errorf("%s: the summary says that the direct post the issue names references the issue too", reader.name)
+			}
 		}
 	}
 }

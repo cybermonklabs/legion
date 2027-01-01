@@ -342,3 +342,50 @@ func TestTheDanglingCounterCountsAMovedPostsCitationOnce(t *testing.T) {
 		t.Fatalf("the counter reads the returning set %v, want each moved post once, as its comment: %v", returning, want)
 	}
 }
+
+// A direct post, a comment of no issue and no document, counts as no reference of what it names. Of
+// two direct posts and two comments of an issue that cite the returning ask's old address, one of
+// each from its text and the other from one of its blocks, the counter reads the issue's two alone.
+func TestTheDanglingCounterCountsNoCitationOfADirectPost(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	fixture := seedRestoreFixture(t, database)
+	returningAddress := fixture.spec.refKey + "#ask-a"
+	comment := func(owner, value string) string {
+		t.Helper()
+		var id string
+		if err := database.Pool.QueryRow(ctx, `
+			insert into comments (`+owner+`, author, body) values ($1, '{"kind":"user","id":"alice"}', 'It cites the returning ask.') returning id::text
+		`, value).Scan(&id); err != nil {
+			t.Fatalf("write a comment whose %s is %s: %v", owner, value, err)
+		}
+		return id
+	}
+	citeFromBlock := func(comment string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+			values ($1::uuid, 'b1', 'comment/' || $1::uuid || '#b1', 0, 'paragraph', 'sha-b1', 'It cites', 1, now())
+		`, comment); err != nil {
+			t.Fatalf("index the block of comment %s: %v", comment, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
+			values ($1::uuid, 'b1', 'comment/' || $1::uuid || '#b1', 'block', $2)
+		`, comment, returningAddress); err != nil {
+			t.Fatalf("cite %s from the block of comment %s: %v", returningAddress, comment, err)
+		}
+	}
+	citeFromComment(t, database, comment("direct_session_id", "s-direct"), returningAddress)
+	citeFromBlock(comment("direct_session_id", "s-direct"))
+	fromText, fromBlock := comment("issue_key", "CORE-1"), comment("issue_key", "CORE-1")
+	citeFromComment(t, database, fromText, returningAddress)
+	citeFromBlock(fromBlock)
+
+	_, returning := danglingOf(t, database, declining())
+	want := []string{"comment:" + fromText + " -> " + returningAddress, "comment:" + fromBlock + " -> " + returningAddress}
+	slices.Sort(want)
+	if !reflect.DeepEqual(returning, want) {
+		t.Fatalf("the counter reads the returning set %v, want the citations of the issue's comments alone: %v", returning, want)
+	}
+}

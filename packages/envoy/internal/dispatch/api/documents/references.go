@@ -37,14 +37,9 @@ func (s *Server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := seenReferencedBy(r.Context(), s.Deps.Store.Pool, referencedBy)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	answer := core.ArtifactReferencesRead{
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
-		ReferencedBy: displaymodel.ReferencedByWithTrees(seen),
+		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
 	}
 	for i := range answer.Outgoing {
 		if artifact := answer.Outgoing[i].Artifact; artifact != nil {

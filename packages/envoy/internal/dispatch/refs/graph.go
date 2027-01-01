@@ -40,6 +40,10 @@ import (
 // replies_to edge to the item itself (a comment's thread root) is not listed.
 // A reply whose answers names the comment its replies_to names is listed once, by replies_to,
 // wherever replies_to is listed.
+// A direct post, a comment of no issue and no document, counts as no reference of what its text
+// names, for a reader of its conversation too: on "in" no mention and no link of a kind that the
+// block schema declares is listed from one. Its replies_to and answers edges are listed, and "out"
+// reads what the post itself names.
 type Query struct {
 	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
 	// excerpt is cut around as references (itemExcerpt).
@@ -267,6 +271,10 @@ func blockRefListedAmong(alias, target, declared string) string {
 
 func textLink(alias, linkKinds string) string {
 	return `(` + alias + `.kind = 'mentions' or ` + alias + `.kind = any(` + linkKinds + `::text[]))`
+}
+
+func isTextLink(kind string) bool {
+	return kind == "mentions" || slices.Contains(pmdoc.LinkKinds(), kind)
 }
 
 // documentBlockIDs is the node id of every current block of the document whose ref_key is the
@@ -523,7 +531,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	edges := make([]resolvedEdge, 0, len(rows))
 	for _, row := range rows {
 		node, found := nodes[[2]string{row.otherKind, row.otherID}]
-		if !found {
+		if !found || (query.Direction == "in" && node.direct && isTextLink(row.kind)) {
 			continue
 		}
 		edge := resolvedEdge{

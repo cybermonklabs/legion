@@ -161,6 +161,7 @@ var danglingRead = `
 	cross join lateral (
 		select r.from_kind as kind, r.from_id as id from refs r
 		where r.to_kind = '` + refs.BlockNodeKind + `' and r.to_id = d.address and r.from_kind <> '` + graphstore.KindMessage + `'
+		  and not ` + refs.DirectPostSource(`r.from_kind`, `r.from_id`) + `
 		union all
 		select '` + graphstore.KindArtifact + `', b.artifact_id::text from block_refs b
 		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
@@ -170,6 +171,7 @@ var danglingRead = `
 		union all
 		select '` + graphstore.KindComment + `', b.comment_id::text from comment_block_refs b
 		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
+		  and not ` + refs.DirectPostSource(`'`+graphstore.KindComment+`'`, `b.comment_id::text`) + `
 	) cited
 	order by d.counted, d.address, cited.kind, cited.id`
 

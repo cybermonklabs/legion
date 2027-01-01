@@ -24,6 +24,11 @@ import (
 // stored visibility alone answers it to T and to the open viewer; one that knew the person scope on a
 // browser alone refuses the person's tokens; one that read no confirmed successor refuses the
 // successor, and one that took any confirmation answers the successor of another session.
+//
+// A direct post counts as no reference of what it names: the edges into the issue that the posts and
+// the issue's comment each name (Edges, direction in) hold the comment's mention alone, for every
+// reader. Inside the conversation its edges stand: its readers are listed the replies to a post and
+// the answer to one, and the issue that the post itself names (direction out).
 func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -35,20 +40,26 @@ func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 	defer tx.Rollback(ctx)
 	createReferenceProject(t, tx, "PARTY")
 	createReferenceIssue(t, tx, "PARTY-1", "PARTY")
-	post, reply, issueComment := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	post, reply, answer, issueComment := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	for _, row := range []struct {
-		id, author              string
-		issue, session, replyTo *string
+		id, author                       string
+		issue, session, replyTo, answers *string
 	}{
 		{id: issueComment, author: `{"kind":"user","id":"alice"}`, issue: new("PARTY-1")},
 		{id: post, author: `{"kind":"user","id":"alice"}`, session: new("s-owner")},
 		{id: reply, author: `{"kind":"session","id":"s-replier"}`, session: new("s-owner"), replyTo: &post},
+		{id: answer, author: `{"kind":"session","id":"s-owner"}`, session: new("s-owner"), replyTo: &post, answers: &reply},
 	} {
 		if _, err := tx.Exec(ctx, `
-			insert into comments (id, issue_key, direct_session_id, reply_to, author, body)
-			values ($1, $2, $3, $4, $5::jsonb, 'A post the reference reads resolve.')`,
-			row.id, row.issue, row.session, row.replyTo, row.author); err != nil {
+			insert into comments (id, issue_key, direct_session_id, reply_to, answers, author, body)
+			values ($1, $2, $3, $4, $5, $6::jsonb, 'A post the reference reads resolve.')`,
+			row.id, row.issue, row.session, row.replyTo, row.answers, row.author); err != nil {
 			t.Fatalf("write comment %s: %v", row.id, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into refs (from_kind, from_id, to_kind, to_id)
+			select source.kind, $1::text, 'issue', 'PARTY-1' from (values ('comment'), ('message')) source (kind)`, row.id); err != nil {
+			t.Fatalf("name the issue from comment %s, and from the message with its id: %v", row.id, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -108,5 +119,34 @@ func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 				t.Errorf("a reference's far end: %s resolves for %s: %t, want %t", row.what, name, far, admitted)
 			}
 		}
+	}
+	for name, reader := range readers {
+		requireEdges := func(what string, query Query, want ...string) {
+			t.Helper()
+			edges, err := Edges(reader.ctx, database.Pool, reader.who, query)
+			if err != nil {
+				t.Fatalf("read the edges %s as %s: %v", what, name, err)
+			}
+			listed := make([]string, len(edges))
+			for index, edge := range edges {
+				listed[index] = edge.Kind + " " + edge.Node.Kind + " " + edge.Node.ID
+			}
+			slices.Sort(listed)
+			slices.Sort(want)
+			if !slices.Equal(listed, want) {
+				t.Errorf("the edges %s as %s are %v, want %v", what, name, listed, want)
+			}
+		}
+		requireEdges("into the issue that each comment names", Query{Direction: "in", Kind: "issue", ID: "PARTY-1", Kinds: []string{"mentions"}},
+			"mentions comment "+issueComment)
+		intoPost, intoReply := Query{Direction: "in", Kind: "comment", ID: post}, Query{Direction: "in", Kind: "comment", ID: reply}
+		if !slices.Contains(conversation, name) {
+			requireEdges("into the direct post", intoPost)
+			requireEdges("into the reply", intoReply)
+			continue
+		}
+		requireEdges("into the direct post", intoPost, "replies_to comment "+reply, "replies_to comment "+answer)
+		requireEdges("into the reply", intoReply, "answers comment "+answer)
+		requireEdges("out of the direct post", Query{Direction: "out", Kind: "comment", ID: post, Kinds: []string{"mentions"}}, "mentions issue PARTY-1")
 	}
 }

@@ -445,10 +445,14 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		}
 	}
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
+	nodeOf := func(lookup [2]string) (nodeIdentity, bool) {
+		node, found := nodes[lookup]
+		return nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project, direct: node.direct}, found
+	}
 	return References{
 		Members:    members,
-		Links:      related(out, nodes, origins),
-		LinkedFrom: related(in, nodes, origins),
+		Links:      related(mergeLinks(out, nodeOf), nodes, origins),
+		LinkedFrom: related(mergeLinks(in, citing(nodeOf)), nodes, origins),
 	}, nil
 }
 
@@ -489,13 +493,9 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 	})
 }
 
-func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
-	merged := mergeLinks(rows, func(lookup [2]string) (nodeIdentity, bool) {
-		node, found := nodes[lookup]
-		return nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project, direct: node.direct}, found
-	})
-	list := make([]model.ReferenceLink, len(merged))
-	for index, link := range merged {
+func related(links []mergedLink, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
+	list := make([]model.ReferenceLink, len(links))
+	for index, link := range links {
 		list[index] = link.named(nodes[link.lookup], origins)
 	}
 	return list
@@ -516,6 +516,13 @@ type mergedLink struct {
 
 func (link mergedLink) named(node resolvedNode, origins text.Origins) model.ReferenceLink {
 	return model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: link.kinds, Via: link.via}
+}
+
+func citing(nodeOf func(lookup [2]string) (nodeIdentity, bool)) func(lookup [2]string) (nodeIdentity, bool) {
+	return func(lookup [2]string) (nodeIdentity, bool) {
+		node, found := nodeOf(lookup)
+		return node, found && !node.direct
+	}
 }
 
 func mergeLinks(rows []linkRow, nodeOf func(lookup [2]string) (nodeIdentity, bool)) []mergedLink {

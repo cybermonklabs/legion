@@ -33,7 +33,9 @@ type DirectionSummary struct {
 // ClosureSummary is the links of issueKey that Closure lists, out of its own content and into it,
 // with the newest mentions of each direction alone. It loads only the nodes it answers. seen says
 // whether the reader may be told of a node of a project, empty for a node that has none; a direct
-// post that its loader answers is kept without it, since the loader asks the conversation's own rule.
+// post that the issue's own content names is kept without it, since the post's loader asks the
+// conversation's own rule. A direct post counts as no reference of the issue, so none is among the
+// incoming links, and none that the issue names has AlsoReferences.
 // Its statements must read one snapshot.
 func ClosureSummary(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, mentions int, origins text.Origins) (out, in DirectionSummary, err error) {
 	tagged := taggedQueryer{q}
@@ -99,7 +101,7 @@ func splitClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKe
 		node, found := nodes[lookup]
 		return node, found && (node.direct || seen(node.project))
 	}
-	outgoing, incoming := mergeLinks(outRows, nodeOf), mergeLinks(inRows, nodeOf)
+	outgoing, incoming := mergeLinks(outRows, nodeOf), mergeLinks(inRows, citing(nodeOf))
 	type directions struct {
 		out, in, deliberate bool
 		newest              time.Time

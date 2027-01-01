@@ -489,3 +489,35 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		assertNoRowNamesTheDocument(t, queueDatabase, document.ID)
 	})
 }
+
+// TestADocumentThatOnlyADirectPostNamesIsRemoved: a direct post, a comment of no issue and no
+// document, counts as no reference of what it names, so an empty document that such a post alone
+// links to, whole and at a block, is untouched, and DELETE removes it at each version. Once a comment
+// of an issue names such a document too, each version refuses the removal, as something links to it.
+func TestADocumentThatOnlyADirectPostNamesIsRemoved(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An issue with empty documents", "# Spec\n\nA passage.\n")
+	post := apitest.SeedDirectPost(t, database)
+	named := func(name string) model.Artifact {
+		t.Helper()
+		document := apitest.EmptyDocument(t, handler, issue.Key, name)
+		apitest.SeedPostLink(t, database, post, "artifact", document.RefKey)
+		apitest.SeedPostLink(t, database, post, "block", document.RefKey+"#b1")
+		return document
+	}
+
+	for _, version := range []string{"v1", "v2"} {
+		if removed := removalAt(t, handler, version, named("Notes of "+version).ID); removed.Code != http.StatusNoContent {
+			t.Errorf("remove a document that a direct post alone names at /api/%s: status=%d body=%s, want 204", version, removed.Code, removed.Body.String())
+		}
+	}
+
+	cited := named("Cited notes")
+	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "See dispatch://" + issue.Key + "/artifact/" + cited.Slug + " for the rest.",
+	}, "alice")
+	assertRemovalRefused(t, handler, testserver.NewTourContract(t), testserver.TableRoute(t, "DELETE /api/v2/artifacts/{id}"), database,
+		"a document that a direct post and a comment name", cited, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED",
+		notUntouchedSentence(cited, "something in Dispatch links to it"))
+}

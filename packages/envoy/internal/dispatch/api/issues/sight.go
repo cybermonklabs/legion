@@ -21,23 +21,24 @@ func projectSeen(ctx context.Context) func(project string) bool {
 
 func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
 	seen := projectSeen(ctx)
-	direct, err := directPostLinks(ctx, q, seen, read.Links, read.LinkedFrom)
+	direct, err := directPostLinks(ctx, q, seen, read.Links)
 	if err != nil {
 		return refs.References{}, err
 	}
-	unseen := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) && !direct[link.Node.ID] }
-	read.Links = slices.DeleteFunc(slices.Clone(read.Links), unseen)
-	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), unseen)
+	read.Links = slices.DeleteFunc(slices.Clone(read.Links), func(link model.ReferenceLink) bool {
+		return !seen(link.Node.Project) && !direct[link.Node.ID]
+	})
+	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), func(link model.ReferenceLink) bool {
+		return !seen(link.Node.Project)
+	})
 	return read, nil
 }
 
-func directPostLinks(ctx context.Context, q store.Queryer, seen func(project string) bool, lists ...[]model.ReferenceLink) (map[string]bool, error) {
+func directPostLinks(ctx context.Context, q store.Queryer, seen func(project string) bool, links []model.ReferenceLink) (map[string]bool, error) {
 	var ids []string
-	for _, links := range lists {
-		for _, link := range links {
-			if link.Node.Kind == string(refs.ItemComment) && !seen(link.Node.Project) {
-				ids = append(ids, link.Node.ID)
-			}
+	for _, link := range links {
+		if link.Node.Kind == string(refs.ItemComment) && !seen(link.Node.Project) {
+			ids = append(ids, link.Node.ID)
 		}
 	}
 	return core.DirectPostIDs(ctx, q, ids)

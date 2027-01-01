@@ -734,3 +734,24 @@ func TestReferenceWritesNameTheBlocksTheyCite(t *testing.T) {
 	}
 	apitest.RequireReferencesChanged(t, handler, issue.Key, "comment.edited", comment.ID, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
 }
+
+// TestAVersionNamesNoBlockThatOnlyADirectPostCites: a version that changes the text of a paragraph
+// names the paragraph in references_changed where a comment of an issue cites it. A direct post, a
+// comment of no issue and no document, counts as no reference of what it names, so a version names
+// nothing for a paragraph that such a post alone cites.
+func TestAVersionNamesNoBlockThatOnlyADirectPostCites(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.BlockIndexHandler(t)
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue, blockRef := apitest.CreateShipItSpec(t, handler, "CORE")
+	spec := issue.PrimaryArtifactID
+	blockNamed := model.ChangedReference{Kind: "block", ID: issue.Key + "/spec#ship_it", ArtifactID: &spec, Ref: blockRef}
+	apitest.SeedPostLink(t, database, apitest.SeedDirectPost(t, database), blockNamed.Kind, blockNamed.ID)
+
+	events := "/api/v1/issues/" + issue.Key + "/events"
+	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it today."}})
+	apitest.RequireArtifactEventNames(t, handler, events, spec, nil)
+	apitest.CreateReferenceAPIComment(t, handler, issue.Key, "Decided in "+blockRef+".")
+	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Ship it today.", "with": "Ship it tomorrow."}})
+	apitest.RequireArtifactEventNames(t, handler, events, spec, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
+}

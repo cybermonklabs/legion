@@ -281,7 +281,8 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	directBlock := seed.itemBlock(ItemComment, direct, "b1", new(0), seed.at(4))
 	seed.mention("comment", direct, "ACME-1", next())
 	seed.mention(ItemComment.BlockKind(), directBlock, "ACME-1", next())
-	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: ItemComment.BlockKind(), fromID: directBlock})
+	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: "comment", fromID: direct},
+		inEdgeKey{kind: "mentions", fromKind: ItemComment.BlockKind(), fromID: directBlock})
 
 	gone := seed.comment("ACME-2", nil, seed.at(5))
 	goneAt := next()

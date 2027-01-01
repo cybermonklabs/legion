@@ -39,7 +39,6 @@ type ReferencedByQuery struct {
 	EdgeKinds, NodeKinds ReferencedByKinds
 	Viewer               model.Viewer
 	Origins              text.Origins
-	successorOf          []string
 }
 
 // ReferencedByKinds is a set of the kinds a Referenced by list draws, its edge kinds or its citing
@@ -228,7 +227,6 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 	if err := query.valid(); err != nil {
 		return 0, err
 	}
-	query.successorOf = confirmedSuccessorsOf(ctx)
 	statement, args, err := referencedByCountStatement(query.reading(who), query)
 	if err != nil {
 		return 0, err
@@ -265,8 +263,7 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	bind := binder(&args)
-	return `select count(*) from (` + rows + `) as e where ` + query.counted().condition(bind, boundParty(bind, who, query.successorOf)), args, nil
+	return `select count(*) from (` + rows + `) as e where ` + query.counted().condition(binder(&args)), args, nil
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
@@ -510,7 +507,7 @@ func (query ReferencedByQuery) counted() *countedRows {
 	return counted
 }
 
-func (c *countedRows) condition(bind func(value any) string, party func(alias string) string) string {
+func (c *countedRows) condition(bind func(value any) string) string {
 	var tested []string
 	for _, kind := range c.sourceKinds {
 		if nodeRegistry[kind].countTest != nil {
@@ -531,35 +528,24 @@ func (c *countedRows) condition(bind func(value any) string, party func(alias st
 	condition.WriteString(`e.kind = any(` + bind(slices.Sorted(maps.Keys(c.edgeKinds.held))) + `) and case e.other_kind`)
 	for _, kind := range tested {
 		condition.WriteString(`
-			when '` + kind + `' then ` + nodeRegistry[kind].countTest(own, party))
+			when '` + kind + `' then ` + nodeRegistry[kind].countTest(own))
 	}
 	condition.WriteString(`
 			else false end`)
 	return condition.String()
 }
 
-type sourceNodeTest func(own func() string, party func(alias string) string) string
+type sourceNodeTest func(own func() string) string
 
-func boundParty(bind func(value any) string, who model.Actor, successorOf []string) func(alias string) string {
-	var person, session, successors string
-	return func(alias string) string {
-		if person == "" {
-			holdsPerson, proven := DirectPostReader(who)
-			person, session, successors = bind(holdsPerson), bind(proven), bind(successorOf)
-		}
-		return directPostParty(alias, person, session, successors)
-	}
-}
-
-func referencedByIssueTest(func() string, func(string) string) string {
+func referencedByIssueTest(func() string) string {
 	return `exists (select 1 from issues x where x.key = e.other_id)`
 }
 
-func referencedByArtifactTest(func() string, func(string) string) string {
+func referencedByArtifactTest(func() string) string {
 	return `exists (select 1 from artifacts x where x.id::text = e.other_id)`
 }
 
-func referencedByBlockTest(func() string, func(string) string) string {
+func referencedByBlockTest(func() string) string {
 	return `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id
 			where x.node_id = e.other_id and ` + loaderAdmits("x", "source_document", "e.other_id") + `)`
 }
@@ -571,11 +557,8 @@ func loaderAdmits(block, document, address string) string {
 
 func referencedByItemTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
-	return func(own func() string, party func(string) string) string {
-		test := `exists (select 1 from ` + tables.items + ` x where x.id::text = e.other_id`
-		if kind == ItemComment {
-			test += ` and ` + party("x")
-		}
+	return func(own func() string) string {
+		test := `exists (select 1 from ` + tables.items + ` x where x.id::text = e.other_id` + kind.andOwned("x")
 		if issue := own(); issue != "" {
 			test += ` and x.issue_key is distinct from ` + issue
 		}
@@ -585,7 +568,7 @@ func referencedByItemTest(kind ItemKind) sourceNodeTest {
 
 func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
-	return func(own func() string, _ func(string) string) string {
+	return func(own func() string) string {
 		where := ""
 		if issue := own(); issue != "" {
 			where = ` and t.issue_key is distinct from ` + issue
@@ -596,7 +579,7 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 }
 
 func referencedByStoreNodeTest(kind string) sourceNodeTest {
-	return func(func() string, func(string) string) string {
+	return func(func() string) string {
 		return `exists (select 1 from graph_nodes x where x.kind = '` + StoredKindOf(kind) + `' and x.id = e.other_id and x.state <> '` +
 			graphstore.StateGone + `')`
 	}

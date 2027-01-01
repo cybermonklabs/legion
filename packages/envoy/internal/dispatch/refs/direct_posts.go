@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // DirectPostReader is who as the readers' rule of a direct post, a comment of no issue and no
@@ -47,4 +48,24 @@ func directPostParty(alias, person, session, successorOf string) string {
 				select 1 from comments party
 				where (party.id = ` + head + ` or party.reply_to = ` + head + `)
 				  and party.author->>'kind' = 'session' and party.author->>'id' = ` + session + `::text))))`
+}
+
+func directPost(id string) string {
+	return `coalesce((select direct_post.issue_key is null and direct_post.artifact_id is null
+		from comments direct_post where direct_post.id = ` + id + `), false)`
+}
+
+// DirectPostSource is the SQL condition that the source of a stored link, named by kindExpr and
+// idExpr, is a direct post, held as a comment or as the message with the comment's id. Such a
+// source counts as no reference of what it names. Its links are stored all the same, as what the
+// post itself names, and an older server that runs beside this one stores them too, so each
+// statement that lists or counts the sources of a target asks this, or its caller drops the post.
+func DirectPostSource(kindExpr, idExpr string) string {
+	return `(case when ` + kindExpr + ` in ('` + string(ItemComment) + `', '` + string(ItemMessage) + `') then ` +
+		directPost(store.CanonicalUUID(idExpr)) + ` else false end)`
+}
+
+func directPostsAmong(ids string) string {
+	return `select direct_post.id from comments direct_post
+		where direct_post.id = any(array(` + ids + `)) and direct_post.issue_key is null and direct_post.artifact_id is null`
 }
