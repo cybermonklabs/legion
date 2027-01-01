@@ -66,7 +66,7 @@ func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testin
 	old := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[` +
 		`{"type":"text","text":"Mail [w](dispatch://ACME-1)me@example.com now."}]}]}`)
 	restore := pmdoc.SetDisplayTreeVersionForTest(4)
-	err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Tree: old}})
+	err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Schema: pmdoc.ServedSchema(), Tree: old}})
 	restore()
 	if err != nil {
 		t.Fatalf("store the tree version 4 read: %v", err)
