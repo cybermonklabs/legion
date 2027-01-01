@@ -128,8 +128,15 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 		}
 	}
 	for _, held := range layers {
-		if code := held.Code.Name(); !slices.Contains(answered[held.Condition], code) {
-			faults = append(faults, fmt.Sprintf("no route declares %q: delete it from sharedLayerRefusals", code+" "+held.Condition.String()))
+		code := held.Code.Name()
+		pair := code + " " + held.Condition.String()
+		switch {
+		case codeOf[held.Condition] != "":
+			faults = append(faults, fmt.Sprintf("sharedLayerRefusals names %q, whose condition is a case with the one code %s", pair, codeOf[held.Condition]))
+		case conditionOf[code].String() != "":
+			faults = append(faults, fmt.Sprintf("sharedLayerRefusals names %q, whose code belongs to the case %q", pair, conditionOf[code]))
+		case !slices.Contains(answered[held.Condition], code):
+			faults = append(faults, fmt.Sprintf("no route declares %q: delete it from sharedLayerRefusals", pair))
 		}
 	}
 	for condition, codes := range answered {
@@ -144,9 +151,9 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 
 // TestEachRefusalOfAV2RouteFollowsTheCases holds every /api/v2 route to one condition and one code
 // for each case that many routes meet (apicode.SharedRefusals), and every other condition to one
-// code. sharedLayerRefusals holds what the shared layers answer in front of every route and no case
-// has: each pair of condition and code is accepted wherever a route declares it, and a pair that no
-// route declares fails, so the list only gets shorter. testdata/v2-refusal-codes-beside.txt names the codes that stand beside the cases; a code of
+// code. sharedLayerRefusals holds what the shared layers answer and no case has: each pair of
+// condition and code is accepted wherever a route declares it. A pair that takes the condition or the
+// code of a case fails, and so does one that no route declares. testdata/v2-refusal-codes-beside.txt names the codes that stand beside the cases; a code of
 // 401, 415, 429 or a 5xx status, which says who calls, in which form, how often or what failed on the
 // server's side, needs no line there. Each old route that does not follow yet has a file in
 // routes/v2/refusalfaults/, named as the files of routes/v2/going/ are, with a line for each of those
@@ -213,6 +220,18 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			refusals: []apicode.Refusal{core.LimitRefusal},
 			layers:   []apicode.Refusal{core.LimitRefusal, core.OffsetRefusal},
 			want:     []string{`no route declares "INVALID_OFFSET offset out of bounds": delete it from sharedLayerRefusals`},
+		},
+		{
+			name:     "a pair of the shared layers with the condition of a case fails",
+			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.InvalidLimit}},
+			layers:   []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.InvalidLimit}},
+			want:     []string{`sharedLayerRefusals names "INVALID_LIMIT ask missing", whose condition is a case with the one code ASK_NOT_FOUND`},
+		},
+		{
+			name:     "a pair of the shared layers with the code of a case fails",
+			refusals: []apicode.Refusal{{Condition: apicode.MergeBotUnconfigured, Code: apicode.AskNotFound}},
+			layers:   []apicode.Refusal{{Condition: apicode.MergeBotUnconfigured, Code: apicode.AskNotFound}},
+			want:     []string{`sharedLayerRefusals names "ASK_NOT_FOUND merge bot unconfigured", whose code belongs to the case "ask missing"`},
 		},
 		{
 			name:     "a second code for a condition of the shared layers fails, also one that stands beside the cases",

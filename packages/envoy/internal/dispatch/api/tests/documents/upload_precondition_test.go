@@ -253,8 +253,8 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 
 					refused := shape.send("bob", target, content, nil)
 					code, message := testserver.RefusalOf(t, refused)
-					if refused.Code != apitest.PreconditionRequiredStatus(version) || code != "PRECONDITION_REQUIRED" {
-						t.Fatalf("a replacement naming no token = %d %s, want PRECONDITION_REQUIRED: %s", refused.Code, code, refused.Body.String())
+					if want := apitest.PreconditionRequiredStatus(version); refused.Code != want || code != "PRECONDITION_REQUIRED" {
+						t.Fatalf("a replacement naming no token = %d %s, want %d PRECONDITION_REQUIRED: %s", refused.Code, code, want, refused.Body.String())
 					}
 					for _, want := range []string{`"notes.md"`, "`dispatch doc-read`", "`Document token: sha256:…`", `--precondition-json '{"document":"sha256:…"}'`, "`precondition`"} {
 						if !strings.Contains(message, want) {
