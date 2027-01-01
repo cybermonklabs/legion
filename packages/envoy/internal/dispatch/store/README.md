@@ -483,7 +483,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
 
-- Keep `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained while a search can walk them: this release does while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done, and so does the release before it.
+- Keep `embeddings_cosine_issue` and `embeddings_cosine_ask_part` valid and maintained while a search can walk them: this release does while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done, and so does the release before it.
   Retire them no earlier than the release after the one that drops that way of searching ([Retired indexes](#retired-indexes)).
 - A table that only database triggers write may become a same-name view in one release if running builds neither write it nor take row locks on it.
   Replace the table and remove or update every database function that uses the physical table in one transaction that refuses a held lock.
@@ -1440,6 +1440,9 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 It lists `issues_rank_order` too, which a marked build makes (`20261217112820`) and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order` (`20261218234549`).
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
+It lists the indexes that only a search for messages read, `embeddings_cosine_message_block` and `search_items_bm25_message`, and retires the graph `<partition>_message_hnsw` of each `meaning_vectors` partition.
+No statement of this release or of the one before it reads them, since a search finds the comment that each message became.
+Once `embeddings_cosine_message_block` is gone, the search upkeep deletes the rows that it held ([Backfills](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md)).
 During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.
@@ -1469,7 +1472,6 @@ Their absence does not prove that the pod lacks access. A process can obtain cre
 Keep unresolved cases in scope. Unknown or contradictory state stops the release.
 
 Retire `embeddings_cosine` only after the release that stops its readers has replaced every earlier process.
-No statement of this release reads `embeddings_cosine_message_block`, which the message arm of a build before release 1 walks.
 
 The release that drops it deploys in this order:
 
@@ -1883,7 +1885,7 @@ Each meaning arm tests a graph hit against its live rows inside the walk, before
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
 Keep `meaningVectorTestNeutral` around a test that compares two columns and around the test of a document's deleted mark: the planner takes the bare test to pass few rows, and then reads and sorts every window in place of the walk, which took 798 ms of a document arm's 1,328 ms.
 
-The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue, ask and message copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read), and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
+The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue and ask copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read), and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
 Above that bound a search leaves the project's copies of the kind out and is marked `meaning_partial`, except a filtered search whose complete count is small enough to read the passing windows by their ids.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
@@ -2044,7 +2046,7 @@ The queue uses `embedqueue.commitChunkRows` because a 96-row statement took 26.5
 ### The graphs
 
 Each project's partition holds one graph for each kind of `store.MeaningGraphKinds`.
-The issue, ask and message graphs are partial on their kind, so a concurrent build of another index would wait for theirs before it turns valid, and they take minutes.
+The issue and ask graphs are partial on their kind, so a concurrent build of another index would wait for theirs before it turns valid, and they take minutes.
 The document and comment graphs take hours at ten times production's size, so keep them without a predicate, so that no build which runs beside them waits for them: each indexes a bits column that is null on every other row.
 Each graph build's session holds `store.MeaningGraphBuildsKey` until its backend ends, also where its process has stopped, and while a session holds it the search index build, the owed index build and the index retirement start nothing ([Background index builds](background-index-builds.md)).
 Before each graph build, and again right before its statement, the build's session reads whether a session holds the owed index build's key, the search index build's or the index retirement's, and whether another session of the database builds a partial or expression index, whose table scan its last wait would wait for.

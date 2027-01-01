@@ -420,7 +420,6 @@ func TestACopyWithTheWrongOwnerIsLeftToItsOwn(t *testing.T) {
 		{"issue", "", "LABL-1", "MVTO-1", ""},
 		{"document_block", "", repairedDocument, documentBehind, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1::uuid, split_part($2, '-', 1), 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`},
 		{"comment_block", "comment/", repairedDocument, documentBehind, `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Comment')`},
-		{"message_block", "message/", repairedDocument, documentBehind, `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Message')`},
 		{"ask_part", "ask/", repairedDocument, documentBehind, `insert into asks (id, issue_key, author, question) values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Question?')`},
 	} {
 		t.Run(kind.name, func(t *testing.T) {

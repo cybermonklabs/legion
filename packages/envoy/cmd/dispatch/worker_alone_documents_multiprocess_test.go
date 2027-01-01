@@ -87,7 +87,7 @@ func (r *workerAloneRig) seedSearchSegments() {
 	if !r.sqlBool(`select (bm25_level_counts('search_items_bm25_ask'))[1] = 9`) {
 		r.t.Fatal("nine spills left another number of segments than nine")
 	}
-	r.exec(`alter index search_items_bm25_message reset (compaction)`)
+	r.exec(`alter index search_items_bm25_ask reset (compaction)`)
 }
 
 func (r *workerAloneRig) seedOwedIndex() {

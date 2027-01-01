@@ -533,11 +533,11 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 			       embedded_at = $2, pending_since = $2
 			  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
 			 where e.kind = v.kind and e.id = v.id`, configuredIdentity, time.Now(),
-			[]string{"document_block", "message_block"}, []string{"document_block/oracle#pending", "message_block/oracle#pending"},
+			[]string{"document_block", "comment_block"}, []string{"document_block/oracle#pending", "comment_block/oracle#pending"},
 			[]string{literal, literal})
 		mustExec(t, tx, `delete from embedding_queue q using embeddings e
 			where e.kind = q.kind and e.id = q.id and e.embedded_hash = q.content_hash
-			and (q.kind,q.id) in (('document_block','document_block/oracle#pending'),('message_block','message_block/oracle#pending'))`)
+			and (q.kind,q.id) in (('document_block','document_block/oracle#pending'),('comment_block','comment_block/oracle#pending'))`)
 		return 0
 	})
 
@@ -1155,7 +1155,7 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, empty bool, run func(Counts
 	first := liveWrites{suffix: "1", embedWindow: [2]string{"document_block", "document_block/oracle#pending"},
 		deleteWindow: [2]string{"comment_block", "comment_block/oracle#current"},
 		editIssue:    "ORCL-1", embedIssue: "ORCL-13", deleteIssue: "LIVE-0", deleteComponent: "live-0"}
-	second := liveWrites{suffix: "2", embedWindow: [2]string{"message_block", "message_block/oracle#pending"},
+	second := liveWrites{suffix: "2", embedWindow: [2]string{"ask_part", "ask_part/oracle#pending"},
 		deleteWindow: [2]string{"ask_part", "ask_part/oracle#current"},
 		editIssue:    "ORCL-2", embedIssue: "ORCL-12", deleteIssue: "LIVE-00", deleteComponent: "live-00"}
 

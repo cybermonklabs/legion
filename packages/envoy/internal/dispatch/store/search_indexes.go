@@ -57,7 +57,6 @@ var searchIndexesOfThePresent = []SearchIndex{
 	searchIndexOf("search_items_name_bm25_document", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'document'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25", `USING bm25 (((name || ''::text))) `+searchBM25ConfigOption+` WHERE (name <> ''::text)`),
 	searchIndexOf("search_items_bm25_ask", `USING bm25 (text) `+searchBM25ConfigOption+` WHERE (kind = 'ask'::text)`),
-	searchIndexOf("search_items_bm25_message", `USING bm25 (text) `+searchBM25ConfigOption+` WHERE (kind = 'message'::text)`),
 	searchIndexOf("search_items_bm25_issue", `USING bm25 (text) `+searchBM25ConfigOption+` WHERE (kind = 'issue'::text)`),
 	searchIndexOf("search_items_bm25_comment", `USING bm25 (text) `+searchBM25ConfigOption+` WHERE (kind = 'comment'::text)`),
 	searchIndexOf("search_items_bm25_document", `USING bm25 (text) `+searchBM25ConfigOption+` WHERE (kind = 'document'::text)`),

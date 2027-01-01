@@ -34,6 +34,18 @@ var retiredIndexes = []retiredIndex{{
 }, {
 	schema:     "public",
 	table:      "embeddings",
+	name:       "embeddings_cosine_message_block",
+	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE ((kind = 'message_block'::text) AND (embedding IS NOT NULL))",
+	build:      "using hnsw (embedding vector_cosine_ops) where kind = 'message_block' and embedding is not null",
+}, {
+	schema:     "public",
+	table:      "search_items",
+	name:       "search_items_bm25_message",
+	definition: "CREATE INDEX %I ON public.search_items USING bm25 (text) WITH (text_config='pg_catalog.english') WHERE (kind = 'message'::text)",
+	build:      "using bm25 (text) with (text_config = 'pg_catalog.english') where kind = 'message'",
+}, {
+	schema:     "public",
+	table:      "embeddings",
 	name:       "embeddings_window_embedded",
 	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
 	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
@@ -97,6 +109,12 @@ var retiredPartitionIndexes = []retiredPartitionIndex{{
 	suffix:     MeaningVectorGraphSuffix,
 	partitions: regexp.MustCompile(`^meaning_vectors_p_[a-z][a-z0-9]{1,9}$`),
 	definition: "CREATE INDEX %I ON public.%s USING hnsw (embedding_prefix halfvec_cosine_ops) WITH (m='48', ef_construction='400')",
+}, {
+	schema:     "public",
+	parent:     "meaning_vectors",
+	suffix:     "_message_hnsw",
+	partitions: regexp.MustCompile(`^meaning_vectors_p_[a-z][a-z0-9]{1,9}$`),
+	definition: "CREATE INDEX %I ON public.%s USING hnsw (embedding_prefix halfvec_cosine_ops) WITH (m='16', ef_construction='64') WHERE (kind = 'message_block'::text)",
 }}
 
 func (r retiredPartitionIndex) on(partition string) retiredIndex {

@@ -90,7 +90,7 @@ func requireOnlyTheIssueCounted(t *testing.T, database *store.Store, identity st
 	}
 	for kind, items := range map[string]int64{
 		"document_block": report.Kinds.DocumentBlock.Items, "comment_block": report.Kinds.CommentBlock.Items,
-		"ask_part": report.Kinds.AskPart.Items, "message_block": report.Kinds.MessageBlock.Items,
+		"ask_part": report.Kinds.AskPart.Items,
 	} {
 		if items != 0 {
 			t.Errorf("%s items = %d, want 0 (its only item has nothing to embed): %+v", kind, items, report)
@@ -110,7 +110,7 @@ func TestNothingToEmbedNeverReachesTheEmbedderAndIsNotCovered(t *testing.T) {
 	documentID, commentID, messageID := seedNothingToEmbed(t, database.Pool, "BLNK")
 	enqueueWindow(t, database.Pool, "document_block", documentID, "b1", "", "b1")
 	enqueueWindow(t, database.Pool, "comment_block", "comment/"+commentID, "b1", "", "b1")
-	enqueueWindow(t, database.Pool, "message_block", "message/"+messageID, "b1", whitespaceOnly, "b1")
+	enqueueWindow(t, database.Pool, "comment_block", "comment/"+messageID, "b1", whitespaceOnly, "b1")
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
 
@@ -121,7 +121,7 @@ func TestNothingToEmbedNeverReachesTheEmbedderAndIsNotCovered(t *testing.T) {
 	}
 	requireSettledWithNoVector(t, database, "document_block", documentID+"#b1", configuredIdentity)
 	requireSettledWithNoVector(t, database, "comment_block", "comment/"+commentID+"#b1", configuredIdentity)
-	requireSettledWithNoVector(t, database, "message_block", "message/"+messageID+"#b1", configuredIdentity)
+	requireSettledWithNoVector(t, database, "comment_block", "comment/"+messageID+"#b1", configuredIdentity)
 	requireOnlyTheIssueCounted(t, database, configuredIdentity)
 
 	before := snapshotRows(t, database)

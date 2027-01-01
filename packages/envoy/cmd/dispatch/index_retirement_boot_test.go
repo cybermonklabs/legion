@@ -101,7 +101,7 @@ func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(
 	if stands, _ := bootRetiredGraph(t, database); stands {
 		t.Fatal("after the removal's line embeddings_cosine stands; want it dropped")
 	}
-	if got, want := bootHNSWIndexes(t, database), []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}; !slices.Equal(got, want) {
+	if got, want := bootHNSWIndexes(t, database), []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue"}; !slices.Equal(got, want) {
 		t.Fatalf("after the retirement the HNSW indexes of embeddings are %q; want %q", got, want)
 	}
 	process.createIssueIn(t, project, "An issue written after the retirement", "Its windows go into embeddings too.")

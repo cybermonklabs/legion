@@ -162,6 +162,14 @@ Before any process of release 1 serves, the release pass that copies the moved p
 Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
 The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
+The process that holds the search upkeep deletes the search windows of messages and the references that start at a message (`packages/envoy/internal/dispatch/upkeep/message_rows.go`), since the comment that each message became has its own.
+It deletes the rows of kind `message_block` in `embeddings`, `embedding_queue`, `embedding_window_states` and `meaning_vectors`, and those of `refs` with `from_kind = 'message'`, at most 500 in a transaction and one transaction a second.
+It starts one minute after the search upkeep does.
+A reference to a message stays, and opens the comment.
+It begins once every live process serves its build and the index `embeddings_cosine_message_block` is retired, and a server with an embedder also waits until `moved_posts_copy.windows_cursor` is null.
+It waits for no row, post or search upkeep slot that another transaction holds, and comes back to it.
+When no such row is left, it logs `dispatch upkeep: deleted the search windows and the references of messages` with the number that it deleted (`rows`).
+
 ### Deleting the copies of a document's project and visibility
 
 A block of a document once stored its document's project and visibility in `graph_tuples` too, one row for each and one more at each change.

@@ -69,7 +69,7 @@ func reportRowsOf(report model.SearchCoverage) ([]string, map[string]coverageRow
 	byKind := map[string]coverageRow{}
 	for kind, counts := range map[string]model.SearchCoverageCounts{
 		"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock, "comment_block": report.Kinds.CommentBlock,
-		"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart,
+		"ask_part": report.Kinds.AskPart,
 	} {
 		if counts == (model.SearchCoverageCounts{}) {
 			continue
@@ -199,7 +199,7 @@ func embedRowAs(t *testing.T, q querier, kind, id, identity string) {
 
 func seedWindowStates(t *testing.T, q querier) {
 	t.Helper()
-	for position, kind := range windowCoverageKinds {
+	for position, kind := range reportedWindowKinds {
 		owner := kind + "/oracle"
 		window := func(state, text string) string {
 			t.Helper()
