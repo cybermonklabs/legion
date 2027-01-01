@@ -813,6 +813,13 @@ func (b *inbox) keepsPage(p native.SessionMailPage) {
 }
 
 func (b *inbox) givesBackWhatIsKept() {
+	b.kept = slices.DeleteFunc(b.kept, func(i *boxItem) bool {
+		at := slices.IndexFunc(b.items, func(o *boxItem) bool { return o.copy != nil && o.key == i.key })
+		if at >= 0 && b.items[at].given == 0 {
+			b.items[at].given, b.items[at].link, b.items[at].store = i.given, i.link, i.store
+		}
+		return at >= 0
+	})
 	if !b.until.IsZero() {
 		return
 	}

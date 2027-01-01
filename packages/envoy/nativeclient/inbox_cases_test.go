@@ -10192,3 +10192,41 @@ func TestInbox_AMessageThatIsPutOffInTwoReadingsComesOnce(t *testing.T) {
 	w.serves(30*time.Second, 2)
 	w.hears("copy 1; copy 2; copy 2; copy 2")
 }
+
+func TestInbox_WhatIsPutOffStaysKeptAlsoOnceAPageHasBroughtIt(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.says(1, boxHandled)
+	w.live(1, 2)
+	w.says(2, boxNotNow)
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.page(pageOf(2, 2))
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.serves(30*time.Second, 2)
+	w.hears("copy 1; copy 2; copy 2")
+}
+
+func TestInbox_APutOffMessageThatIsHandledInALongReadingComesNoMore(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.says(1, boxHandled)
+	w.settles(nil)
+	w.live(1, 2)
+	w.b.readsAgain(w.now)
+	w.pump()
+	w.says(2, boxNotNow)
+	w.after(5 * time.Second)
+	p := pageOf(2, 2)
+	p.More = true
+	w.page(p)
+	w.after(6 * time.Second)
+	w.hears("copy 1; copy 2; copy 2")
+	w.says(2, boxHandled)
+	w.settles(nil)
+	w.serves(30*time.Second, 3, 3)
+	w.hears("copy 1; copy 2; copy 2; copy 3")
+}
