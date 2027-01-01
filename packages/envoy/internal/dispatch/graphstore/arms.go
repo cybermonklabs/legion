@@ -40,6 +40,27 @@ func WriteArmsWhere(ctx context.Context, first int, nodes []Node, tuples []Tuple
 	return sql, params, err
 }
 
+// LockedArms are the arms of a statement that runs after Locks, a statement of its own in the same transaction.
+type LockedArms struct {
+	Arms, Locks        string
+	Params, LockParams []any
+}
+
+// WriteArmsAfterLocks is WriteArmsWhere for a transaction that takes rows before the statement with the arms runs. Locks
+// takes the sources of what the arms write, and goes before those rows are taken: a holder of a source can want one of them.
+// Without anything to write, both statements are empty.
+func WriteArmsAfterLocks(ctx context.Context, first int, nodes []Node, tuples []Tuple, claims []Claim, conditional ConditionalTuples) (LockedArms, error) {
+	arms, params, _, err := writeArms(first, nodes, tuples, claims, conditional, true, true)
+	if err != nil || arms == "" || store.GraphSourceLocksOmitted(ctx) {
+		return LockedArms{Arms: arms, Params: params}, err
+	}
+	locks, lockParams, err := sourceLockArms(1, nodes, slices.Concat(tuples, conditional.Tuples), claims)
+	return LockedArms{
+		Arms: arms, Params: params, LockParams: lockParams,
+		Locks: "with " + strings.Join(locks, ",\n") + "\nselect count(*) from graph_sources_locked",
+	}, err
+}
+
 func WriteArmsUncaused(ctx context.Context, first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, Uncaused, error) {
 	return writeArms(first, nodes, tuples, claims, ConditionalTuples{}, false, store.GraphSourceLocksOmitted(ctx))
 }
@@ -69,29 +90,23 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		arms = append(arms, arm(first+len(params)))
 		params = append(params, args...)
 	}
-	lockFirst := first
 	if !omitLocks {
-		var locks store.GraphSourceLockInputs
-		if err := appendSourceLocks(&locks, nodes, len(stated), func(index int) Tuple { return stated[index] }, "", nil); err != nil {
-			return "", nil, Uncaused{}, err
-		}
-		params = append(params,
-			locks.NodeKinds, locks.NodeIDs, locks.NodeProjects,
-			locks.TupleFromKinds, locks.TupleFromIDs, locks.TupleKinds, locks.TupleToKinds, locks.TupleToIDs)
-	}
-	if len(claims) > 0 {
-		args, err := claimParams(claims)
+		locked, args, err := sourceLockArms(first, nodes, stated, claims)
 		if err != nil {
 			return "", nil, Uncaused{}, err
 		}
-		add(func(at int) string { return claimReadArms(at) }, args)
-	}
-	if omitLocks {
-		arms = append(arms, graphSourceLocksOmitted)
+		arms, params = locked, args
 	} else {
-		arms = append(arms, graphSourceLockArm(lockFirst, len(claims) > 0))
+		if len(claims) > 0 {
+			args, err := claimParams(claims)
+			if err != nil {
+				return "", nil, Uncaused{}, err
+			}
+			add(claimReadArms, args)
+		}
+		arms = append(arms, graphSourceLocksOmitted)
 	}
-	after := SourcesLocked
+	after := sourcesLocked
 	if len(nodes) > 0 {
 		args, err := nodeParams(nodes)
 		if err != nil {
@@ -154,6 +169,27 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 	return strings.Join(arms, ",\n"), params, held, nil
 }
 
+func sourceLockArms(first int, nodes []Node, stated []Tuple, claims []Claim) ([]string, []any, error) {
+	var locks store.GraphSourceLockInputs
+	if err := appendSourceLocks(&locks, nodes, len(stated), func(index int) Tuple { return stated[index] }, "", nil); err != nil {
+		return nil, nil, err
+	}
+	params := []any{
+		locks.NodeKinds, locks.NodeIDs, locks.NodeProjects,
+		locks.TupleFromKinds, locks.TupleFromIDs, locks.TupleKinds, locks.TupleToKinds, locks.TupleToIDs,
+	}
+	var arms []string
+	if len(claims) > 0 {
+		args, err := claimParams(claims)
+		if err != nil {
+			return nil, nil, err
+		}
+		arms = append(arms, claimReadArms(first+len(params)))
+		params = append(params, args...)
+	}
+	return append(arms, graphSourceLockArm(first, len(claims) > 0)), params, nil
+}
+
 func refuseConversationInArms(nodes []Node, tuples []Tuple, claims []Claim) error {
 	const how = "the arms of a caller's statement"
 	for index := range nodes {
@@ -176,9 +212,7 @@ func refuseConversationInArms(nodes []Node, tuples []Tuple, claims []Claim) erro
 
 const nodesWrittenFirst = `(select count(*) from graph_nodes_written) >= 0`
 
-// SourcesLocked is the condition under which a statement with WriteArms's arms takes a row of its own that a holder of one
-// of their sources can want. The arms stand before the part that has the condition.
-const SourcesLocked = `(select count(*) from graph_sources_locked) >= 0`
+const sourcesLocked = `(select count(*) from graph_sources_locked) >= 0`
 
 const graphSourceLocksOmitted = `graph_sources_locked as (select 1)`
 
@@ -227,7 +261,7 @@ func nodeArm(first int, states bool) string {
 	select kind, id, supertag, visibility, state, attributes, made_at, made_by, ` + source + `,
 	       project_key, string_to_array(parties, ' ')
 	from unnest(` + nodeArrays(first) + `) as node(` + nodeColumns + `)
-	where ` + SourcesLocked + `
+	where ` + sourcesLocked + `
 	order by kind, id
 	on conflict (kind, id) do nothing
 	returning kind, id, visibility, state, project_key, parties, made_at, made_by, source_event

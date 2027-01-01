@@ -933,8 +933,10 @@ and `failed` any other failure. A denied publish also logs at ERROR, naming the 
 `dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
-`envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
-Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
+`envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram of the seconds from each acknowledged send of the outbox to its answer, by the label `destination`: `owner_topic`, `session`, `task_dependency`, `role_forward`, `role_kept` or `delivery_intent`.
+The stream answers every kind but the last by storing the message, a role forward among them, whose answer is not the holder's; a `delivery_intent` is answered by the listener, or by the stream where Dispatch queues the message itself.
+A one-at-a-time send counts once, and a fast batch counts twice, its first message and its commit.
+Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so the median of `owner_topic` reads the round trip to NATS.
 `envoy_dispatch_outbox_windows_total` counts each run of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
 `DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200. While `ENVOY_MACHINE_ID` is unset, every publish goes alone, whatever this setting says.
 `1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.
@@ -1149,7 +1151,8 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops), `app_coverage` (the delivery reconcile's App coverage check),
+  `ci_reconcile` (the legacy CI reconcile, in legacy serving only), `ci_verify` (the answers to the
+  webhook listener's verify and read requests, in both serving modes), `app_coverage` (the delivery reconcile's App coverage check),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -1471,7 +1474,7 @@ Four things have to be true first; Dispatch checks the first for you.
 
 Leased timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy CI reconcile and the delivery resume, record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
+A server whose roles run the legacy CI reconcile also reserves the CI verify loop's own lease, and it uses that lease in both serving modes.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
 The [lease pool](/legion/dispatch/reference/limits/) holds those connections, and [Roles](#roles) says which callers there are.
 
@@ -1644,7 +1647,7 @@ The walk does not pause, and it goes first: while the fill works or pauses, the 
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
-The legacy CI reconcile and verify count as started in a process that watches the CI serving mode, also while the event-fed CI record serves and neither loop runs.
+The legacy CI reconcile counts as started in a process that watches the CI serving mode, also while the event-fed CI record serves and only the CI verify runs.
 
 The recipients' catch-up runs in `api`, once before the process serves and then on its tick, because the agents' answers view alone needs the rows it writes, and `api` serves that view, also while no `worker` of the same build runs.
 
@@ -2374,19 +2377,23 @@ Migration `20261230125920_one_process_maintenance` gives Dispatch's database the
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
 A release that carries it sets the default again.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving.
+Every server whose roles include `worker` starts five background repairs, and a step-on one a sixth; none of them holds up serving.
 The decisions loop and the leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-Three repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes` and `fill-task-run-starts`.
+Four repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes`, `fill-task-run-starts` and `seed-event-delivery-state`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. An attempt of
 `fill-task-run-starts` that stores a value or records an unreadable version makes the next wait
-the first wait again. What a repair committed
-stays written (tokens, review hashes in batches of 500, task run starts in batches
+the first wait again. So does an attempt of `seed-event-delivery-state` in which a page returns without
+an error, or which gets past an event that another transaction held, so a large history is copied in
+attempts of up to 30 seconds with about a minute between them. What a repair committed
+stays written (tokens, review hashes and event delivery state in batches of 500, task run starts in batches
 of 128 versions), so a server that takes over after another dies starts from what is left.
+The delivery-state seed persists its cursor below the safe event horizon and keeps reads available through legacy fallback views until it finishes.
+`event_delivery_rollout` reports `cursor_id`, the migration's fixed `through_id` watermark, `seeded` and `legacy_writes`; this release keeps legacy writes enabled.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
   then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with the
@@ -2487,10 +2494,10 @@ of 128 versions), so a server that takes over after another dies starts from wha
   `dispatch: no stored document version owes its task run starts` once none is owed, and a process
   that has logged it does not run the repair again: a version that an older build writes after
   that is filled at the next start of a server whose roles include `worker`.
-- The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
+- A step-on server's sixth, the parent status repair, reopens each listed issue that a server of
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one

@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -9,6 +10,12 @@ import (
 )
 
 type triggerWholeRead struct{ table, function, reason, bound string }
+
+// triggerTextsMadeAtRunTime gives each trigger function that makes a statement's text when it runs the reason why that
+// statement reads no table whole. Such a text has no plan before.
+var triggerTextsMadeAtRunTime = map[string]string{
+	"search_text_versions_inserted": "it updates each row by its whole primary key",
+}
 
 var triggerWholeReads = []triggerWholeRead{
 	{table: "key_fills", reason: "a propagation asks which tables are being filled", bound: "one row per table with a key fill"},
@@ -126,7 +133,18 @@ func checkTriggerFunctions(t *testing.T, part, parts int) {
 	}
 	t.Logf("planned %d statements in %d functions", report.Statements(), len(report.Functions))
 	excused := map[int]bool{}
+	for function := range triggerTextsMadeAtRunTime {
+		_, planned := report.Functions[function]
+		if planned && !slices.ContainsFunc(report.Faults, func(fault functionplantest.Fault) bool {
+			return fault.Function == function && errors.Is(fault.Refused, functionplantest.ErrMadeAtRunTime)
+		}) {
+			t.Errorf("%s makes no text at run time: take it out of triggerTextsMadeAtRunTime", function)
+		}
+	}
 	for _, fault := range report.Faults {
+		if errors.Is(fault.Refused, functionplantest.ErrMadeAtRunTime) && triggerTextsMadeAtRunTime[fault.Function] != "" {
+			continue
+		}
 		place := slices.IndexFunc(triggerWholeReads, func(read triggerWholeRead) bool {
 			return fault.Refused == nil && read.table == fault.Table && (read.function == "" || read.function == fault.Function)
 		})
