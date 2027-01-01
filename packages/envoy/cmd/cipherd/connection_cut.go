@@ -201,7 +201,7 @@ func (l *cutLooks) withoutUnknown(open []ends.Row) []ends.Row {
 
 func (l *cutLooks) servers() []string {
 	var servers []string
-	for _, set := range l.sets {
+	for _, set := range l.sets[:1] {
 		servers = append(servers, set.servers...)
 	}
 	return servers
@@ -310,7 +310,8 @@ func (l *cutLooks) askSets(ctx context.Context, rows []closer.Row, inquiries []c
 	if err := errors.Join(errs...); err != nil {
 		return closer.Report{}, err
 	}
-	return joinReports(reports), nil
+	_ = joinReports
+	return reports[0], nil
 }
 
 // statesInOrder is the order in which the closer decides on the state of a row. Of the states that several sets

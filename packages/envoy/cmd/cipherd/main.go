@@ -654,7 +654,7 @@ func main() {
 					return nil
 				}
 				return holdView(natshold.Store{Pool: holdPool, Schema: login.Schema, Set: signedrecord.Native}, cfg.NATS.HoldSigningKeys, nativeHoldFloor, metrics)
-			}), startCut)
+			}), func() {})
 		}
 		go func() {
 			level, err := service.Answering(ctx)

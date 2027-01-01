@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# people-cutfix-faults.sh PART OF: the planted faults that the cut's last repairs can reach
+mapfile -t F < <(awk -v p="$1" -v o="$2" 'NR%o==p' <<'L'
+nats-closer-client-name-as-user
+nats-closer-inquiry-believes-a-name
+nats-closer-inquiry-cuts
+nats-closer-inquiry-loses-a-late-answer
+nats-closer-inquiry-takes-a-part-of-a-list
+nats-closer-late-answer-cuts-nothing
+nats-closer-late-answer-finishes
+nats-closer-level-tag-as-a-label
+nats-closer-one-connection
+nats-closer-question-for-each-connection
+nats-closer-short-list-counts
+nats-closer-silent-server-finishes
+nats-closer-unfinished-sign-in-cut
+nats-closer-unnamed-server-ignored
+nats-closer-younger-cut
+nats-cut-compares-two-clocks
+nats-cut-ended-mover-reads-paths
+nats-cut-ended-operator-reads-the-hold
+nats-cut-ended-operator-takes-its-routes
+nats-cut-ended-pod-comes-back
+nats-cut-ends-a-kubernetes-account
+nats-cut-login-of-an-ended-pod-admitted
+nats-cut-login-refused-by-an-unread-end
+nats-cut-no-wait-for-a-late-sign-in
+nats-cut-routes-forget-an-ended-account
+nats-cut-settles-within-a-sign-in
+nats-cut-silent-server-counts-as-done
+nats-cut-unread-end-admits
+nats-cut-unread-end-login-stays
+nats-cut-unread-end-operator-stays
+nats-cut-unread-end-stops-a-move
+nats-cut-unread-end-takes-the-caller
+nats-level-repeated-offer
+nats-login-by-the-auth-services-clock
+nats-login-end-cut-to-a-second
+nats-login-receipt-by-another-clock
+nats-login-span-from-after-the-decision
+nats-login-unnamed-time-reserve-wraps
+nats-login-unnamed-time-without-reserve
+nats-login-without-time-left-admitted
+nats-session-path-end-fixed-after-the-read
+nats-session-path-mover-of-any-issuer
+nats-session-path-mover-reads-during-a-restore
+nats-session-path-refusal-of-another-row
+nats-session-path-request-without-a-time-as-1970
+nats-session-path-unknown-in-the-list-as-a-failure
+nats-session-path-unknown-read-as-a-failure
+nats-session-path-unread-as-empty
+L
+)
+echo "CUTFIX_FAULTS ${#F[@]} in part $1 of $2"; bash wipcheck/why.sh "${F[@]}"; rc=$?; echo "CUTFIX_FAULTS_EXIT $rc"; exit $rc
