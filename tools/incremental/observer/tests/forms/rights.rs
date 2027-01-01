@@ -80,7 +80,7 @@ pub fn forms() -> Vec<Form> {
     // The answer of a call that only asks.
     for call in ["access", "faccessat", "faccessat2"] {
         all.extend(a("whether a file may be written", &["may", call, "2", "{d}/a"]));
-        all.extend(way("whether a file may be read", &["may", call, "4", "{d}/a"], "a", READ, "file a"));
+        all.extend(way("whether a file may be read", &["may", call, "4", "{d}/a"], "a", READ, "whether it may read a"));
         all.extend(way(
             "whether it may be run",
             &["may", call, "1", "{d}/tool"],

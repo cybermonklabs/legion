@@ -549,6 +549,7 @@ pub fn link_end(p: &[u8]) -> Vec<u8> {
 pub fn head(p: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
+    let _pass = crate::opens::pass(looks::BYTES, p).ok()?;
     // Only a file can be a program. A FIFO would keep the recorder waiting for somebody who writes to it.
     let read = || {
         let f = std::fs::File::options().read(true).custom_flags(O_NONBLOCK).open(path_of(p))?;
@@ -580,7 +581,7 @@ pub fn elf_loader(p: &[u8], head: &[u8]) -> Result<Option<Vec<u8>>, ()> {
             let (at, len) = (num(ph + 8, 8)?, num(ph + 32, 8)? as usize);
             let mut b = vec![0u8; len.min(PAGE)];
             let f = open(p).map_err(|_| ())?;
-            f.read_exact_at(&mut b, at).map_err(|_| ())?;
+            f.file.read_exact_at(&mut b, at).map_err(|_| ())?;
             return Ok(Some(b.split(|c| *c == 0).next().unwrap_or(b"").to_vec()));
         }
     }

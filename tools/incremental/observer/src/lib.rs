@@ -26,6 +26,7 @@ mod name;
 mod net;
 pub mod nobody;
 mod notify;
+mod opens;
 mod order;
 mod own;
 mod races;

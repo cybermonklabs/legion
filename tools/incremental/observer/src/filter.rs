@@ -167,9 +167,10 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     for (call, at) in [(SYS_tkill, 1), (SYS_tgkill, 2)] {
         block(&mut p, call, &[i(LD, 0, 0, 16 + 8 * at), i(JEQ, 0, 1, SIGURG as u32), go, no]);
     }
-    // fcntl stops to take a lock, and to ask who has one. flock stops only to take one, not to give it back.
+    // fcntl stops to take a lock, to ask who has one, and to listen to a directory. flock stops only to take one, not to give it back.
     const F_OFD_GETLK: c_int = 36;
-    let locks = [F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW, F_GETLK, F_OFD_GETLK, F_SETLEASE].map(|c| c as u32);
+    let locks =
+        [F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW, F_GETLK, F_OFD_GETLK, F_SETLEASE, F_NOTIFY].map(|c| c as u32);
     let mut body = vec![i(LD, 0, 0, 24)];
     body.extend(locks.iter().enumerate().map(|(at, lock)| i(JEQ, (locks.len() - at) as u8, 0, *lock)));
     body.extend([go, no]);

@@ -22,6 +22,7 @@ use crate::guard::Guard;
 use crate::looks::{self, Listens};
 use crate::mem::{Through, Whose};
 use crate::name::{Place, There, Turn};
+use crate::opens::{self, Opens};
 use crate::order::{self, Done, Heard, Order, Places};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
@@ -258,6 +259,8 @@ pub struct World {
     shares: AtomicBool,
     /// [`looks::unheard`] at the start.
     unheard: u64,
+    /// Where the work hears of it if the recorder opens something.
+    opens: Opens,
     /// The first process of the work, once it is there ([`World::begins`]).
     starter: AtomicI32,
     /// The calls that give a file another stamp and may not have been made yet.
@@ -382,6 +385,7 @@ impl World {
             outputs: Mutex::default(),
             shares: AtomicBool::new(false),
             unheard: looks::unheard(),
+            opens: Opens::new(),
             starter: AtomicI32::new(0),
             moves: Mutex::default(),
             moving: AtomicUsize::new(0),
@@ -411,6 +415,7 @@ impl World {
 
     /// The kernel said that no process of the work is left.
     pub fn is_over(&self) {
+        self.opens.is_over();
         self.state().spans.is_over();
     }
 
@@ -1232,6 +1237,19 @@ impl World {
         });
     }
 
+    /// The call says whether something is there, what it is, and whether the work may use it so. It tells nothing of what a file holds, nor
+    /// its time or its size, so nobody opens it here.
+    fn may(&self, tid: i32, path: &[u8], how: u64) {
+        if self.itself(tid, path).is_some_and(|(_, there)| there.st_mode & S_IFMT == S_IFDIR) {
+            self.which(tid, path);
+        }
+        for (kind, bit) in [(READ, R_OK), (WRITE, W_OK), (RUN, X_OK)] {
+            if how & bit as u64 != 0 && answer::stat(path, true).is_ok() {
+                self.right(tid, path, kind);
+            }
+        }
+    }
+
     /// The same for what was looked at. Where nothing is there, or for the read of a file, that look has the answer.
     fn right_at(&self, tid: i32, path: &[u8], kind: u8) {
         let mut state = self.state();
@@ -1751,8 +1769,7 @@ impl World {
             self.names(tid, path); // only an empty directory goes
         }
         // What the kernel refuses takes nothing away: `rmdir` anything but an empty directory, and `unlink` a directory.
-        let has_any = || std::fs::read_dir(answer::path(path)).map(|mut names| names.next().is_some());
-        let is_full = || looks::look(looks::NAMES, path, has_any).unwrap_or(false);
+        let is_full = || answer::has_any(path).unwrap_or(false);
         let refuses = match (is_dir, is_rmdir) {
             (true, false) => Some(EISDIR),
             (false, true) => Some(ENOTDIR),
@@ -2748,14 +2765,6 @@ impl World {
                 then(path);
             });
         };
-        // What `access` asks for.
-        let may = |path: &[u8], how: u64| {
-            for (kind, bit) in [(READ, R_OK), (WRITE, W_OK), (RUN, X_OK)] {
-                if how & bit as u64 != 0 {
-                    self.right_at(tid, path, kind);
-                }
-            }
-        };
         match call.nr as c_long {
             SYS_open => opens(cwd, args[0], args[1] as i32, &|path| self.open(tid, path, args[1] as i32)),
             SYS_creat => to_end(cwd, args[0], &|path| self.open(tid, path, O_CREAT | O_WRONLY | O_TRUNC)),
@@ -2775,10 +2784,7 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_stat => to_end(cwd, args[0], &|path| self.look(tid, path)),
-            SYS_access => to_end(cwd, args[0], &|path| {
-                self.look(tid, path);
-                may(path, args[1]);
-            }),
+            SYS_access => to_end(cwd, args[0], &|path| self.may(tid, path, args[1])),
             SYS_chdir => to_end(cwd, args[0], &|path| {
                 self.look(tid, path);
                 self.right_at(tid, path, RUN);
@@ -2797,15 +2803,14 @@ impl World {
             SYS_lstat | SYS_readlink => look_as(cwd, args[0], false, &|_| {}),
             SYS_newfstatat => look_as(args[0], args[1], follows(args[3]), &|_| {}),
             SYS_statx => look_as(args[0], args[1], follows(args[2]), &|_| {}),
-            SYS_faccessat2 => look_as(args[0], args[1], follows(args[3]), &|path| may(path, args[2])),
-            SYS_faccessat => to_end(args[0], args[1], &|path| {
-                self.look(tid, path);
-                may(path, args[2]);
-            }),
+            SYS_faccessat2 => goes_on(args[0], args[1], follows(args[3]), &|path| self.may(tid, path, args[2])),
+            SYS_faccessat => to_end(args[0], args[1], &|path| self.may(tid, path, args[2])),
             SYS_readlinkat => look_as(args[0], args[1], false, &|_| {}),
             SYS_inotify_add_watch => to_end(cwd, args[1], &|path| {
-                self.look(tid, path);
-                self.right_at(tid, path, READ);
+                self.may(tid, path, R_OK as u64);
+                if args[2] as u32 & opens::INOTIFY != 0 {
+                    self.opens.are_heard_at(path);
+                }
             }),
             SYS_getdents | SYS_getdents64 => match self.held_in_turn(tid, args[0] as i32) {
                 Ok(path) => {
@@ -3051,6 +3056,16 @@ impl World {
             }
             SYS_flock => self.lock(call, args[1] as i32 & LOCK_NB != 0),
             SYS_fcntl if args[1] as i32 == F_SETLEASE => self.lock(call, true),
+            SYS_fcntl if args[1] as i32 == F_NOTIFY => {
+                if args[2] & opens::DIRECTORY != 0 {
+                    self.opens.are_heard();
+                    self.gap(tid, "call", "fcntl F_NOTIFY: the work hears of each read in a directory".to_owned());
+                }
+            }
+            SYS_fanotify_mark if args[2] & opens::FANOTIFY != 0 => {
+                self.opens.are_heard();
+                self.gap(tid, "call", "fanotify_mark: the work hears of each open".to_owned());
+            }
             SYS_fcntl => match mem::words::<1>(tid, args[2]) {
                 Ok([lock]) if lock as u16 as i32 == F_UNLCK => {}
                 Ok(_) => self.lock(call, ![F_SETLKW, F_OFD_SETLKW].contains(&(args[1] as i32))),
