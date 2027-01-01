@@ -396,6 +396,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		workflow.pauses = pauses
+		if plan.podFailures != nil {
+			plan.podFailures.workflow.Store(workflow)
+		}
 		if plan.memoryGuardKills != nil {
 			plan.memoryGuardKills.bind(workflow.pool, workflow.handlers)
 		}

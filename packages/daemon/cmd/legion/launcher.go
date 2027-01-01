@@ -76,6 +76,8 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 				WriterAudience: *sessionWriterAudience,
 			},
 		}
+		cfg.ProbeAddress = os.Getenv(launcher.ProbeAddressVariable)
+		_ = os.Unsetenv(launcher.ProbeAddressVariable)
 		if flags.Changed("metadata-service-account") && *metadataAccount == "" {
 			fmt.Fprintln(stderr, "launcher: --metadata-service-account requires a Google service account email")
 			return 2

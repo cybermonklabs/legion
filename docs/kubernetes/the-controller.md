@@ -9,6 +9,8 @@ Under either mode a controller reads its daemon's resolved settings
 — `worker_boot_timeout_seconds`, `admission_cap`, `hooks` (each hook's `name`, `on`, `moves`, `every`, `roles` and `prompt_file`, and never the words it puts in front of its roles) and the rest of `legion.yaml`, with every credential, credential source and credential file path left out
 — from `read_state`'s `settings` (contract 35, LEGION-791), never from the ConfigMap in `legion-system`, which the account the project's pods run as may not read.
 
+When the pod of an issue cannot start, no agent of the issue can act, so the daemon tells the project's controller once ([When a pod cannot start](a-pod-that-stops-answering.md#when-a-pod-cannot-start)).
+
 ## Controller liveness
 
 Under either `controller` mode the daemon checks the project's controller every minute:

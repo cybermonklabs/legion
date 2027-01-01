@@ -26,6 +26,8 @@ func (o *toldOrders) CancelTurn(_ context.Context, conversation, turn string) (b
 	return o.cancelled, o.err
 }
 
+func (*toldOrders) Taken(context.Context) bool { return true }
+
 func (o *toldOrders) Compact(_ context.Context, conversation, instructions string) (agentrun.Compaction, error) {
 	o.told = append(o.told, "compact "+conversation+" "+instructions)
 	return o.compacted, o.err
@@ -152,6 +154,8 @@ func TestACommandIsAnsweredWhileACompactionRuns(t *testing.T) {
 type heldOrders struct{ began, finish chan struct{} }
 
 func (heldOrders) CancelTurn(context.Context, string, string) (bool, error) { return false, nil }
+
+func (heldOrders) Taken(context.Context) bool { return true }
 
 func (o heldOrders) Compact(context.Context, string, string) (agentrun.Compaction, error) {
 	close(o.began)

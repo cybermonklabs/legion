@@ -1,0 +1,102 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+// unanswered says that the launcher of an issue pod does not answer its readiness probe while its
+// container runs. It reads the mark of the container, because Kubernetes marks only the pod when the
+// node is silent.
+func unanswered(pod *corev1.Pod) bool {
+	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning ||
+		!slices.ContainsFunc(pod.Spec.Containers, func(c corev1.Container) bool {
+			return c.Name == runtime.IssuePodContainer && c.ReadinessProbe != nil
+		}) {
+		return false
+	}
+	status := containerStatus(pod, runtime.IssuePodContainer)
+	return status != nil && !status.Ready && status.State.Running != nil
+}
+
+// frozen says that the launcher answered since its container started, and no longer does.
+func frozen(pod *corev1.Pod) bool {
+	if !unanswered(pod) {
+		return false
+	}
+	ready := podCondition(pod, corev1.PodReady)
+	return ready != nil && ready.Status == corev1.ConditionFalse &&
+		ready.LastTransitionTime.After(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time)
+}
+
+type frozenEnd struct{ ownEnd }
+
+func (e frozenEnd) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
+	r.meanToEndPod(string(e.uid), e.end)
+}
+
+func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
+	end := fmt.Errorf("the launcher of pod %s on node %s did not answer, so the daemon ended the pod", pod.Name, pod.Spec.NodeName)
+	ended, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd{uid: pod.UID, end: end.Error()}})
+	if err != nil {
+		return nil, err
+	}
+	r.podFailed(s, pod, "", true, end)
+	r.log.Warn("sandbox runtime: the launcher of this pod does not answer; the daemon ended the pod",
+		"sandbox", s.Name, "pod", pod.UID, "node", pod.Spec.NodeName)
+	return ended, nil
+}
+
+// endIfFrozen ends the pod of loc when the API server too shows it as frozen. A launch that holds the
+// pod's turn ends it itself, and the next look at the pod tries again after a failure.
+func (r *Runtime) endIfFrozen(ctx context.Context, loc runtime.Locator) {
+	release, free := r.tryLockPod(loc.Sandbox.Name)
+	if !free {
+		return
+	}
+	go func() {
+		defer release()
+		ctx, cancel := call(context.WithoutCancel(ctx))
+		defer cancel()
+		if err := r.endPodThatIs(ctx, frozen, loc); err != nil {
+			r.log.Warn("sandbox runtime: end a pod whose launcher does not answer", "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "error", err)
+		}
+	}()
+}
+
+// endAfterFailedStart ends the pod that a start waited for in vain when its launcher does not answer:
+// it is frozen, or never answered in the time that a start has.
+func (r *Runtime) endAfterFailedStart(ctx context.Context, loc runtime.Locator) error {
+	ctx, cancel := call(context.WithoutCancel(ctx))
+	defer cancel()
+	return r.endPodThatIs(ctx, func(pod *corev1.Pod) bool {
+		return frozen(pod) || unanswered(pod) &&
+			r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) >= r.bootTimeout
+	}, loc)
+}
+
+func (r *Runtime) endPodThatIs(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) error {
+	if !lost(r.storedPod(loc.Sandbox.Name)) {
+		return nil
+	}
+	s, err := r.readSandbox(ctx, loc.Sandbox.Name)
+	if err != nil || s == nil || s.mode() == modeSuspended {
+		return err
+	}
+	pod, err := r.apiPod(ctx, s.Name)
+	if err != nil || !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || !lost(pod) {
+		return err
+	}
+	_, err = r.endFrozenPod(ctx, s, pod)
+	return err
+}
+
+// endAskedFor says that the daemon recorded the end of the pod of loc and suspended its Sandbox over it.
+func endAskedFor(s *sandbox, loc runtime.Locator) bool {
+	return s.mode() == modeSuspended && endedPod(s, loc) != ""
+}

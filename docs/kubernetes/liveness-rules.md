@@ -12,6 +12,8 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
 - pod carrying a `deletionTimestamp`, or in phase `Succeeded` or `Failed` → **dead (gone)**;
   for a `Failed` pod the last 20 log lines of the failing container (the init container when it exited non-zero, else the main one) are quoted in the daemon log;
 
+- pod whose launcher no longer answers its readiness probe → **unknown** until the daemon has suspended its Sandbox, then **dead (gone)**, also while the pod is still there ([A pod that stops answering](a-pod-that-stops-answering.md));
+
 - `Pending` with `workspace-init` **running** → **alive**, whatever the pod's age:
   the pod is provisioning its working copy.
   `workspace-init` waits for a repository cache that is ready and `defaultBranchOnly`, fills its
