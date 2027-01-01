@@ -115,6 +115,7 @@ var writtenAgainBy = map[string]string{
 	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
 	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

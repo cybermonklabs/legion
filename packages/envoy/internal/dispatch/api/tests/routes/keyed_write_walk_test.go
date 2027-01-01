@@ -1239,7 +1239,7 @@ func (reads *keyedReads) refresh(t *testing.T) {
 		}
 		value, from := "to_jsonb(t)", apitest.DatabaseFingerprintRows(table)
 		switch table {
-		case "events", "event_delivery_state", "message_deliveries", "comment_deliveries", "delivery_intents":
+		case "event_delivery_state", "message_deliveries", "comment_deliveries", "delivery_intents":
 			value = "t.written"
 		case keyedSlots:
 			value, from = "t.written", keyedSlotRows
