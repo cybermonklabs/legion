@@ -169,14 +169,14 @@ func (s *taskStart) read(ctx context.Context) error {
 	s.c = s.m.View().Claim
 	serving := s.serving()
 	programRole := s.role
-	if w.agentProgramRole != nil && !claim.IsBuiltin(s.role) {
+	if w.agentProgramOf != nil && !claim.IsBuiltin(s.role) {
 		var err error
 		if s.served, err = w.servedTaskRole(ctx, w.outbox.supervisor.deps.Specs, serving, s.role, s.snapshot, s.attempt, s.issue, s.binding.Repository); err != nil {
 			return err
 		}
 		programRole = s.served.typeServes
 	}
-	s.way = nextAgentWay(w.agentProgramRole, rt, s.c.Token, programRole)
+	s.way = nextAgentWay(w.agentProgramOf, rt, s.c.Token, programRole)
 
 	s.opening = openingPullForDefaultCheck(s.snapshot, s.attempt)
 	plannedPull := s.opening == nil && taskHasPlannedPull(s.attempt)
@@ -243,7 +243,7 @@ func (s *taskStart) readWorker() {
 	f.RunsByCommand = s.w.agentRunOrdered(c.Token, c.Generation)
 	serving.Locator = nil
 	f.StartsByCommand = supervise.TaskByCommand(serving, s.way.program != "", false)
-	f.StartsForMessage = configuredByCommand(s.w.agentProgramRole, c)
+	f.StartsForMessage = configuredByCommand(s.w.agentProgramOf, c)
 	f.NeedsNewProcess = s.needsNewProcess()
 	switch p := c.Pending; {
 	case p == nil:
