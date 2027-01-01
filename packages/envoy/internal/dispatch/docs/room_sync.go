@@ -48,6 +48,15 @@ func (r *roomSync) catchUpLane() *roomSyncLane {
 	return lane
 }
 
+func (r *roomSync) awarenessNotified(ctx context.Context, notification string) {
+	body, ok := openPostgresAwareness(r.service.roomSeal, notification, r.service.clock.Now())
+	if !ok {
+		r.service.log().Debug("dispatch: drop an awareness notification that no process of this deployment sealed within the last minute")
+		return
+	}
+	r.awareness(ctx, body)
+}
+
 func (r *roomSync) connected() {
 	r.service.hooks.countListenStand()
 	r.service.Reread()
@@ -59,7 +68,7 @@ func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 		if r.service.roomFaults.DropsLegacy(documentAwarenessChannel) {
 			return
 		}
-		if !awareness.push(func(ctx context.Context) { r.awareness(ctx, payload) }) {
+		if !awareness.push(func(ctx context.Context) { r.awarenessNotified(ctx, payload) }) {
 			r.service.dropRoomSync(documentAwarenessChannel, 1)
 		}
 	})
@@ -203,12 +212,23 @@ func (l *roomSyncLane) run(ctx context.Context) {
 }
 
 const (
-	roomSyncPayloadLimit = 7_900
+	// roomSyncPayloadLimit is the longest payload that Postgres takes in a notification.
+	roomSyncPayloadLimit = 7_999
 	roomSyncSendTimeout  = 2 * time.Second
 )
 
-func (s *Service) notifyPostgresAwareness(ctx context.Context, payload string) error {
-	if _, err := s.store.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentAwarenessChannel, payload); err != nil {
+func (s *Service) notifyPostgresAwareness(ctx context.Context, body string) error {
+	if s.roomSeal == nil {
+		s.unsealed.Do(func() {
+			s.log().Warn("dispatch: no key seals the document rooms' awareness for Postgres, so none is sent there; the other processes show no cursor of this one while the room bus is down")
+		})
+		return nil
+	}
+	sealed, err := postgresAwareness(s.roomSeal, body, s.clock.Now())
+	if err != nil {
+		return err
+	}
+	if _, err := s.store.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentAwarenessChannel, sealed); err != nil {
 		return fmt.Errorf("notify %s: %w", documentAwarenessChannel, err)
 	}
 	s.metered.syncSends.Inc([2]string{"channel", documentAwarenessChannel})
