@@ -1,4 +1,5 @@
 import * as copy from "../src/envoy-native-copy";
+import { LOGIN_PROJECTS_PREFIX } from "../src/envoy-native-forms";
 import {
   goImports,
   goPlainText,
@@ -40,7 +41,11 @@ const DOCS = {
 };
 
 export function renderEnvoyNativeCopyGo(): string {
-  checkListed("src/envoy-native-copy.ts", copy, [...Object.keys(BOUNDS), ...TABLES]);
+  checkListed("src/envoy-native-copy.ts", copy, [
+    ...Object.keys(BOUNDS),
+    ...TABLES,
+    "FIRST_SUBJECT_UNKNOWN",
+  ]);
   const headers = copy.COPY_HEADER_FIELDS;
   const live: Readonly<Record<string, string>> = SESSION_HEADER_NAMES;
   const constant = (field: (typeof headers)[number]) => live[field.name] ?? `Header${field.go}`;
@@ -50,8 +55,16 @@ export function renderEnvoyNativeCopyGo(): string {
     Object.values(BOUNDS)
   )}
 ${goConstBlock(
+  "// CopyLoginProjectsPrefix begins the entry of protected_projects that asks for projects of the\n// receiver's login.",
+  [["CopyLoginProjectsPrefix", LOGIN_PROJECTS_PREFIX]]
+)}
+${goConstBlock(
   "// The headers of a stored copy beside those of a live copy (HeaderMailboxID and the names after it).\n// Generated from COPY_HEADER_FIELDS.",
   headers.filter((field) => !(field.name in live)).map((field) => [constant(field), field.header])
+)}
+${goConstBlock(
+  "// FirstSubjectUnknown stands in Envoy-First-Subject where a message was handed over and its first\n// subject is not known.",
+  [["FirstSubjectUnknown", copy.FIRST_SUBJECT_UNKNOWN]]
 )}
 // copyKindWords is every kind that fan-out writes, in COPY_KINDS's order.
 var copyKindWords = []string{${copy.COPY_KINDS.map((kind) => JSON.stringify(kind)).join(", ")}}

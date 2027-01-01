@@ -18,6 +18,7 @@ go_library(
         "definition_run.go",
         "definitions.go",
         "duplicates.go",
+        "graph_stored_answers.go",
         "issue_create.go",
         "lens_read.go",
         "near_copy_checks.go",

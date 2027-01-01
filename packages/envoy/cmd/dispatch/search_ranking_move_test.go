@@ -75,11 +75,6 @@ func (p *dispatchProcess) seedMovingItems(t *testing.T, databaseURL string) []ra
 		rankedText{"message", lanterns(4, "was lit at dusk.")}, rankedText{"comment", lanterns(2, strings.Repeat("A long entry of the harbor log. ", 160))})
 }
 
-func writePreviousReleasesRankingRecord(t *testing.T, conn *pgx.Conn) {
-	t.Helper()
-	execForTest(t, conn, "insert into search_builtin_ranking default values")
-}
-
 func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 4)
@@ -99,7 +94,6 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 	first.waitHealthy(t)
 	items := first.seedMovingItems(t, databaseURL)
 	builtin := first.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items)
-	writePreviousReleasesRankingRecord(t, connectEventStoreDatabase(t, databaseURL))
 	server.stop(t)
 	mayNotCreate, stepOn := server.copy(t), server.copy(t)
 

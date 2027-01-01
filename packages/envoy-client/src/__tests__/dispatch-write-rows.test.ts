@@ -56,7 +56,7 @@ const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
 const CASES: readonly WriteRowCase[] = [
   {
     method: "issue",
-    route: "POST /api/v1/issues",
+    route: "POST /api/v2/issues",
     call: (client) => client.issue({ project: "ACME", title: "A title", actor }),
   },
   {
@@ -93,31 +93,41 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "updateIssue",
-    route: "PATCH /api/v1/issues/{key}",
+    route: "PATCH /api/v2/issues/{key}",
+    never: { status: 200, branch: 1, why: "the answer of a status change with an option" },
     call: (client) => client.updateIssue("ACME-1", { status: "todo", actor }),
   },
   {
     method: "updateIssueComponents",
-    route: "PATCH /api/v1/issues/{key}",
+    route: "PATCH /api/v2/issues/{key}",
+    never: { status: 200, branch: 1, why: "the answer of a status change with an option" },
     variant: "writing components",
     call: (client) =>
       client.updateIssue("ACME-1", { components: { mode: "explicit", ids: ["web"] }, actor }),
   },
   {
     method: "changeIssueStatus",
-    route: "POST /api/v1/issues/{key}/status-change",
-    call: (client) => client.changeIssueStatus("ACME-1", { status: "in_progress", actor }),
+    route: "PATCH /api/v2/issues/{key}",
+    never: { status: 200, branch: 0, why: "the answer of an update without an option" },
+    call: (client) =>
+      client.changeIssueStatus("ACME-1", { status: "in_progress", include_children: true, actor }),
   },
   {
     method: "dryRunStatusChange",
-    route: "POST /api/v1/issues/{key}/status-change",
+    route: "PATCH /api/v2/issues/{key}",
+    never: { status: 200, branch: 0, why: "the answer of an update without an option" },
     call: (client) =>
       client.dryRunStatusChange("ACME-1", { status: "done", include_children: true, actor }),
   },
   {
     method: "claimIssue",
-    route: "POST /api/v1/issues/{key}/claim",
+    route: "PUT /api/v2/issues/{key}/claim",
     call: (client) => client.claimIssue("ACME-1", { actor }),
+  },
+  {
+    method: "releaseIssueClaim",
+    route: "DELETE /api/v2/issues/{key}/claim",
+    call: (client) => client.releaseIssueClaim("ACME-1", { actor }),
   },
   {
     method: "ask",
@@ -561,7 +571,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row.method === "acceptMessageDelivery") {
         body = { ...original, withdrawn_at: withdrawnAt };
       } else {
-        const [delivery] = original.deliveries as Record<string, unknown>[];
+        const [delivery] = original["deliveries"] as Record<string, unknown>[];
         expect(delivery).toBeDefined();
         body = { ...original, deliveries: [{ ...delivery, withdrawn_at: withdrawnAt }] };
       }
@@ -577,10 +587,10 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   });
 
   test("an issue update whose advance and link carry a member the row does not name is its answer", async () => {
-    const [patched] = answersOf("PATCH /api/v1/issues/{key}");
-    if (patched === undefined) throw new Error("PATCH /api/v1/issues/{key} declares no 2xx");
+    const [patched] = answersOf("PATCH /api/v2/issues/{key}");
+    if (patched === undefined) throw new Error("PATCH /api/v2/issues/{key} declares no 2xx");
     const answered = {
-      ...(instance(patched.schema, "most") as Record<string, unknown>),
+      ...(instance(patched.schema, "most", 0, patched.held) as Record<string, unknown>),
       advances: [{ id: "ship-the-daemon", inherited: false, title: "Ship the daemon" }],
       external_links: [{ url: "https://example.com/pr/1", kind: "pr", title: "The pull request" }],
     };
@@ -613,7 +623,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row === undefined || body === undefined) {
         throw new Error(`the table drives no ${method}, or no ${answer} was captured`);
       }
-      const approval = body.approval as Record<string, unknown> | undefined;
+      const approval = body["approval"] as Record<string, unknown> | undefined;
       const withAdded = {
         ...body,
         ...ADDED,
@@ -636,10 +646,12 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row === undefined || answer === undefined) {
         throw new Error(`the table drives no ${method}`);
       }
-      const { due_date: _, ...withoutDueDate } = instance(answer.schema, "least") as Record<
-        string,
-        unknown
-      >;
+      const { due_date: _, ...withoutDueDate } = instance(
+        answer.schema,
+        "least",
+        0,
+        answer.held
+      ) as Record<string, unknown>;
       const day = "2026-12-03";
       for (const [reading, body, expected] of [
         ["a day", { ...withoutDueDate, due_date: day }, { answered: true, due_date: day }],
@@ -667,7 +679,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
           {
             answered: answered !== undefined,
             ...(answered !== undefined && "due_date" in answered
-              ? { due_date: answered.due_date }
+              ? { due_date: answered["due_date"] }
               : {}),
             ...(got.landed === undefined ? {} : { landed: got.landed }),
             ...(got.thrown === undefined ? {} : { thrown: got.thrown }),

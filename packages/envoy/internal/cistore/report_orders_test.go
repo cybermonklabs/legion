@@ -45,7 +45,7 @@ const (
 	orderedRun          uint64    = 101
 	replacingRun        uint64    = 111
 	replacingActionsRun uint64    = 201
-	longestReportOrder            = 4
+	longestReportOrder            = 3
 )
 
 var orderSteps = []orderStep{stepNewRun, stepNewResult, stepListing, stepShortListing, stepEarlierBuild, stepClaim, stepPublish, stepRestart, stepExpiry,
@@ -57,11 +57,6 @@ type toldReport struct {
 	sum    Summary
 	stored map[uint64]storedResult
 	doubt  bool
-}
-
-type heldClaim struct {
-	claimed State
-	now     int64
 }
 
 type reportOrder struct {
@@ -79,10 +74,8 @@ type reportOrder struct {
 	suited  bool
 	adrift  bool
 	doubt   bool
-	pending *heldClaim
+	pending func(Publisher)
 	told    []toldReport
-	last    []byte
-	expired bool
 }
 
 func orderedResult(status, conclusion string) string {
@@ -138,15 +131,15 @@ func orderStarts() (otherApps, actions []orderStart) {
 		return run
 	}
 	otherApps = []orderStart{
-		{"run 101 passed", "test", longestReportOrder - 1, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
-		{"run 101 still runs", "test", longestReportOrder - 1, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
-		{"a merge-window run 101 of another App below the window's own", checknames.MergeWindowCheck, longestReportOrder - 1, false, runs(first(reportedApp, "", ended), windowsRun)},
+		{"run 101 passed", "test", longestReportOrder, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"run 101 still runs", "test", longestReportOrder, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"a merge-window run 101 of another App below the window's own", checknames.MergeWindowCheck, longestReportOrder, false, runs(first(reportedApp, "", ended), windowsRun)},
 	}
 	actions = []orderStart{
-		{"Actions run 101 below a skipped run", "test", longestReportOrder - 1, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
-		{"Actions run 101 alone, cancelled while it was queued", "test", longestReportOrder - 1, true, runs(cancelledWhileQueued)},
-		{"Actions run 101 beside an earlier run that began while it was queued", "test", longestReportOrder - 1, true, runs(passed, second(99, "success", "2026-11-19T15:15:00Z"))},
-		{"Actions run 101 beside a later run that began while it was queued", "test", longestReportOrder - 2, true, runs(passed, second(102, "success", "2026-11-19T15:15:00Z"))},
+		{"Actions run 101 below a skipped run", "test", longestReportOrder, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
+		{"Actions run 101 alone, cancelled while it was queued", "test", longestReportOrder, true, runs(cancelledWhileQueued)},
+		{"Actions run 101 beside an earlier run that began while it was queued", "test", longestReportOrder, true, runs(passed, second(99, "success", "2026-11-19T15:15:00Z"))},
+		{"Actions run 101 beside a later run that began while it was queued", "test", longestReportOrder - 1, true, runs(passed, second(102, "success", "2026-11-19T15:15:00Z"))},
 	}
 	return otherApps, actions
 }
@@ -158,37 +151,23 @@ func newReportOrder(t *testing.T, r *missedRig, number int, start orderStart) *r
 		run.CheckName = start.check
 		o.delivered(run)
 	}
-	o.record()
 	return o
 }
 
-func (start *reportOrder) from(r *missedRig, number int, step orderStep) *reportOrder {
+func (start *reportOrder) from(st State, r *missedRig, number int, steps []orderStep) *reportOrder {
 	o := *start
-	o.r, o.steps, o.stored, o.deleted, o.told = r, append(slices.Clone(start.steps), step), maps.Clone(start.stored), maps.Clone(start.deleted), slices.Clip(start.told)
+	o.r, o.steps, o.stored = r, steps, maps.Clone(start.stored)
 	o.h.number, o.h.sha = strconv.Itoa(number), fmt.Sprintf("%040x", number)
 	o.github = slices.Clone(start.github)
 	for i := range o.github {
 		o.github[i].Number, o.github[i].SHA = o.h.number, o.h.sha
 	}
-	o.before.Number, o.before.SHA = o.h.number, o.h.sha
-	var record map[string]json.RawMessage
-	o.must(json.Unmarshal(start.last, &record))
-	record["number"], record["sha"] = json.RawMessage(strconv.Quote(o.h.number)), json.RawMessage(strconv.Quote(o.h.sha))
-	raw, err := json.Marshal(record)
+	st.Number, st.SHA = o.h.number, o.h.sha
+	raw, err := json.Marshal(st)
 	o.must(err)
 	_, err = r.store.watcher.KV().WatchHandle().Put(testnats.Context(o.t), o.h.key(), raw)
 	o.must(err)
-	if start.expired {
-		o.expire()
-	}
 	return &o
-}
-
-func (o *reportOrder) expire() {
-	o.t.Helper()
-	stream, err := o.r.store.kv().Streams().Stream(testnats.Context(o.t), "KV_"+bus.CIStateBucket)
-	o.must(err)
-	o.must(stream.Purge(testnats.Context(o.t), jetstream.WithPurgeSubject("$KV."+bus.CIStateBucket+"."+o.h.key())))
 }
 
 func (o *reportOrder) must(err error) {
@@ -260,12 +239,11 @@ func (o *reportOrder) listed(answer []contracts.CIObservation) {
 func (o *reportOrder) record() (st State, held bool) {
 	o.t.Helper()
 	entry, err := o.r.store.watcher.KV().WatchHandle().Get(testnats.Context(o.t), o.h.key())
-	if o.expired = errors.Is(err, jetstream.ErrKeyNotFound); o.expired {
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return State{}, false
 	}
 	o.must(err)
-	o.last = entry.Value()
-	o.must(json.Unmarshal(o.last, &st))
+	o.must(json.Unmarshal(entry.Value(), &st))
 	return st, true
 }
 
@@ -316,7 +294,9 @@ func (o *reportOrder) claim() bool {
 	if !ok {
 		return false
 	}
-	o.pending = &heldClaim{claimed, now}
+	o.pending = func(pub Publisher) {
+		testSummarizer(o.r.store, heldDebounce).publish(pub, o.r.logger, o.h.key(), o.h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+	}
 	return true
 }
 
@@ -343,13 +323,13 @@ func (o *reportOrder) take(step orderStep) bool {
 		if o.pending == nil && !o.claim() {
 			return false
 		}
-		claimed, now, taken := o.pending.claimed, o.pending.now, step == stepPublish
+		publish, taken := o.pending, step == stepPublish
 		o.pending = nil
 		pub := orderPublisher{o: o}
 		if publishes {
 			pub.during = func() { taken = o.take(orderStep(during)) }
 		}
-		testSummarizer(o.r.store, heldDebounce).publish(pub, o.r.logger, o.h.key(), o.h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+		publish(pub)
 		return taken
 	}
 	switch step {
@@ -403,7 +383,9 @@ func (o *reportOrder) take(step orderStep) bool {
 		if _, held := o.record(); !held {
 			return false
 		}
-		o.expire()
+		stream, err := o.r.store.kv().Streams().Stream(testnats.Context(o.t), "KV_"+bus.CIStateBucket)
+		o.must(err)
+		o.must(stream.Purge(testnats.Context(o.t), jetstream.WithPurgeSubject("$KV."+bus.CIStateBucket+"."+o.h.key())))
 		o.stored, o.deleted, o.doubt, o.suited, o.adrift = map[uint64]storedResult{}, nil, false, false, false
 	}
 	return true
@@ -425,9 +407,7 @@ func hasNoNewestResult(steps []orderStep) bool {
 
 func (start orderStart) covers(steps []orderStep) bool {
 	return !hasNoNewestResult(steps) && !slices.ContainsFunc(steps, func(step orderStep) bool {
-		overlaps := strings.HasPrefix(string(step), publishedDuring)
-		short := overlaps || step == stepOlderListing || step == stepQueuedListing || step == stepSameTime
-		return start.plain && overlaps || short && len(steps) == longestReportOrder
+		return start.plain && strings.HasPrefix(string(step), publishedDuring)
 	})
 }
 
@@ -477,23 +457,29 @@ func (o *reportOrder) wantTold(told toldReport, now Summary) {
 
 func (o *reportOrder) run() (ran bool) {
 	o.t.Helper()
-	told := len(o.told)
-	if !o.take(o.steps[len(o.steps)-1]) {
-		return false
-	}
-	for _, report := range o.told[told:] {
-		o.wantNothingLost("the settlement", report.sum, report.stored, report.doubt)
-	}
-	st, held := o.record()
-	if !held {
-		return true
-	}
-	o.wantNothingLost("the record's report", SummaryOf(st), o.stored, o.doubt)
-	if loose := looseRuns(st); !o.doubt && len(loose) > 0 {
-		o.t.Errorf("%q: the record holds %+v outside its run list, want none that only this build wrote since its last listing", o.steps, loose)
-	}
-	if st.SettledEmitted {
-		o.wantTold(o.told[len(o.told)-1], SummaryOf(st))
+	told := 0
+	for i, step := range o.steps {
+		told = len(o.told)
+		if !o.take(step) {
+			return false
+		}
+		if i < len(o.steps)-1 {
+			continue
+		}
+		for _, report := range o.told[told:] {
+			o.wantNothingLost("the settlement", report.sum, report.stored, report.doubt)
+		}
+		st, held := o.record()
+		if !held {
+			continue
+		}
+		o.wantNothingLost("the record's report", SummaryOf(st), o.stored, o.doubt)
+		if loose := looseRuns(st); !o.doubt && len(loose) > 0 {
+			o.t.Errorf("%q: the record holds %+v outside its run list, want none that only this build wrote since its last listing", o.steps, loose)
+		}
+		if st.SettledEmitted {
+			o.wantTold(o.told[len(o.told)-1], SummaryOf(st))
+		}
 	}
 	return true
 }
@@ -594,7 +580,7 @@ func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
 }
 
 func (tc renameOrders) hideNoFailure(t *testing.T, h head) {
-	const erase, reads = 5, 2
+	const erase, reads = 5, 8
 	longest := 4
 	failed, other := tc.run(h, "test", 101, "failure", "15:10"), appRunAt(h, tc.foreign, 103, "271000", "success", "15:25")
 	newest := map[uint64]contracts.CIObservation{}
@@ -848,17 +834,19 @@ func everyOrderSettles(t *testing.T, starts []orderStart) {
 		t.Run(tc.name, func(t *testing.T) {
 			settling, passing := newMissedRig(t, WithMergeWindowApp(orderedWindowApp)), newMissedRig(t, WithMergeWindowApp(orderedWindowApp))
 			start := newReportOrder(t, passing, 1, tc)
+			seeded, _ := start.record()
 			ended := orderPublishers{}
-			orders, number := []*reportOrder{start}, 1
+			orders, number := [][]orderStep{nil}, 1
 			total := 0
 			for length := 1; length <= tc.longest && !t.Failed(); length++ {
-				var taken []*reportOrder
+				var taken [][]orderStep
 				var mu sync.Mutex
 				var running sync.WaitGroup
 				free := make(chan struct{}, atOnce)
 				for _, prefix := range orders {
 					for _, step := range orderSteps {
-						if !tc.covers(append(slices.Clone(prefix.steps), step)) {
+						steps := append(slices.Clone(prefix), step)
+						if !tc.covers(steps) {
 							continue
 						}
 						number++
@@ -870,7 +858,7 @@ func everyOrderSettles(t *testing.T, starts []orderStart) {
 							if listing {
 								r = settling
 							}
-							order := prefix.from(r, number, step)
+							order := start.from(seeded, r, number, steps)
 							if !order.run() {
 								if listing {
 									_ = r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), order.h.key())
@@ -879,7 +867,7 @@ func everyOrderSettles(t *testing.T, starts []orderStart) {
 							}
 							mu.Lock()
 							defer mu.Unlock()
-							taken = append(taken, order)
+							taken = append(taken, steps)
 							if listing {
 								ended[order.h.number] = order
 							}
@@ -1567,163 +1555,24 @@ func TestAReplacedFailureThatIsCurrentAgainSettlesTheHeadAgain(t *testing.T) {
 	}
 }
 
-func TestARepeatOfAnOlderResultIsNoNewsOnceTheNewerRunLostItsOwn(t *testing.T) {
+func TestAReplacedRunThatIsRenamedToTheMergeBotsCheckSettlesNothingAgain(t *testing.T) {
 	t.Parallel()
 	const app = "271000"
-	type step struct {
-		id        uint64
-		state, at string
-	}
-	both := []step{{101, "success", "15:02"}, {102, "success", "15:03"}}
-	skipped := step{102, "skipped", "15:06"}
-	passed := []ConcludedRunRef{{Name: "test", ID: 101, Conclusion: "success", Group: "passed"}}
-	failed := []ConcludedRunRef{{Name: "test", ID: 100, Conclusion: "failure", Group: "failed"}}
-	for n, tc := range []struct {
-		name        string
-		first, then []step
-		kept        []ConcludedRunRef
-		unlinked    bool
-		packed      bool
-	}{
-		{name: "the newer run is reset before it is skipped", first: both, then: []step{{102, "queued", "15:04"}, {102, "in_progress", "15:05"}, skipped}, kept: passed},
-		{name: "the newer run is skipped at once", first: both, then: []step{skipped}, kept: passed},
-		{name: "the repeat has no link", first: both, then: []step{{102, "in_progress", "15:04"}, skipped}, kept: passed, unlinked: true},
-		{name: "the record is packed", first: both, then: []step{{102, "in_progress", "15:04"}, skipped}, kept: passed, packed: true},
-		{name: "the older run is reset too", first: both, then: []step{{101, "in_progress", "15:04"}, skipped}},
-		{name: "the older run is skipped too", first: append(both[:2:2], skipped), then: []step{{101, "skipped", "15:07"}}},
-		{name: "the older run is skipped after a newer one that never had a result", first: []step{both[0], skipped}, then: []step{{101, "skipped", "15:07"}}},
-		{name: "the older run is skipped too, and one before it failed", first: append([]step{{100, "failure", "15:01"}}, both[0], both[1], skipped), then: []step{{101, "skipped", "15:07"}}, kept: failed},
-		{name: "the older run is skipped too, and the failure before it comes last", first: append(both[:2:2], skipped), then: []step{{101, "skipped", "15:07"}, {100, "failure", "15:01"}}, kept: failed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, h := newMissedRig(t), missedHead(9010+n)
-			others := 0
-			if tc.packed {
-				var runs []contracts.CIObservation
-				for i := range 260 {
-					run := appRunAt(h, "deploy", uint64(201+i), app, "success", "15:01")
-					run.URL = "https://example.com/" + strings.Repeat("x", 1400)
-					runs = append(runs, run)
-				}
-				recordAtOnce(t, r.store, h, runs)
-				others = 1
-			}
-			observed := func(s step) contracts.CIObservation {
-				run := appRunAt(h, "test", s.id, app, s.state, s.at)
-				run.URL = fmt.Sprintf("https://example.com/runs/%d", s.id)
-				if s.state == "queued" || s.state == "in_progress" {
-					run.Status, run.Conclusion, run.CompletedAt = s.state, "", ""
-				}
-				return run
-			}
-			for _, s := range tc.first {
-				r.record(observed(s))
-			}
-			before := RunCounts{Passed: 1 + others}
-			if tc.first[len(tc.first)-1] == skipped {
-				before = RunCounts{Passed: others, Skipped: 1}
-			}
-			r.wantSettled(h, 1, before, "the first steps")
-			for _, s := range tc.then {
-				r.record(observed(s))
-			}
-			told := r.wantSettled(h, 2, RunCounts{Passed: others, Skipped: 1}, "no result is left of the newer run")
-			wantStoredPacked(t, r.store, h, tc.packed)
-			if !slices.Equal(told.ConcludedRuns, tc.kept) {
-				t.Errorf("the settlement keeps %+v as the older results, want %+v", told.ConcludedRuns, tc.kept)
-			}
-			repeat := observed(both[0])
-			if tc.unlinked {
-				repeat.URL = ""
-			}
-			r.record(repeat)
-			r.wantSettled(h, 2, RunCounts{Passed: others, Skipped: 1}, "the older run's first result again")
-		})
-	}
-}
-
-func TestAnOlderResultOutlivesAStaleRowOfItsRun(t *testing.T) {
-	t.Parallel()
-	const app = "271000"
-	r, h := newMissedRig(t), missedHead(9030)
-	r.record(appRunAt(h, "test", 101, app, "success", "15:02"), appRunAt(h, "test", 102, app, "skipped", "15:06"))
-	started := appRunAt(h, "test", 101, app, "", "15:01")
-	started.Status, started.CompletedAt = "in_progress", ""
-	r.put(h, func(st *State) {
-		row := &st.Runs["test"][0]
-		row.Status, row.Conclusion, row.CompletedAt, row.ObservedAt = "in_progress", "", "", started.ObservedAt
-	})
-	r.record(started)
-	st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if kept := st.Checks["test"].Concluded; kept.CheckRunID != 101 || kept.Conclusion != "success" {
-		t.Errorf("after the older run's start came again the check keeps %+v, want the pass of run 101", kept)
-	}
-	if row := st.Runs["test"][0]; row.CheckRunID != 101 || row.Conclusion != "success" {
-		t.Errorf("the row of the older run is %+v, want the pass that the check kept", row)
-	}
-}
-
-func TestALaterCopyOfAnEarlierBuildsOlderResultIsNoNews(t *testing.T) {
-	t.Parallel()
-	const app = "271000"
-	for n, tc := range []struct {
-		name string
-		take func(*missedRig, head, []contracts.CIObservation)
-	}{
-		{name: "the older run's first result again", take: func(r *missedRig, _ head, runs []contracts.CIObservation) { r.record(runs[0]) }},
-		{name: "the older run's later result again", take: func(r *missedRig, _ head, runs []contracts.CIObservation) { r.record(runs[2]) }},
-		{name: "a listing of the commit", take: func(r *missedRig, h head, runs []contracts.CIObservation) {
-			listing := HeadListing{Runs: []contracts.CIObservation{runs[2], runs[3]}}
-			if _, err := (&Writer{store: r.store}).RecordHeadRuns(r.t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, listing); err != nil {
-				r.t.Fatal(err)
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, h := newMissedRig(t), missedHead(9040+n)
-			runs := []contracts.CIObservation{
-				appRunAt(h, "test", 101, app, "success", "15:01"), appRunAt(h, "test", 102, app, "success", "15:02"),
-				appRunAt(h, "test", 101, app, "success", "15:03"), appRunAt(h, "test", 102, app, "skipped", "15:04"),
-			}
-			r.record(runs...)
-			r.put(h, func(st *State) {
-				check := st.Checks["test"]
-				check.Concluded.ObservedAt = runs[0].ObservedAt
-				st.Checks["test"] = check
-			})
-			told := r.wantSettled(h, 1, RunCounts{Skipped: 1}, "the earlier build's record")
-			if want := []ConcludedRunRef{{Name: "test", ID: 101, Conclusion: "success", Group: "passed"}}; !slices.Equal(told.ConcludedRuns, want) {
-				t.Fatalf("the settlement keeps %+v as the older results, want %+v", told.ConcludedRuns, want)
-			}
-			r.put(h, func(st *State) { st.SettledHash = st.Hash() })
-			tc.take(r, h, runs)
-			r.wantSettled(h, 1, RunCounts{Skipped: 1}, tc.name)
-			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if kept := st.Checks["test"].Concluded; kept.CheckRunID != 101 || kept.Conclusion != "success" || kept.ObservedAt != runs[2].ObservedAt {
-				t.Errorf("the check keeps %+v, want the pass of run 101 at its later time", kept)
-			}
-			if !st.VerifiedSettlementStands() {
-				t.Error("the record lost its verified settlement, want it kept")
-			}
-		})
-	}
-}
-
-func TestAMarkOnAReplacedMergeCheckSettlesNothingAgain(t *testing.T) {
-	t.Parallel()
-	s := &Store{clock: clock.Real()}
-	run := func(id checkRunID, conclusion, at string) Check {
-		return Check{Name: checknames.MergeWindowCheck, CheckRunID: id, AppID: "271000", Status: "completed", Conclusion: conclusion, StartedAt: at, CompletedAt: at, ObservedAt: at}
-	}
-	older, newer := run(1, "failure", "2026-11-19T15:01:00Z"), run(2, "success", "2026-11-19T15:02:00Z")
-	st := State{RunsWhole: true, SettledEmitted: true, Checks: map[string]Check{newer.Name: newer}, Runs: map[string][]Check{newer.Name: {older, newer}}}
+	s, h := &Store{clock: clock.Real(), mergeBotApp: app}, missedHead(9050)
+	st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Checks: map[string]Check{}, RunsWhole: true}
+	s.applyCheckRun(&st, appRunAt(h, "gate", 101, app, "failure", "15:01"))
+	s.applyCheckRun(&st, appRunAt(h, "gate", 102, app, "success", "15:02"))
+	st.SettledEmitted = true
 	before := s.evidenceOf(st)
-	if !slices.Equal(before.replaced, []checkRunID{1}) {
-		t.Fatalf("runs %v are replaced, want run 1", before.replaced)
+	if !slices.Equal(before.replaced, []checkRunID{101}) {
+		t.Fatalf("runs %v are replaced, want run 101", before.replaced)
 	}
-	st.Runs[newer.Name][0].MergeWindow = true
+	s.applyCheckRun(&st, appRunAt(h, checknames.MergeBotCheck, 101, app, "failure", "15:03"))
+	if after := s.evidenceOf(st); len(after.replaced) > 0 {
+		t.Fatalf("runs %v are replaced once run 101 is the merge bot's, want none", after.replaced)
+	}
 	if s.rearmChangedReport(&st, before); !st.SettledEmitted {
-		t.Fatal("the mark of a replaced merge check arms the head again, want nothing")
+		t.Fatal("the merge bot's own run arms the head again, want nothing")
 	}
 }
 

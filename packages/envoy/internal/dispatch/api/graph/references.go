@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -67,7 +68,7 @@ func (s *Server) getReferences(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) readReferences(
@@ -281,7 +282,7 @@ func (s *Server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	if kind != "artifact" {
 		w.Header().Add("Vary", sourceQuestionsVary)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) readQuestionMapWithTag(
@@ -368,7 +369,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 	last := &pgx.Batch{}
 	if mapMeta.HasPendingCopies() {
 		s.QuestionMapHooks.RunBeforeCopy()
-		refs.QueueQuestionMapCopies(last, who, &mapMeta)
+		refs.QueueQuestionMapCopies(last, viewer, who, &mapMeta)
 	}
 	if err := snapshot.Commit(ctx, last); err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err

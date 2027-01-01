@@ -1,0 +1,13 @@
+# nats-calls-mailbox-without-room-is-not-counted: a page does not say that it left out a mailbox that only waits for a lost copy, so a library takes that mailbox for finished.
+# package: ./internal/catchup/calls/
+# must fail: TestAMailboxThatIsOnlyAskedForLeavesItsRoomToUnreadMail
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -208,7 +208,6 @@
+ 	for i := len(picked) - 1; len(picked) > replacedMax; i-- {
+ 		if onlyAsked[picked[i].Session] {
+ 			picked = slices.Delete(picked, i, i+1)
+-			more++
+ 		}
+ 	}
+ 	return picked, more + uint64(len(names)), nil
