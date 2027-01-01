@@ -15,8 +15,7 @@ import (
 )
 
 type dispatchUser struct {
-	Login string  `json:"login"`
-	Name  *string `json:"name,omitempty" description:"The name the person's sign-in gave, as GET /api/v1/people answers it. Absent until a sign-in supplies a name claim, and from a Dispatch older than the field."`
+	Login string `json:"login"`
 }
 
 type listUsersResponse struct {
@@ -33,13 +32,13 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) signedInUsers(ctx context.Context) ([]dispatchUser, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select email, name from people order by email`)
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select email from people order by email`)
 	if err != nil {
 		return nil, fmt.Errorf("list people: %w", err)
 	}
 	users, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dispatchUser, error) {
 		var user dispatchUser
-		err := row.Scan(&user.Login, &user.Name)
+		err := row.Scan(&user.Login)
 		return user, err
 	})
 	if err != nil {
