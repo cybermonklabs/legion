@@ -393,7 +393,7 @@ func (r *reasonRows) read(route string, readers []reasonReader, path string, rea
 func (r *reasonRows) write(route string, readers []reasonReader, post func(*testing.T, reasonReader) string, body any, reasons reasonsOf) {
 	method, pattern, _ := strings.Cut(route, " ")
 	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, name string, reader reasonReader) *httptest.ResponseRecorder {
-		return r.sendTo(t, name, reader, method, strings.NewReplacer("{id}", post(t, reader), "{attempt}", "1").Replace(pattern), body, "")
+		return r.sendTo(t, name, reader, method, strings.NewReplacer("{id}", post(t, reader), "{key}", post(t, reader), "{attempt}", "1").Replace(pattern), body, "")
 	}, reasons})
 }
 
@@ -428,10 +428,14 @@ func (r *reasonRows) retry(route, post, session string, reasons reasonsOf, reade
 	}, reasons})
 }
 
+func (r *reasonRows) withOtherForms() ([]core.ApiRouteForTest, []reasonRow) {
+	routes := core.RoutesAndEntries(api.ServerRoutesForTest(r.Rig.Served))
+	return routes, apitest.WithOtherForms(routes, r.rows, func(row *reasonRow) *string { return &row.route })
+}
+
 func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
-	routes := core.RoutesAndEntries(api.ServerRoutesForTest(r.Rig.Served))
-	rows := apitest.WithOtherForms(routes, r.rows, func(row *reasonRow) *string { return &row.route })
+	routes, rows := r.withOtherForms()
 	for _, route := range routes {
 		name := route.TableName()
 		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
@@ -854,18 +858,21 @@ func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 			r := &reasonRows{reasonWorld: w}
 			if unread.statement == access.RosterSessionsSQL {
 				r.read("/api/v2/comments/{id}", []reasonReader{w.member, w.outsider}, "/api/v2/comments/"+w.Seen.Comment, nil)
-				r.write("PUT /api/v2/issues/{id}/claim", []reasonReader{w.member, w.outsider}, func(*testing.T, reasonReader) string { return w.Seen.Issue }, map[string]any{}, nil)
+				r.write("PUT /api/v2/issues/{key}/claim", []reasonReader{w.member, w.outsider}, func(*testing.T, reasonReader) string { return w.Seen.Issue }, map[string]any{}, nil)
 			} else {
 				r.retry("POST /api/v2/messages/{id}/deliveries", role, "", nil, w.member, w.outsider)
 			}
 			fault.begun.Store(true)
-			for _, row := range r.rows {
+			routes, rows := r.withOtherForms()
+			for _, row := range rows {
+				claims := slices.ContainsFunc(routes, func(route core.ApiRouteForTest) bool {
+					return route.TableName() == row.route && strings.HasSuffix(route.Pattern, "/claim")
+				})
 				for _, reader := range row.readers {
 					failed := fault.Failed.Load()
 					answer := row.answer(t, row.route, reader)
-					refusedClaim := strings.HasSuffix(row.route, "/claim")
 					if fault.Failed.Load() == failed || answer.Code >= http.StatusInternalServerError || strings.Contains(answer.Body.String(), reasonTitle) ||
-						refusedClaim != (answer.Code == http.StatusConflict) || !refusedClaim && !strings.Contains(answer.Body.String(), unread.instead) {
+						claims != (answer.Code == http.StatusConflict) || !claims && !strings.Contains(answer.Body.String(), unread.instead) {
 						t.Errorf("%s by %s while %s cannot be read: %d %s, want its answer without the title", row.route, reader.name, unread.name, answer.Code, answer.Body)
 					}
 				}

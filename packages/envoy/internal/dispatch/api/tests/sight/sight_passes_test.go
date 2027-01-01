@@ -682,42 +682,6 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 	}
 }
 
-// An excuse was judged for one form of an answer. Under the name of a case's old route it does not
-// pass what the new form shows, and under the name of the new form it does.
-func TestAnExcuseOfTheOldRouteDoesNotPassWhatTheNewFormShows(t *testing.T) {
-	t.Parallel()
-	const old, titled = testserver.MadeUpReadingOfATitle, testserver.MadeUpReadingOfMine + " (titled)"
-	answers := map[string]string{old: `{"reading":"titled"}`, titled: `{"reading":"titled","heading":"` + apitest.SightHiddenSession + `"}`}
-	table := testserver.MadeUpRoutes()
-	for _, row := range []struct {
-		name    string
-		decided []sightDecided
-		want    []string
-	}{
-		{"no excuse", nil, []string{titled + "\theading"}},
-		{"an excuse under the old name", []sightDecided{{"agent", old, "heading"}}, []string{titled + "\theading"}},
-		{"an excuse under the name of the new form", []sightDecided{{"agent", titled, "heading"}}, nil},
-	} {
-		j := sightJudgeWithoutServer(t)
-		j.decided = row.decided
-		for _, route := range core.RoutesAndEntries(table) {
-			answer, held := answers[sightRouteName(route)]
-			if !held {
-				continue
-			}
-			asked := testserver.AtPublicAddress(t, table, route, "/api/v2/_test/issues/SEEN-1/made-up-titles", nil)
-			j.answer(route, sightOutsiderReader, apitest.SightCall{Target: asked.Target, Sent: []string{"SEEN-1"}}, sightAnswerOf(http.StatusOK, answer))
-		}
-		var found []string
-		for leak := range j.found {
-			found = append(found, leak.route+"\t"+leak.field)
-		}
-		if !slices.Equal(found, row.want) {
-			t.Errorf("%s: the walk names %q, want %q", row.name, found, row.want)
-		}
-	}
-}
-
 func TestTheWalkSkipsAnAnswerItReadOnceOnlyWhereItHoldsNothingHidden(t *testing.T) {
 	t.Parallel()
 	const comment, agents = "/api/v2/comments/{id}", "/api/v2/agents"

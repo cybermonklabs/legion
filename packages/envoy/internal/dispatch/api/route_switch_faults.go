@@ -266,37 +266,21 @@ func columnsOfEntries(row core.RouteRow) []string {
 }
 
 func driftFaults(routes []core.ApiRoute) []string {
-	rows := make(map[string]core.RouteRow, len(routes))
-	for _, route := range routes {
-		if !route.HasCases() {
-			rows[route.Method+" "+route.Pattern] = route.RouteRow
-		}
-	}
 	var faults []string
-	for _, route := range routes {
-		for _, entry := range route.Entries {
-			name := entry.Route.Method + " " + entry.Route.Pattern
-			row, served := rows[name]
-			if !served {
-				rows[name] = entry.Route.RouteRow
-				continue
-			}
-			refuse := func(format string, words ...any) {
-				faults = append(faults, fmt.Sprintf("%s %s: the entry of %s is %s, and another row of that name ", route.Method, route.Pattern, entry.Name, name)+fmt.Sprintf(format, words...))
-			}
-			if columns := core.DifferingColumns(withoutForm(row), withoutForm(entry.Route.RouteRow)); len(columns) > 0 {
-				refuse("differs from it in %s", strings.Join(columns, ", "))
-			}
-			if row.Method == http.MethodGet {
-				continue
-			}
-			if here, there := apiusecases.KeptCutsOf(entry.Route.Shape), apiusecases.KeptCutsOf(row.Shape); !slices.Equal(here, there) {
-				refuse("hides other things in a kept answer: this one cuts %s, and that one %s, and a repeat under an Idempotency-Key at either address gets the answer of the other",
-					cutsIn(here), cutsIn(there))
-			}
-			if here, there := answersDeliveries(entry.Route), answersDeliveries(core.ApiRoute{RouteRow: row}); here != there {
-				refuse("answers other deliveries: one of the two answers what became of a message and the other does not, and a kept answer of both is cut by one rule")
-			}
+	for answering := range core.AnsweringWithRows(routes) {
+		route, row := answering.Named(), *answering.Row
+		if !route.OtherForm {
+			continue
+		}
+		refuse := func(format string, words ...any) {
+			faults = append(faults, fmt.Sprintf("%s %s: the entry of %s is %s %s, and another row of that name ",
+				answering.Served.Method, answering.Served.Pattern, route.CalledCase, route.Method, route.Pattern)+fmt.Sprintf(format, words...))
+		}
+		if columns := core.DifferingColumns(withoutForm(row), withoutForm(route.RouteRow)); len(columns) > 0 {
+			refuse("differs from it in %s", strings.Join(columns, ", "))
+		}
+		if apiusecases.KeyedMethod(route) && len(core.DifferingColumns(answerOf(row), answerOf(route.RouteRow))) > 0 {
+			refuse("answers in another form, which only a read may, or a write that keeps no answer: a repeat under an Idempotency-Key gets the kept answer at either address, and the server reads that answer by its members")
 		}
 	}
 	return faults
@@ -306,16 +290,15 @@ func withoutForm(row core.RouteRow) core.RouteRow {
 	core.ClearColumns(&row.Shape.Status, &row.Shape.Response, &row.Shape.Also, &row.Shape.Refusals, &row.Shape.Headers, &row.Shape.Nullable, &row.Shape.Advice, &row.Shape.OtherAdvice,
 		&row.Refusals, &row.RefusalForm, &row.Caller.Refusal)
 	if row.Method == http.MethodGet {
-		core.ClearColumns(&row.Query, &row.Position, &row.List)
+		core.ClearColumns(&row.Query, &row.TimeFields, &row.Position, &row.List)
 	}
 	return row
 }
 
-func cutsIn(cuts []string) string {
-	if len(cuts) == 0 {
-		return "nothing"
-	}
-	return strings.Join(cuts, " and ")
+func answerOf(row core.RouteRow) core.RouteRow {
+	shape := row.Shape
+	return core.RouteRow{Shape: core.RouteShape{Status: shape.Status, Response: shape.Response, Also: shape.Also, Refusals: shape.Refusals, Headers: shape.Headers,
+		Nullable: shape.Nullable, Advice: shape.Advice, OtherAdvice: shape.OtherAdvice}}
 }
 
 func ownerFaults(served *routeSwitch) []string {

@@ -86,13 +86,9 @@ func RegistriesInPlaceOf(gone []string, rows ...func(*core.Server) core.RouteRow
 // the entry of each of its cases in turn, which holds the rules that the route does not state.
 func ServedWithRows(routes []core.ApiRouteForTest) iter.Seq2[core.ApiRouteForTest, core.ApiRouteForTest] {
 	return func(yield func(served, row core.ApiRouteForTest) bool) {
-		rows := AnsweringRows(routes)
-		for _, served := range routes {
-			for range max(1, len(served.Entries)) {
-				if !yield(served, rows[0]) {
-					return
-				}
-				rows = rows[1:]
+		for answering := range core.AnsweringWithRows(routes) {
+			if !yield(*answering.Served, answering.Named()) {
+				return
 			}
 		}
 	}
@@ -102,17 +98,8 @@ func ServedWithRows(routes []core.ApiRouteForTest) iter.Seq2[core.ApiRouteForTes
 // route of its name marked as core.RoutesAndEntries marks it. They are for a walk that asks for a
 // route at each address that serves it.
 func AnsweringRows(table []core.ApiRouteForTest) []core.ApiRouteForTest {
-	others := map[string]bool{}
-	for _, route := range core.RoutesAndEntries(table) {
-		others[route.TableName()] = route.OtherForm
-	}
 	var rows []core.ApiRouteForTest
-	for route := range core.AnsweringRoutes(table) {
-		row := *route
-		if row.Ref.Entry {
-			row.OtherForm = true
-			row.OtherForm = others[row.TableName()]
-		}
+	for _, row := range ServedWithRows(table) {
 		rows = append(rows, row)
 	}
 	return rows
@@ -160,7 +147,8 @@ func RowAddressesOf(table []core.ApiRouteForTest) *RowAddresses {
 }
 
 // Asked is asked, written for the method and the pattern of the row that has name, a TableName, as a
-// client sends it (AtPublicAddress). A name that no row has leaves the request as it is.
+// client sends it (AtPublicAddress). It fails the walk where no row has name, which would otherwise
+// ask the old address for a line that names a case wrongly.
 func (addresses *RowAddresses) Asked(t testing.TB, name string, asked Asked) Asked {
 	t.Helper()
 	for _, route := range addresses.rows {
@@ -168,7 +156,8 @@ func (addresses *RowAddresses) Asked(t testing.TB, name string, asked Asked) Ask
 			return AtPublicAddress(t, addresses.table, route, asked.Target, asked.Body)
 		}
 	}
-	return asked
+	t.Fatalf("no row has the name %s, by which a line asks for %s %s", name, asked.Method, asked.Target)
+	return Asked{}
 }
 
 // NamingCase is asked with the name of entry in the field whose value chooses the case, where its

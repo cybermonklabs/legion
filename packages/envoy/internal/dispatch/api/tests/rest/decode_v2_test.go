@@ -494,6 +494,10 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 			row.Query = widgetQuery{}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "state"}, Value: "opne", Scopes: person}}
 		}, "names a value the key's enum does not list"},
+		"a rule on the value that a request leaves out": {func(row *core.RouteRowForTest) {
+			row.Query = widgetQuery{}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "state"}, Value: "open", Scopes: person}}
+		}, "names the value that the key has where a request leaves it out"},
 		"a rule on a member no type declares": {func(row *core.RouteRowForTest) {
 			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "colour"}, Scopes: person}}

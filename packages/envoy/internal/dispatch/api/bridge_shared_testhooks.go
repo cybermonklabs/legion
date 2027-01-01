@@ -411,6 +411,8 @@ func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.Hooks.P
 
 func ServerProcessLiveWindowForTest(v *server) *time.Duration { return &v.ProcessLiveWindow }
 
+var ReadsThatRefuseReadOnlyForTest = readsThatRefuseReadOnly
+
 func ServerPublisherRefusalForTest(v *server) *string { return &v.PublisherRefusal }
 
 func ServerQuestionBlocksCacheForTest(v *server) **refs.QuestionBlocksCache {

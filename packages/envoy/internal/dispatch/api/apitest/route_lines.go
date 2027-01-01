@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"iter"
 	"slices"
 	"testing"
 
@@ -25,6 +26,45 @@ func LineName[Line any](lines map[string]Line, route core.ApiRoute) string {
 		return route.Method + " " + route.Pattern
 	}
 	return name
+}
+
+// DriveFor is LineFor for the drive of a read, without what excuses the answer of the old route: a
+// member that changes from read to read, or one that describes the credential.
+func DriveFor(drives map[string]RowDrive, route core.ApiRoute) (RowDrive, bool) {
+	drive, held := LineFor(drives, route)
+	if LineName(drives, route) != route.TableName() {
+		drive = drive.withoutExcuses()
+	}
+	return drive, held
+}
+
+func (drive RowDrive) withoutExcuses() RowDrive {
+	drive.Volatile, drive.Credential = nil, nil
+	if drive.Plain != nil {
+		plain := drive.Plain.withoutExcuses()
+		drive.Plain = &plain
+	}
+	return drive
+}
+
+// RequireRows fails the walk where one of names, which list states, is the TableName of no row: no
+// walk would ask for it.
+func RequireRows(t testing.TB, rows []core.ApiRoute, list string, names iter.Seq[string]) {
+	t.Helper()
+	held := map[string]bool{}
+	for _, route := range rows {
+		held[route.TableName()] = true
+	}
+	var unknown []string
+	for name := range names {
+		if !held[name] {
+			unknown = append(unknown, name)
+		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		t.Fatalf("%s names %q, which are no rows of the table", list, slices.Compact(unknown))
+	}
 }
 
 // HoldOnce keeps value under name. It fails the walk where held has the name already, since a walk

@@ -23,7 +23,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-func askWrites() []apitest.AskWrite {
+// askWrites are askWriteLines and, for each new form of one of their routes in table, the lines of its
+// old route, with the rows that the lines name.
+func askWrites(t testing.TB, table []core.ApiRouteForTest) ([]apitest.AskWrite, map[string]core.ApiRouteForTest) {
+	t.Helper()
+	judged, rows := core.RoutesAndEntries(table), map[string]core.ApiRouteForTest{}
+	for _, route := range judged {
+		rows[route.TableName()] = route
+	}
+	writes := apitest.WithOtherForms(judged, askWriteLines(), func(write *apitest.AskWrite) *string { return &write.Route })
+	apitest.RequireRows(t, judged, "askWriteLines", func(yield func(string) bool) {
+		for _, write := range writes {
+			if !yield(write.Route) {
+				return
+			}
+		}
+	})
+	return writes, rows
+}
+
+func askWriteLines() []apitest.AskWrite {
 	snooze := fmt.Sprintf(`{"snoozed_until":%q}`, time.Now().Add(48*time.Hour).UTC().Format(time.RFC3339))
 	readThrough := `{"read_through":"{soon}"}`
 	follower := "/followers/" + apitest.AskFollowerSession
@@ -126,12 +145,7 @@ func TestATokensRequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) 
 
 func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserver.PrivateProjectRig, callers []apitest.AskCaller) {
 	t.Helper()
-	writes := askWrites()
-	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range apptest.Table(false) {
-		name := route.Method + " " + route.Pattern
-		routes[name] = route
-	}
+	writes, routes := askWrites(t, apptest.Table(false))
 	type sent struct {
 		write                     apitest.AskWrite
 		caller                    apitest.AskCaller
@@ -207,7 +221,7 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 			t.Errorf("%s: the write to the private project's ask changed %s to %s, want nothing written", name, before, after)
 		}
 		taken := rig.SendWrite(t, c.write, c.issue, controlID, c.controlEvent, soon, c.controlBy, "")
-		refused, listed := c.caller.Refuses[c.write.Route]
+		refused, listed := apitest.LineFor(c.caller.Refuses, routes[c.write.Route])
 		switch {
 		case taken.Code >= 200 && taken.Code <= 299:
 		case c.write.Twin && answerRefusesWith(t, taken, apicode.IDAmbiguous):

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -221,43 +220,6 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 	return readable, nil
 }
 
-type keptAnswerCut struct {
-	what    string
-	project func(ctx context.Context, s *Server, stored []byte) ([]byte, error)
-}
-
-var keptAnswerCuts = map[reflect.Type]keptAnswerCut{
-	reflect.TypeFor[model.PlanRecord](): {"a plan", func(ctx context.Context, s *Server, stored []byte) ([]byte, error) {
-		return core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
-	}},
-	reflect.TypeFor[model.MessageDelivery](): {"an attempt", func(ctx context.Context, s *Server, stored []byte) ([]byte, error) {
-		return conversations.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
-	}},
-	reflect.TypeFor[displaymodel.CheckResult](): {"a result", func(ctx context.Context, s *Server, stored []byte) ([]byte, error) {
-		return core.ProjectKeptResult(ctx, s.Deps.Store.Pool, stored)
-	}},
-	reflect.TypeFor[model.StepRecord](): {"a run of a step", func(ctx context.Context, s *Server, stored []byte) ([]byte, error) {
-		return apiissues.ProjectKeptRun(ctx, s.Deps.Store.Pool, stored)
-	}},
-	documents.KeptApprovalRequest:                  keptApprovalRequestCut,
-	reflect.TypeFor[documents.ApprovalRequestV2](): keptApprovalRequestCut,
-}
-
-var keptApprovalRequestCut = keptAnswerCut{"an approval request", func(ctx context.Context, s *Server, stored []byte) ([]byte, error) {
-	return (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, stored)
-}}
-
-// KeptCutsOf names each cut that keptAnswerFor and the sight of issues make in a kept answer of this
-// form. Two rows of one name keep their answers under one key, so a form with other cuts would give
-// a caller what the other form hides.
-func KeptCutsOf(shape core.RouteShape) []string {
-	cuts := core.KeptIssueCuts(shape)
-	if kept, hides := keptAnswerCuts[reflect.TypeOf(shape.Response)]; hides {
-		cuts = append(cuts, kept.what)
-	}
-	return cuts
-}
-
 // keptAnswerFor is a kept answer less the hidden issues that its own members name, and less what became of a message that went to
 // an agent whose answers the caller may not read. A run of a step has the attempt that the caller counts now.
 func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
@@ -266,11 +228,20 @@ func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byt
 	if stored == nil || !mounted || !core.ViewerHidesRows(ctx) {
 		return held.Response, nil
 	}
-	kept, hides := keptAnswerCuts[reflect.TypeOf(route.Shape.Response)]
-	if !hides {
-		return stored, nil
+	var cut []byte
+	var err error
+	switch route.Shape.Response.(type) {
+	case model.PlanRecord:
+		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
+	case model.MessageDelivery:
+		cut, err = conversations.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
+	case displaymodel.CheckResult:
+		cut, err = core.ProjectKeptResult(ctx, s.Deps.Store.Pool, stored)
+	case model.StepRecord:
+		cut, err = apiissues.ProjectKeptRun(ctx, s.Deps.Store.Pool, stored)
+	default:
+		cut, err = (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, *route, stored)
 	}
-	cut, err := kept.project(ctx, s, stored)
 	if err != nil {
 		return nil, err
 	}

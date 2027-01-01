@@ -337,42 +337,89 @@ func AnsweringRoutes(routes []ApiRoute) iter.Seq[*ApiRoute] {
 	}
 }
 
+// AnsweringRoute is one of AnsweringRoutes with the route that a client calls for it, which is the
+// route itself or the one whose entry it is. Row is the row that stands for its method and pattern:
+// the route that is served there, and where none is, the first entry of that name.
+type AnsweringRoute struct {
+	Served *ApiRoute `json:"-" dispatch:"private"`
+	Route  *ApiRoute `json:"-" dispatch:"private"`
+	Row    *RouteRow `json:"-" dispatch:"private"`
+}
+
+// Named is the route under its TableName: an entry that differs from the row of its name is
+// OtherForm.
+func (answering AnsweringRoute) Named() ApiRoute {
+	route := *answering.Route
+	route.OtherForm = !answering.standsForItsName() && len(DifferingColumns(*answering.Row, route.RouteRow)) > 0
+	return route
+}
+
+func (answering AnsweringRoute) standsForItsName() bool {
+	return answering.Row == &answering.Route.RouteRow
+}
+
+// AnsweringWithRows are the AnsweringRoutes of routes, each with the route that a client calls and the
+// row of its name.
+func AnsweringWithRows(routes []ApiRoute) iter.Seq[AnsweringRoute] {
+	return func(yield func(AnsweringRoute) bool) {
+		rows := make(map[string]*RouteRow, len(routes))
+		for index := range routes {
+			if route := &routes[index]; !route.HasCases() {
+				rows[route.Method+" "+route.Pattern] = &route.RouteRow
+			}
+		}
+		for index := range routes {
+			served := &routes[index]
+			if !served.HasCases() {
+				if !yield(AnsweringRoute{served, served, &served.RouteRow}) {
+					return
+				}
+				continue
+			}
+			for at := range served.Entries {
+				route := &served.Entries[at].Route
+				name := route.Method + " " + route.Pattern
+				if rows[name] == nil {
+					rows[name] = &route.RouteRow
+				}
+				if !yield(AnsweringRoute{served, route, rows[name]}) {
+					return
+				}
+			}
+		}
+	}
+}
+
 // RoutesAndEntries are routes as the checks of the table judge them, each under a TableName of its
 // own: AnsweringRoutes, without an entry that a row of its name is equal to. An entry that answers
 // in another form than that row is OtherForm.
 func RoutesAndEntries(routes []ApiRoute) []ApiRoute {
 	judged := make([]ApiRoute, 0, len(routes))
-	rows := make(map[string]*RouteRow, len(routes))
-	for index := range routes {
-		if !routes[index].HasCases() {
-			rows[routes[index].TableName()] = &routes[index].RouteRow
+	for answering := range AnsweringWithRows(routes) {
+		if route := answering.Named(); route.OtherForm || answering.standsForItsName() {
+			judged = append(judged, route)
 		}
-	}
-	for route := range AnsweringRoutes(routes) {
-		answering := *route
-		if route.Ref.Entry {
-			row, named := rows[route.TableName()]
-			switch {
-			case !named:
-				rows[route.TableName()] = &route.RouteRow
-			case len(DifferingColumns(*row, route.RouteRow)) == 0:
-				continue
-			default:
-				answering.OtherForm = true
-			}
-		}
-		judged = append(judged, answering)
 	}
 	return judged
 }
 
 // TableName names the route among RoutesAndEntries: by its method and pattern, and an entry of
-// OtherForm by the address that a client calls and its case.
+// OtherForm by its CalledName.
 func (route ApiRoute) TableName() string {
 	if route.OtherForm {
-		return route.Called.Method + " " + route.Called.Pattern + " (" + route.CalledCase + ")"
+		return route.CalledName()
 	}
 	return route.Method + " " + route.Pattern
+}
+
+// CalledName names the route by the address that a client calls, and an entry by its case too, as in
+// "GET /api/v2/comments (issue)".
+func (route ApiRoute) CalledName() string {
+	method, pattern := route.CalledAddress()
+	if !route.Ref.Entry {
+		return method + " " + pattern
+	}
+	return method + " " + pattern + " (" + route.CalledCase + ")"
 }
 
 // AddressesOf is each address, as in "GET /api/v2/issues", at which a client reaches a route that holds

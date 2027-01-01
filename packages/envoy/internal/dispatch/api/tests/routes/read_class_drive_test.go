@@ -37,7 +37,12 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
 	table := apptest.ReadOnlyTable()
-	for _, route := range core.RoutesAndEntries(table) {
+	judged := core.RoutesAndEntries(table)
+	registries := []map[string]apitest.RowDrive{testserver.ReadRowDrives, apitest.GetWriteDrives, testserver.MadeUpDrives}
+	for _, registry := range registries {
+		apitest.RequireRows(t, judged, "the list of the read drives", maps.Keys(registry))
+	}
+	for _, route := range judged {
 		name := route.TableName()
 		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
 			continue
@@ -45,12 +50,11 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 		if len(only) > 0 && !only[name] {
 			continue
 		}
-		drive, ok := apitest.LineFor(testserver.ReadRowDrives, route)
-		if !ok {
-			drive, ok = apitest.LineFor(apitest.GetWriteDrives, route)
-		}
-		if !ok {
-			drive, ok = apitest.LineFor(testserver.MadeUpDrives, route)
+		drive, ok := apitest.RowDrive{}, false
+		for _, registry := range registries {
+			if !ok {
+				drive, ok = apitest.DriveFor(registry, route)
+			}
 		}
 		if !ok {
 			missing = append(missing, name)

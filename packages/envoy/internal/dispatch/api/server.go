@@ -1239,14 +1239,34 @@ func resultsOnlyRefusal(routes []core.ApiRoute) string {
 }
 
 func readOnlyRefusalFor(routes []core.ApiRoute) string {
-	refused := core.AddressesOf(routes, func(route *core.ApiRoute) bool {
-		return route.Method == http.MethodGet && route.Read.Writes == routing.ReadWritesNothing && route.Read.RefuseReadOnly
-	})
 	message := "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads"
-	if len(refused) > 0 {
+	if refused := readsThatRefuseReadOnly(routes); len(refused) > 0 {
 		message += " (all but " + strings.Join(refused, ", ") + ")"
 	}
 	return message + requestkit.CallerIntrospectionRefusalSuffix(routes)
+}
+
+// readsThatRefuseReadOnly names each read that a read-only token may not call. Where only some of the
+// reads at an address refuse it, it names their cases.
+func readsThatRefuseReadOnly(routes []core.ApiRoute) []string {
+	var named []string
+	for index := range routes {
+		var reads, refused []string
+		for route := range core.AnsweringRoutes(routes[index : index+1]) {
+			if route.Method != http.MethodGet || route.Read.Writes != routing.ReadWritesNothing {
+				continue
+			}
+			reads = append(reads, route.CalledName())
+			if route.Read.RefuseReadOnly {
+				refused = append(refused, route.CalledName())
+			}
+		}
+		if len(refused) > 0 && len(refused) == len(reads) {
+			refused = []string{routes[index].Method + " " + routes[index].Pattern}
+		}
+		named = append(named, refused...)
+	}
+	return named
 }
 
 func withoutAsOf(r *http.Request) *http.Request {

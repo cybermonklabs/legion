@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -120,13 +119,13 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 	}
 }
 
-func keyedAskWrites() []apitest.AskWrite {
-	keyed, rows := map[string]bool{}, core.RoutesAndEntries(apptest.Table(false))
-	for _, route := range rows {
-		keyed[route.TableName()] = usecases.KeyedMethodForTest(route) && strings.Contains(route.Pattern, "{")
-	}
-	writes := apitest.WithOtherForms(rows, askWrites(), func(write *apitest.AskWrite) *string { return &write.Route })
-	return slices.DeleteFunc(writes, func(write apitest.AskWrite) bool { return !keyed[write.Route] })
+func keyedAskWrites(t *testing.T) []apitest.AskWrite {
+	t.Helper()
+	writes, rows := askWrites(t, apptest.Table(false))
+	return slices.DeleteFunc(writes, func(write apitest.AskWrite) bool {
+		route := rows[write.Route]
+		return !usecases.KeyedMethodForTest(route) || !strings.Contains(route.Pattern, "{")
+	})
 }
 
 // The agent's token holds the person scope and lists another project, so the repeat reaches the kept answer. Its person's
@@ -151,7 +150,7 @@ func TestARepeatByAnotherAgentAnswersAsForAMissingAsk(t *testing.T) {
 		token, says := login+"'s token for another project", apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
 		says.Person, says.Projects = login, []string{apitest.BrokerTestProject}
 		rig.Broker.Says(token, says)
-		for _, write := range keyedAskWrites() {
+		for _, write := range keyedAskWrites(t) {
 			issue := rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
 			ask := rig.OpenAsk(t, issue)
 			cases = append(cases, sent{login, person, rig.Presenting(t, token), write,
@@ -201,7 +200,7 @@ func TestARepeatByWhoLostTheAskAnswersAsForAMissingOne(t *testing.T) {
 	}
 	var cases []sent
 	const comments, blank = "/api/v1/issues/{key}/comments", `{"body":" "}`
-	for _, write := range append(keyedAskWrites(), apitest.AskWrite{Route: http.MethodPost + " " + comments, Path: comments, Body: blank}) {
+	for _, write := range append(keyedAskWrites(t), apitest.AskWrite{Route: http.MethodPost + " " + comments, Path: comments, Body: blank}) {
 		issue := rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
 		ask := rig.OpenAsk(t, issue)
 		cases = append(cases, sent{write: write, issue: issue, ask: ask, key: fmt.Sprintf("lost-ask-%d", len(cases)),

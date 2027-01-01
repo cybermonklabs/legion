@@ -58,13 +58,6 @@ func (recorder ContentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
-// DeclaredContentWriteRoutes is the routes that declare a content write, each by the name that a
-// write carries (core.RouteNameForTest).
-func DeclaredContentWriteRoutes() map[string]bool {
-	declared, _ := contentWriteRoutes()
-	return declared
-}
-
 func contentWriteRoutes() (names, addresses map[string]bool) {
 	names, addresses = map[string]bool{}, map[string]bool{}
 	for served, route := range ServedWithRows(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))) {
@@ -77,7 +70,7 @@ func contentWriteRoutes() (names, addresses map[string]bool) {
 }
 
 func undeclaredContentWrites() []string {
-	declared := DeclaredContentWriteRoutes()
+	declared, _ := contentWriteRoutes()
 	apitest.RecordedContentWrites.Lock()
 	defer apitest.RecordedContentWrites.Unlock()
 	entries := map[string]map[string]bool{}

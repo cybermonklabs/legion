@@ -427,7 +427,7 @@ func (j *sightJudge) witness(route core.ApiRouteForTest, reader string, call api
 			noteSight(j.shown, name, marker)
 		}
 	}
-	if len(held) > 0 && sightListsKinds(name) {
+	if len(held) > 0 && sightListsKinds(route) {
 		for kind := range sightKindsOf(body, func(entry string) bool { return len(apitest.HeldMarkers(held, call, entry)) > 0 }) {
 			noteSight(j.kinds, name, kind)
 		}

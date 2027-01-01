@@ -391,8 +391,27 @@ var sightKinds = map[string]string{
 
 var sightUnreadOptions = map[string]string{}
 
-func sightListsKinds(name string) bool {
-	return slices.ContainsFunc([]string{"/me/inbox", "/me/answers", "/events", "/search", "/reference", "/nodes", "/graph"}, func(part string) bool { return strings.Contains(name, part) })
+func sightListsKinds(route core.ApiRouteForTest) bool {
+	return slices.ContainsFunc([]string{"/me/inbox", "/me/answers", "/events", "/search", "/reference", "/nodes", "/graph"},
+		func(part string) bool { return strings.Contains(route.Pattern, part) })
+}
+
+func sightKindFaults(stated map[string]string, route core.ApiRouteForTest, got []string) []string {
+	name, old := sightRouteName(route), route.Method+" "+route.Pattern
+	kinds, listed := stated[name]
+	if _, of := stated[old]; of && !listed {
+		return []string{fmt.Sprintf("%s answers in another form than %s, and gives the member hidden entries of the kinds %q: state them in sightKinds under its own name", name, old, strings.Join(got, " "))}
+	}
+	var faults []string
+	for _, kind := range strings.Fields(kinds) {
+		if !slices.Contains(got, kind) {
+			faults = append(faults, fmt.Sprintf("%s gives the member no hidden entry of the kind %s any more, but %v", name, kind, got))
+		}
+	}
+	if !listed && len(got) > 0 {
+		faults = append(faults, fmt.Sprintf("%s gives the member hidden entries of the kinds %q, and sightKinds does not name it", name, strings.Join(got, " ")))
+	}
+	return faults
 }
 
 func (w *sightWalk) covered(route core.ApiRouteForTest, answers string) {
@@ -406,18 +425,11 @@ func (w *sightWalk) covered(route core.ApiRouteForTest, answers string) {
 	case len(held) > 0 && exempt:
 		w.t.Errorf("%s stands in sightBlindExempt (%s), yet the member gets %s there", name, reason, slices.Sorted(maps.Keys(held))[0])
 	}
-	if !sightListsKinds(name) {
+	if !sightListsKinds(route) {
 		return
 	}
-	got := slices.Sorted(maps.Keys(w.judge.kinds[name]))
-	kinds, listed := apitest.LineFor(sightKinds, route)
-	for _, kind := range strings.Fields(kinds) {
-		if !slices.Contains(got, kind) {
-			w.t.Errorf("%s gives the member no hidden entry of the kind %s any more, but %v", name, kind, got)
-		}
-	}
-	if !listed && len(got) > 0 {
-		w.t.Errorf("%s gives the member hidden entries of the kinds %q, and sightKinds does not name it", name, strings.Join(got, " "))
+	for _, fault := range sightKindFaults(sightKinds, route, slices.Sorted(maps.Keys(w.judge.kinds[name]))) {
+		w.t.Error(fault)
 	}
 }
 

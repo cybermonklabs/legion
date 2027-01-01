@@ -101,6 +101,8 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 				fault = "reads a query key the route's Query does not declare"
 			case rule.Value != "" && field.Enum != nil && !slices.Contains(field.Enum, rule.Value):
 				fault = "names a value the key's enum does not list"
+			case rule.Value != "" && field.HasFallback && fmt.Sprint(field.Fallback) == rule.Value:
+				fault = "names the value that the key has where a request leaves it out, and the gate asks the rule only of a request that sends it"
 			}
 		case rule.Where.In != routing.PartBody:
 			fault = fmt.Sprintf("reads %q, which is no part of a request a rule reads (body, query)", rule.Where.In)

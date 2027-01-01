@@ -191,22 +191,6 @@ func refusesOverIssues(shape RouteShape, status int) bool {
 	return slices.ContainsFunc(shape.Refusals, listsIssues) || slices.ContainsFunc(shape.Also, listsIssues)
 }
 
-// KeptIssueCuts names what a kept answer of this form is cut of for a caller who may not see each
-// issue that it names.
-func KeptIssueCuts(shape RouteShape) []string {
-	var cuts []string
-	if answersIssue(shape) {
-		cuts = append(cuts, "the issues that an issue names")
-	}
-	for _, answer := range slices.Concat(shape.Refusals, shape.Also) {
-		if cut := fmt.Sprintf("the issues that a %d names", answer.Status); refusesOverIssues(shape, answer.Status) && !slices.Contains(cuts, cut) {
-			cuts = append(cuts, cut)
-		}
-	}
-	slices.Sort(cuts)
-	return cuts
-}
-
 type keptIssueSight struct {
 	hides, leavesOut func(key string) bool
 	kept             refusalform.Form

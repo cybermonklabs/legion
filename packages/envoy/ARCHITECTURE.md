@@ -1573,9 +1573,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A right stands on the entry and never beside `Cases`, so no kind takes the rule of another.
   An entry keeps the name that its own address has or had, so an `Idempotency-Key` and the check for hidden things know a write by one name at both addresses, and the server does not start while two rows of one name differ in a rule.
   Of a rule that is a function, it compares only whether both rows state one.
-  The two may answer in two forms: another answer, other refusals, and for a read other parameters and pages.
-  Both keep the answer of a write under one key, so the server does not start while one of them hides in a kept answer what the other shows, and a repeat gets the form in which the answer was first given.
-  Where the two forms differ, the checks of the start and the tests that go over the table read both: the entry is then a row of its own, named by the address that a client calls and its case, as in `GET /api/v2/comments (issue)`.
+  A read, and a write that keeps no answer, may answer in another form, and a read may take other parameters and pages.
+  The codes of the refusals may differ on any of them.
+  Any other write answers alike at both addresses, or the server does not start: both keep the answer under one key, and the server reads a kept answer by its members.
+  Where the two rows differ, the entry is a row of its own, named by the address that a client calls and its case, as in `GET /api/v2/things (issue)`.
+  The checks of the start and the tests that read an answer go over both rows, and a test of who may call goes over the old one, since the two have the same rights.
   The switch asks the gates of the cases before it looks anything up or reads the body.
   Where the choice of the case looks a thing up, it sees what the caller sees, and for a write by a results token or a delegated one the project of that token alone.
   A delegated token keeps the caller's view where a case that the request can reach states `DelegationRead`.

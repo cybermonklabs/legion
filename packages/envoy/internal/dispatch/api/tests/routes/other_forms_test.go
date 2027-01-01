@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -179,6 +180,79 @@ func TestAWalkWithTwoRowsUnderOneNameFails(t *testing.T) {
 		}
 		if !strings.HasPrefix(walk.said, row.says) || row.says == "" && walk.said != "" {
 			t.Errorf("%s: the walk says %q, want %q", row.name, walk.said, row.says)
+		}
+	}
+}
+
+// What excuses an answer of the old route covers no other form of it, so a new form is driven by the
+// old route's drive without them until it has a drive of its own.
+func TestADriveOfTheOldRouteExcusesNoAnswerOfTheNewForm(t *testing.T) {
+	t.Parallel()
+	const old = testserver.MadeUpReadingOfATitle
+	rows := core.RoutesAndEntries(testserver.MadeUpRoutes())
+	excused := apitest.RowDrive{Target: "/asked", Volatile: []apitest.VolatileMember{{}}, Credential: &apitest.CredentialAnswer{}}
+	whole := excused
+	whole.Plain = &excused
+	for _, row := range []struct {
+		name, route string
+		drives      map[string]apitest.RowDrive
+		want        bool
+	}{
+		{"the old route", old, map[string]apitest.RowDrive{old: whole}, true},
+		{"the new form by the old drive", madeUpTitled, map[string]apitest.RowDrive{old: whole}, false},
+		{"the new form by its own", madeUpTitled, map[string]apitest.RowDrive{old: {}, madeUpTitled: whole}, true},
+	} {
+		at := slices.IndexFunc(rows, func(route core.ApiRouteForTest) bool { return route.TableName() == row.route })
+		drive, held := apitest.DriveFor(row.drives, rows[at])
+		if !held || drive.Plain == nil || drive.Target != whole.Target {
+			t.Fatalf("%s: the drive is %+v (%t), want the one that is stated", row.name, drive, held)
+		}
+		for what, excuses := range map[string]bool{
+			"a volatile member": len(drive.Volatile) > 0, "the credential's members": drive.Credential != nil,
+			"a volatile member of the plain read": len(drive.Plain.Volatile) > 0, "the credential's members of the plain read": drive.Plain.Credential != nil,
+		} {
+			if excuses != row.want {
+				t.Errorf("%s: the drive excuses %s: %t, want %t", row.name, what, excuses, row.want)
+			}
+		}
+	}
+}
+
+// A line that names a case wrongly would ask for the old address, or for nothing, and pass.
+func TestALineThatNamesNoRowFails(t *testing.T) {
+	t.Parallel()
+	const wrong = testserver.MadeUpReadingOfMine + " (title)"
+	table := testserver.MadeUpRoutes()
+	addresses, asked := testserver.RowAddressesOf(table), testserver.Asked{Method: http.MethodGet, Target: "/api/v2/_test/issues/SEEN-1/made-up-titles"}
+	for _, row := range []struct{ name, says string }{{madeUpTitled, ""}, {wrong, wrong}} {
+		sending, listing := &walkOfACase{TB: t}, &walkOfACase{TB: t}
+		addresses.Asked(sending, row.name, asked)
+		apitest.RequireRows(listing, core.RoutesAndEntries(table), "the list", slices.Values([]string{testserver.MadeUpReadingOfMine, row.name}))
+		for what, walk := range map[string]*walkOfACase{"the line's request": sending, "the list": listing} {
+			if row.says == "" && walk.said != "" || !strings.Contains(walk.said, row.says) {
+				t.Errorf("%s under the name %s says %q, want %q", what, row.name, walk.said, row.says)
+			}
+		}
+	}
+}
+
+// A read-only token's refusal names an address that none of the reads there answers it, and the case
+// where the others do.
+func TestTheRefusalOfAReadOnlyTokenNamesTheCaseThatRefusesIt(t *testing.T) {
+	t.Parallel()
+	const address = testserver.MadeUpReadingOfMine
+	for _, row := range []struct{ refuse, want []string }{
+		{nil, nil},
+		{[]string{"mine"}, []string{address + " (mine)"}},
+		{[]string{"issue", "mine"}, []string{address + " (issue)", address + " (mine)"}},
+		{[]string{"issue", "mine", "titled"}, []string{address}},
+	} {
+		readings := testserver.MadeUpRows(&api.ServerForTest{Server: &core.Server{}})[0]
+		for _, name := range row.refuse {
+			changeCase(&readings, name, func(stated *core.Case) { stated.Entry.Read.RefuseReadOnly = true })
+		}
+		if named := api.ReadsThatRefuseReadOnlyForTest(requestkit.MountRowForTest(readings)); !slices.Equal(named, row.want) {
+			t.Errorf("where %v refuse the token, the text names %q, want %q", row.refuse, named, row.want)
 		}
 	}
 }
