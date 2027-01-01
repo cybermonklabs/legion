@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -45,7 +43,7 @@ var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents
 
 const bootReadsGapReadsLine = "dispatch ci repair: the reads after a gap "
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
-const bootReadsDeliveryInterval = 5 * time.Second
+const bootReadsDeliveryInterval = time.Second
 
 var (
 	bootReadsGapLine          = logLine("dispatch ci intake: messages left the stream before Dispatch read them")
@@ -76,6 +74,7 @@ func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = bootReadsDeliveryInterval.String()
 	settings["DISPATCH_TEST_CI_OVERDUE_AFTER"] = "4s"
+	settings["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	settings["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
@@ -87,30 +86,34 @@ func bootReadsTestSettings() map[string]string {
 // record proves incomplete once under ci_repair, asks a marked status context again after each answer
 // that cannot be used, and reads R2 twice, once for its deliveries that disagree and once for its lost
 // copy. After the purge it reads the two older statuses at open heads until GitHub answers each, and
-// the merge window takes no answer from them before; the one at a merge-group head stays unread. S is short of a run that has a job row, so that run's own read is due no later than S's
-// listing: the listing is sent only where both fall due in one pass, and the test allows none or one.
-// The server lists no commit's checks and reads nothing of a head whose record is whole.
+// the merge window takes no answer from them before; the one at a merge-group head stays unread. S is
+// short of a run that has a job row, so that run's own read is due no later than S's listing: the
+// listing is sent only where both fall due in one pass, and the test allows none or one. The server
+// lists no commit's checks and reads nothing of a head whose record is whole. A question that got no
+// usable answer waits as long as it came after its event, so the test moves its stored time back.
 func TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing(t *testing.T) {
+	bootReadsNeedsPostgres(t)
+	t.Parallel()
+	bootReadsMainStep(t, false, []string{productionGitHubLoopsFile})
+}
+
+func TestTheServerAtBootWithTheApprovalCheckRepairsOnlyWhatItsRecordProvesMissing(t *testing.T) {
+	bootReadsNeedsPostgres(t)
+	t.Parallel()
+	bootReadsMainStep(t, true, []string{productionGitHubLoopsFile, approvalCheckFile})
+}
+
+func TestTheServersLoopsReadNoCIBesideTheBackfill(t *testing.T) {
+	bootReadsNeedsPostgres(t)
+	t.Parallel()
+	bootReadsBackfillStep(t)
+}
+
+func bootReadsNeedsPostgres(t *testing.T) {
+	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on databases of its own there", storetest.DatabaseURLEnv)
 	}
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		files []string
-	}{
-		{"production", []string{productionGitHubLoopsFile}},
-		{"with-approval-check", []string{productionGitHubLoopsFile, approvalCheckFile}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			bootReadsMainStep(t, len(row.files) > 1, row.files)
-		})
-	}
-	t.Run("backfill-step", func(t *testing.T) {
-		t.Parallel()
-		bootReadsBackfillStep(t)
-	})
 }
 
 func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
@@ -746,26 +749,13 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the six test settings, and no other", func(t *testing.T) {
-		want := bootReadsTestSettings()
-		var unwanted []string
-		for _, entry := range s.process.Cmd.Env {
-			name, value, _ := strings.Cut(entry, "=")
-			if !strings.HasPrefix(name, "DISPATCH_TEST_") {
-				continue
-			}
-			t.Logf("test setting %s=%s", name, value)
-			if expected, wanted := want[name]; wanted {
-				if value != expected {
-					t.Errorf("%s=%q, want %q", name, value, expected)
-				}
-				delete(want, name)
-				continue
-			}
-			unwanted = append(unwanted, name)
-		}
-		if len(unwanted) > 0 || len(want) > 0 {
-			t.Errorf("the server runs the test settings %v beside the run's and lacks %v", unwanted, slices.Sorted(maps.Keys(want)))
+	t.Run("the server runs the seven test settings, and no other", func(t *testing.T) {
+		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
+	})
+
+	t.Run("the server that serves CI from events runs no CI verify, which starts and stops with the CI reconcile", func(t *testing.T) {
+		if lines := s.process.linesMatching(bootReadsVerifyPassLine); len(lines) != 0 {
+			t.Errorf("CI verify ended %d passes, want none:\n%s", len(lines), rawLines(lines))
 		}
 	})
 
@@ -1013,6 +1003,29 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			t.Errorf("the fake took %d GraphQL reads of check suites with no approval check set", n)
 		}
 	})
+}
+
+func bootReadsOnlyTestSettings(t *testing.T, process *dispatchProcess, want map[string]string) {
+	t.Helper()
+	var unwanted []string
+	for _, entry := range process.Cmd.Env {
+		name, value, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(name, "DISPATCH_TEST_") {
+			continue
+		}
+		t.Logf("test setting %s=%s", name, value)
+		if expected, wanted := want[name]; wanted {
+			if value != expected {
+				t.Errorf("%s=%q, want %q", name, value, expected)
+			}
+			delete(want, name)
+			continue
+		}
+		unwanted = append(unwanted, name)
+	}
+	if len(unwanted) > 0 || len(want) > 0 {
+		t.Errorf("the server runs the test settings %v beside the run's and lacks %v", unwanted, slices.Sorted(maps.Keys(want)))
+	}
 }
 
 const bootReadsMarkedReads = 5
