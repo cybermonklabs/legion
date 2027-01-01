@@ -274,6 +274,42 @@ func mergeWhileTheBotPostsFailure(t *testing.T, w *waitingLanding) {
 	}
 }
 
+// Two rows of the journal can hold one merge: the row of a call whose failure the bot posted while
+// GitHub merged, and the row that then counts that merge. The merge is compared and told once, also
+// where the later row was compared first, since the earlier row's staging commit was not read then.
+func TestAMergeThatTwoRowsHoldIsToldOnce(t *testing.T) {
+	w := newTreeLanding(t, "tested-1", "tree")
+	mergeWhileTheBotPostsFailure(t, w)
+	tested := w.g.commits["member-commit-1"]
+	delete(w.g.commits, "member-commit-1")
+	w.step(t)
+	w.builder.changeTree = "another"
+	w.now = w.now.Add(mergebot.MergeCallWait)
+	w.landSteps(t, w.g, 1)
+	rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
+	of1 := func() []string { return logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=1") }
+	if err != nil || len(rows) < 2 || rows[0].Layers[0].TestedTree != "" || rows[1].Layers[0].TestedTree != "another" || len(of1()) != 1 {
+		t.Fatalf("setup: want #1's later row compared by its own change and the earlier one not: rows=%+v (%v)\n%s", rows, err, w.logs.String())
+	}
+	w.g.commits["member-commit-1"] = tested
+	w.builder.changeTree = ""
+	for range 3 {
+		w.stepAfter(t, mergebot.MergeCallWait)
+	}
+	if got := of1(); len(got) != 1 {
+		t.Fatalf("%d errors name #1, want 1:\n%s", len(got), w.logs.String())
+	}
+	told := 0
+	for _, n := range w.told {
+		if n.Number == 1 {
+			told++
+		}
+	}
+	if told != 1 {
+		t.Fatalf("#1's issue was told %d times, want once: %+v", told, w.told)
+	}
+}
+
 // slowBuilder cannot build a member alone until ready, and ends the step's time at its second try.
 type slowBuilder struct {
 	*stagingBuilder
