@@ -79,6 +79,7 @@ go_test(
     embed = [":ciphertoken"],
     tools = ["quint"],  # keep
     deps = [
+        "//packages/envoy/ciphertest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",

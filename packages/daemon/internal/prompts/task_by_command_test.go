@@ -87,7 +87,9 @@ func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for typ, title := range map[plan.Type]string{plan.TypePlanning: "# Planner", plan.TypeImplementation: "# Implementer",
-		plan.TypeTesting: "# Tester", plan.TypeReview: "# Reviewer"} {
+		plan.TypeTesting: "# Tester", plan.TypeReview: "# Reviewer",
+		// A designer has no text of its own beside the plan's.
+		plan.TypeDesign: ""} {
 		parts, err := composer.ComposeStep(typ, own)
 		if err != nil {
 			t.Fatal(err)
@@ -126,10 +128,8 @@ func TestATaskByCommandHasNoTextForTheControllerAndATypeThatNoWorkerHas(t *testi
 			t.Errorf("the text of %q for a task by command: %v, want a refusal that names it and says its text is not ready", name, err)
 		}
 	}
-	for _, typ := range []plan.Type{plan.TypeDesign, "curation"} {
-		_, err := composer.ComposeStep(typ, "checker.md")
-		refused(string(typ), err)
-	}
+	_, err = composer.ComposeStep("curation", "checker.md")
+	refused("curation", err)
 	for _, headless := range []bool{false, true} {
 		_, err := composer.ControllerPromptPaths(headless)
 		refused("controller", err)

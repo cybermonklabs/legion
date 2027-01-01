@@ -1132,10 +1132,15 @@ With `pane_user`, run these commands as that user.
 A role that you put into `acp_roles` goes on in its conversation.
 When you take the role out again, its agent starts a new conversation, and the daemon reports once that the old one is lost, as in a pod.
 
-A role that a plan or a repository defines follows the built-in role of its type: `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
+A role that a plan or a repository defines follows the built-in role of its type: `design` the architect, `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
 Where that role is in `acp_roles`, the role's agent has the same program, skills and way to get its task.
 A retro follows the implementer.
-A role of the type `design`, or of a type that the deployment defines, runs on Oh My Pi.
+A role of a type that the deployment defines runs on Oh My Pi.
+
+The architect in `acp_roles` needs `runtime.kubernetes.agent_secrets`.
+Its agent registers a plan, takes a task of another issue, asks for the close of its issue and reads why an issue does not start with `dispatch plan-register`, `dispatch task take`, `dispatch request-close` and `dispatch start-state`.
+Each of these commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
+Under tmux the daemon reads no such key, so it refuses the architect there.
 
 ## The full run of `main`
 

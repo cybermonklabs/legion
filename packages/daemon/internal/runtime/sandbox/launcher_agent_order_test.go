@@ -210,7 +210,7 @@ func TestAnOrderOfTheNewWayIsTakenForTheRolesThatReadTheirTaskByCommand(t *testi
 	}
 	for role, taken := range map[claim.Role]bool{
 		claim.RolePlanner: true, claim.RoleImplementer: true, claim.RoleTester: true, claim.RoleReviewer: true, claim.RoleMerger: true,
-		claim.RoleArchitect: false, "critic": false,
+		claim.RoleArchitect: true, "critic": false,
 	} {
 		token, err := claim.NewToken("legion", testTree, role)
 		if err != nil {
