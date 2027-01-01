@@ -538,7 +538,6 @@ func writeDocument(ctx context.Context, db DB, wait LockWait, tryRoom RoomTry, m
 			return documentOutcome{}, fmt.Errorf("take the search upkeep's slot of document %s: %w", mark.artifactID, err)
 		}
 	}
-	var highest, withoutWords int
 	locked, err := tryRoom(ctx, tx, mark.artifactID)
 	if err != nil {
 		return documentOutcome{}, fmt.Errorf("lock the room of document %s: %w", mark.artifactID, err)
@@ -546,11 +545,16 @@ func writeDocument(ctx context.Context, db DB, wait LockWait, tryRoom RoomTry, m
 	if !locked {
 		return documentOutcome{skipped: true}, nil
 	}
-	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0), count(*) filter (where number = any($2::integer[]) and search is null)
-		  from artifact_versions where artifact_id = $1::uuid`, mark.artifactID, slices.Collect(maps.Keys(demotions))).Scan(&highest, &withoutWords); err != nil {
-		return documentOutcome{}, fmt.Errorf("read the newest version of document %s: %w", mark.artifactID, err)
+	highest, err := NewestNumber(ctx, tx, mark.artifactID)
+	if err != nil {
+		return documentOutcome{}, err
 	}
-	if highest != newest || withoutWords > 0 {
+	var withoutWords bool
+	if err := tx.QueryRow(ctx, `select exists (select from artifact_versions where artifact_id = $1::uuid and number = any($2::integer[]) and search is null)`,
+		mark.artifactID, slices.Collect(maps.Keys(demotions))).Scan(&withoutWords); err != nil {
+		return documentOutcome{}, fmt.Errorf("read whether a version of document %s waits for its words: %w", mark.artifactID, err)
+	}
+	if highest != newest || withoutWords {
 		return documentOutcome{skipped: true}, nil
 	}
 
