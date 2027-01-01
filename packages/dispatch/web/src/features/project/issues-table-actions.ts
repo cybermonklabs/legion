@@ -16,7 +16,7 @@ import {
 import { newSendKey } from "../../lib/send-key";
 import { endedWithoutVerdict, refusedByDispatch, stoppedNote } from "../writes/keyed-write";
 import { useWrites } from "../writes/useWrites";
-import { plainWrite } from "../writes/write-store";
+import { plainWrite } from "../writes/write-kind";
 import type { TableAction } from "./issues-table-action-storage";
 import { type IssueListing, listingName } from "./issues-table-data";
 import { buildItems, type Item, queuedInOrder, startNextWrites } from "./issues-table-model";

@@ -20,6 +20,7 @@ export function ComposerFoot(props: {
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
   readonly sendBusy: string | undefined;
+  readonly sendClass?: string;
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
   readonly sentTone?: string;
   readonly unsent?: ComponentProps<typeof ReplySent>["unsent"];
@@ -46,6 +47,7 @@ function renderComposerFoot(
     pills,
     pillsHold,
     sendBusy,
+    sendClass,
     sendMark,
     sentTone,
     submitReason,
@@ -62,6 +64,7 @@ function renderComposerFoot(
       {children}
       <Send
         busy={sendBusy}
+        className={sendClass}
         held={held}
         refusal={submitReason ?? null}
         refusalShownBy={footId}

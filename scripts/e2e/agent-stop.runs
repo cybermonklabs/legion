@@ -1,0 +1,2 @@
+agent-stop.sh --program claude-code --case control --spec-file agent-stop-texts/work.md
+agent-stop.sh --program claude-code --case backlog --spec-file agent-stop-texts/work.md
