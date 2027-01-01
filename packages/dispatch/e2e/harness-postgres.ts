@@ -1034,6 +1034,11 @@ export const restoreNotices: readonly RestoreNotice[] = [
       "pull_request_window_facts",
     ],
   },
+  {
+    channel: "dispatch_merge_window_readiness_backstop",
+    payload: "''",
+    tables: ["merge_window_event_gaps", "merge_window_repositories"],
+  },
   { channel: "dispatch_rank_orders", payload: "''", tables: ["delivery_rank_order_wakes"] },
   {
     channel: "dispatch_task_progress_owed",
