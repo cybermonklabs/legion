@@ -30,9 +30,6 @@ const Model = "claude-scripted-1"
 // is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
 // into the conversation. Each message stands there under the ID that the client gave it. Unchanged is an
 // adapter as its makers publish it: it takes no such ID, and does not say that it takes one.
-// Aside takes the prompts and the steered messages in the agent's place, with their IDs, and answers when it likes: a
-// prompt with the reason of its end, a steered message with its outcome. What Claude Code says of them then comes from
-// Agent.Raw, and Agent.Write puts them into the conversation.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
 // a setting, and the question for the list of the conversations, with an error. With Empty, a turn that
 // the agent starts itself begins with an empty result before its first request, as when two jobs ended at once.
@@ -43,7 +40,6 @@ type Agent struct {
 	Model     string
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
-	Aside     func(id string, answer func(string))
 	Unchanged bool
 	Steering  bool
 	Steered   func(message string) (outcome string)
@@ -56,6 +52,7 @@ type Agent struct {
 	mu       sync.Mutex
 	requests []Request
 	live     *live
+	aside    func(id string, answer func(string))
 }
 
 // Request is one message that the agent got from its client.
@@ -170,6 +167,21 @@ func (a *Agent) Tasks(tasks ...map[string]any) {
 	}
 	served.mu.Unlock()
 	served.raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": append([]map[string]any{}, tasks...)})
+}
+
+// Aside gives the prompts and the steered messages to take in the agent's place, with their IDs, until Aside gets nil. Take
+// answers when it likes: a prompt with the reason of its end, a steered message with its outcome. What Claude Code says of
+// them then comes from Raw, and Write puts them into the conversation.
+func (a *Agent) Aside(take func(id string, answer func(string))) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.aside = take
+}
+
+func (a *Agent) takesAside() func(id string, answer func(string)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.aside
 }
 
 // Raw sends these messages of Claude Code itself at once, outside the script of a turn.
@@ -438,8 +450,8 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 				return
 			}
 		}
-		if l.agent.Aside != nil {
-			l.agent.Aside(l.name(asked.Meta), func(reason string) { l.reply(id, map[string]any{"stopReason": reason}) })
+		if aside := l.agent.takesAside(); aside != nil {
+			aside(l.name(asked.Meta), func(reason string) { l.reply(id, map[string]any{"stopReason": reason}) })
 			return
 		}
 		turn := l.begin("human", l.name(asked.Meta), asked.Prompt)
@@ -464,8 +476,8 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.turn.cancel()
 		}
 	case legionacp.MethodSteering:
-		if l.agent.Aside != nil {
-			l.agent.Aside(l.name(asked.Meta), func(outcome string) { l.reply(id, legionacp.SteeringResult{Outcome: outcome}) })
+		if aside := l.agent.takesAside(); aside != nil {
+			aside(l.name(asked.Meta), func(outcome string) { l.reply(id, legionacp.SteeringResult{Outcome: outcome}) })
 			return
 		}
 		if !l.agent.Steering {

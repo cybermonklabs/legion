@@ -62,13 +62,13 @@ func (r *rig) play(lines []recorded, cancel func(r *rig, turn string), after ...
 	pass(time.Second)
 	var asked string
 	ids, answers := make(map[string]string), make(map[string]func(string))
-	r.agent.Aside = func(id string, answer func(string)) {
+	r.agent.Aside(func(id string, answer func(string)) {
 		if asked == "" {
 			go answer("end_turn")
 			return
 		}
 		ids[asked], answers[asked] = id, answer
-	}
+	})
 	v, start := r.view("write"), time.Now()
 	for at, line := range lines {
 		pass(time.Until(start.Add(time.Duration(line.At * float64(time.Millisecond)))))
@@ -126,7 +126,7 @@ func (r *rig) play(lines []recorded, cancel func(r *rig, turn string), after ...
 			look(r, at+1)
 		}
 	}
-	r.agent.Aside = nil
+	r.agent.Aside(nil)
 	return v
 }
 

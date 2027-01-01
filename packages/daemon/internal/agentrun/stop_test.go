@@ -522,7 +522,7 @@ func TestADeathBeforeTheStopOfAWaitingTurnIsSavedStartsNothing(t *testing.T) {
 		r.turn("m-0", "Hello.").next()
 		pass(time.Second)
 		var answer func(string)
-		r.agent.Aside = func(_ string, answers func(string)) { answer = answers }
+		r.agent.Aside(func(_ string, answers func(string)) { answer = answers })
 		r.turn("m-1", "Begin.")
 		pass(time.Millisecond)
 		r.agent.Raw(claudeRuns, map[string]any{"type": "system", "subtype": "status", "status": "requesting"})
@@ -537,7 +537,7 @@ func TestADeathBeforeTheStopOfAWaitingTurnIsSavedStartsNothing(t *testing.T) {
 		if err := os.WriteFile(state, *first.Load(), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		r.agent.Aside = nil
+		r.agent.Aside(nil)
 		r.dies()
 		pass(time.Hour)
 		wantPrompts(t, r, "Hello.", "Begin.")

@@ -647,14 +647,14 @@ func TestAResultWhoseSteerHasNoAnswerYetIsNotInTheNextPrompt(t *testing.T) {
 		pass(time.Second)
 		var sent string
 		var answer func(string)
-		r.agent.Aside = func(id string, answers func(string)) { sent, answer = id, answers }
+		r.agent.Aside(func(id string, answers func(string)) { sent, answer = id, answers })
 		r.jobEnds("job:call_1", result)
 		if answer == nil {
 			t.Fatal("the result did not go into the turn")
 		}
 		r.agent.Write(sent, result)
 		wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
-		r.agent.Aside = nil
+		r.agent.Aside(nil)
 		r.turn("m-2", "Go on.").next()
 		pass(time.Second)
 		answer(legionacp.OutcomeInjected)
