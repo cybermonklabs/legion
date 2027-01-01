@@ -17,6 +17,7 @@ import {
   openDisplayMenu,
   openFilterPanel,
   rowControls,
+  sheetGroup,
   shutDisplayMenu,
 } from "./filters";
 import { nextFrames } from "./frames";
@@ -603,7 +604,16 @@ async function gapBoxes(root: Locator, top: number, bottom: number): Promise<str
 }
 
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
+  const page = "mainFrame" in within ? within : within.page();
   const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
+  const shown = await settledState("the row's filter", [
+    ["trigger", trigger],
+    ["sheet", sheetGroup(page, "Filter")],
+  ]);
+  if (shown === "sheet") {
+    await hidePhoneOptions(page);
+    return;
+  }
   await setExpanded("the row's filter trigger", trigger, "shut");
 }
 

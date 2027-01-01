@@ -874,16 +874,23 @@ test.describe("the middle-width Inbox", () => {
         drawn.and(page.getByRole("button", { exact: true, name: "Mark all read" })),
         `${width}px: the unread reply offers Mark all read`
       ).toBeVisible();
-      await expect(drawn, `${width}px: Filter, Mark all read, View and More`).toHaveCount(4);
+      await expect(drawn, `${width}px: Mark all read and More`).toHaveCount(2);
+      await expect(
+        page.getByRole("dialog", { name: "Inbox options" }).locator("[data-field-row]").first(),
+        `${width}px: the Filter and View rows`
+      ).toBeVisible();
       await nextFrames(page);
       const heights = await drawn.evaluateAll((faces) =>
         faces.map((face) => Math.round(face.getBoundingClientRect().height))
       );
-      expect(heights, `${width}px: the four heights`).toEqual([high, high, high, high]);
+      expect(heights, `${width}px: the two heights`).toEqual([high, high]);
       const findings: string[] = [];
-      for (const button of buttons)
+      for (const button of [
+        ...buttons,
+        '[role="dialog"][aria-label="Inbox options"] [data-field-row]',
+      ])
         findings.push(...(await designFindings(page, button, "presses")));
-      expect(findings, `${width}px: presses on each of the four`).toEqual([]);
+      expect(findings, `${width}px: presses on each button and row`).toEqual([]);
     }
   });
 
@@ -976,7 +983,12 @@ test.describe("the middle-width Inbox", () => {
         expect(events).toContain("native click Filter · 9");
         await expect(filter).toHaveAttribute("aria-expanded", "true");
         const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
-        await expect(panel.getByRole("button", { name: /^Remove .* filter$/ })).toHaveCount(9);
+        for (const [name, value] of [
+          ["Filter by type", /^Type(?!Any$)./],
+          ["Filter by priority", /^Priority(?!Any$)./],
+        ] as const) {
+          await expect(panel.getByRole("button", { exact: true, name })).toHaveText(value);
+        }
         await expect(panel.getByRole("group", { name: "Inbox section" })).toBeVisible();
         await page.keyboard.press("Escape");
         await expect(panel).toHaveCount(0);

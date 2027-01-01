@@ -93,26 +93,44 @@ async function tickField(
   await page.keyboard.press("Enter");
   const list = listOf(field);
   await expect(list, `k-filter-keys: ${place}, Enter opens the field's list`).toBeVisible();
-  const address = page.url();
-  const choices = list.getByRole("listbox");
-  await page.keyboard.type(typed);
-  await expect(
-    choices,
-    `k-filter-keys: ${place}, letters and digits typed in the list stay in it`
-  ).toBeFocused();
-  expect(page.url(), `k-filter-keys: ${place}, a typed key moved the page`).toBe(address);
-  const wanted = list.getByRole("option", { name: option });
-  const wantedId = await wanted.getAttribute("id");
-  for (let step = 0; step < 8; step += 1) {
-    if ((await choices.getAttribute("aria-activedescendant")) === wantedId) break;
+  await expect(list.getByRole("option").first()).toBeVisible();
+  const search = list.getByRole("combobox");
+  if ((await search.count()) > 0) {
+    await page.keyboard.type(typed);
+    const options = list.getByRole("option");
+    await expect(
+      options,
+      `k-filter-keys: ${place}, typing narrows the list to one value`
+    ).toHaveCount(1);
+    await expect(options).toHaveAccessibleName(option);
     await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(
+      options,
+      `k-filter-keys: ${place}, ArrowDown and Enter turn the value on`
+    ).toHaveAttribute("aria-selected", "true");
+  } else {
+    const address = page.url();
+    const choices = list.getByRole("listbox");
+    await page.keyboard.type(typed);
+    await expect(
+      choices,
+      `k-filter-keys: ${place}, letters and digits typed in the list stay in it`
+    ).toBeFocused();
+    expect(page.url(), `k-filter-keys: ${place}, a typed key moved the page`).toBe(address);
+    const wanted = list.getByRole("option", { name: option });
+    const wantedId = await wanted.getAttribute("id");
+    for (let step = 0; step < 8; step += 1) {
+      if ((await choices.getAttribute("aria-activedescendant")) === wantedId) break;
+      await page.keyboard.press("ArrowDown");
+    }
+    await expect(choices).toHaveAttribute("aria-activedescendant", wantedId ?? "");
+    await page.keyboard.press("Enter");
+    await expect(
+      wanted,
+      `k-filter-keys: ${place}, ArrowDown and Enter turn the value on`
+    ).toHaveAttribute("aria-selected", "true");
   }
-  await expect(choices).toHaveAttribute("aria-activedescendant", wantedId ?? "");
-  await page.keyboard.press("Enter");
-  await expect(
-    wanted,
-    `k-filter-keys: ${place}, ArrowDown and Enter turn the value on`
-  ).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Escape");
   await expect(list, `k-filter-keys: ${place}, Escape closes the field's list`).toBeHidden();
   await expect(

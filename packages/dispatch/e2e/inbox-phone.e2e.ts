@@ -150,8 +150,9 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
 
     const options = bar.getByRole("button", { exact: true, name: "Inbox options" });
     await options.click();
-    for (const name of ["Filter", "View"]) {
-      await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
+    const sheet = page.getByRole("dialog", { name: "Inbox options" });
+    for (const name of ["Filter", "List"]) {
+      await expect(sheet.getByRole("group", { exact: true, name })).toBeVisible();
     }
     await expect(
       page
@@ -159,7 +160,7 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
         .getByRole("button", { exact: true, name: "Done" })
     ).toHaveAttribute("aria-pressed", "false");
     await options.click();
-    await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
+    await expect(sheet).toHaveCount(0);
   } finally {
     await alice.close();
   }

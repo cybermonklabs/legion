@@ -140,33 +140,30 @@ test("the Inbox makes every active filter reachable in the overflow or Filter pa
 
     await page.goto(NINE_NARROWINGS);
     await expect(firstRow).toBeVisible();
-    await showPhoneOptions(page);
-    await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
-    // Filter's count was waited for above, so the bar is drawn, and its width follows the
-    // viewport this turn set at its top.
-    const width = await row.evaluate((node) => node.getBoundingClientRect().width);
-    if (width >= NARROW_BELOW) {
-      await chipsInLineAndPanel(row, 9, at);
+    if (isPhone(page)) {
+      await expect(row.getByRole("button", { name: "Inbox options" })).toHaveAttribute(
+        "aria-description",
+        "9 active filters"
+      );
     } else {
-      if (isPhone(page)) {
-        await expect(row.getByRole("button", { name: "Inbox options" })).toHaveAttribute(
-          "aria-description",
-          "9 active filters"
-        );
-      } else {
-        await expect(trigger, `${at}: Filter's badge`).toHaveText("9");
-      }
-      await expect(
-        control(row, CONTROL.chip),
-        `${at}: chips stand in the narrow bar's line`
-      ).toHaveCount(0);
-      const panel = await openFilterPanel(page, main);
-      await expect(
-        panel.getByRole("button", { name: REMOVE_CHIP }),
-        `${at}: the Filter panel does not list the nine narrowings`
-      ).toHaveCount(9);
-      await closeControlPanel(main);
+      await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
     }
+    await expect(control(row, CONTROL.chip), `${at}: chips stand in the Inbox's bar`).toHaveCount(
+      0
+    );
+    const panel = await openFilterPanel(page, main);
+    for (const [name, value] of [
+      ["Filter by type", "TypeQuestion, Approval"],
+      ["Filter by priority", "PriorityP0, P1, P2"],
+      ["Filter by urgency", /^Urgency(?!Any$)./],
+      ["Filter by project", /^Project(?!Any$)./],
+    ] as const) {
+      await expect(
+        panel.getByRole("button", { exact: true, name }),
+        `${at}: the Filter panel does not show the narrowing of ${name}`
+      ).toHaveText(value);
+    }
+    await closeControlPanel(main);
     const scrolling = await row.evaluate(sidewaysScrollers);
     sideways.push(...scrolling.map((box) => `${at}: ${box}`));
   }

@@ -13,7 +13,7 @@ import {
   listIssueMessages,
   markThreadRead,
 } from "./api";
-import { displayChoice, displayTrigger } from "./filters";
+import { displayChoice, displayField, displayTrigger } from "./filters";
 import { settledScrollTop } from "./frames";
 import { showPhoneOptions } from "./inbox-filter";
 import {
@@ -205,12 +205,14 @@ async function switchBothWays(
   await expect(trigger, "the View menu before it opens").toHaveAttribute("aria-expanded", "false");
   await scriptClick(trigger);
   await expect(menu).toHaveCount(1);
+  const row = displayField(menu, "Thread order");
   for (const order of orders) {
-    const choice = displayChoice(menu, "Thread order", order);
-    await scriptClick(choice);
+    await expect(row).toHaveAttribute("aria-expanded", "false");
+    await scriptClick(row);
+    await scriptClick(displayChoice(menu, "Thread order", order));
     await expectAfterSwitch(order);
     await expect(menu, `the View menu after ${order}`).toBeVisible();
-    await expect(choice).toBeChecked();
+    await expect(row).toHaveText(`Thread order${order === "newest" ? "Newest" : "Oldest"} first`);
   }
   await scriptClick(trigger);
   await expect(menu).toHaveCount(0);
