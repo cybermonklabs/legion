@@ -1014,7 +1014,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The row names each program that the call is for; the names are shown in the document and give no right.
   The index `GET /api/v2`, the public OpenAPI documents, the capability check and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone.
   They change together with the program that calls them, so they carry no promise to another client.
-  `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreFewAndEachNamesItsPrograms` holds their number down: a call that a public one can answer belongs there.
+  `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
+  The server does not start with such an address that names no program, or whose path values are not those of its row.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
