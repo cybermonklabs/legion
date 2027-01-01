@@ -260,3 +260,48 @@ func TestAReaperPassThatIsEndedWhileItRecordsEndsThere(t *testing.T) {
 		t.Errorf("the pass answered %+v (%v), recorded %q and logged %q; want it to end at its first record with no line for a role", sweep, err, calls.freed, logs.String())
 	}
 }
+
+// TestARemovalOfAllWhoseRecordDoesNotStoreNamesTheRoleOnlyToACallerWhoMayKnowOfIt removes all of a
+// session's interests while the record of its role cannot be made. Who may not know of the role hears no
+// more than after a claim that cannot be deleted.
+func TestARemovalOfAllWhoseRecordDoesNotStoreNamesTheRoleOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
+	t.Parallel()
+	const role, holder = "PRIV.reviewer", "ses_freeing_unnamed"
+	notStored := errors.New("the record of role " + role + " did not store")
+	for way, open := range map[string]func(t *testing.T) *Registry{
+		"the view names it": func(t *testing.T) *Registry { return releasableRoleClaim(t, role, holder, roleClaimInstance) },
+		"a scan finds it": func(t *testing.T) *Registry {
+			reg, _ := unreadableRoleBucketRegistry(t, holder, []string{role})
+			return reg
+		},
+	} {
+		for _, row := range []struct {
+			name  string
+			holds bool
+			err   error
+		}{
+			{"the caller may not know of it", false, nil},
+			{"nobody can say whether the caller may", false, errors.New("unread")},
+			{"the caller may know of it", true, nil},
+		} {
+			t.Run(way+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				reg := open(t)
+				calls := &freeingCalls{before: func(string, string) error { return notStored }}
+				calls.follow(reg)
+				release := releasedByItsProcess
+				release.Rule = func(string) (bool, error) { return row.holds, row.err }
+				_, err := reg.Remove(t.Context(), holder, nil, release, nil)
+				if !errors.Is(err, notStored) {
+					t.Fatalf("answered %v, want the cause %v", err, notStored)
+				}
+				if named := strings.Contains(err.Error(), role); named != row.holds {
+					t.Errorf("answered %q, want the role named: %t", err, row.holds)
+				}
+				if !row.holds && err.Error() != ErrUnnamedRole.Error() {
+					t.Errorf("answered %q, want %q and no more", err, ErrUnnamedRole)
+				}
+			})
+		}
+	}
+}
