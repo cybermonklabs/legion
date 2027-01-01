@@ -142,6 +142,9 @@ Seed in this order:
 6. `seed-finish -pg <url>` waits until Dispatch has indexed both.
    It waits for meaning search only with `-url` and `-token-file` as well.
 
+`stack.sh seed` gives the baseline issues lists of more than one page with `seed-refs`, which these steps leave out.
+So two rows of its mix, 5.7 of 120.7 requests, read first pages that no reader asks for: such a step is close to one with those lists, and not equal to it.
+
 A step at factor f adds f times the loop's load (3.5 writes, 38.5 reads and 1.75 unit sessions a second) to production's own 4 writes and 60 reads a second.
 At factor 2 that is:
 
@@ -169,7 +172,8 @@ A line with an encoding is a form of the issue list, read to its last byte by a 
 `trees` asks for display trees (`Dispatch-Trees: 1`).
 `whole`, on a form of `GET /api/v1/issues`, checks each body's keys and count, and has the mix take its lines in turn, not at random; with `readers=<n>` and weight 0, n slow readers send the line through the window's last 5 minutes, at 1 MB a second each.
 The ask, comment, document and reference placeholders need a seed made with `--asks-census`.
-`{later_page}` is the offset of a page after the first of `{key}`'s or `{key_ref}`'s list: a run that sends the mix counts the pages of each seeded issue before the load, unmeasured, and each request reads one of them.
+`{later_page}` is the offset of a page after the first of `{key}`'s or `{key_ref}`'s list: a run that sends the mix counts the pages of each of the step's issues before the load, unmeasured, and each request reads one of them.
+Where none of those issues has one, and for the loop seed's issues, the row reads the first page; `TABLES.md` shows the count beside the row.
 `GET-IF` sends the reader's last ETag, and its 304s are answers; the validators are primed before the load, unmeasured.
 `loadgen issue-list-forms` prints each line as the client renders it.
 

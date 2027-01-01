@@ -4,13 +4,20 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestRouteMixRendersEachPlaceholder(t *testing.T) {
@@ -112,41 +119,215 @@ func TestALaterPageRowDrawsEachPageAfterTheFirst(t *testing.T) {
 	if path := mix.Routes[1].render(issue("LGA-4"), "LGA", rng, ""); path != "/api/v2/issues/LGA-4" {
 		t.Errorf("a row with no later page reads %s, want the issue that the step drew", path)
 	}
-	if err := mix.readLaterPages(t.Context(), a, []seedIssue{issue("LGA-2"), issue("LGA-4")}); err == nil || !strings.Contains(err.Error(), "none of the seed's 2 issues has one") {
-		t.Errorf("a seed whose lists all fit one page: %v, want a refusal", err)
+	if err := mix.readLaterPages(t.Context(), a, []seedIssue{issue("LGA-2"), issue("LGA-4")}); err != nil {
+		t.Errorf("issues whose lists all fit one page: %v, want the run to go on", err)
 	}
-	if err := checkRouteMixSeed(mix, &loopSeed{}); err == nil || !strings.Contains(err.Error(), "{later_page}") {
-		t.Errorf("a loop seed with a row of later pages: %v, want a refusal that names the placeholder", err)
+	if path, want := mix.Routes[0].render(issue("LGA-4"), "LGA", rng, ""), "/api/v2/issues/LGA-4"+strings.Replace(list, "{artifact_id}", "spec-of-LGA-4", 1)+"0"; path != want {
+		t.Errorf("the row with no page to draw from reads %s, want the first page of the issue that the step drew, %s", path, want)
 	}
 }
 
-func TestAStepCountsTheLaterPagesOfTheMixesItSendsAlone(t *testing.T) {
-	t.Parallel()
+func laterPageStep(t *testing.T, loop *loopSeed, issues, sessions int, requests float64) (*step, *logtest.Buffer) {
+	t.Helper()
 	mix, err := loadRouteMix("")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := checkRouteMixSeed(mix, loop); err != nil {
+		t.Fatalf("the default mix over the step's seed: %v", err)
+	}
+	name, sf := populationBaseline, seedFile{Projects: []string{"LGA"}}
+	for n := range issues {
+		sf.Issues = append(sf.Issues, seedIssue{Key: "LGA-" + strconv.Itoa(n+1), Project: "LGA", ArtifactID: "spec"})
+	}
+	if loop != nil {
+		name, sf = populationLoop, loop.seedFile()
+	}
+	logged := new(logtest.Buffer)
+	return &step{lg: log.New(logged, "", 0), pops: []*population{
+		newPopulation(name, "seed.json", sf, loop, eventMix{}, mix, 0, requests, eventStream, requestStream, sessions)}}, logged
+}
+
+func drawPagedReads(t *testing.T, st *step) map[string]int {
+	t.Helper()
+	drawn := map[string]int{}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 20_000 {
+		rt, path := st.requestPath(st.pops[0], rng, 0)
+		if strings.Contains(path, "{") {
+			t.Fatalf("%s sends the placeholder itself: %s", rt.Name, path)
+		}
+		if !rt.readsLaterPages() {
+			continue
+		}
+		u, err := url.Parse(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := strconv.Atoi(u.Query().Get("offset")); err != nil {
+			t.Fatalf("%s sends %s, want a number as its offset", rt.Name, path)
+		}
+		drawn[strings.Split(u.Path, "/")[4]+" "+u.Query().Get("offset")]++
+	}
+	if len(drawn) == 0 {
+		t.Fatal("no request of a row that reads later pages was drawn")
+	}
+	return drawn
+}
+
+func TestAStepDrawsTheLaterPagesOfTheIssuesItHolds(t *testing.T) {
+	t.Parallel()
+	const issues, sessions = 400, 100
 	for _, tc := range []struct {
 		name     string
 		requests float64
-		refused  bool
+		longList int
+		pages    int
 	}{
-		{"a replay, or a step of writes", 0, false},
-		{"a step that sends the mix", 1, true},
+		{"no list of the seed has a later page, as without seed-refs", 1, 0, 0},
+		{"only an issue that the step does not hold has one", 1, sessions + 1, 0},
+		{"an issue of the step has one", 1, sessions, 1},
+		{"a replay, or a step of writes, which sends no read", 0, sessions, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var reads atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				reads.Add(1)
-				_, _ = io.WriteString(w, `{"items":[],"total":200}`)
+				n, _ := strconv.Atoi(strings.TrimPrefix(strings.Split(r.URL.Path, "/")[4], "LGA-"))
+				if n > sessions {
+					t.Errorf("the step counted the pages of LGA-%d, which it does not hold", n)
+				}
+				total := 200
+				if n == tc.longList {
+					total = 201
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": []int{}, "total": total})
 			}))
 			defer srv.Close()
-			st := &step{pops: []*population{{requests: tc.requests, routes: mix, sf: seedFile{Issues: []seedIssue{{Key: "LGA-1", Project: "LGA"}}}}}}
-			err := st.readLaterPages(t.Context(), newAPI(srv.URL, "token", 1))
-			if refused := err != nil; refused != tc.refused || (reads.Load() > 0) != tc.refused {
-				t.Errorf("a seed whose lists all fit one page: %d reads and %v, want a refusal: %t", reads.Load(), err, tc.refused)
+			st, logged := laterPageStep(t, nil, issues, sessions, tc.requests)
+			if err := st.readLaterPages(t.Context(), newAPI(srv.URL, "token", 1)); err != nil {
+				t.Fatalf("%v, want the run to go on", err)
+			}
+			if tc.requests == 0 {
+				if reads.Load() > 0 || logged.String() != "" {
+					t.Errorf("a population that does not send the mix read %d lists and said %q", reads.Load(), logged.String())
+				}
+				return
+			}
+			if said := " has " + strconv.Itoa(tc.pages) + " later pages "; strings.Count(logged.String(), said) != 2 {
+				t.Errorf("the run said %q, want %q of each of the two rows", logged.String(), said)
+			}
+			drawn := drawPagedReads(t, st)
+			if tc.pages == 1 && (len(drawn) != 1 || drawn["LGA-"+strconv.Itoa(tc.longList)+" 200"] == 0) {
+				t.Errorf("the rows read %v, want the one later page alone", drawn)
+			}
+			for page := range drawn {
+				key, offset, _ := strings.Cut(page, " ")
+				if n, _ := strconv.Atoi(strings.TrimPrefix(key, "LGA-")); n > sessions || tc.pages == 0 && offset != "0" {
+					t.Errorf("a row reads %s, want the first page of an issue that the step holds", page)
+				}
 			}
 		})
+	}
+}
+
+func TestACountOfLaterPagesThatIsNotAnsweredStopsTheRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"a refusal", http.StatusForbidden, `{"code":"FORBIDDEN"}`},
+		{"no list", http.StatusOK, `{"total":201}`},
+		{"no total", http.StatusOK, `{"items":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			st, _ := laterPageStep(t, nil, 1, 1, 1)
+			if err := st.readLaterPages(t.Context(), newAPI(srv.URL, "token", 1)); err == nil || !strings.Contains(err.Error(), "count the pages of") {
+				t.Errorf("the run went on with %v, want it stopped", err)
+			}
+		})
+	}
+}
+
+func TestTheLoopSeedsReadsOfTheDefaultMixAskForTheFirstPage(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("the run counted %s, of which the loop's reads draw no page", r.URL)
+	}))
+	defer srv.Close()
+	st, logged := laterPageStep(t, routeLoopSeed(), 0, 1, 1)
+	if err := st.readLaterPages(t.Context(), newAPI(srv.URL, "token", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(logged.String(), " has 0 later pages ") != 2 {
+		t.Errorf("the run said %q, want that neither of the two rows has a later page", logged.String())
+	}
+	if drawn := drawPagedReads(t, st); len(drawn) != 1 || drawn["LOOP-1 0"] == 0 {
+		t.Errorf("the rows read %v, want the first page of the seed's one proposal", drawn)
+	}
+}
+
+func TestARunOfTheLoopSeedAloneIsNotRefusedForTheMixItDoesNotSend(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("LOADTEST_ROOT", dir)
+	seed, err := json.Marshal(routeLoopSeed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopSeedFile, token := filepath.Join(dir, "loopseed.seed.json"), filepath.Join(dir, "token")
+	if err := errors.Join(os.WriteFile(loopSeedFile, seed, 0o600), os.WriteFile(token, []byte("fixture-token"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	const unreached = "http://127.0.0.1:1"
+	err = runLoad([]string{"-allow-foreign", "-url", unreached, "-listener", unreached, "-nats", "nats://127.0.0.1:1", "-nats-mon", unreached,
+		"-pprof", unreached, "-pg", "postgres://postgres@127.0.0.1:1/dispatch", "-token-file", token, "-listener-token-file", token,
+		"-loop-seed", loopSeedFile, "-event-mix", "comment=1", "-events", "1", "-requests", "0", "-sessions", "1", "-live-stale", "-1",
+		"-out", filepath.Join(dir, "step")})
+	if err == nil || !strings.Contains(err.Error(), "-live-stale must be 0 to -live") {
+		t.Errorf("the run ended with %v, want it past its seed and its mix, at the -live-stale that the test broke", err)
+	}
+}
+
+func TestTheCountOfLaterPagesStandsBesideItsRow(t *testing.T) {
+	t.Parallel()
+	for _, pages := range []int{0, 1234} {
+		st, _ := laterPageStep(t, nil, 1, 1, 1)
+		p := st.pops[0]
+		p.reqs = &requestLoad{routes: map[string]routeSchedule{}}
+		for i := range p.routes.Routes {
+			rt := &p.routes.Routes[i]
+			if rt.readsLaterPages() {
+				rt.laterPages = make([]laterPage, pages)
+			}
+			p.rs = append(p.rs, reqRec{route: rt.Name, status: http.StatusOK})
+		}
+		for name, sum := range map[string]requestsSummary{
+			"the step":       st.summarizeSent(p.rs, 0, 1),
+			"the population": st.populationSummaries(nil, nil, nil, nil, 1)[0].Requests,
+		} {
+			b, err := json.Marshal(sum)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := `"later_pages":` + strconv.Itoa(pages); strings.Count(string(b), want) != 2 || strings.Count(string(b), "later_pages") != 2 {
+				t.Errorf("%s: summary.json holds %s, want %s at the two rows alone", name, b, want)
+			}
+		}
+		var md markdown
+		routesTable(&md, []stepData{{name: "one", sum: summary{Requests: st.summarizeSent(p.rs, 0, 1)}}})
+		rows, want := md.String(), "(0/1; later pages "+num(float64(pages), 0)+")"
+		if strings.Count(rows, want) != 2 || strings.Count(rows, "(0/1)") != len(p.routes.Routes)-2 {
+			t.Errorf("TABLES.md holds\n%s\nwant %q at the two rows alone", rows, want)
+		}
 	}
 }
 
