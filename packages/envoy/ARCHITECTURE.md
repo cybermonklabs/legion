@@ -4216,6 +4216,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It answers help and `--version`, parses the server's own options, and refuses every other word before the server reads a setting or starts, so a job that names a word an old image lacks never boots that image.
   It imports the standard library alone, so a server links no cobra.
   It also holds what a program with commands shares with a server: the parse state and the settings accessor that refuses a read before parsing ends in a `testhooks` build, the logger constructor over the program's own handler, and the build identity.
+- `clitest`, at this module's root, checks a command-line program against the CLI contract from a Go test: `Conformance` for a command tree, `SensitiveConformance` for a program in sensitive mode, `ServerConformance` for a server on `serverentry`, and `ReadBoundaryConformance`, which traces a program with strace on Linux and fails when it reads a file or opens a connection before its arguments are parsed.
+  A host that cannot prove conformance, such as one with no strace, fails the test with UNKNOWN.
+  Its fixture programs under `testdata` import cobra and pflag, and `go mod tidy` reads no package under `testdata`, so `fixture_modules.go`, which a build tag that no build sets excludes from every build, imports both and keeps them in this module's requirements.
+  Bazel builds strace from pinned source (`//bazel/tools:strace`) and gives it to the test as `LEGION_STRACE`.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the push that tells it of mail, the calls of session mail, the reference of a CI event and the read of its text, the role service's send, its hand-over to a listener, its question to one who holds a role, and its chain request and answer) and imports the standard library alone.
   Fan-out's copy headers and bodies, gap entries and checkpoint values are generated from `packages/contracts`, with shared vectors that both languages read.
