@@ -15,7 +15,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -243,8 +242,6 @@ export function BroadcastComposer({
           optionLabel={capabilityLabel}
           options={DELIVERY_CAPABILITIES}
           searchLabel="Search delivery modes"
-          size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
           value={delivery}
         />
       </div>

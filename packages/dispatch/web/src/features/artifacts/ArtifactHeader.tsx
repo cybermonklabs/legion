@@ -12,7 +12,6 @@ import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../th
 import {
   card,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   pressClearance,
@@ -182,50 +181,51 @@ export function ArtifactHeader({
                 className={`flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
               >
                 <span aria-hidden="true">Version</span>
-                <MultiSelect
-                  afterOptions={afterOptions}
-                  emptyMessage="No version matches that."
-                  label="Version"
-                  mode="single"
-                  onOpenChange={setVersionsOpen}
-                  onPick={(value) => {
-                    if (value === shown) return;
-                    const picked = value === "" ? undefined : Number(value);
-                    navigate(
-                      agentSession !== undefined
-                        ? buildReferencePath(documentRoute(artifact, picked))
-                        : artifact.issue_key === null
-                          ? buildProjectPath({
-                              kind: "document",
-                              project: artifact.project,
-                              slug: artifact.slug,
-                              version: picked,
-                            })
-                          : buildIssuePath({
-                              key: artifact.issue_key,
-                              kind: "artifact",
-                              slug: artifact.slug,
-                              version: picked,
-                            }),
-                      { replace: false }
-                    );
-                  }}
-                  onScrollEnd={onScrollEnd}
-                  open={versionsOpen}
-                  optionDetail={(value) =>
-                    toolbar?.approvedVersion !== undefined &&
-                    value === String(toolbar.approvedVersion)
-                      ? "Approved"
-                      : undefined
-                  }
-                  optionLabel={(value) =>
-                    value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
-                  }
-                  options={["", ...versions.map((item) => String(item.number))]}
-                  searchLabel="Search versions"
-                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded-md border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
-                  value={shown}
-                />
+                <div className="flex min-w-0 max-w-56">
+                  <MultiSelect
+                    afterOptions={afterOptions}
+                    emptyMessage="No version matches that."
+                    label="Version"
+                    mode="single"
+                    onOpenChange={setVersionsOpen}
+                    onPick={(value) => {
+                      if (value === shown) return;
+                      const picked = value === "" ? undefined : Number(value);
+                      navigate(
+                        agentSession !== undefined
+                          ? buildReferencePath(documentRoute(artifact, picked))
+                          : artifact.issue_key === null
+                            ? buildProjectPath({
+                                kind: "document",
+                                project: artifact.project,
+                                slug: artifact.slug,
+                                version: picked,
+                              })
+                            : buildIssuePath({
+                                key: artifact.issue_key,
+                                kind: "artifact",
+                                slug: artifact.slug,
+                                version: picked,
+                              }),
+                        { replace: false }
+                      );
+                    }}
+                    onScrollEnd={onScrollEnd}
+                    open={versionsOpen}
+                    optionDetail={(value) =>
+                      toolbar?.approvedVersion !== undefined &&
+                      value === String(toolbar.approvedVersion)
+                        ? "Approved"
+                        : undefined
+                    }
+                    optionLabel={(value) =>
+                      value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
+                    }
+                    options={["", ...versions.map((item) => String(item.number))]}
+                    searchLabel="Search versions"
+                    value={shown}
+                  />
+                </div>
               </div>
             ) : null}
             {toolbar === undefined ? null : (

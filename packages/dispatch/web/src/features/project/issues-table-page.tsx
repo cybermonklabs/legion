@@ -24,7 +24,6 @@ import { useAddressUpdate } from "../../lib/page-address";
 import { issueStatusScale } from "../../theme/classes";
 import {
   borderDefault,
-  surfaceBg,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -450,23 +449,23 @@ export function IssueTableSelection({
       </StepButton>
       {}
       <span className="flex min-w-0 max-w-full items-center gap-2">
-        <MultiSelect
-          ariaDisabled={busy}
-          emptyMessage={epics.length === 0 ? "No epics yet." : "No epic matches that."}
-          label="Move to epic"
-          mode="single"
-          onOpenChange={(next) => setPicking(next && !busy)}
-          onPick={(picked) => {
-            if (!busy) setEpic(picked);
-          }}
-          open={picking}
-          optionLabel={(key) => epicTitles.get(key)}
-          options={epics.map((option) => option.key)}
-          searchLabel="Search epics"
-          size="compact"
-          triggerClassName={`min-w-0 max-w-60 rounded-lg border text-left refused:opacity-40 ${borderDefault} ${surfaceBg}`}
-          value={epic === "" ? undefined : epic}
-        />
+        <span className="flex min-w-0 max-w-60">
+          <MultiSelect
+            ariaDisabled={busy}
+            emptyMessage={epics.length === 0 ? "No epics yet." : "No epic matches that."}
+            label="Move to epic"
+            mode="single"
+            onOpenChange={(next) => setPicking(next && !busy)}
+            onPick={(picked) => {
+              if (!busy) setEpic(picked);
+            }}
+            open={picking}
+            optionLabel={(key) => epicTitles.get(key)}
+            options={epics.map((option) => option.key)}
+            searchLabel="Search epics"
+            value={epic === "" ? undefined : epic}
+          />
+        </span>
         <StepButton
           onClick={() => {
             const into = epic;

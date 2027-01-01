@@ -1,7 +1,7 @@
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, type RefObject, useState } from "react";
 import { textSecondaryOnCanvas } from "../theme/shell-classes";
-import { CONTROL, type ControlSize } from "./control-names";
+import { CONTROL } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
 import { StepButton } from "./StepButton";
@@ -18,7 +18,6 @@ export interface PagerProps<TData> extends PagerOptions {
   readonly loading?: boolean;
   readonly unread?: string;
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
-  readonly size?: ControlSize;
 }
 
 const sentence = (word: string) => `${word.charAt(0).toLocaleUpperCase()}${word.slice(1)}`;
@@ -29,7 +28,6 @@ export function Pager<TData>({
   noun,
   pageSizes,
   pagerRef,
-  size = "comfortable",
   table,
   testId,
   unread,
@@ -99,7 +97,6 @@ export function Pager<TData>({
         }
         options={pageSizes.map(String)}
         searchLabel="Search page sizes"
-        size={size}
         value={String(pageSize)}
       />
     </div>

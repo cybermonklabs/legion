@@ -4,6 +4,9 @@ import {
   type ListboxSearchProps,
   PaletteEnd,
   PaletteScope,
+  PickerTrigger,
+  type PickerTriggerLook,
+  type PickerTriggerProps,
   type RestoreFocus,
   scrollToShow,
   shownSpan,
@@ -24,15 +27,8 @@ import {
 
 import { appKeymap } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { pageHairBorder, pagePaperBg } from "../theme/classes";
-import {
-  borderDefault,
-  pageLineBorder,
-  pageMutedText,
-  surfaceMutedBg,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
-import { type ControlName, type ControlSize, controlPadding } from "./control-names";
+import { pageHairBorder } from "../theme/classes";
+import type { ControlName, ControlSize } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
 import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
@@ -97,17 +93,11 @@ export interface ListMarks {
 
 export const CONTROL_NAME_ATTRIBUTE = "data-control-name";
 
-const ON_PAGE = {
-  panel: pageHairBorder,
-  trigger: `min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
-} as const;
-
 interface SharedProps {
   readonly afterOptions?: ReactNode;
   readonly anchorRef?: RefObject<HTMLElement | null>;
   readonly canCreate?: (value: string) => boolean;
   readonly children?: ReactNode;
-  readonly chevron?: boolean;
   readonly createLabel?: (value: string) => string;
   readonly disabledOption?: { readonly label: string; readonly value: string };
   readonly control?: ControlName;
@@ -131,13 +121,10 @@ interface SharedProps {
   readonly searchInvalid?: boolean;
   readonly searchLabel: string;
   readonly searchPlaceholder?: string;
-  readonly size?: ControlSize;
   readonly staysPut?: boolean;
   readonly triggerAriaLabel?: string;
-  readonly triggerClassName?: string;
   readonly triggerDescribedBy?: string;
   readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
-  readonly triggerTextClassName?: string;
   readonly triggerTitle?: string;
   readonly wholeWords?: boolean;
 }
@@ -160,12 +147,37 @@ interface SingleProps extends SharedProps {
   readonly value?: string;
 }
 
-type TriggerFace =
-  | { readonly disabled?: boolean; readonly triggerGlyph?: undefined }
-  | {
-      readonly disabled?: undefined;
-      readonly triggerGlyph: { readonly icon: IconName; readonly tinted: boolean };
-    };
+interface DrawnFace {
+  readonly disabled?: boolean | undefined;
+  readonly triggerGlyph?: undefined;
+}
+
+interface SharedFace extends DrawnFace {
+  readonly chevron?: undefined;
+  readonly triggerClassName?: undefined;
+  readonly triggerLook?: PickerTriggerLook;
+  readonly triggerSizing?: PickerTriggerProps["sizing"];
+  readonly triggerTextClassName?: undefined;
+}
+
+interface OwnFace extends DrawnFace {
+  readonly chevron?: boolean;
+  readonly triggerClassName: string;
+  readonly triggerLook?: undefined;
+  readonly triggerSizing?: undefined;
+  readonly triggerTextClassName?: string | undefined;
+}
+
+interface GlyphFace extends Omit<SharedFace, "disabled" | "triggerGlyph"> {
+  readonly disabled?: undefined;
+  readonly triggerGlyph: {
+    readonly icon: IconName;
+    readonly size?: ControlSize | undefined;
+    readonly tinted: boolean;
+  };
+}
+
+type TriggerFace = SharedFace | OwnFace | GlyphFace;
 
 export type MultiSelectProps = (MultipleProps | SingleProps) & TriggerFace;
 
@@ -199,12 +211,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     searchInvalid,
     searchLabel,
     searchPlaceholder = searchLabel,
-    size,
     staysPut,
     triggerAriaLabel,
     triggerClassName,
     triggerDescribedBy,
     triggerGlyph,
+    triggerLook,
+    triggerSizing = "content",
     triggerTextClassName = "",
     triggerTitle,
     wholeWords,
@@ -222,14 +235,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const id = useId();
   const panelId = `${id}-panel`;
   const tooltips = useTooltips();
-  const trigger =
-    triggerClassName === undefined
-      ? tooltips
-        ? `rounded-lg border text-sm font-semibold ${controlPadding[size ?? "comfortable"]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`
-        : ON_PAGE.trigger
-      : size === undefined
-        ? triggerClassName
-        : `${controlPadding[size]} ${triggerClassName}`;
   const listboxId = `${id}-options`;
   const errorId = `${id}-error`;
   const nameId = `${id}-name`;
@@ -627,7 +632,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         glyph={triggerGlyph.icon}
         glyphOnly
         label={label}
-        size={size}
+        size={triggerGlyph.size}
         tone={triggerGlyph.tinted ? "tint" : "quiet"}
       />
     ) : (
@@ -637,49 +642,66 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             {triggerName}
           </span>
         ) : null}
-        {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that shows its value and takes a class of its own from each caller; the design package has no part with those looks */}
-        <button {...pressed} className={trigger} disabled={disabled} type="button">
-          {chevron ? (
-            <span
-              className="flex min-w-0 grow items-center gap-1"
-              id={single ? shownId : undefined}
-            >
-              {tooltips ? (
-                <TruncatedText
-                  className={`min-w-0 grow ${triggerTextClassName}`}
-                  title={triggerTitle ?? pickedLabel}
-                >
-                  {triggerText}
-                </TruncatedText>
-              ) : (
-                <span className={`min-w-0 grow [overflow-wrap:anywhere] ${triggerTextClassName}`}>
-                  {triggerText}
-                </span>
-              )}
-              <ChevronIcon expanded={open} />
-            </span>
-          ) : single ? (
-            <span
-              className={triggerTextClassName === "" ? undefined : triggerTextClassName}
-              id={shownId}
-            >
-              {triggerText}
-            </span>
-          ) : (
-            triggerText
-          )}
-        </button>
+        {triggerClassName === undefined ? (
+          <PickerTrigger
+            {...pressed}
+            disabled={disabled}
+            look={triggerLook}
+            sizing={triggerSizing}
+            wordsId={single ? shownId : undefined}
+            wordsTitle={triggerTitle ?? pickedLabel}
+          >
+            {triggerText}
+          </PickerTrigger>
+        ) : (
+          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: the badges and the plain triggers, which take a class of their own from each caller; the design package's PickerTrigger has no such look yet
+          <button {...pressed} className={triggerClassName} disabled={disabled} type="button">
+            {chevron ? (
+              <span
+                className="flex min-w-0 grow items-center gap-1"
+                id={single ? shownId : undefined}
+              >
+                {tooltips ? (
+                  <TruncatedText
+                    className={`min-w-0 grow ${triggerTextClassName}`}
+                    title={triggerTitle ?? pickedLabel}
+                  >
+                    {triggerText}
+                  </TruncatedText>
+                ) : (
+                  <span className={`min-w-0 grow [overflow-wrap:anywhere] ${triggerTextClassName}`}>
+                    {triggerText}
+                  </span>
+                )}
+                <ChevronIcon expanded={open} />
+              </span>
+            ) : single ? (
+              <span
+                className={triggerTextClassName === "" ? undefined : triggerTextClassName}
+                id={shownId}
+              >
+                {triggerText}
+              </span>
+            ) : (
+              triggerText
+            )}
+          </button>
+        )}
       </>
     );
 
   return (
     <>
-      {anchorRef === undefined ? ownTrigger : null}
+      {anchorRef !== undefined ? null : tooltips ? (
+        ownTrigger
+      ) : (
+        <PaletteScope name="page">{ownTrigger}</PaletteScope>
+      )}
       <PaletteScope name={tooltips ? null : "page"}>
         {open ? (
           <PanelPopover
             anchorRef={anchorRef ?? triggerRef}
-            className={`max-h-[min(18rem,var(--available-height))] w-[294px] ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : ON_PAGE.panel}`}
+            className={`max-h-[min(18rem,var(--available-height))] w-[294px] ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : pageHairBorder}`}
             childrenAtOnce
             dialog={anchorRef !== undefined}
             focusOnOpen={focusOnOpen}

@@ -10,13 +10,10 @@ import { PanelTrigger } from "../../components/PanelTrigger";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { issueStatusScale, textMutedOnCanvas } from "../../theme/classes";
 import {
-  borderDefault,
   linkHoverText,
   linkText,
-  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
@@ -187,7 +184,9 @@ function EpicActions({
               {onMerge === undefined ? null : (
                 <>
                   {}
-                  <div className={`px-2 py-1 text-xs ${textMutedOnCanvas}`}>
+                  <div
+                    className={`flex min-w-0 flex-col gap-1 px-2 py-1 text-xs ${textMutedOnCanvas}`}
+                  >
                     <span aria-hidden="true">Merge into another epic</span>
                     <MultiSelect
                       {...innerPanel("merge")}
@@ -202,7 +201,7 @@ function EpicActions({
                       optionLabel={(key) => titles.get(key)}
                       options={others.map((epic) => epic.key)}
                       searchLabel="Search epics"
-                      triggerClassName={`mt-1 block w-full rounded-md border px-1 py-1 text-left text-sm ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
+                      triggerSizing="fill"
                       value={target === "" ? undefined : target}
                     >
                       {target === "" ? "Choose an epic…" : undefined}
