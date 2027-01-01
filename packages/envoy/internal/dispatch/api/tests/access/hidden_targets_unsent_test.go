@@ -32,6 +32,7 @@ var sendsNothing = []string{
 	"GET /api/v2/credential-grants",
 	"GET /api/v2/credential-requests",
 	"GET /api/v2/dashboard-builds",
+	"GET /api/v2/definitions",
 	"GET /api/v2/deploys",
 	"GET /api/v2/design-gate-changes",
 	"GET /api/v2/events",

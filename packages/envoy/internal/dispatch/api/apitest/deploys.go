@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -23,18 +24,18 @@ type ObservedDeploy struct {
 	} `json:"recorded_by"`
 }
 
+func SendDeploy(t *testing.T, handler http.Handler, body map[string]any, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/deploys", body, "alice")
+	if response.Code != status {
+		t.Fatalf("POST /api/v2/deploys %v: HTTP %d, want %d: %s", body, response.Code, status, response.Body)
+	}
+	return response
+}
+
 func PostDeploy(t *testing.T, handler http.Handler, body map[string]any, status int) ObservedDeploy {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", body, "alice")
-	if response.Code != status {
-		t.Fatalf("record a deploy: HTTP %d, want %d: %s", response.Code, status, response.Body)
-	}
-	if status != http.StatusOK && status != http.StatusCreated {
-		return ObservedDeploy{}
-	}
-	return DecodeBody[struct {
-		Deploy ObservedDeploy `json:"deploy"`
-	}](t, response).Deploy
+	return DecodeBody[ObservedDeploy](t, SendDeploy(t, handler, body, status))
 }
 
 func DeployBody(program, commit string) map[string]any {
