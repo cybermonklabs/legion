@@ -701,6 +701,7 @@ Once in each interval, the prompt becomes due to that session.
 A check-in is a part of its issue.
 `GET /api/v2/issues/{key}?include=check_in` gives the issue's check-in as the member `check_in`, or null where the issue has none.
 `include=check_in_reminders` gives the newest 200 reminders of the issue, oldest first.
+`dispatch read --issue <KEY>` shows the check-in on its `Check-in:` line: the thread, the session, the interval, the state, the next due time, and `Silent` or `Not reminded` where that holds.
 
 To find your check-ins, read the issue list with the filter `check_in`: `GET /api/v2/issues?check_in=<your session id>&include=check_in`.
 `GET /api/v2/projects/{key}/issues` takes the same filter.
