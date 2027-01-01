@@ -31,7 +31,6 @@ func (quietBroker) KeepPodSession(context.Context, supervise.PodSession) (func()
 }
 func (quietBroker) ReleasePodSessions(context.Context, []string) error { return nil }
 
-// provingAgent signs requests as the command of an agent does, with the key of its process.
 type provingAgent struct {
 	t     *testing.T
 	h     *harness
@@ -53,7 +52,6 @@ func newProvingAgent(t *testing.T, h *harness) *provingAgent {
 	return &provingAgent{t: t, h: h, key: key, thumb: thumb}
 }
 
-// hello is what the launcher tells the daemon of the process that holds the key.
 func (a *provingAgent) hello(token claim.Token) {
 	a.t.Helper()
 	m, ok := a.h.supervisor.Machine(token)
@@ -75,7 +73,6 @@ func (a *provingAgent) sign(method, path string) http.Header {
 	return http.Header{"Dpop": {proof}}
 }
 
-// ask sends a request as the client does: once more when the answer gives it the daemon's nonce.
 func (a *provingAgent) ask(method, path string, body any) *httptest.ResponseRecorder {
 	a.t.Helper()
 	answer := a.h.request(method, path, body, a.sign(method, path))
@@ -88,7 +85,6 @@ func (a *provingAgent) ask(method, path string, body any) *httptest.ResponseReco
 
 var takeBuild = map[string]string{"issue": "SOURCE-12", "task": "build"}
 
-// newProofHarness serves a daemon that takes each task it is asked for. during runs inside each take.
 func newProofHarness(t *testing.T) (h *harness, opts *Options, taken *int, during *func()) {
 	t.Helper()
 	taken, during = new(int), new(func())
@@ -178,7 +174,6 @@ func TestAProcessThatWasReplacedGetsNothingWithItsKey(t *testing.T) {
 	refused(t, after.ask(http.MethodPost, taskTakePath, takeBuild), http.StatusForbidden, "AGENT_KEY_UNKNOWN")
 	after.hello(architect.token)
 	refused(t, after.ask(http.MethodPost, taskTakePath, takeBuild), http.StatusForbidden, "AGENT_NOT_REGISTERED")
-	// The new process goes on in the same conversation, so its session keeps its name.
 	h.registered(boot, architect.session)
 	refused(t, before.ask(http.MethodPost, taskTakePath, takeBuild), http.StatusForbidden, "AGENT_KEY_UNKNOWN")
 	wantTakes(t, taken, 1)

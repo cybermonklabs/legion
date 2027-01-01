@@ -48,9 +48,8 @@ type taskTextOptions struct {
 	// ServesAs and RoleType are of a role that the plan or the repository defines.
 	ServesAs claim.Role
 	RoleType string
-	// Runs is the role whose agent gets the text. The architect gets tasks of roles that no worker has.
-	Runs   claim.Role
-	Branch *taskbranch.Choice
+	Runs     claim.Role
+	Branch   *taskbranch.Choice
 }
 
 func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,

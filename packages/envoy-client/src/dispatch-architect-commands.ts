@@ -30,7 +30,6 @@ type Flags = Readonly<Record<string, string>>;
 export interface ArchitectCommandIo {
   stdout(text: string): void;
   stderr(text: string): void;
-  /** The ID of the document that `reference` names on the issue. */
   documentId(issue: string, reference: string): Promise<string>;
   readonly fetchImpl?:
     | ((...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>)
@@ -259,7 +258,6 @@ async function askDaemon(
   let late = "did not answer in time";
   for (;;) {
     const proof = await key.proof({ method: request.method, url, ...(nonce && { nonce }) });
-    // Every path to the next request comes past here, and nothing so far has changed the daemon.
     if (now() >= deadline) {
       throw new NotDone(
         `the Legion daemon ${late}. Nothing was done. Run the command again later.`

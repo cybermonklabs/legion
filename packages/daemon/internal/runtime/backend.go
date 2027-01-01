@@ -22,8 +22,7 @@ type BackendInfo struct {
 	Why        string
 	Runtimes   []string
 	PromptPart string
-	// Ordered says that the pod's launcher can start the program for an agent that gets its task with a command.
-	Ordered bool
+	Ordered    bool
 }
 
 var Backends = map[Backend]BackendInfo{

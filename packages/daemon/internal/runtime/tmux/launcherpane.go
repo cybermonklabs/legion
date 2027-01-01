@@ -40,7 +40,6 @@ func launcherShellCommand(c shimCommand, loc runtime.Locator, role claim.Role, s
 		" --pod-uid " + shellprefix.Word(loc.LauncherID()) + " --" + shimwire.ReapOrphansFlag + " --stop-grace " + stopGrace.String()
 }
 
-// processKeyFile lies in the agent's own directory, which the user of the pane can write.
 const processKeyFile = "legion-process-key.pem"
 
 // agentRun is the order that starts the agent program in the launcher of a pane.

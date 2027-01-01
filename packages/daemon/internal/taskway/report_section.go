@@ -201,7 +201,6 @@ func (t Task) reviewForm() reportForm {
 	return form
 }
 
-// acceptanceForm is the report of the architect, who decides by the verdict. Dispatch takes no handoff from it.
 func (t Task) acceptanceForm() reportForm {
 	return reportForm{
 		fields: []reportField{

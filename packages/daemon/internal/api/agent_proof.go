@@ -15,20 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An agent that runs commands in place of a plugin holds no secret of its claim. It signs each request with
-// the key that its launcher made for its process, as a DPoP proof (RFC 9449) for the method and this
-// daemon's URL. The launcher told the daemon the key of each process, so the key names the claim. A new
-// process has a new key, so the process that it replaced finds no claim.
-//
-// Each proof must also hold the nonce of this daemon process. The daemon remembers the proofs that it took
-// in memory, and a proof that an earlier process took holds another nonce. A client learns the nonce from
-// the answer to its first request, and signs that request again.
 const (
 	proofHeader      = "DPoP"
 	proofNonceHeader = "DPoP-Nonce"
 	needsNonce       = "USE_DPOP_NONCE"
-	// proofSkew is how far the time of a proof may be from the daemon's clock, before or after.
-	proofSkew = time.Minute
+	proofSkew        = time.Minute
 )
 
 type agentProofs struct {
@@ -68,14 +59,12 @@ func (p *agentProofs) read(r *http.Request) (ciphertoken.RequestProof, *proofRef
 	return proof, nil
 }
 
-// challenge gives the client the nonce that its next proof must hold.
 func (p *agentProofs) challenge(w http.ResponseWriter, refused *proofRefusal) {
 	if refused.code == needsNonce {
 		w.Header().Set(proofNonceHeader, p.nonce)
 	}
 }
 
-// spend takes a proof once. Only the proof of a key that an agent holds comes here, so a stranger fills nothing.
 func (p *agentProofs) spend(proof ciphertoken.RequestProof) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -93,7 +82,6 @@ func (p *agentProofs) spend(proof ciphertoken.RequestProof) bool {
 	return true
 }
 
-// provenAgent is the claim whose present process signed the request.
 func (s *server) provenAgent(r *http.Request) (*supervise.Machine, supervise.Claim, *proofRefusal) {
 	proof, refused := s.proofs.read(r)
 	if refused != nil {
@@ -136,8 +124,6 @@ func (s *server) refusedAgent(r *http.Request, refused *proofRefusal) (*supervis
 
 type provenGrantKey struct{}
 
-// byProof lets a route of the architect take an agent's proof in place of a grant. The daemon mints the
-// grant itself, and the agent never holds it.
 func (s *server) byProof(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(proofHeader) == "" {
@@ -162,7 +148,6 @@ func (s *server) byProof(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// provenGrant puts the grant of a proven request in the place of the one that its body would name.
 func provenGrant(r *http.Request, id *string) string {
 	if proven, ok := r.Context().Value(provenGrantKey{}).(string); ok {
 		*id = proven
