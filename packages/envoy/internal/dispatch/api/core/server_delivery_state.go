@@ -3,7 +3,6 @@ package core
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -11,7 +10,6 @@ import (
 
 type ServerDeliveryState struct {
 	SweepBatch            int                      `json:"-" dispatch:"private"`
-	DeliveryChanges       *delivery.ChangeMover    `json:"-" dispatch:"private"`
 	DeliveryHub           *DeliveryHub             `json:"-" dispatch:"private"`
 	DeliveryAcceptLatency *metrics.Histogram       `json:"-" dispatch:"private"`
 	EventRelay            *events.EventStreamRelay `json:"-" dispatch:"private"`

@@ -1856,10 +1856,18 @@ func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID strin
 // nor a put the server wrote. A record the bucket's maximum age drops leaves its key so, while a
 // delete or a purge leaves its marker there until that age; that state of the bucket is the one
 // thing that tells a session whose record lapsed from one a stop or the reaper ended, whatever any
-// listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it.
+// listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it. A record that
+// the registry's watch left out because the leader cannot read it (kvwatch.Watcher.Unread) is
+// bus.ErrUnreadableSubject and not absent, for as long as the leader lists it.
 func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID string) (entry SessionEntry, absent bool, err error) {
 	kv, epoch := r.watcher.Handle()
-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, sessionID) })
+	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) {
+		newest, err := kv.NewestFromLeader(ctx, sessionID)
+		if errors.Is(err, nats.ErrKeyNotFound) && slices.Contains(r.watcher.Unread(), sessionID) {
+			return kv.GetListedFromLeader(ctx, sessionID)
+		}
+		return newest, err
+	})
 	if !answered {
 		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}

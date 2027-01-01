@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -192,90 +192,6 @@ func requireTitleWithin(t *testing.T, handler http.Handler, meter *testwait.Stal
 	return testserver.RequireLandsOnRead(t, handler, core.LegionBoardViewForTest, body, delta)
 }
 
-// TestAHubActsWhileAWriteHoldsTheChangeLog: a write holds the change log's lock and stands at its
-// commit. An event of another issue reaches the Legion board, and new Legion facts recompute it,
-// within a second all the same, in the hub that ran when the write took the lock and in one that
-// starts while it holds it. The write's own change reaches the board once it commits.
-func TestAHubActsWhileAWriteHoldsTheChangeLog(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	now := testserver.NoonToday()
-	apitest.SeedLegionBoards(t, handler, database, now, "HUB")
-	board := testserver.LegionView("HUB")
-	meter := testwait.StartStallMeter(t)
-
-	watch := func() (*testserver.HubRig, *testserver.FakeLiveConn, json.RawMessage) {
-		t.Helper()
-		rig := testserver.HubOn(t, handler, database, deps, testserver.NewNoonHubClock(), nil)
-		conn, snapshot := openBoard(t, rig)
-		rig.Settle(t)
-		return rig, conn, snapshot.Body
-	}
-	actsOnBoth := func(rig *testserver.HubRig, conn *testserver.FakeLiveConn, body json.RawMessage, title string, worked time.Time, hub string) json.RawMessage {
-		t.Helper()
-		patchHubIssue(t, handler, "HUB-5", map[string]any{"title": title})
-		body = requireTitleWithin(t, handler, meter, conn, body, time.Now(), "HUB-5", title, "an event while a write holds the change log, in "+hub)
-		rig.Settle(t)
-		mark := rig.Mark()
-		writeIssueFacts(t, database, "HUB", "HUB-4", "HUB-3", worked, worked.Add(time.Hour), nil)
-		committed := time.Now()
-		rig.WaitFor(t, mark, "a recompute of the Legion board for the facts that wait, in "+hub, recomputeOfView(t, board))
-		testwait.OnTimeWithin(t, meter, "new facts on the Legion board in "+hub, committed, hubActsWithin, 0)
-		return body
-	}
-
-	first, conn, body := watch()
-	write := deliverytest.HoldChangeLog(t, database)
-	if _, err := write.Exec(t.Context(), apitest.LogRetitleSQL, "Held at its commit", []string{"HUB-6"}); err != nil {
-		t.Fatalf("log a change in the write that holds the change log: %v", err)
-	}
-	actsOnBoth(first, conn, body, "Other, once", now.Add(-5*time.Hour), "the hub that ran before")
-	first.Stop()
-	restarted, conn, body := watch()
-	body = actsOnBoth(restarted, conn, body, "Other, twice", now.Add(-4*time.Hour), "a hub that started meanwhile")
-
-	if err := write.Commit(t.Context()); err != nil {
-		t.Fatalf("commit the write that held the change log: %v", err)
-	}
-	requireTitleWithin(t, handler, meter, conn, body, time.Now(), "HUB-6", "Held at its commit", "the change of the write that held the log")
-	deliverytest.AwaitNoWaitingChange(t, database)
-}
-
-// TestAWaitingChangeMarksABoardThatIsBeingRead: a change that waits for the change log's lock has no
-// place in the log to compare with a read's. One that commits after the board was read, and before
-// that read has ended, makes the board be read once more, and looking at it again makes no further
-// read.
-func TestAWaitingChangeMarksABoardThatIsBeingRead(t *testing.T) {
-	t.Parallel()
-	var pause *notePause
-	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
-	board := testserver.LegionView("HUB")
-	openBoard(t, rig)
-	rig.SettlePastQuiet(t)
-	deliverytest.HoldChangeLog(t, rig.Database)
-	worked := rig.Clock.Now().Add(-5 * time.Hour)
-	start := rig.Mark()
-	requireReads := func(want int, when string) {
-		t.Helper()
-		if n := rig.Count(start, recomputeOfView(t, board)); n != want {
-			t.Errorf("%s the board was read %d times, want %d", when, n, want)
-		}
-	}
-
-	point := pause.At(testserver.NoteIs("recompute read"))
-	writeIssueFacts(t, rig.Database, "HUB", "HUB-4", "HUB-3", worked, worked.Add(time.Hour), nil)
-	rig.PassQuiet(t)
-	point.Wait(t, "of the board's read, before it ends")
-	writeIssueFacts(t, rig.Database, "HUB", "HUB-8", "HUB-3", worked, worked.Add(time.Hour), nil)
-	core.DeliveryHubCatchUpNowForTest(rig.Hub)
-	point.proceed()
-	rig.SettlePastQuiet(t)
-	requireReads(2, "after a change that waits committed during the board's read")
-	rig.SettlePastQuiet(t)
-	requireReads(2, "after another look at the changes that wait")
-}
-
 // TestAHubBehindTheLogGoesOnFromItsPosition: more events than one read takes commit while the hub's
 // intake is held. The hub then takes each of them once, in the order of their ids, and recomputes
 // only the view whose issue one of them changed. It does not start again in the log.
@@ -405,22 +321,55 @@ func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
 	t.Parallel()
 	clock := testserver.NewStillHubClock()
 	inbox := core.NewHubInboxForTest(core.HubInboxFieldsForTest{Filled: make(chan struct{}, 1)})
-	asked := core.HubInboxHeardForTest(inbox)
-	events, changes := core.HubHeardEventsForTest(asked), core.HubHeardChangesForTest(asked)
-	if !core.HubInboxRetryForTest(inbox, clock, events) || core.HubInboxRetryForTest(inbox, clock, events) {
+	if !core.HubInboxRetryEventsForTest(inbox, clock) || core.HubInboxRetryEventsForTest(inbox, clock) {
 		t.Fatal("two failed reads of the events must leave one retry waiting")
-	}
-	if !core.HubInboxRetryForTest(inbox, clock, changes) {
-		t.Fatal("a failed read of the changes has no retry, because one of the events waits")
 	}
 	clock.Advance(time.Second)
 	heard := core.HubInboxTakeForTest(inbox)
-	if !*core.HubHeardEventsForTest(&heard) || !*core.HubHeardChangesForTest(&heard) {
-		t.Fatalf("a second after both reads failed the inbox asks for %+v, want a read of the events and one of the changes", heard)
+	if !core.HubHeardEventsForTest(&heard) {
+		t.Fatalf("a second after the reads failed the inbox asks for %+v, want a read of the events", heard)
 	}
-	if !core.HubInboxRetryForTest(inbox, clock, events) {
+	if !core.HubInboxRetryEventsForTest(inbox, clock) {
 		t.Fatal("a read that fails after its retry ran must have another")
 	}
+}
+
+// TestAHubWhoseReadOfTheEventsFailsReadsThemAgain: one read of the events fails in the hub alone, and
+// the next event commits while nothing wakes the hub for it: its process no longer looks at the event
+// log (events.LogWaker), and its listener is away. The hub reads again a second after the failure, and
+// the open board shows the event.
+func TestAHubWhoseReadOfTheEventsFailsReadsThemAgain(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	clock := testserver.NewStillHubClock()
+	apitest.SeedLegionBoards(t, handler, database, clock.Now(), "HUB")
+	gate := storetest.NewStatementGate()
+	rig := testserver.HubOnStore(t, handler, database, deps, storetest.TracedStore(t, database, gate), clock, nil)
+	conn, snapshot := openBoard(t, rig)
+	rig.Notices.StopWaker()
+	rig.SettlePastQuiet(t)
+
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "select id, created_at, type, issue_key")
+	}, func(ctx context.Context, read *pgx.Conn) {
+		_ = read.Close(ctx)
+	})
+	again := clock.Now().Add(time.Second)
+	apitest.NotifyChannel(t, database, events.EventsChannel, "")
+	clock.AwaitArmedAt(t, "the hub's next read of the events, a second after the one that failed", again)
+
+	rig.Notices.Drop(t)
+	patchHubIssue(t, handler, "HUB-4", map[string]any{"title": "What no notice announced"})
+	unannounced := apitest.EventHead(t, database)
+	if taken, owes := rig.EventsThrough(), rig.IntakeOwes(); taken >= unannounced || owes != "" {
+		t.Fatalf("before the second has passed, the hub's events go through %d with the change at %d, and the intake owes %q; want them below the change and nothing owed", taken, unannounced, owes)
+	}
+	clock.Advance(time.Second)
+	rig.WaitForEventCursor(t, unannounced, "the change that no notice announced")
+	rig.PassQuiet(t)
+	delta := conn.Delta(t, "b")
+	testserver.RequireBoardTitles(t, "the delta after the second read", delta.Set["columns"], map[string]string{"HUB-4": "What no notice announced"})
+	landsOnBoard(t, rig, snapshot.Body, delta)
 }
 
 // TestASlowViewDelaysNoOther holds one view's read open until the other views have shown their

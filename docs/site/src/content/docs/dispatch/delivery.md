@@ -70,7 +70,7 @@ Every client message is one JSON object:
 `sub` identifies that subscription in every response. `unsubscribe` with the same `sub` ends it.
 A Legion view is `{"kind":"legion","project":"<KEY>"}`, the project's Legion board, or
 `{"kind":"legion_issue","issue":"<KEY>-<number>"}`, what Dispatch knows of Legion's work on one issue;
-it may resume with `{"seq":"…","revs":{…}}`. An event-feed view is
+it may resume with `{"revs":{…}}`, where Dispatch takes a `seq` and ignores it. An event-feed view is
 `{"kind":"events"}` and resumes with `{"since":"<event id>"}`. An agent view is
 `{"kind":"agent","session_id":"<uuid>"}` and never has a resume. A resume of the wrong shape, or
 a resume that carries a member its view does not take, is an `INVALID_FRAME` error. Any other
@@ -82,10 +82,8 @@ A page of an older build can still ask for `timeline`, `measures` or `pipeline`.
 
 Dispatch answers a Legion view with:
 
-- a `snapshot`: the view's body, the change it reflects (`seq`), when that change was recorded
-  (`changed_at`), and a revision for every field it holds (`revs.fields`). The log of those changes has
-  the ones of every project, so for a reader who does not see each project `seq` is `0` and
-  `changed_at` is null, here and in each `delta`;
+- a `snapshot`: the view's body, and a revision for every field it holds (`revs.fields`). Its `seq`
+  is always `"0"` and its `changed_at` always null, and so are those of each `delta`;
 - then only `delta` frames, with the fields that changed, whole (`set`), and their revisions;
 - `error`, with the code `INVALID_FRAME`, `INVALID_PROJECT`, `PROJECT_NOT_FOUND`, `NOT_FOUND` or
   `LEGION_NOT_CONFIGURED`; and
@@ -149,11 +147,9 @@ holds once, at the next `events_start`, unless that start says its replay is com
 refusal is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or
 `STREAM_UNAVAILABLE`).
 
-A client that reconnects subscribes a Legion view again with `"resume": {"seq", "revs"}`, the
-last change it applied and the revisions it holds, and is sent a delta of what changed since. A
-snapshot answers a resume from before the day of changes that Dispatch keeps, so also one from the
-`0` of a reader who does not see every project. The `items`, `maps` and `counts` of a snapshot's
-`revs` and of a delta are always empty.
+A client that reconnects subscribes a Legion view again with `"resume": {"revs"}`, the revisions it
+holds, and is sent a delta of what changed since, or nothing where nothing did. The `items`, `maps`
+and `counts` of a snapshot's `revs` and of a delta are always empty.
 
 Reconnect every subscription when the socket closes. A 4001 `max age` close is routine: Dispatch
 chooses an age in [30, 60) minutes, and the page reconnects at once without refreshing. Dispatch
