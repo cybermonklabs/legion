@@ -345,6 +345,10 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
+	return w.runSelectedTaskStart(ctx, client, snapshot, slot, attempt, false)
+}
+
+func (w *workflowRuntime) runSelectedTaskStart(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, confirmedUnstartedOnly bool) error {
 	sup := w.outbox.supervisor
 	tmuxRuntime, _ := sup.deps.Runtime.(*tmux.Runtime)
 	if tmuxRuntime != nil && attempt.Definition.Workspace != nil && *attempt.Definition.Workspace == "pod" {
@@ -389,6 +393,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	if confirmedUnstartedOnly {
+		if !found || launch.EndedAt != nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" ||
+			len(attempt.Launches) == 0 {
+			return nil
+		}
+		confirmed := attempt.Launches[len(attempt.Launches)-1]
+		if confirmed.Number != launch.Launch || confirmed.BindingID != launch.BindingID || confirmed.Session != "" ||
+			confirmed.Retired || confirmed.EndedAt != nil || confirmed.Placement == nil || confirmed.ReportWriteRoute != report.DurableWriteRoute {
+			return nil
+		}
+	}
 	var queued store.LegacyTaskDelivery
 	if issue == snapshot.Issue {
 		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
@@ -421,6 +436,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if exists {
 		defer unpin()
 		c := m.View().Claim
+		if confirmedUnstartedOnly && (c.State != supervise.StateQueued || c.Locator != nil || c.Session != "" || c.Pending != nil || c.StopHolds()) {
+			return nil
+		}
 		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
 			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
 			exact, err := w.bootStore.HasTaskClaim(ctx, worker)
@@ -654,6 +672,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	var retired uint64
+	if confirmedUnstartedOnly && launch.EndedAt != nil {
+		return nil
+	}
 	if found && launch.EndedAt != nil {
 		if isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
 			if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {

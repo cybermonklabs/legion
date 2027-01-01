@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  After restart, the daemon can start a confirmed root task while the Dispatch issue event history is unavailable.
+time: 2027-01-01T06:19:46Z
+custom:
+    Issue: INFRA-3570

@@ -329,6 +329,9 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		scan := missedStopScan{parentNotice: hint}
 		if snapshot.Open {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan, fromScanEnd); err != nil {
+				if hint.Reload && hint.Event == 0 && scan.historyReadFailed && ctx.Err() == nil {
+					return errors.Join(err, q.work.recoverConfirmedTaskStarts(ctx, snapshot))
+				}
 				return err
 			}
 		}
@@ -1414,12 +1417,13 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 }
 
 type missedStopScan struct {
-	through       int64
-	took          bool
-	seen          *record.Issue
-	stopped       bool
-	parentNotice  intake.IssueHint
-	parentChanged bool
+	through           int64
+	took              bool
+	seen              *record.Issue
+	stopped           bool
+	parentNotice      intake.IssueHint
+	parentChanged     bool
+	historyReadFailed bool
 }
 
 // missedStopFrom says where recoverMissedTaskStop's read of the issue's log starts.
@@ -1447,7 +1451,12 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if start == fromScanEnd || start == fromScanEndIfUnchanged && reflect.DeepEqual(scan.seen, local) {
 		from = max(from, scan.through)
 	}
-	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, from, through, scan.parentNotice)
+	read := func(ctx context.Context, issue string, after int64) (dispatch.EventPage, error) {
+		page, err := q.work.dispatch.EventsPage(ctx, issue, after)
+		scan.historyReadFailed = err != nil
+		return page, err
+	}
+	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, read, snapshot.Issue, from, through, scan.parentNotice)
 	if err != nil {
 		return err
 	}
@@ -2721,6 +2730,46 @@ type taskIssueFacts struct {
 	group           string
 	keptPlans       []string
 	passingOver     []string
+}
+
+// A confirmed launch carries Dispatch's Stop cutoff. The regular confirmation
+// checks it again before starting a process, even while the issue's event page
+// is unavailable and the lifecycle reconcile still owes a retry.
+func (w *workflowRuntime) recoverConfirmedTaskStarts(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if w.bootStore == nil || snapshot.Parent != nil || !snapshot.Open || taskSnapshotStops(snapshot) {
+		return nil
+	}
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return nil
+	}
+	if allowed, err := w.taskLaunchAllowed(ctx, snapshot.Issue); !allowed || err != nil {
+		return err
+	}
+	local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
+	if err != nil {
+		return err
+	}
+	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
+	if err != nil || team == "" {
+		return err
+	}
+	facts, slots, _ := taskGraphInputs(snapshot, local, team, w.clockNow())
+	var failures []error
+	for _, action := range taskgraph.Decide(facts) {
+		if action.Kind != taskgraph.Launch {
+			continue
+		}
+		slot := slots[action.Task]
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !attempt.Current || attempt.TaskKey != slot.Key || attempt.TeamRun != team || attempt.Report != nil {
+			continue
+		}
+		if err := w.runSelectedTaskStart(ctx, client, snapshot, slot, attempt, true); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
