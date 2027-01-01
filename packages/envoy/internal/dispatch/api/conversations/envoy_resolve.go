@@ -38,16 +38,14 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, route model.Route, d
 	if err != nil {
 		return DeliveryTarget{resolveError: deliveryErrorText(err)}
 	}
-	if target.State == dispatchenvoy.StateGone {
-		return DeliveryTarget{
-			sessionID: target.SessionID, title: target.Title, resolveError: contracts.NoLiveSession + " " + target.SessionID,
-		}
+	found := DeliveryTarget{sessionID: target.SessionID, title: target.Title, holderEpoch: target.HolderEpoch}
+	switch {
+	case target.State == dispatchenvoy.StateGone:
+		found.resolveError = contracts.NoLiveSession + " " + target.SessionID
+	case !apiaccess.AdvertisesDelivery(target, delivery):
+		found.resolveError = modeRefusalText(target.SessionID, target.Title, delivery)
 	}
-	if !apiaccess.AdvertisesDelivery(target, delivery) {
-		return DeliveryTarget{sessionID: target.SessionID, title: target.Title,
-			resolveError: modeRefusalText(target.SessionID, target.Title, delivery)}
-	}
-	return DeliveryTarget{sessionID: target.SessionID, title: target.Title}
+	return found
 }
 
 func modeRefusalText(sessionID, title, delivery string) string {
@@ -56,6 +54,7 @@ func modeRefusalText(sessionID, title, delivery string) string {
 
 type DeliveryTarget struct {
 	sessionID, title, resolveError string
+	holderEpoch                    uint64
 	redirect                       *handoffRedirect[DeliveryTarget]
 	unheldRole                     string
 	nobodyHolds                    bool

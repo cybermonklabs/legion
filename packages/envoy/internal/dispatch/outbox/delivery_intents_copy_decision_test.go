@@ -371,10 +371,14 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		// read had no answer.
 		heldAtSend string
 		// holds is whether the session of the copy holds the mention's role at the decision, takes the modes that
-		// its record gives, each where it is nil, and unread whether that record does not answer.
+		// its record gives, each where it is nil, and unread whether that record does not answer. claimedAgain is
+		// whether the session had given the role up since the send, and took it again, and epochUnknown whether the
+		// relay's read told no epoch.
 		takes           []string
 		unread          bool
 		holds           bool
+		claimedAgain    bool
+		epochUnknown    bool
 		waits           bool
 		atListener      bool
 		byTheIntentPass bool
@@ -390,6 +394,8 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "none: nobody held the role at the send whose answer was lost", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer, heldAtSend: nobodyHeld},
 		{name: "none: nobody held the role at the send whose answer was lost, and the mention failed", mentions: []mention{{other, "", "failed"}}, arrange: lostAnswer, heldAtSend: nobodyHeld},
 		{name: "none: the answer of a try was lost while nobody could be read, and the next one was kept", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenKept},
+		{name: "none: the reader held the role at the send whose answer was lost, and the next one was kept", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenKept, heldAtSend: reader},
+		{name: "the answer of a try for the reader was lost, and the next one was kept for it", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenKept, heldAtSend: reader, holds: true, skip: true},
 		{name: "a process stopped during the send, while the reader held the role", mentions: onItsWay, arrange: tryBegins, heldAtSend: reader, key: keyOf(other)},
 		{name: "none: a process stopped during the send, while another session held the role", mentions: onItsWay, arrange: tryBegins, heldAtSend: next},
 		{name: "of another event's mention", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswerOfAnother},
@@ -401,6 +407,8 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "a process stopped during the send, and the next try reached another session", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenToNext, key: keyOf(other)},
 		{name: "within the batch's read a try loses its answer, and the next one begins", mentions: onItsWay, meanwhile: lostAndTriedAgain, key: keyOf(other)},
 		{name: "the role service keeps the mention for the reader, which held the role at the send", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, skip: true},
+		{name: "none: the role service keeps the mention for the reader, which has given the role up since and taken it again", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, claimedAgain: true},
+		{name: "none: the role service keeps the mention for the reader, and the epoch of its claim at the send is not known", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, epochUnknown: true},
 		{name: "none: the role service keeps a mention that was sent while another session held the reader's role", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: next, holds: true},
 		{name: "none: the role service keeps a mention that was sent while nobody held the reader's role", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: nobodyHeld, holds: true},
 		{name: "none: the role service keeps a mention, and who held the reader's role at the send is not known", mentions: onItsWay, meanwhile: keptForItsRole, holds: true},
@@ -460,13 +468,21 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 				}
 			}
 			run(row.arrange)
-			recordHolderAtSend(t, database, comment, row.heldAtSend)
-			lost := lostAnswersOf(read(relaying))
-			run(row.meanwhile)
 			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{"other": next})}
 			if row.holds {
 				holders.listener.moveRole("other", reader)
 			}
+			epochAtSend := new(int64(holders.listener.epochOf("other")))
+			if row.epochUnknown {
+				epochAtSend = nil
+			}
+			if row.claimedAgain {
+				holders.listener.moveRole("other", "")
+				holders.listener.moveRole("other", reader)
+			}
+			recordHolderAtSend(t, database, comment, row.heldAtSend, epochAtSend)
+			lost := lostAnswersOf(read(relaying))
+			run(row.meanwhile)
 			sessions := recordedSessions{standInRoles: holders, takes: row.takes}
 			var want error
 			if row.waits {
@@ -489,17 +505,18 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 
 const nobodyHeld = "nobody"
 
-// recordHolderAtSend has each intent of comment say that session held its role at the send, or nobodyHeld, or nothing
-// where session is empty.
-func recordHolderAtSend(t *testing.T, database *store.Store, comment, session string) {
+// recordHolderAtSend has each intent of comment say that session held its role at the send under epoch, or nobodyHeld,
+// or nothing where session is empty.
+func recordHolderAtSend(t *testing.T, database *store.Store, comment, session string, epoch *int64) {
 	t.Helper()
 	if session == "" {
 		return
 	}
 	if session == nobodyHeld {
-		session = ""
+		session, epoch = "", nil
 	}
-	if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set holder_at_send = $2 where post_id = $1`, comment, session); err != nil {
+	if _, err := database.Pool.Exec(t.Context(),
+		`update delivery_intents set holder_at_send = $2, holder_epoch_at_send = $3 where post_id = $1`, comment, session, epoch); err != nil {
 		t.Fatalf("record who held the role at the send: %v", err)
 	}
 }
@@ -520,7 +537,7 @@ func TestARolesCopyCarriesTheKeyOfALostMentionForTheSessionsThatMayHaveIt(t *tes
 		{"the session that held the mention's role has given it up", held, holds, false, []string{held}},
 		{"nobody holds the issue's role now", held, "", false, []string{held}},
 		{"the session that held the mention's role holds the issue's role", held, held, false, []string{held}},
-		{"the next try was kept, and the session that held the mention's role has given it up", held, holds, true, []string{held}},
+		{"the next try was kept, and the session that held the mention's role has given it up", held, holds, true, nil},
 		{"nobody held the mention's role", nobodyHeld, holds, false, nil},
 		{"who held the mention's role is not known", "", holds, false, []string{holds}},
 		{"who held the mention's role is not known, and the next try was kept", "", holds, true, nil},
@@ -538,7 +555,7 @@ func TestARolesCopyCarriesTheKeyOfALostMentionForTheSessionsThatMayHaveIt(t *tes
 			if _, err := database.Pool.Exec(t.Context(), arrange, comment); err != nil {
 				t.Fatalf("record the lost answer: %v", err)
 			}
-			recordHolderAtSend(t, database, comment, row.heldAtSend)
+			recordHolderAtSend(t, database, comment, row.heldAtSend, new(int64(1)))
 			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{"other": "s-next"})}
 			skip, keys, err := decideRoleIntentCopy(t.Context(), Deps{Store: database, RoleSender: &toldRoles{}, RoleClaims: holders, Sessions: holders},
 				comment, event.ID, "legion-t-t-1-planner", row.holder, []string{other}, nil)
@@ -795,6 +812,47 @@ func TestTheRoleHoldersCopyDoesNotWaitForAnAbandonedUnpinnedMention(t *testing.T
 			}
 			if skip, key, err := decidePostIntentCopy(ctx, deps, comment, eventID, holder, []string{target}, nil); err != nil || skip || key != wantKey {
 				t.Errorf("the holder's copy is decided skip=%v key=%q err=%v, want skip=false key=%q and no error", skip, key, err, wantKey)
+			}
+		})
+	}
+}
+
+func TestACopyWaitsForAMentionForAsLongAsTheRelaySendsIt(t *testing.T) {
+	t.Parallel()
+	const role, holder = "d4-tried-reviewer", "s-d4-tried-holder"
+	for _, row := range []struct {
+		name, target string
+		written      time.Duration
+		firstTried   *time.Duration
+		waits        bool
+	}{
+		{"a role's mention, first tried ten hours after its write", "role:" + role, 75 * time.Hour, new(65 * time.Hour), true},
+		{"a role's mention, a minute before the end of its window", "role:" + role, 73 * time.Hour, new(72*time.Hour - time.Minute), true},
+		{"a role's mention, when a send could last past its window", "role:" + role, 73 * time.Hour, new(72*time.Hour - model.RoleSendMargin/3), false},
+		{"a role's mention that was never tried", "role:" + role, 75 * time.Hour, nil, false},
+		{"a session's mention inside its window", "session:" + holder, 71 * time.Hour, new(40 * time.Hour), true},
+		{"a session's mention past its window", "session:" + holder, 75 * time.Hour, new(65 * time.Hour), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newRelayRig(t, newStandInListener(t, map[string]string{holder: answersStored}, map[string]string{role: holder}))
+			comment := rig.mention(t, "Review this.", nil, row.target)
+			requireCommittedIntents(t, rig.database, comment, 1)
+			if _, err := rig.database.Pool.Exec(ctx, `
+				with attempt as (update comment_deliveries set created_at = now() - $2::interval, claimed_at = null where comment_id = $1)
+				update delivery_intents set created_at = now() - $2::interval, first_tried_at = now() - $3::interval where post_id = $1
+			`, comment, row.written, row.firstTried); err != nil {
+				t.Fatalf("move the mention and its first try back: %v", err)
+			}
+			intent := intentsOfPost(t, rig.database, comment)[0]
+			if sends := intent.RetryDeadline(intent.CreatedAt, time.Now()).After(time.Now()); sends != row.waits {
+				t.Fatalf("the relay still sends the mention: %t, want %t", sends, row.waits)
+			}
+			event := eventOfPost(t, rig.database, "comment.created", comment)
+			skip, _, err := decidePostIntentCopy(ctx, rig.deps(t), comment, event, holder, []string{row.target}, nil)
+			if waits := errors.Is(err, errIntentCopyWaits); waits != row.waits || skip || err != nil && !waits {
+				t.Errorf("the holder's copy waits: %t, skipped: %t (%v), want it to wait: %t", waits, skip, err, row.waits)
 			}
 		})
 	}
