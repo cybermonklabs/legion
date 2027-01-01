@@ -16,7 +16,8 @@
 // destination. ateapi validates patterns with the same parser the gateway
 // matches with, so the two cannot drift.
 //
-// Requests are decided here; the dataplane receives the full compiled policy via Rules().
+// Requests and tunnels a tcp rule relays are decided here; the dataplane
+// receives the compiled policy without its tcp rules via Rules().
 //
 // The package is pure: no I/O, no logging.
 package egresspolicy
