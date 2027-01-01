@@ -118,6 +118,9 @@ pub struct World {
     /// last other link is removed says nothing of the removal. [`World::seen`] has the last stamp, which says nothing of a moment
     /// before it.
     first: RefCell<HashMap<PathBuf, First>>,
+    /// Where set, the file at this path, the answer of a unit's record, with the stamp and the most links that a look before the
+    /// unit began found with that answer, and whether the run said that it got that answer ([`World::since_holding`]).
+    holding: RefCell<Option<(PathBuf, Was<String>)>>,
     /// Of each file of which the store made or removed a name itself, or set its mode as it was, by device and inode: the
     /// stamp right before and the stamp right after, in their order ([`World::named`]). Only such a move of the time of a
     /// change holds a file as it was without a read ([`World::is_ours`]).
@@ -695,6 +698,20 @@ pub struct Stamp {
     pub modified: (i64, i64),
 }
 
+/// What a look before a unit ran found of the file of one of its answers, and what the run said of it
+/// ([`World::since_holding`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Was<C> {
+    /// The stamp of the file then.
+    pub stamp: Stamp,
+    /// The most names that it was seen with since it had that answer.
+    pub links: u64,
+    /// That answer, the digest of the file.
+    pub content: C,
+    /// Whether the run said by digest that it got that answer, and no other one.
+    pub said: bool,
+}
+
 /// What was found out about files, which holds as long as each has the same stamp.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stamps {
@@ -944,9 +961,14 @@ impl Walk<'_> {
     }
 
     /// The same, where it can be a file that is known by this path. A link that was made to it elsewhere, or removed, is no change
-    /// where the process saw this file at this path before the moment ([`World::held_since`]).
+    /// where the process saw this file at this path before the moment ([`World::held_since`]), nor where only its time of a
+    /// change moved since the look that a unit's record rests on and it has the bytes of then ([`World::holds_but_for_its_time`]).
     fn is_another(&self, there: &Metadata, path: impl FnOnce() -> PathBuf) -> bool {
-        self.changed(there) && !(there.is_file() && self.world.held_since(&path(), there, self.moment.time))
+        let is_held = |path: PathBuf| {
+            let time = self.moment.time;
+            self.world.held_since(&path, there, time) || self.world.holds_but_for_its_time(&path, there, time)
+        };
+        self.changed(there) && !(there.is_file() && is_held(path()))
     }
 
     /// Where the path ends, if something is there. A link at the end is followed where `to_the_end` says so.
@@ -1066,6 +1088,7 @@ impl World {
             moves: Cell::new(0),
             is_after: Cell::new(false),
             first: RefCell::default(),
+            holding: RefCell::new(None),
             own: RefCell::default(),
             met: RefCell::default(),
             accepted: Vec::new(),
@@ -2967,6 +2990,70 @@ impl World {
             && let Some(one) = self.first.borrow_mut().get_mut(at)
         {
             one.checked = Some(now);
+        }
+        is_same
+    }
+
+    /// The stamp of the file of this question, and the most links that it was seen with since it had this content, where what was
+    /// found out about it says that it has this content: from the last read of it that holds for its stamp ([`World::known`]).
+    pub fn known_stamp(&self, question: &Question, content: &str) -> Option<(Stamp, u64)> {
+        let Question::File(path) = question else { return None };
+        let seen = self.seen.borrow();
+        let known = seen.files.get(&self.place(path))?;
+        (known.content.as_deref() == Some(content)).then_some((known.stamp, known.links))
+    }
+
+    /// [`World::since`] for the answer that a unit's record has for this question, where `was` is what a look before the run
+    /// found of the file of the question with that answer ([`World::known_stamp`]). Where that is from before the moment, a
+    /// later move of the time of a change alone is no change of the file where it has that answer still
+    /// ([`World::holds_but_for_its_time`]).
+    pub fn since_holding(&self, question: &Question, moment: Moment, is_known: bool, was: Option<Was<&str>>) -> Since {
+        let (Some(was), Question::File(path)) = (was, question) else {
+            return self.since(question, moment, is_known);
+        };
+        let was = Was { stamp: was.stamp, links: was.links, content: was.content.to_owned(), said: was.said };
+        *self.holding.borrow_mut() = Some((self.place(path), was));
+        let since = self.since(question, moment, is_known);
+        *self.holding.borrow_mut() = None;
+        since
+    }
+
+    /// Whether the file at `at` is that of [`World::since_holding`], and holds the answer that the record has: the look before
+    /// the moment found it with that answer, and since then only its time of a change moved. Its device, inode, size, type,
+    /// rights and time of a content change stay. Where the run said that it got that answer, and no other one ([`Was::said`]),
+    /// the file has at least as many names as the look saw; where it did not, it has more: one more name of it, made
+    /// elsewhere, moves no more, as a host does that links an output with the same bytes in its place. A host that removes
+    /// the old output first, and does not say what the run got, leaves as many names as before, and so its unit starts: of
+    /// such a file, another file put at the path for a while, or other bytes written into it in place and then the first
+    /// ones again with its times and rights put back, all while the unit runs, leave the same names, and the times of the
+    /// file tell nothing of them. A name less is never held so: a cache removes names of what nobody may write
+    /// ([`World::held_since`]). Who writes other bytes into the file in place and puts its times back moves no more either,
+    /// so it is read once more, and the stamp before that read and the one after it are the same and those of the look.
+    /// Named limits: where the run says that it got that answer, it is what the run read; and where a name more is all that
+    /// tells, of such a file other bytes written into it in place and then the first ones again, its times put back each
+    /// time, and a name made of it beside that, all while the unit runs, are not seen. Where the read is kept for that stamp
+    /// ([`crate::clock::read_for`]), what was found out about the file holds with it from now on, and the rights that are
+    /// known of it do not: another access list moves that time too.
+    fn holds_but_for_its_time(&self, at: &Path, there: &Metadata, moment: SystemTime) -> bool {
+        let (was, answer, said, links) = match &*self.holding.borrow() {
+            Some((path, was)) if path == at => (was.stamp, was.content.clone(), was.said, was.links),
+            _ => return false,
+        };
+        let now = Stamp::of(there);
+        let names = if said { there.nlink() >= links } else { there.nlink() > links };
+        let is_other = Stamp { changed: now.changed, ..was } != now || links == 0 || !names;
+        if was.since(moment) || is_other || !fs::metadata(at).is_ok_and(|before| Stamp::of(&before) == now) {
+            return false;
+        }
+        let (read, tells) = now.read_for(at, || content(at, &mut |object| object.digest()));
+        let is_same =
+            read.is_ok_and(|read| read == answer) && fs::metadata(at).is_ok_and(|after| Stamp::of(&after) == now);
+        if is_same && tells {
+            let mut seen = self.seen.borrow_mut();
+            if let Some(known) = seen.files.get_mut(at).filter(|known| known.stamp == was) {
+                (known.stamp, known.may, known.links) = (now, 0, known.links.max(there.nlink()));
+                self.learned.set(true);
+            }
         }
         is_same
     }

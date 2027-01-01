@@ -211,6 +211,12 @@ Your program lives until the engine ends, so it can keep workers warm between re
   This happens on a first run with a file that was not there, in a directory where the unit writes, or with one below two directories in which it makes something.
   If the unit makes and removes files in a directory that it lists, give the answer to `dir_without` with their names, or it runs each time.
   It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
+  A file of which only the time of a change moved while the unit ran, with the same bytes as before, is read once more and counts as the same in two cases.
+  One: the run gave its answer for that file, each such answer is the one of before, and the file has at least as many names as before.
+  Two: the run gave no answer for it, and the file has more names than before, as where you link an output with the same bytes in its place.
+  So give the answer that the run got for such a file: where you remove the old output before you link the new one, the file ends with as many names as before, and without that answer the unit starts in each run.
+  The reason: another file at that path for a while, or other bytes written into it in place and then the first ones again with its times put back, all while the unit runs, leave the same names and times, and only the answer that the run got tells.
+  In case two, that together with one more name that somebody makes of the file, all while the unit runs, is not seen.
 
 - A unit that ran starts again in the same run only where an output of another unit that it read is another one now: by its path, through one of your own answers, through a list that it named, or through the load of the project.
   It does so once at most, however it ended.

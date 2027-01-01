@@ -448,6 +448,9 @@ struct Held {
     seen: Map<QuestionNo, Answer>,
     /// A time after each look that gave these. The looks can have begun long before, for another unit.
     seen_by: SystemTime,
+    /// The stamp of the file of each answer of [`Held::seen`] and of each that is known before it runs, and the most links that
+    /// it was seen with, from the look before it runs, with that answer ([`Engine::stamps_of`]).
+    stamps: Map<QuestionNo, (world::Stamp, u64, Answer)>,
     at: Moment,
     turn: u64,
     number: u64,
@@ -2905,6 +2908,7 @@ impl<'a> Engine<'a> {
                 };
                 let is_put_back = matches!(verdict, Verdict::Restore { .. });
                 let seen = if kept.is_none() { self.seen(&candidate) } else { Map::default() };
+                let stamps = if kept.is_none() { self.stamps_of(&candidate.before, &seen) } else { Map::default() };
                 let on_load = on_load && kept.is_some();
                 if kept.is_none() {
                     self.watch_ways(&candidate, &seen, at);
@@ -2926,6 +2930,7 @@ impl<'a> Engine<'a> {
                             sight,
                             carried: Vec::new(),
                             seen,
+                            stamps,
                             seen_by: SystemTime::now(),
                             at,
                             turn,
@@ -3172,6 +3177,24 @@ impl<'a> Engine<'a> {
         };
         let own = questions.filter(|question| World::answers(self.store.facts.questions.get(*question)));
         own.filter_map(answer).collect()
+    }
+
+    /// The stamp and the most links of the file of each of these answers, where what was found out about the file says that it
+    /// had that answer: those known before the unit runs, and those of [`Engine::seen`]. They are from before it runs, and the
+    /// look after it can note other ones ([`World::known_stamp`]).
+    fn stamps_of(
+        &self,
+        before: &[NoteNo],
+        seen: &Map<QuestionNo, Answer>,
+    ) -> Map<QuestionNo, (world::Stamp, u64, Answer)> {
+        let facts = &self.store.facts;
+        let known = before.iter().map(|note| facts.notes.get(*note)).map(|note| (note.question, &note.answer));
+        let with_stamp = |(question, answer): (QuestionNo, &Answer)| {
+            let Answer::Found(found) = answer else { return None };
+            let (stamp, links) = self.world.known_stamp(facts.questions.get(question), found)?;
+            Some((question, (stamp, links, answer.clone())))
+        };
+        known.chain(seen.iter().map(|(question, answer)| (*question, answer))).filter_map(with_stamp).collect()
     }
 
     fn text(&self, question: QuestionNo) -> String {
@@ -7288,9 +7311,21 @@ impl<'a> Engine<'a> {
             let own = &notes[0][before.len()..];
             !alone.contains(note) && (own.contains(note) || notes[1..].iter().any(|list| list.contains(note)))
         };
+        // What the run said by digest that it got for the question of a note: nothing, the answer of the note alone, or another.
+        let said = |note: &NoteNo| {
+            let facts = &self.store.facts;
+            let of = facts.notes.get(*note);
+            let own = notes[0][before.len()..].iter().chain(notes[1..].iter().flat_map(|list| list.iter()));
+            let mut said = own
+                .filter(|one| !alone.contains(*one))
+                .map(|one| facts.notes.get(*one))
+                .filter(|one| one.question == of.question)
+                .peekable();
+            said.peek().is_some().then(|| said.all(|one| one.answer == of.answer))
+        };
         for note in alone.iter().chain(&before) {
             let (question, is_before) = (self.store.facts.notes.get(*note).question, before.contains(note));
-            match self.doubt(held, *note, is_before, as_of.get(&question).filter(|_| !is_before)) {
+            match self.doubt(held, *note, is_before, as_of.get(&question).filter(|_| !is_before), said(note)) {
                 None => {}
                 // The run says that it got this answer too, so what came and went made no difference to it.
                 Some((Since::CannotTell, _)) if is_said(note) => {}
@@ -7458,8 +7493,16 @@ impl<'a> Engine<'a> {
     }
 
     /// Why this note may not be what the run got, where the engine found the answer: before the run where `is_before`, else
-    /// after it. `as_of` has the moment that the run named for it, and whether the run wrote there ([`Asked::AsOf`]).
-    fn doubt(&self, held: &Held, note: NoteNo, is_before: bool, as_of: Option<&AsOf>) -> Option<(Since, Missing)> {
+    /// after it. `as_of` has the moment that the run named for it, and whether the run wrote there ([`Asked::AsOf`]). `said` is
+    /// whether the run said by digest that it got this answer, and no other one, where it said any for the question.
+    fn doubt(
+        &self,
+        held: &Held,
+        note: NoteNo,
+        is_before: bool,
+        as_of: Option<&AsOf>,
+        said: Option<bool>,
+    ) -> Option<(Since, Missing)> {
         let note = self.store.facts.notes.get(note);
         let question = self.store.facts.questions.get(note.question);
         let changed = |question: &Question| Some((Since::Changed, changed_while_it_ran(question)));
@@ -7469,11 +7512,21 @@ impl<'a> Engine<'a> {
             Answer::Found(content) => self.world.is_but_for_own(question, content, moment, &held.own),
             _ => false,
         };
-        let of_path = |question: &Question, content: &Answer, is_known: bool| {
+        // Where only the time of a change of the file moved since the look before the run, which found it with this answer, its
+        // bytes say whether it changed ([`World::since_holding`]), unless the run said that it got another one. The look after
+        // the run can note another stamp.
+        let was = held.stamps.get(&note.question).filter(|(.., answer)| *answer == note.answer && said != Some(false));
+        let was = was.and_then(|(stamp, links, answer)| match answer {
+            Answer::Found(found) => {
+                Some(world::Was { stamp: *stamp, links: *links, content: found.as_str(), said: said == Some(true) })
+            }
+            _ => None,
+        });
+        let of_path = |question: &Question, content: &Answer, is_known: bool, was: Option<world::Was<&str>>| {
             if is_known && self.world.answer_after(question).as_ref() != Some(content) {
                 return if is_but_for_own(question, content) { None } else { changed(question) };
             }
-            match self.world.since(question, moment, is_known) {
+            match self.world.since_holding(question, moment, is_known, was) {
                 Since::Same => None,
                 Since::Changed if is_known && is_but_for_own(question, content) => None,
                 Since::Changed => changed(question),
@@ -7495,7 +7548,7 @@ impl<'a> Engine<'a> {
                 }
                 Some(Kept::Text(_)) => None,
                 Some(Kept::Path(path, content)) => {
-                    of_path(&self.world.question(path, content), &Answer::Found(content.clone()), true)
+                    of_path(&self.world.question(path, content), &Answer::Found(content.clone()), true, None)
                 }
             };
         }
@@ -7511,10 +7564,10 @@ impl<'a> Engine<'a> {
                 if one.wrote && is_known {
                     return None;
                 }
-                of_path(question, &note.answer, is_known && one.is_seen)
+                of_path(question, &note.answer, is_known && one.is_seen, was)
             }
             None if !is_same => changed(question),
-            None => of_path(question, &note.answer, is_before || seen.is_some()),
+            None => of_path(question, &note.answer, is_before || seen.is_some(), was),
         }
     }
 

@@ -767,7 +767,7 @@ impl Engine<'_> {
         held.sight.loose.iter().find_map(|note| {
             let question = self.store.facts.notes.get(*note).question;
             let is_steady = if World::answers(self.store.facts.questions.get(question)) {
-                self.doubt(held, *note, true, None).is_none()
+                self.doubt(held, *note, true, None, None).is_none()
             } else {
                 changed.is_some_and(|changed| !changed.contains_key(&(None, question)))
             };
