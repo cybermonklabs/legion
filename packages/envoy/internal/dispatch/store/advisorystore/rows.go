@@ -1,7 +1,12 @@
 // Package advisorystore names and takes Dispatch's PostgreSQL advisory locks.
 package advisorystore
 
-import "github.com/jackc/pgerrcode"
+import (
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgerrcode"
+)
 
 // Mode is a bit (or set of bits) in a row's Modes. Tried describes a conditional take,
 // not a PostgreSQL lock mode. The statement determines whether that try is shared or exclusive.
@@ -81,6 +86,19 @@ type Statement struct {
 	sql   string
 }
 
+// Tries reports whether the row lists a try that takes its key for a transaction in mode, Exclusive
+// or Shared. A write's opening in store's turn queue (store.BeginInTurn) tries each key that it
+// takes, in the mode in which it takes it.
+func (r *Row) Tries(mode Mode) bool {
+	return slices.ContainsFunc(r.Statements, func(s Statement) bool {
+		return s.Mode == Tried && s.Scope == Transaction && s.triesShared() == (mode == Shared)
+	})
+}
+
+func (s Statement) triesShared() bool {
+	return s.Mode == Tried && strings.Contains(s.sql, "_lock_shared(")
+}
+
 // SQLMode is a mode of a Go row's key that only a migration's SQL function takes: Function, which
 // SQLFunctions lists under the row, takes the key in Mode, which has no Statement, no take and no
 // timer. KeyCapturedAt is the commit at which that mode's key was captured, which can differ from
@@ -93,7 +111,8 @@ type SQLMode struct {
 
 // StatementCapture names the commit at which the key of a row's statements of one mode and scope
 // was captured, where a statement of that mode and scope joined the row after its keys were
-// captured (KeyCapturedAt).
+// captured (KeyCapturedAt). It names a try that takes its key shared by the mode Tried|Shared, apart
+// from the row's try that takes its key exclusive.
 type StatementCapture struct {
 	Mode          Mode
 	Scope         Scope
@@ -182,6 +201,8 @@ const (
 	ownerLockStatement = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
 	ownersLockShared   = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
 	ownersTryLock      = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
+	ownersTryShared    = `select listed.lock_key from pg_catalog.unnest($2::text[]) as listed(lock_key)
+	where pg_catalog.pg_try_advisory_xact_lock_shared($1, pg_catalog.hashtext(listed.lock_key))`
 	ownerWriteLock     = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
 	sessionOwnerShared = `select pg_advisory_xact_lock_shared(hashtext('` + SessionOwnerName + `'), hashtext($1::text))`
 	sessionTieSQL      = `select pg_advisory_xact_lock(hashtext('` + SessionTieName + `'), hashtext($1::text))`
@@ -196,6 +217,7 @@ const (
 	slackChannelsSQL            = `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`
 	groupOwnerSQL               = `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`
 	agentArtifactsSQL           = `select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`
+	agentArtifactsTry           = `select pg_try_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`
 	projectIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`
@@ -239,6 +261,7 @@ const (
 	decisionStepTry          = `select pg_try_advisory_lock($1)`
 	decisionStepUnlock       = `select pg_advisory_unlock($1)`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
+	projectArtifactsTry      = `select pg_try_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
 	documentRoomTry          = `select pg_try_advisory_lock(hashtext($1))`
@@ -294,10 +317,13 @@ const (
 	goingRunsSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingRunsTry                 = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingPlanWritesSQL           = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
+	goingPlanWritesTry           = `select pg_try_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
 	externalLinkSQL              = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
 	issueCreateExternalSQL       = `select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || $1, 0))`
 	recipientsCatchUpTry         = `select pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`
 	pullRequestLinkReadSharedTry = `select pg_try_advisory_xact_lock_shared(` + pullRequestLinkReadKey + `)
+		from (values ($2::bigint)) pr(number)`
+	pullRequestLinkReadTry = `select pg_try_advisory_xact_lock(` + pullRequestLinkReadKey + `)
 		from (values ($2::bigint)) pr(number)`
 	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
@@ -328,6 +354,10 @@ const (
 	backlinkCountsAskToFillTry    = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`
 	repositoryDefaultBranchKey    = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
 	repositoryDefaultBranchSQL    = `select pg_advisory_xact_lock(` + repositoryDefaultBranchKey + `)
+		from (values ($1::text)) named(repo)`
+	repositoryDefaultBranchTry = `select pg_try_advisory_xact_lock(` + repositoryDefaultBranchKey + `)
+		from (values ($1::text)) named(repo)`
+	repositoryDefaultBranchSharedTry = `select pg_try_advisory_xact_lock_shared(` + repositoryDefaultBranchKey + `)
 		from (values ($1::text)) named(repo)`
 	repositoryHeadWritesShared = `
 		select pg_advisory_xact_lock_shared(` + repositoryDefaultBranchKey + `)
@@ -363,7 +393,8 @@ func ownerRow(kind, guards string) Row {
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
 		Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: guards, ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}},
+		Statements:        []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}, {Tried, Transaction, ownersTryShared}},
+		StatementCaptures: []StatementCapture{{Tried | Shared, Transaction, "a2ce8e9a"}},
 	}
 }
 
@@ -418,9 +449,10 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, groupOwnerSQL}},
 	}
 	AgentArtifacts = Row{
-		Name: "agent-artifacts", Key: single(hashInput("agent-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Name: "agent-artifacts", Key: single(hashInput("agent-artifacts:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "An agent session's artifact additions and the limit on its artifacts.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, agentArtifactsSQL}},
+		Statements:        []Statement{{Exclusive, Transaction, agentArtifactsSQL}, {Tried, Transaction, agentArtifactsTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "a2ce8e9a"}},
 	}
 	ProjectIssueDependencies = Row{
 		Name: "project-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -557,9 +589,10 @@ var (
 		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
 	}
 	ProjectArtifacts = Row{
-		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "The list and limits of documents within a project.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, projectArtifactsSQL}},
+		Statements:        []Statement{{Exclusive, Transaction, projectArtifactsSQL}, {Tried, Transaction, projectArtifactsTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "a2ce8e9a"}},
 	}
 	DocumentRoom = Row{
 		Name: "document-room", Key: single(hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction | Session, Extent: PerEntity,
@@ -637,7 +670,7 @@ var (
 		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds; a batch of the key fill tries it shared beside its turn (store's takeBatchTurn), so it fills nothing while a migration holds it.",
 		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
 		Statements: []Statement{{Tried, Session, migrationSQL}, {Tried, Transaction, migrationSharedTry}}, unlockSQL: migrationUnlock,
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "ac6d4737"}},
+		StatementCaptures: []StatementCapture{{Tried | Shared, Transaction, "ac6d4737"}},
 	}
 	KeyFillBatchTurn = Row{
 		Name: "key-fill-batch-turn", Key: single(literal(KeyFillBatchTurnKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
@@ -721,19 +754,20 @@ var (
 		Statements:    []Statement{{Tried, Session, owedIndexBuildSQL}}, unlockSQL: owedIndexBuildUnlock,
 	}
 	RepositoryDefaultBranch = Row{
-		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "993265ea",
-		Statements:    []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
+		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it.",
+		ChanceMeeting:     chance64,
+		KeyCapturedAt:     "993265ea",
+		Statements:        []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}, {Tried, Transaction, repositoryDefaultBranchTry}, {Tried, Transaction, repositoryDefaultBranchSharedTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "a2ce8e9a"}, {Tried | Shared, Transaction, "a2ce8e9a"}},
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "7481eb71",
-		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadSharedTry}},
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "e54d6530"}},
+		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadSharedTry}, {Tried, Transaction, pullRequestLinkReadTry}},
+		StatementCaptures: []StatementCapture{{Tried | Shared, Transaction, "e54d6530"}, {Tried, Transaction, "a2ce8e9a"}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -764,11 +798,12 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, goingRunsSQL}, {Tried, Transaction, goingRunsTry}},
 	}
 	GoingPlanWrites = Row{
-		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "cae6f56f",
-		Statements:    []Statement{{Exclusive, Transaction, goingPlanWritesSQL}},
+		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run.",
+		ChanceMeeting:     chance64,
+		KeyCapturedAt:     "cae6f56f",
+		Statements:        []Statement{{Exclusive, Transaction, goingPlanWritesSQL}, {Tried, Transaction, goingPlanWritesTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "a2ce8e9a"}},
 	}
 	ExternalLink = Row{
 		Name: "external-link", Key: single(extendedHash("external-link:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

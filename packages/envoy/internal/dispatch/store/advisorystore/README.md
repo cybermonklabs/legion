@@ -174,6 +174,8 @@ Two of docs' waits lift the default the same way through `store`'s `QueueLockWai
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).
 The registry times no take that goes through `store`.
+In a turn's opening the queue tries each key that the opening takes, owners and advisory keys, in the mode in which the opening takes it, so each row that an opening takes lists a try in that mode (`Row.Tries`), a try that takes its key shared apart from one that takes it exclusive.
+`TestEveryKeyATurnOpeningTakesHasItsRowsTry` (`internal/textcheck`) reads the openings' takes from the code and fails for a row without that try.
 
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
   A move of the waiting changes tries the key inside the statement that moves them (`TryDeliveryChangeLog`, through `delivery.ChangeMover`); where it is refused, one mover for each process waits for the key, in a pipeline that queues the take's statement and the statements around its wait itself (`delivery.DrainPending`).

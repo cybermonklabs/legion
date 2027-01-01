@@ -149,8 +149,13 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &OwnerIssue, &OwnerArtifact, &OwnerProject:
 		kind := strings.TrimPrefix(row.Name, "owner-lock/")
 		key := kind + ":" + in[kind]
-		if statement.sql == ownerWriteLock {
+		switch statement.sql {
+		case ownerWriteLock:
 			return OwnerWrite(key)
+		case ownersTryShared:
+			take := OwnerLocks(Tried, []string{key})
+			take.statement = statement
+			return take
 		}
 		return OwnerLocks(mode, []string{key})
 	case &SessionOwner:
@@ -169,7 +174,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &GroupOwner:
 		return LockGroupOwner(in["owner"])
 	case &AgentArtifacts:
-		return TakeOf(&AgentArtifacts, Exclusive, Transaction, in["session"])
+		return TakeOf(&AgentArtifacts, mode, Transaction, in["session"])
 	case &ProjectIssueDependencies:
 		return LockProjectIssueDependencies(in["project"])
 	case &DeploymentIssueDependencies:
@@ -217,7 +222,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DecisionRestore:
 		return LockDecisionRestore(mode)
 	case &ProjectArtifacts:
-		return TakeOf(&ProjectArtifacts, Exclusive, Transaction, in["project"])
+		return TakeOf(&ProjectArtifacts, mode, Transaction, in["project"])
 	case &DocumentRoom:
 		return LockDocumentRoom(in["room"], mode, scope)
 	case &DutyLease:
@@ -265,10 +270,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
-		if mode == Tried {
-			return TryPullRequestLinkReadShared(in["repo"], number)
-		}
 		switch statement.sql {
+		case pullRequestLinkReadSharedTry:
+			return TryPullRequestLinkReadShared(in["repo"], number)
+		case pullRequestLinkReadTry:
+			return Take{row: row, statement: statement, key: linkReadIdentity(in["repo"], int64(number)), args: []any{in["repo"], number}}
 		case pullRequestLinkReadsSQL:
 			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
 		case pullRequestLinkReadPairsSQL:
@@ -276,7 +282,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
 	case &RepositoryDefaultBranch:
-		if mode == Shared {
+		switch mode {
+		case Tried:
+			return Take{row: row, statement: statement, key: strings.ToLower(in["repo"]), args: []any{in["repo"]}}
+		case Shared:
 			return LockRepositoryHeadWrites([]string{in["repo"]})
 		}
 		return LockRepositoryDefaultBranch(in["repo"])
@@ -294,7 +303,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockGoingRuns(in["login"])
 	case &GoingPlanWrites:
-		return TakeOf(&GoingPlanWrites, Exclusive, Transaction, in["run"])
+		return TakeOf(&GoingPlanWrites, mode, Transaction, in["run"])
 	case &ExternalLink:
 		return LockExternalLink(in["link"])
 	case &ProvenSessions:
@@ -377,7 +386,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 }
 
 func modeName(m Mode) string {
-	return map[Mode]string{Exclusive: "exclusive", Shared: "shared", Tried: "tried"}[m]
+	return map[Mode]string{Exclusive: "exclusive", Shared: "shared", Tried: "tried", Tried | Shared: "tried shared"}[m]
 }
 func scopeName(s Scope) string {
 	return map[Scope]string{Transaction: "transaction", Session: "session"}[s]
@@ -416,7 +425,7 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 		for _, statement := range statements {
 			capturedAt := row.KeyCapturedAt
 			for _, c := range row.StatementCaptures {
-				if c.Mode == statement.Mode && c.Scope == statement.Scope {
+				if c.Mode == captureMode(statement) && c.Scope == statement.Scope {
 					capturedAt = c.KeyCapturedAt
 				}
 			}
@@ -426,7 +435,7 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 			cases = append(cases, baseCase{Statement{Mode: m.Mode, Scope: Transaction}, m.Function, m.KeyCapturedAt})
 		}
 		for _, c := range cases {
-			key := fixtureKey{row.Name, modeName(c.statement.Mode), scopeName(c.statement.Scope)}
+			key := fixtureKey{row.Name, modeName(captureMode(c.statement)), scopeName(c.statement.Scope)}
 			want, exists := fixtures[key]
 			if !exists {
 				t.Errorf("no key fixture for %+v", key)

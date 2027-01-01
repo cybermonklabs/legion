@@ -89,12 +89,19 @@ func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 			problem("statements do not match Scopes")
 		}
 		for _, c := range row.StatementCaptures {
-			if c.KeyCapturedAt == "" || !slices.ContainsFunc(row.Statements, func(s Statement) bool { return s.Mode == c.Mode && s.Scope == c.Scope }) {
+			if c.KeyCapturedAt == "" || !slices.ContainsFunc(row.Statements, func(s Statement) bool { return captureMode(s) == c.Mode && s.Scope == c.Scope }) {
 				problem("each statement capture needs a commit and a statement of its mode and scope")
 			}
 		}
 	}
 	return problems
+}
+
+func captureMode(s Statement) Mode {
+	if s.triesShared() {
+		return Tried | Shared
+	}
+	return s.Mode
 }
 
 func TestEveryRowStatesWhatItGuards(t *testing.T) {
