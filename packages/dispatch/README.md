@@ -39,20 +39,21 @@ contract does not declare: `Dispatch-As-Of` on `GET /api/v2/me/inbox`, or a stro
 `bun run ui:shot <route>` checks one page of a running `bun run ui` at desktop size (1440x900) and
 at phone size (Playwright's iPhone 13), and saves a PNG of each. For example,
 `bun run ui:shot / --expect Inbox --dark` opens the Inbox in dark mode and prints, for each size,
-the PNG path, the time the page took to settle and each check. It exits 1, naming the size and
-the cause, when the page still shows a loading or reconnecting screen 5 s after its last request,
-when the live socket does not open or closes, when the page ends on another origin than the
-`bun run ui` page, when the fake could not answer one of its requests, when one of its answers is
-off the API contract (the tool checks each answer of the page itself, so a server error from the
-fake fails too), when none of its answers could be checked against the contract, when an
-`--expect` text is not on the page, or when the screenshot is blank (one colour). It also fails,
-without naming a size, when the fake's report for the run lists a request that neither size sent,
-such as one from another client. A loading line that the fake's own data holds is taken as page
-content, not as a loading screen. It does not compare a screenshot
-with an earlier one, check layout or accessibility, or test a write. It finds the launch by
-`--port` (the page port), or the only one you run. The first run starts a browser, which stays
-for later runs until `bun run ui` stops or no run comes for 30 minutes. `--only desktop|phone`
-checks one size, and `--out DIR` names the directory for the PNGs.
+the PNG path, the time the page took to settle, and the checks it ran.
+The command exits 1 if a size has a stuck loading indicator, an unresponsive renderer, a closed or
+missing live socket in the main page, a different origin, a blank image, or missing `--expect` text.
+It also fails if the document changes while the image is taken.
+Text in fixture data can resemble a loading message. Visible loading indicators still count.
+
+Each size must supply at least one fresh response checked against the API contract.
+Server errors fail on any path on the page's origin, including paths outside the API contract.
+An unreadable API response fails that size and names its request, including the query string.
+The fake's shared report can fail the run for a problem the command could not attribute to a
+captured response.
+
+The command finds the launch by `--port` or uses the only launch it finds.
+The first run starts a browser, which stays until `bun run ui` stops or no run comes for 30 minutes.
+`--only desktop|phone` checks one size and `--out DIR` names the directory for the PNGs.
 
 `bun run dev` runs the same Vite server against the Dispatch that `DISPATCH_API` names, such as
 the one `bun run dispatch:local` prints; unset, it is `http://127.0.0.1:8766`. The proxy

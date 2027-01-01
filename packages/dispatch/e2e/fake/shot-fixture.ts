@@ -15,6 +15,10 @@ export const TOKEN = "shot-test";
 const LIVE = 'new WebSocket("ws://" + location.host + "/ws/live?web_build=shot-test");';
 const SHOWN = 'document.getElementById("shown")';
 const ANSWERED = 'await (await fetch("/api/v1/projects")).json();';
+const CACHED_ARTIFACT = "/api/v1/artifacts/019a2c01-0000-7000-8000-000000000201/versions/1";
+const EMPTY_ARTIFACT = "/api/v1/artifacts/019a2c01-0000-7000-8000-000000000202/versions/1";
+export const COVERED_FAILURE = "/api/v1/artifacts/019a2c01-0000-7000-8000-000000000203/versions/1";
+export const AUTH_FAILURE = "/auth/shot-test/unavailable";
 
 function html(first: string, script: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>shot</title></head><body><p id="shown">${first}</p><script type="module">${script}</script></body></html>`;
@@ -58,6 +62,51 @@ export function useShotFixture(): ShotFixture {
     fake = startFake({
       endpoints: [
         {
+          answer: () => ({
+            body: "Cached artifact",
+            headers: {
+              "cache-control": "private, max-age=600",
+              "content-disposition": 'attachment; filename="cached.md"',
+              "content-type": "text/markdown",
+            },
+            status: 200,
+          }),
+          method: "GET",
+          path: CACHED_ARTIFACT,
+          queries: ["download"],
+        },
+        {
+          answer: () => ({
+            body: "",
+            headers: {
+              "cache-control": "no-store",
+              "content-disposition": 'attachment; filename="empty.md"',
+              "content-type": "text/markdown",
+            },
+            status: 200,
+          }),
+          method: "GET",
+          path: EMPTY_ARTIFACT,
+          queries: ["download"],
+        },
+        {
+          answer: () => ({
+            body: { code: "INTERNAL_ERROR", error: "could not read the artifact" },
+            status: 500,
+          }),
+          method: "GET",
+          path: COVERED_FAILURE,
+        },
+        {
+          answer: () => ({
+            body: "Sign-in is unavailable",
+            headers: { "content-type": "text/plain" },
+            status: 503,
+          }),
+          method: "GET",
+          path: AUTH_FAILURE,
+        },
+        {
           answer: () => ({ body: { key: 1 }, status: 200 }),
           method: "GET",
           path: "/api/v1/projects/{key}",
@@ -91,6 +140,13 @@ export function useShotFixture(): ShotFixture {
     out = mkdtempSync(join(tmpdir(), "shot-out-"));
     const ready = `${SHOWN}.textContent = "Projects ready";`;
     const pagesByName: Record<string, string> = {
+      "non-api-failure.html": html(
+        "Loading projects…",
+        `${LIVE} ${ANSWERED} const response = await fetch("${AUTH_FAILURE}");
+        if (response.status === 503 && (await response.text()) === "Sign-in is unavailable") {
+          ${ready}
+        }`
+      ),
       "blank.html": `<!doctype html><html><head><meta charset="utf-8"><title>blank</title></head><body><script type="module">${LIVE} ${ANSWERED}</script></body></html>`,
       "bounce-to-no-socket.html": html(
         "Loading projects…",
@@ -100,9 +156,21 @@ export function useShotFixture(): ShotFixture {
         "Loading projects…",
         `const live = ${LIVE.slice(0, -1)}; live.onopen = () => { location.href = "http://127.0.0.1:${away.port}/?to=/ok.html"; };`
       ),
+      "cached-answer.html": html(
+        "Loading artifact…",
+        `${LIVE} const response = await fetch("${CACHED_ARTIFACT}?download=true");
+        if (response.ok && (await response.text()) === "Cached artifact") { ${ready} }`
+      ),
       "closing.html": html(
         "Loading projects…",
         `const live = ${LIVE.slice(0, -1)}; live.onopen = () => live.close(); ${ANSWERED} ${ready}`
+      ),
+      "covered-failure.html": html(
+        "Loading projects…",
+        `${LIVE} ${ANSWERED} const response = await fetch("${COVERED_FAILURE}");
+        if (response.status === 500 && (await response.json()).code === "INTERNAL_ERROR") {
+          ${ready}
+        }`
       ),
       "crash.html": html(
         "Loading projects…",
@@ -115,6 +183,11 @@ export function useShotFixture(): ShotFixture {
       "elsewhere.html": html(
         "Projects ready",
         `${LIVE} ${ANSWERED} location.href = "${fake.url}/__fake/report";`
+      ),
+      "empty-artifact.html": html(
+        "Loading artifact…",
+        `${LIVE} const response = await fetch("${EMPTY_ARTIFACT}?download=true");
+        if (response.ok && (await response.arrayBuffer()).byteLength === 0) { ${ready} }`
       ),
       "late-socket.html": html(
         "Loading projects…",

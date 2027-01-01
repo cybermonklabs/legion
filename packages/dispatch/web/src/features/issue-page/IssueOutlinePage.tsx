@@ -92,7 +92,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.data === undefined) {
-    return <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`}>Loading issue…</p>;
+    return (
+      <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`} role="status">
+        Loading issue…
+      </p>
+    );
   }
 
   // The slots, each given the same props: the header and the view row across the page; then the

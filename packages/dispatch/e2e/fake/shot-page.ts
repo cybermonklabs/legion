@@ -8,7 +8,6 @@ import {
   devices,
   type Page,
   type Request,
-  type Response,
 } from "@playwright/test";
 
 import { dispatchProxy } from "../../web/dev-proxy";
@@ -223,8 +222,7 @@ export function reportChecks(
   const unanswered = fresh.unanswered.filter((entry) => !attributed.unanswered.has(entry));
   const off = fresh.offContract.filter((entry) => !attributed.offContract.has(entry));
   const other = (all: readonly string[]) => (all.length === 0 ? "" : " other");
-  const unmatched =
-    "that neither size sent (another client of the fake, or a request the tool did not see)";
+  const unmatched = "that could not be attributed to a captured response";
   return [
     fresh.checked > 0
       ? {
@@ -256,13 +254,79 @@ export function reportChecks(
   ];
 }
 
-export function loadingScreens(marks: {
-  readonly app: readonly string[];
+interface DocumentWatch {
+  readonly content: Set<string>;
+  revision: number;
+  readonly sockets: { socket: WebSocket; opened: boolean; failed: boolean }[];
+}
+
+function observeDocument(): void {
+  if (window !== window.top) return;
+  const watch: DocumentWatch = { content: new Set(), revision: 0, sockets: [] };
+  Reflect.set(window, "__dispatchShot", watch);
+  new MutationObserver(() => {
+    watch.revision += 1;
+  }).observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
+  const NativeWebSocket = window.WebSocket;
+  window.WebSocket = class extends NativeWebSocket {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols);
+      const endpoint = new URL(this.url);
+      if (endpoint.host !== location.host || !endpoint.pathname.startsWith("/ws/")) return;
+      this.addEventListener("message", ({ data }) => {
+        if (typeof data === "string" && /Loading\b|Connect|Reconnect|Live updates/u.test(data)) {
+          watch.content.add(data);
+        }
+      });
+      if (endpoint.pathname !== "/ws/live") return;
+      const live = { failed: false, opened: false, socket: this };
+      watch.sockets.push(live);
+      watch.revision += 1;
+      this.addEventListener("open", () => {
+        live.opened = true;
+        watch.revision += 1;
+      });
+      this.addEventListener("error", () => {
+        live.failed = true;
+        watch.revision += 1;
+      });
+      this.addEventListener("close", () => {
+        watch.revision += 1;
+      });
+    }
+  };
+}
+
+interface DocumentReading {
+  readonly loading: readonly string[];
+  readonly socket: { open: boolean; failure?: string };
+  readonly revision: number;
+  readonly started: number;
+  readonly url: string;
+}
+
+function readDocumentState(marks: {
   readonly data: readonly string[];
   readonly line: string;
   readonly texts: readonly string[];
-}): string[] {
+}): DocumentReading {
+  const watch = Reflect.get(window, "__dispatchShot") as DocumentWatch | undefined;
+  const sockets = watch?.sockets ?? [];
+  const refused = sockets.some(
+    ({ failed, opened, socket }) => !opened && (failed || socket.readyState === WebSocket.CLOSED)
+  );
+  const closed = sockets.some(
+    ({ opened, socket }) => opened && socket.readyState >= WebSocket.CLOSING
+  );
+  const failure = refused
+    ? "the live socket /ws/live did not open"
+    : closed
+      ? "the live socket /ws/live opened and then closed"
+      : undefined;
+  const open =
+    failure === undefined && sockets.some(({ socket }) => socket.readyState === WebSocket.OPEN);
   const found = new Set<string>();
+  if (document.readyState !== "complete") found.add("a document that is still loading");
   const line = new RegExp(marks.line, "u");
   const shown = (element: Element) =>
     element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
@@ -277,22 +341,46 @@ export function loadingScreens(marks: {
       `"${element.textContent?.trim() || element.getAttribute("aria-label") || "loading"}"`
     );
   }
-  if (document.body === null) return ["a page with no body yet"];
+  const seeded = new Set(marks.data);
+  const collect = (value: unknown) => {
+    if (typeof value === "string") {
+      for (const line of value.split("\n")) seeded.add(line.replace(/\s+/gu, " ").trim());
+    } else if (value !== null && typeof value === "object") {
+      for (const item of Object.values(value)) collect(item);
+    }
+  };
+  for (const message of watch?.content ?? []) {
+    try {
+      collect(JSON.parse(message));
+    } catch {
+      collect(message);
+    }
+  }
   const consider = (raw: string | null, element: Element | null) => {
     const text = (raw ?? "").replace(/\s+/gu, " ").trim();
-    const fixed = marks.texts.includes(text) || marks.app.includes(text);
-    if (!(fixed || line.test(text))) return;
-    if (!fixed && marks.data.some((served) => served.includes(text))) return;
-    if (element !== null && shown(element)) found.add(`"${text}"`);
+    if (!(marks.texts.includes(text) || line.test(text)) || element === null) return;
+    if (seeded.has(text) && element.closest('[role="status"], [aria-busy="true"]') === null) return;
+    if (shown(element)) found.add(`"${text}"`);
   };
-  for (const element of document.body.querySelectorAll("*")) {
-    if (element.childElementCount === 0) consider(element.textContent, element);
+  for (const element of document.body?.querySelectorAll("*") ?? []) {
+    if (element.childElementCount === 0 || element.closest('[role="status"]') === element) {
+      consider(element.textContent, element);
+    }
   }
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    consider(node.textContent, node.parentElement);
+  if (document.body === null) found.add("a page with no body yet");
+  else {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      consider(node.textContent, node.parentElement);
+    }
   }
-  return [...found];
+  return {
+    loading: [...found],
+    revision: watch?.revision ?? -1,
+    socket: failure === undefined ? { open } : { failure, open },
+    started: performance.timeOrigin,
+    url: location.href,
+  };
 }
 
 export const WEB_SRC = fileURLToPath(new URL("../../web/src", import.meta.url));
@@ -310,20 +398,15 @@ export function writtenLoadingLines(webSrc = WEB_SRC): string[] {
   return [...written].sort();
 }
 
-let appLines: readonly string[] | undefined;
-
-function appLoadingLines(): readonly string[] {
-  appLines ??= writtenLoadingLines().filter((found) => !found.includes("{"));
-  return appLines;
-}
-
 function loadingWords(text: string): boolean {
   return /Loading\b/u.test(text) || LOADING_TEXTS.some((words) => text.includes(words));
 }
 
 export function servedLines(served: unknown, into: Set<string>): void {
   if (typeof served === "string") {
-    if (loadingWords(served)) into.add(served);
+    for (const line of served.split("\n")) {
+      if (loadingWords(line)) into.add(line.replace(/\s+/gu, " ").trim());
+    }
   } else if (Array.isArray(served)) {
     for (const item of served) servedLines(item, into);
   } else if (served !== null && typeof served === "object") {
@@ -336,18 +419,25 @@ function servedText(text: string, into: Set<string>): void {
   try {
     servedLines(JSON.parse(text), into);
   } catch {
-    into.add(text);
+    servedLines(text, into);
   }
 }
 
-interface Socket {
-  closed: boolean;
-  error: string | undefined;
-  status: number | undefined;
+interface BrowserAnswer extends Answer {
+  body: Buffer | undefined;
+  cached: boolean;
+  readonly document: string;
+}
+
+interface BrowserRequest {
+  readonly method: string;
+  cached: boolean;
+  answer?: BrowserAnswer;
 }
 
 export interface Answer {
   readonly body: Buffer | undefined;
+  readonly cached?: boolean;
   readonly contentType: string | undefined;
   readonly headers?: Readonly<Record<string, string>>;
   readonly method: string;
@@ -357,43 +447,25 @@ export interface Answer {
 }
 
 interface Watch {
-  readonly answers: Promise<Answer>[];
+  readonly answers: BrowserAnswer[];
+  readonly bodies: Promise<void>[];
   readonly data: Set<string>;
+  document: string;
   elsewhere: string | undefined;
   lastActivity: number;
   readonly open: Set<Request>;
-  readonly sockets: Map<string, Socket>;
-}
-
-async function readAnswer(response: Response, data: Set<string>): Promise<Answer> {
-  const url = new URL(response.url());
-  const method = response.request().method();
-  const body = await Promise.race([
-    response.body(),
-    Bun.sleep(LIMITS.bodyMs).then(() => undefined),
-  ]).catch(() => undefined);
-  if (body !== undefined) servedText(body.toString("utf8"), data);
-  return {
-    body,
-    contentType: response.headers()["content-type"],
-    headers: response.headers(),
-    method,
-    name: `${method} ${url.pathname}${url.search}`,
-    path: url.pathname,
-    status: response.status(),
-  };
 }
 
 async function watch(page: Page, origin: string): Promise<Watch> {
   const state: Watch = {
     answers: [],
+    bodies: [],
     data: new Set(),
+    document: "",
     elsewhere: undefined,
     lastActivity: performance.now(),
     open: new Set(),
-    sockets: new Map(),
   };
-  const host = new URL(origin).host;
   page.on("request", (request) => {
     state.open.add(request);
     state.lastActivity = performance.now();
@@ -408,66 +480,115 @@ async function watch(page: Page, origin: string): Promise<Watch> {
     if (frame !== page.mainFrame() || frame.url() === "about:blank") return;
     state.elsewhere = new URL(frame.url()).origin === origin ? undefined : frame.url();
   });
-  page.on("response", (response) => {
-    const url = new URL(response.url());
-    if (url.origin === origin && FORWARDED.some((prefix) => url.pathname.startsWith(prefix))) {
-      state.answers.push(readAnswer(response, state.data));
-    }
-  });
   const cdp = await page.context().newCDPSession(page);
+  const { frameTree } = await cdp.send("Page.getFrameTree");
+  let mainFrame = frameTree.frame.id;
+  const requests = new Map<string, BrowserRequest>();
   cdp.on("Page.frameNavigated", ({ frame }) => {
-    if (frame.parentId === undefined) state.sockets.clear();
+    if (frame.parentId !== undefined) return;
+    mainFrame = frame.id;
+    state.document = frame.loaderId;
+    state.data.clear();
   });
-  const served = new Set<string>();
-  cdp.on("Network.webSocketCreated", ({ requestId, url }) => {
-    const socket = new URL(url);
-    if (socket.host !== host || !socket.pathname.startsWith("/ws/")) return;
-    served.add(requestId);
-    if (socket.pathname === "/ws/live") {
-      state.sockets.set(requestId, { closed: false, error: undefined, status: undefined });
+  cdp.on("Network.requestWillBeSent", ({ requestId, request, frameId }) => {
+    if (frameId === mainFrame && new URL(request.url).origin === origin) {
+      requests.set(requestId, { cached: false, method: request.method });
+    } else {
+      requests.delete(requestId);
     }
   });
-  cdp.on("Network.webSocketFrameReceived", ({ requestId, response }) => {
-    if (served.has(requestId)) servedText(response.payloadData, state.data);
+  cdp.on("Network.requestServedFromCache", ({ requestId }) => {
+    const request = requests.get(requestId);
+    if (request === undefined) return;
+    request.cached = true;
+    if (request.answer !== undefined) request.answer.cached = true;
   });
-  cdp.on("Network.webSocketHandshakeResponseReceived", ({ requestId, response }) => {
-    const socket = state.sockets.get(requestId);
-    if (socket !== undefined) socket.status = response.status;
+  cdp.on("Network.responseReceived", ({ requestId, loaderId, response }) => {
+    const request = requests.get(requestId);
+    if (request === undefined) return;
+    const url = new URL(response.url);
+    if (response.status < 500 && !FORWARDED.some((prefix) => url.pathname.startsWith(prefix)))
+      return;
+    const headers = Object.fromEntries(
+      Object.entries(response.headers).map(([name, value]) => [name.toLowerCase(), String(value)])
+    );
+    const answer: BrowserAnswer = {
+      body: undefined,
+      cached:
+        request.cached ||
+        !!(response.fromDiskCache || response.fromPrefetchCache || response.fromServiceWorker),
+      contentType: headers["content-type"],
+      document: loaderId,
+      headers,
+      method: request.method,
+      name: `${request.method} ${url.pathname}${url.search}`,
+      path: url.pathname,
+      status: response.status,
+    };
+    request.answer = answer;
+    state.answers.push(answer);
   });
-  cdp.on("Network.webSocketFrameError", ({ requestId, errorMessage }) => {
-    const socket = state.sockets.get(requestId);
-    if (socket !== undefined) socket.error ??= errorMessage;
+  cdp.on("Network.loadingFinished", ({ requestId }) => {
+    const answer = requests.get(requestId)?.answer;
+    requests.delete(requestId);
+    if (answer === undefined) return;
+    if (answer.status === 204 || answer.status === 304) {
+      answer.body = Buffer.alloc(0);
+      return;
+    }
+    const deadline = performance.now() + LIMITS.bodyMs;
+    state.bodies.push(
+      within(cdp.send("Network.getResponseBody", { requestId }), deadline)
+        .then(({ body, base64Encoded }) => {
+          answer.body = Buffer.from(body, base64Encoded ? "base64" : "utf8");
+          if (answer.document === state.document)
+            servedText(answer.body.toString("utf8"), state.data);
+        })
+        .catch(() => undefined)
+    );
   });
-  cdp.on("Network.webSocketClosed", ({ requestId }) => {
-    const socket = state.sockets.get(requestId);
-    if (socket !== undefined) socket.closed = true;
-  });
+  cdp.on("Network.loadingFailed", ({ requestId }) => requests.delete(requestId));
   await Promise.all([cdp.send("Page.enable"), cdp.send("Network.enable")]);
   return state;
 }
 
-function socketState(sockets: ReadonlyMap<string, Socket>): { open: boolean; failure?: string } {
-  const all = [...sockets.values()];
-  const refused = all.find(
-    (socket) =>
-      (socket.status !== undefined && socket.status !== 101) ||
-      (socket.status === undefined && (socket.closed || socket.error !== undefined))
-  );
-  if (refused !== undefined) {
-    const why = refused.error ?? (refused.status === undefined ? "" : `answer ${refused.status}`);
-    return {
-      failure: `the live socket /ws/live did not open${why === "" ? "" : ` (${why})`}`,
-      open: false,
-    };
-  }
-  if (all.some((socket) => socket.status === 101 && socket.closed)) {
-    return { failure: "the live socket /ws/live opened and then closed", open: false };
-  }
-  return { open: all.some((socket) => socket.status === 101) };
-}
-
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)} s`;
+}
+
+class CaptureDeadline extends Error {}
+
+async function within<T>(operation: Promise<T>, deadline: number): Promise<T> {
+  const { promise, reject } = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => reject(new CaptureDeadline()),
+    Math.max(0, deadline - performance.now())
+  );
+  try {
+    return await Promise.race([operation, promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function documentState(
+  page: Page,
+  state: Watch,
+  deadline: number
+): Promise<DocumentReading | undefined> {
+  try {
+    return await within(
+      page.evaluate(readDocumentState, {
+        data: [...state.data],
+        line: LOADING_LINE.source,
+        texts: LOADING_TEXTS,
+      }),
+      deadline
+    );
+  } catch (error) {
+    if (error instanceof CaptureDeadline) throw error;
+    return undefined;
+  }
 }
 
 interface Settled {
@@ -476,9 +597,12 @@ interface Settled {
   readonly shownBy?: "origin" | "socket";
 }
 
-async function settle(page: Page, state: Watch, started: number): Promise<Settled> {
-  const deadline = performance.now() + LIMITS.settleMs;
-  const app = appLoadingLines();
+async function settle(
+  page: Page,
+  state: Watch,
+  started: number,
+  deadline: number
+): Promise<Settled> {
   for (;;) {
     if (state.elsewhere !== undefined) {
       const now = performance.now();
@@ -493,11 +617,9 @@ async function settle(page: Page, state: Watch, started: number): Promise<Settle
       await Bun.sleep(LIMITS.pollMs);
       continue;
     }
-    const marks = { app, data: [...state.data], line: LOADING_LINE.source, texts: LOADING_TEXTS };
-    const loading = await page
-      .evaluate(loadingScreens, marks)
-      .catch((error: unknown) => [`a page that could not be read (${reasonOf(error)})`]);
-    const socket = socketState(state.sockets);
+    const snapshot = await documentState(page, state, deadline);
+    const loading = snapshot?.loading ?? ["a page that could not be read"];
+    const socket = snapshot?.socket ?? { open: false };
     if (socket.failure !== undefined) {
       return {
         check: { ok: false, text: `did not settle: ${socket.failure}` },
@@ -555,7 +677,7 @@ function fakeRefusal(answer: Answer): string | undefined {
 }
 
 function readBody(answer: Answer): unknown {
-  if (answer.body === undefined || answer.body.length === 0) return undefined;
+  if (answer.body === undefined) return undefined;
   const text = answer.body.toString("utf8");
   if (!isJsonMediaType(mediaTypeOf(answer.contentType ?? "application/json"))) return text;
   try {
@@ -565,26 +687,29 @@ function readBody(answer: Answer): unknown {
   }
 }
 
-function offContractLead(answer: Answer): string {
-  return `${answer.method.toUpperCase()} ${answer.path} ${answer.status}:`;
-}
-
 export interface Answered {
   readonly checks: readonly Check[];
   readonly offContract: ReadonlySet<string>;
   readonly unanswered: ReadonlySet<string>;
 }
 
-export function answerChecks(answers: readonly Answer[], fresh: Fresh): Answered {
+export function answerChecks(answers: readonly Answer[]): Answered {
   const unanswered = new Set<string>();
-  const off = new Set<string>();
-  const unread: Answer[] = [];
+  const offContractEntries = new Set<string>();
+  const invalid = new Set<string>();
+  const checks: Check[] = [];
+  const cached: string[] = [];
   let checked = 0;
   for (const answer of answers) {
     const refusal = fakeRefusal(answer);
     if (refusal !== undefined) {
       unanswered.add(refusal);
       continue;
+    }
+    const status = `${answer.name} ${answer.status}`;
+    if (answer.status >= 500) {
+      const detail = answer.body === undefined ? " with no body the tool could read" : "";
+      checks.push({ ok: false, text: `the page received a server error${detail}: ${status}` });
     }
     if (!coveredByContract(answer.path)) continue;
     const lacking = missingHeader(
@@ -593,77 +718,52 @@ export function answerChecks(answers: readonly Answer[], fresh: Fresh): Answered
       answer.status,
       new Headers(answer.headers ?? {})
     );
-    if (lacking !== undefined) off.add(lacking);
+    let why: string | undefined;
     if (answer.body === undefined) {
-      unread.push(answer);
-      if (answer.status < 500) checked += 1;
-      continue;
+      if (answer.status < 500)
+        checks.push({ ok: false, text: `the body could not be read for ${status}` });
+    } else {
+      why = offContract(
+        answer.method,
+        answer.path,
+        answer.status,
+        readBody(answer),
+        answer.contentType
+      );
+      if (answer.cached) cached.push(status);
+      else if (answer.status < 500) checked += 1;
     }
-    checked += 1;
-    const why = offContract(
-      answer.method,
-      answer.path,
-      answer.status,
-      readBody(answer),
-      answer.contentType
-    );
-    if (why !== undefined) off.add(why);
-  }
-  const unreadRefusals = answers.filter(
-    (answer) => answer.status === 501 && answer.body === undefined
-  );
-  for (const entry of fresh.unanswered) {
-    if (unreadRefusals.some((answer) => entry.startsWith(`${answer.name}:`))) {
-      unanswered.add(entry);
+    for (const detail of [lacking, why]) {
+      if (detail === undefined) continue;
+      offContractEntries.add(detail);
+      invalid.add(
+        detail.replace(`${answer.method.toUpperCase()} ${answer.path} `, () => `${answer.name} `)
+      );
     }
   }
-  for (const entry of fresh.offContract) {
-    if (unread.some((answer) => entry.startsWith(offContractLead(answer)))) off.add(entry);
+  if (unanswered.size > 0) {
+    checks.push({ ok: false, text: `the fake could not answer ${listed(unanswered)}` });
   }
-  const failedUnread = answers.filter(
-    (answer) =>
-      answer.body === undefined &&
-      answer.status >= 500 &&
-      !fresh.unanswered.some((entry) => entry.startsWith(`${answer.name}:`))
-  );
-  const checks: Check[] = [];
-  if (answers.length > 0) {
-    checks.push(
-      unanswered.size === 0
-        ? { ok: true, text: `the fake answered the page's ${plural(answers.length, "request")}` }
-        : { ok: false, text: `the fake could not answer ${listed(unanswered)}` }
-    );
-  }
-  if (failedUnread.length > 0) {
-    checks.push({
-      ok: false,
-      text: `the fake or the page's proxy to it failed, with no body the tool could read: ${listed(failedUnread.map((answer) => `${answer.name} ${answer.status}`))}`,
-    });
+  if (invalid.size > 0) {
+    checks.push({ ok: false, text: `the fake answered off the API contract: ${listed(invalid)}` });
   }
   checks.push(
     checked > 0
       ? {
           ok: true,
-          text: `${plural(checked, "answer")} of this page checked against the API contract`,
+          text: `${plural(checked, "fresh answer")} of this page checked against the API contract`,
         }
       : {
           ok: false,
           text:
-            answers.length === 0
-              ? "the page sent no request to the fake, so nothing was checked against the API contract"
-              : "none of this page's answers could be checked against the API contract, so nothing was checked",
+            cached.length > 0
+              ? `the page used only cached answers for the API contract: ${listed(cached)}`
+              : answers.length === 0
+                ? "the page sent no request to the fake, so nothing was checked against the API contract"
+                : "none of this page's answers could be checked against the API contract, so nothing was checked",
         }
   );
-  if (unread.length > 0) {
-    checks.push({
-      ok: true,
-      text: `left to the fake's report: ${plural(unread.length, "answer")} whose body the tool could not read within ${seconds(LIMITS.bodyMs)} (${listed(unread.map((answer) => answer.name))})`,
-    });
-  }
-  if (off.size > 0) {
-    checks.push({ ok: false, text: `the fake answered off the API contract: ${listed(off)}` });
-  }
-  return { checks, offContract: off, unanswered };
+  return { checks, offContract: offContractEntries, unanswered };
 }
 
 async function expectChecks(
@@ -761,7 +861,7 @@ export function warmPages(browser: Browser): Pages {
 }
 
 interface Taken {
-  readonly answers: readonly Answer[];
+  readonly answers: readonly Answer[] | undefined;
   readonly checks: readonly Check[];
   readonly png: string | undefined;
   readonly settledMs: number | undefined;
@@ -777,30 +877,54 @@ async function shootSize(
   const origin = new URL(target.pageUrl).origin;
   const page = await pages.open(size, options.dark, origin);
   try {
+    await page.addInitScript(observeDocument);
     const state = await watch(page, origin);
     const started = performance.now();
     const loaded = await page
       .goto(`${origin}${options.route}`, { timeout: LIMITS.navigateMs, waitUntil: "commit" })
       .then(() => undefined)
       .catch((error: unknown) => reasonOf(error));
-    if (loaded === undefined) {
-      await page.waitForLoadState("load", { timeout: LIMITS.navigateMs }).catch(() => undefined);
-    }
+    const deadline = performance.now() + LIMITS.settleMs;
     const settled: Settled =
       loaded === undefined
-        ? await settle(page, state, started)
+        ? await settle(page, state, started, deadline)
         : { check: { ok: false, text: `the page did not load: ${loaded}` }, settledMs: undefined };
-    const expects = await expectChecks(page, options.expects, settled.settledMs !== undefined);
+    const captureDeadline = performance.now() + LIMITS.settleMs;
+    if (settled.check.ok) {
+      await within(expectChecks(page, options.expects, true), captureDeadline);
+    }
+    const before = await documentState(page, state, captureDeadline);
+    const activity = state.lastActivity;
     const png = join(options.out, pngName(options.route, size.name, options.dark));
-    const shot = await page.screenshot({ path: png }).catch(() => undefined);
-    const answers = await Promise.all(state.answers);
-    const socket = socketState(state.sockets);
+    const shot = await within(
+      page.screenshot({ path: png, timeout: LIMITS.settleMs }).catch(() => undefined),
+      captureDeadline
+    );
+    const expects = await within(expectChecks(page, options.expects, false), captureDeadline);
+    const after = await documentState(page, state, captureDeadline);
+    await Promise.all(state.bodies);
+    const answers = state.answers.filter((answer) => answer.document === state.document);
+    const socket = after?.socket ?? { open: false };
     const at = page.url();
     const left = at === "about:blank" || new URL(at).origin === origin ? undefined : at;
     const shown =
       (settled.shownBy === "origin" && left !== undefined) ||
       (settled.shownBy === "socket" && left === undefined && !socket.open);
     const checks: Check[] = shown ? [] : [settled.check];
+    if (
+      settled.check.ok &&
+      (before === undefined ||
+        after === undefined ||
+        before.started !== after.started ||
+        before.url !== after.url ||
+        before.revision !== after.revision ||
+        before.loading.length > 0 ||
+        after.loading.length > 0 ||
+        activity !== state.lastActivity ||
+        state.open.size > 0)
+    ) {
+      checks.push({ ok: false, text: "the page changed during capture" });
+    }
     if (loaded === undefined && left === undefined) {
       checks.push(
         socket.failure !== undefined
@@ -820,10 +944,21 @@ async function shootSize(
         : blankCheck(shot)
     );
     return {
-      answers,
+      answers: loaded === undefined && left === undefined ? answers : undefined,
       checks,
       png: shot === undefined ? undefined : png,
       settledMs: settled.settledMs,
+      size,
+    };
+  } catch (error) {
+    if (!(error instanceof CaptureDeadline)) throw error;
+    return {
+      answers: undefined,
+      checks: [
+        { ok: false, text: `the renderer did not settle within ${seconds(LIMITS.settleMs)}` },
+      ],
+      png: undefined,
+      settledMs: undefined,
       size,
     };
   } finally {
@@ -850,7 +985,8 @@ export async function shoot(pages: Pages, target: Target, options: ShotOptions):
   const unanswered = new Set<string>();
   const offContract = new Set<string>();
   const sizes = taken.map(({ answers, checks, png, settledMs, size }) => {
-    const answered = answerChecks(answers, fresh);
+    if (answers === undefined) return { checks, png, settledMs, size };
+    const answered = answerChecks(answers);
     for (const entry of answered.unanswered) unanswered.add(entry);
     for (const entry of answered.offContract) offContract.add(entry);
     return { checks: [...checks, ...answered.checks], png, settledMs, size };

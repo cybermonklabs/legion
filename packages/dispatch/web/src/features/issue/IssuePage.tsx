@@ -552,7 +552,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
-    return <p className={textMutedOnCanvas}>Loading issue…</p>;
+    return (
+      <p className={textMutedOnCanvas} role="status">
+        Loading issue…
+      </p>
+    );
   }
   if (issue.data === undefined) {
     return (

@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { missingHeader } from "./required-headers";
 import {
   claimStart,
   failures,
@@ -22,7 +21,6 @@ import {
   LOADING_LINE,
   LOADING_TEXTS,
   listenerOf,
-  NOTHING_FRESH,
   type Report,
   reportChecks,
   SIZES,
@@ -166,36 +164,93 @@ test("no launch, or two, tells the owner to start bun run ui or pass --port", as
   expect(await pickLauncher(dir, 5174, answering)).toEqual(launcher(5174));
 });
 
-test("one run claims the start of the shot server; a claim of a process that ended is taken over", async () => {
+test("only one run can hold the start lock, and release leaves the same file for a later run", () => {
   const lock = join(scratch(), "start");
-
-  expect(claimStart(lock)).toBe(true);
-  expect(claimStart(lock)).toBe(false);
-  releaseStart(lock);
-  expect(existsSync(lock)).toBe(false);
-  writeFileSync(lock, `${await endedPid()}\n`);
-  expect(claimStart(lock)).toBe(true);
-  expect(readFileSync(lock, "utf8").trim()).toBe(String(process.pid));
-  releaseStart(lock);
-});
-
-test("a claim is made whole, holder included, and a live holder's claim stands", async () => {
-  const dir = scratch();
-  const lock = join(dir, "start");
-  const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
   try {
-    writeFileSync(lock, `${holder.pid}\n`);
-    expect(claimStart(lock)).toBe(false);
-    expect(readFileSync(lock, "utf8").trim()).toBe(String(holder.pid));
-    rmSync(lock);
     expect(claimStart(lock)).toBe(true);
-    expect([...new Bun.Glob("*").scanSync({ cwd: dir })]).toEqual(["start"]);
-    expect(readFileSync(lock, "utf8")).toBe(`${process.pid}\n`);
+    expect(claimStart(lock)).toBe(false);
+    releaseStart(lock);
+    expect(existsSync(lock)).toBe(true);
+    expect(claimStart(lock)).toBe(true);
   } finally {
-    holder.kill();
     releaseStart(lock);
   }
 });
+
+test("only one process can claim a stale start lock", async () => {
+  const dir = scratch();
+  const lock = join(dir, "start");
+  const script = join(dir, "claim.ts");
+  const stalePid = await endedPid();
+  const fastReported = join(dir, "fast-reported");
+  const shotModule = fileURLToPath(new URL("./shot.ts", import.meta.url));
+  writeFileSync(lock, `${stalePid}\n`);
+  writeFileSync(
+    script,
+    `
+import { existsSync, writeFileSync, writeSync } from "node:fs";
+import { claimStart } from ${JSON.stringify(shotModule)};
+
+const role = process.argv[2];
+if (role === "slow") {
+  const kill = process.kill.bind(process);
+  process.kill = (pid, signal) => {
+    if (pid === ${stalePid} && signal === 0 && !existsSync(${JSON.stringify(fastReported)})) {
+      writeSync(1, "p");
+      const deadline = performance.now() + 10_000;
+      while (!existsSync(${JSON.stringify(fastReported)})) {
+        if (performance.now() >= deadline) {
+          console.error("Timed out waiting for the fast claimant");
+          process.exit(1);
+        }
+        Bun.sleepSync(10);
+      }
+    }
+    return kill(pid, signal);
+  };
+}
+writeSync(1, claimStart(${JSON.stringify(lock)}) ? "1" : "0");
+if (role === "fast") writeFileSync(${JSON.stringify(fastReported)}, "");
+await Bun.stdin.text();
+`
+  );
+
+  const signal = AbortSignal.timeout(10_000);
+  function launch(role: "slow" | "fast") {
+    return Bun.spawn([process.execPath, script, role], {
+      signal,
+      stderr: "inherit",
+      stdin: "pipe",
+      stdout: "pipe",
+    });
+  }
+  async function readClaim(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+    const { done, value } = await reader.read();
+    if (done) throw new Error("Claimant exited before reporting");
+    return new TextDecoder().decode(value);
+  }
+
+  const slow = launch("slow");
+  let fast: Bun.Subprocess | undefined;
+  try {
+    const slowOutput = slow.stdout.getReader();
+    const first = await readClaim(slowOutput);
+    const fastClaimant = launch("fast");
+    fast = fastClaimant;
+    const fastClaim = await readClaim(fastClaimant.stdout.getReader());
+    const slowClaim = first === "p" ? await readClaim(slowOutput) : first;
+    expect([slowClaim, fastClaim].sort()).toEqual(["0", "1"]);
+  } finally {
+    slow.kill("SIGKILL");
+    fast?.kill("SIGKILL");
+    await Promise.all([slow.exited, fast?.exited]);
+  }
+  try {
+    expect(claimStart(lock)).toBe(true);
+  } finally {
+    releaseStart(lock);
+  }
+}, 15_000);
 
 test("the shot server's version follows every file it imports, and no other", () => {
   const dir = scratch();
@@ -248,8 +303,8 @@ test("the report fails on what joined its lists during the run, and not on what 
   );
 
   expect(failed(reportChecks(fresh))).toEqual([
-    "the fake could not answer requests that neither size sent (another client of the fake, or a request the tool did not see): GET /new: x",
-    "the fake answered off the API contract for requests that neither size sent (another client of the fake, or a request the tool did not see): GET /new 200: y",
+    "the fake could not answer requests that could not be attributed to a captured response: GET /new: x",
+    "the fake answered off the API contract for requests that could not be attributed to a captured response: GET /new 200: y",
   ]);
 });
 
@@ -273,7 +328,7 @@ test("a fake that listens anew is a restart, even when its report grew back past
 });
 
 test("the fake's listener is read from the kernel's socket table, and a new listener differs", async () => {
-  const table = join(mkdtempSync(join(tmpdir(), "ui-shot-tcp-")), "tcp");
+  const table = join(scratch(), "tcp");
   writeFileSync(
     table,
     [
@@ -308,7 +363,7 @@ test("what a size already names is not repeated for the run, and the rest still 
   expect(
     failed(reportChecks(fresh, { offContract: new Set(), unanswered: new Set(["GET /mine: x"]) }))
   ).toEqual([
-    "the fake could not answer requests that neither size sent (another client of the fake, or a request the tool did not see): GET /theirs: x",
+    "the fake could not answer requests that could not be attributed to a captured response: GET /theirs: x",
   ]);
   expect(
     reportChecks(fresh, {
@@ -333,18 +388,15 @@ const PROJECTS_OFF =
   "GET /api/v1/projects 200: the answer fails the contract's schema - data must be array";
 
 test("a size whose page sent the fake nothing, or nothing the contract covers, checked nothing", () => {
-  expect(failed(answerChecks([], NOTHING_FRESH).checks)).toEqual([
+  expect(failed(answerChecks([]).checks)).toEqual([
     "the page sent no request to the fake, so nothing was checked against the API contract",
   ]);
-  expect(failed(answerChecks([answer("/auth/whoami", 200, {})], NOTHING_FRESH).checks)).toEqual([
+  expect(failed(answerChecks([answer("/auth/whoami", 200, {})]).checks)).toEqual([
     "none of this page's answers could be checked against the API contract, so nothing was checked",
   ]);
   expect(
     failed(
-      answerChecks(
-        [answer("/auth/whoami", 200, {}), answer("/api/v1/projects", 200, [])],
-        NOTHING_FRESH
-      ).checks
+      answerChecks([answer("/auth/whoami", 200, {}), answer("/api/v1/projects", 200, [])]).checks
     )
   ).toEqual([]);
 });
@@ -355,10 +407,11 @@ test("a size names each request the fake refused on its page, under /api or /aut
       code: "FAKE_UNANSWERED",
       error: `GET ${path}: no endpoint takes this request`,
     });
-  const answered = answerChecks(
-    [answer("/api/v1/projects", 200, []), refused("/auth/shot"), refused("/api/v1/none")],
-    NOTHING_FRESH
-  );
+  const answered = answerChecks([
+    answer("/api/v1/projects", 200, []),
+    refused("/auth/shot"),
+    refused("/api/v1/none"),
+  ]);
 
   expect(failed(answered.checks)).toEqual([
     "the fake could not answer GET /auth/shot: no endpoint takes this request; GET /api/v1/none: no endpoint takes this request",
@@ -366,7 +419,7 @@ test("a size names each request the fake refused on its page, under /api or /aut
 });
 
 test("a size checks its own answers against the contract, with or without a report entry", () => {
-  const answered = answerChecks([answer("/api/v1/projects", 200, { items: [] })], NOTHING_FRESH);
+  const answered = answerChecks([answer("/api/v1/projects", 200, { items: [] })]);
 
   expect(failed(answered.checks)).toEqual([
     `the fake answered off the API contract: ${PROJECTS_OFF}`,
@@ -384,8 +437,10 @@ test("a server error from the fake is off the contract for the size that got it,
     status: 500,
   };
 
-  expect(failed(answerChecks([crashed], NOTHING_FRESH).checks)).toEqual([
+  expect(failed(answerChecks([crashed]).checks)).toEqual([
+    "the page received a server error: GET /api/v1/projects 500",
     "the fake answered off the API contract: GET /api/v1/projects 500: the answer is text/plain, and the contract declares application/json for GET /api/v1/projects default",
+    "none of this page's answers could be checked against the API contract, so nothing was checked",
   ]);
 });
 
@@ -393,61 +448,48 @@ test("a report entry with the same request line as a good answer of this size is
   const theirs =
     "GET /api/v1/projects 200: the answer fails the contract's schema - data[0] must be object";
   const fresh = freshEntries(report(0), report(3, ["GET /api/v1/projects: no endpoint"], [theirs]));
-  const answered = answerChecks([answer("/api/v1/projects", 200, [])], fresh);
+  const answered = answerChecks([answer("/api/v1/projects", 200, [])]);
 
   expect(failed(answered.checks)).toEqual([]);
   expect(failed(reportChecks(fresh, answered))).toHaveLength(2);
 });
 
-test("a size takes the report entries of its answers whose body it could not read, by request line", () => {
+test("an unread response leaves unrelated report failures at the run, with its own request unverified", () => {
   const fresh = freshEntries(
     report(0),
-    report(
-      2,
-      ["GET /api/v1/none?x=1: no endpoint"],
-      ["GET /api/v1/projects/CORE 200: not a project", "GET /api/v1/other 200: no"]
-    )
+    report(2, ["GET /api/v1/none?x=1: no endpoint"], ["GET /api/v1/other 200: no"])
   );
-  const answered = answerChecks(
-    [
-      answer("/api/v1/projects", 200, []),
-      answer("/api/v1/projects/CORE"),
-      answer("/api/v1/none", 501, undefined, "?x=1"),
-    ],
-    fresh
-  );
-
-  expect(failed(answered.checks)).toEqual([
-    "the fake could not answer GET /api/v1/none?x=1: no endpoint",
-    "the fake answered off the API contract: GET /api/v1/projects/CORE 200: not a project",
+  const answered = answerChecks([
+    answer("/api/v1/projects", 200, []),
+    answer("/api/v1/projects/CORE", 200, undefined, "?screen=phone"),
+    answer("/api/v1/none", 501, undefined, "?x=1"),
   ]);
-  expect(answered.checks.map((check) => check.text)).toContain(
-    "left to the fake's report: 2 answers whose body the tool could not read within 2.0 s (GET /api/v1/projects/CORE; GET /api/v1/none?x=1)"
-  );
+  expect(failed(answered.checks)).toEqual([
+    "the body could not be read for GET /api/v1/projects/CORE?screen=phone 200",
+    "the page received a server error with no body the tool could read: GET /api/v1/none?x=1 501",
+  ]);
   expect(failed(reportChecks(fresh, answered))).toEqual([
-    "the fake answered off the API contract for requests that neither size sent (another client of the fake, or a request the tool did not see): GET /api/v1/other 200: no",
+    "the fake could not answer requests that could not be attributed to a captured response: GET /api/v1/none?x=1: no endpoint",
+    "the fake answered off the API contract for requests that could not be attributed to a captured response: GET /api/v1/other 200: no",
   ]);
 });
 
-test("an answer whose body the tool could not read counts as checked by the fake, unless it is a server error", () => {
-  expect(failed(answerChecks([answer("/api/v1/projects")], NOTHING_FRESH).checks)).toEqual([]);
-  expect(failed(answerChecks([answer("/api/v1/projects", 500)], NOTHING_FRESH).checks)).toEqual([
-    "the fake or the page's proxy to it failed, with no body the tool could read: GET /api/v1/projects 500",
+test("an unread API response alone cannot satisfy the page's contract check", () => {
+  expect(failed(answerChecks([answer("/api/v1/projects")]).checks)).toEqual([
+    "the body could not be read for GET /api/v1/projects 200",
     "none of this page's answers could be checked against the API contract, so nothing was checked",
   ]);
 });
 
 test("a size names an answer without a header the page needs, in the words of the fake's report", () => {
   const lacking = (headers: Record<string, string>) =>
-    [
-      ...answerChecks([{ ...answer("/api/v2/me/inbox", 200, {}), headers }], NOTHING_FRESH)
-        .offContract,
-    ].filter((entry) => entry.includes("header"));
+    [...answerChecks([{ ...answer("/api/v2/me/inbox", 200, {}), headers }]).offContract].filter(
+      (entry) => entry.includes("header")
+    );
 
-  const words = missingHeader("GET", "/api/v2/me/inbox", 200, new Headers()) ?? "";
-
-  expect(words).toStartWith("GET /api/v2/me/inbox 200: the answer has no Dispatch-As-Of header");
-  expect(lacking({})).toEqual([words]);
+  expect(lacking({})).toEqual([
+    expect.stringContaining("GET /api/v2/me/inbox 200: the answer has no Dispatch-As-Of header"),
+  ]);
   expect(lacking({ "dispatch-as-of": "2027-01-01T00:00:00Z" })).toEqual([]);
 });
 

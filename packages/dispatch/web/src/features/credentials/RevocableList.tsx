@@ -141,7 +141,11 @@ export function RevocableList<Row>({
       </h2>
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>{children}</p>
 
-      {query.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p> : null}
+      {query.isPending ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`} role="status">
+          Loading {noun}…
+        </p>
+      ) : null}
       {query.isError ? (
         <div className="mt-6">
           <QueryError

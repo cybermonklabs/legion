@@ -1,16 +1,7 @@
+import { dlopen, FFIType } from "bun:ffi";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  linkSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +11,6 @@ import { answersWithToken } from "./launch";
 import type { Shot, SizeName } from "./shot-page";
 import type { ShotRequest } from "./shot-server";
 import {
-  alive,
   type Launcher,
   launcherFile,
   liveLaunchers,
@@ -200,38 +190,34 @@ function logTail(log: string): string {
   }
 }
 
-function lockHolder(lock: string): number | undefined {
-  try {
-    const pid = Number(readFileSync(lock, "utf8").trim());
-    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
-  } catch {
-    return undefined;
-  }
+function openLockLibrary() {
+  const library = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
+  return dlopen(library, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
 }
 
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const startClaims = new Map<string, number>();
+let lockLibrary: ReturnType<typeof openLockLibrary> | undefined;
+
 export function claimStart(lock: string): boolean {
-  const mine = `${lock}.${process.pid}`;
-  writeFileSync(mine, `${process.pid}\n`, { mode: 0o600 });
-  try {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        linkSync(mine, lock);
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      const holder = lockHolder(lock);
-      if (holder !== undefined && alive(holder)) return false;
-      rmSync(lock, { force: true });
-    }
+  if (startClaims.has(lock)) return false;
+  lockLibrary ??= openLockLibrary();
+  const { flock } = lockLibrary.symbols;
+  const fd = openSync(lock, "a", 0o600);
+  if (flock(fd, LOCK_EX | LOCK_NB) !== 0) {
+    closeSync(fd);
     return false;
-  } finally {
-    rmSync(mine, { force: true });
   }
+  startClaims.set(lock, fd);
+  return true;
 }
 
 export function releaseStart(lock: string): void {
-  if (lockHolder(lock) === process.pid) rmSync(lock, { force: true });
+  const fd = startClaims.get(lock);
+  if (fd === undefined) return;
+  startClaims.delete(lock);
+  closeSync(fd);
 }
 
 type Start = "started" | "shared" | "warm";
@@ -279,6 +265,7 @@ async function shotServer(port: number, launcherPid: number, dir: string): Promi
   }
   const lock = serverLock(port, dir);
   let spawned: ChildProcess | undefined;
+  let claimed = false;
   try {
     while (performance.now() < began + START_WITHIN_MS) {
       const state = await current();
@@ -287,9 +274,9 @@ async function shotServer(port: number, launcherPid: number, dir: string): Promi
         return { ms: performance.now() - began, socket: state.socket, start };
       }
       if (spawned === undefined && claimStart(lock)) {
+        claimed = true;
         const published = await current();
         if (published !== undefined) {
-          releaseStart(lock);
           return { ms: performance.now() - began, socket: published.socket, start: "shared" };
         }
         spawned = startServer(port, launcherPid, dir, code);
@@ -304,7 +291,7 @@ async function shotServer(port: number, launcherPid: number, dir: string): Promi
       `the browser for ui:shot did not start within ${START_WITHIN_MS / 1000} s; see ${serverLog(port, dir)}`
     );
   } finally {
-    if (spawned !== undefined) releaseStart(lock);
+    if (claimed) releaseStart(lock);
   }
 }
 

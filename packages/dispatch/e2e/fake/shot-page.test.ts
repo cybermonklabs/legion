@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { statSync } from "node:fs";
+import type { Page } from "@playwright/test";
 
 import { failures } from "./shot";
 import { eachSize, useShotFixture } from "./shot-fixture";
-import { type Pages, SIZES, shoot } from "./shot-page";
+import { LIMITS, type Pages, SIZES, shoot } from "./shot-page";
 
 const fixture = useShotFixture();
 
@@ -151,3 +152,106 @@ test("a warm browser keeps no stored state from one run to the next", async () =
 
   expect(failures(await fixture.shot("/storage.html", ["Nothing stored"]))).toEqual([]);
 }, 60_000);
+
+async function observedPage(
+  route: string,
+  expects: readonly string[],
+  prepare: (page: Page) => Promise<void>
+) {
+  return await shoot(
+    {
+      close: fixture.pages.close,
+      async open(size, dark, origin) {
+        const page = await fixture.pages.open(size, dark, origin);
+        await prepare(page);
+        return page;
+      },
+    },
+    fixture.target,
+    { dark: false, expects, out: fixture.out, route, sizes: SIZES.slice(0, 1) }
+  );
+}
+
+async function loadingWords(page: Page, title: string) {
+  await page.route("**/auth/shot-test/chapter", (route) => route.fulfill({ json: { title } }));
+}
+
+test("third-round seeded text can equal the app's literal loading text", async () => {
+  const taken = await observedPage("/data-line.html", ["Loading issue…"], (page) =>
+    loadingWords(page, "Loading issue…")
+  );
+  expect(failures(taken)).toEqual([]);
+}, 10_000);
+
+test("third-round a visible loading status stays a failure when seeded data repeats it", async () => {
+  const taken = await observedPage("/data-line.html", [], async (page) => {
+    await loadingWords(page, "Loading machine logins…");
+    await page.addInitScript(() => {
+      addEventListener("DOMContentLoaded", () => {
+        document.getElementById("shown")?.setAttribute("role", "status");
+      });
+    });
+  });
+  expect(failures(taken)).toEqual([
+    expect.stringContaining('still shows "Loading machine logins…"'),
+  ]);
+}, 10_000);
+
+test("third-round a loading screen captured between two ready states fails", async () => {
+  const taken = await observedPage("/ok.html", ["Projects ready"], async (page) => {
+    const screenshot = page.screenshot.bind(page);
+    page.screenshot = async (options) => {
+      await page.locator("#shown").evaluate((element) => {
+        element.textContent = "Loading issue…";
+      });
+      const png = await screenshot(options);
+      await page.locator("#shown").evaluate((element) => {
+        element.textContent = "Projects ready";
+      });
+      return png;
+    };
+  });
+  expect(failures(taken)).toEqual([expect.stringContaining("changed during capture")]);
+}, 10_000);
+
+test("third-round an embedded frame's live socket does not count", async () => {
+  const taken = await observedPage("/no-socket.html", ["Projects ready"], async (page) => {
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      addEventListener("DOMContentLoaded", () => {
+        const frame = document.createElement("iframe");
+        frame.src = "/ok.html";
+        document.body.append(frame);
+      });
+    });
+  });
+  expect(failures(taken)).toContain("desktop: the live socket /ws/live did not open");
+}, 10_000);
+
+test("third-round an unresponsive renderer stops at the settle deadline", async () => {
+  const settleMs = LIMITS.settleMs;
+  LIMITS.settleMs = 1_200;
+  let hanging: Page | undefined;
+  try {
+    const taken = await Promise.race([
+      observedPage("/ok.html", [], async (page) => {
+        hanging = page;
+        const evaluate = page.evaluate.bind(page);
+        page.evaluate = (...args: Parameters<Page["evaluate"]>) => {
+          void evaluate(() => {
+            const frames: number[] = [];
+            while (frames.length >= 0) frames.push(frames.pop() ?? 0);
+          }).catch(() => undefined);
+          return evaluate(...args);
+        };
+      }),
+      Bun.sleep(3_000).then(() => {
+        throw new Error("the capture is still waiting on the hung renderer after 3 s");
+      }),
+    ]);
+    expect(failures(taken)).toContainEqual(expect.stringContaining("settle within"));
+  } finally {
+    LIMITS.settleMs = settleMs;
+    await hanging?.close();
+  }
+}, 10_000);
