@@ -219,7 +219,7 @@ function SendMark({
   const sendAgain = useContext(SendAgainContext);
   return (
     <div
-      className={`mt-1 flex items-center gap-2 text-xs xl:any-pointer-coarse:mt-2 ${textSecondaryOnCanvas}`}
+      className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}
     >
       <span>{text}</span>
       {sendAgain === null || body === undefined || body === "" ? null : (
