@@ -84,6 +84,12 @@ func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	return internal.MachineKey(getenv)
 }
 
+// OwnKeyMachineKey is MachineKey for a program that proves its trades with a key of its own: it
+// refuses the pane and device-login identities, naming program in the refusal.
+func OwnKeyMachineKey(getenv func(string) string, program string) (*ecdsa.PrivateKey, error) {
+	return internal.OwnKeyMachineKey(getenv, program)
+}
+
 func TradeSession(getenv func(string) string, own string) string {
 	return internal.TradeSession(getenv, own)
 }
