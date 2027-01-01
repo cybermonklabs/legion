@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-directory=${1:?usage: python-unittest.sh <directory> <module>...}
+part=1 parts=1
+if [ "${1:-}" = --part ]; then
+  [[ ${2:-} =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && part=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]} && [ "$part" -le "$parts" ] ||
+    { echo "python-unittest.sh: --part takes <part>/<number of parts>, not '${2:-}'" >&2; exit 2; }
+  shift 2
+fi
+directory=${1:?usage: python-unittest.sh [--part <part>/<number of parts>] <directory> <module>...}
 shift
 [ "$#" -gt 0 ] || { echo "python-unittest.sh: no test module to run" >&2; exit 2; }
 root=$TEST_TMPDIR/root
@@ -10,10 +16,8 @@ cp -RL "$TEST_SRCDIR/_main/." "$root/"
 chmod -R u+w "$root"
 cd "$root/$directory"
 # -B: the copy is new in each run, so bytecode written into it would never be read again.
-[ "${TEST_TOTAL_SHARDS:-0}" -gt 1 ] || exec python3 -B -m unittest -v "$@"
-touch "$TEST_SHARD_STATUS_FILE"
+[ "$parts" -gt 1 ] || exec python3 -B -m unittest -v "$@"
 exec python3 -B -c '
-import os
 import sys
 import unittest
 
@@ -26,8 +30,9 @@ def cases(suite):
             yield test
 
 
-tests = list(cases(unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])))
-shard = tests[int(os.environ["TEST_SHARD_INDEX"])::int(os.environ["TEST_TOTAL_SHARDS"])]
-result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(shard))
+part, parts, *names = sys.argv[1:]
+tests = list(cases(unittest.defaultTestLoader.loadTestsFromNames(names)))
+mine = tests[int(part) - 1::int(parts)]
+result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(mine))
 sys.exit(not tests or not result.wasSuccessful())
-' "$@"
+' "$part" "$parts" "$@"
