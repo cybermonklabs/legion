@@ -188,7 +188,7 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			batch, err := applyBatch(newBatchTree(tree), test.ops, nil, "", notInTransaction)
+			batch, err := applyBatch(newBatchTree(tree), test.ops, nil, notInTransaction)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -267,7 +267,7 @@ func TestAWriteReferringToALaterDefinitionIsRefusedWhereTheBatchLeavesNone(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = applyBatch(newBatchTree(tree), ops, nil, "", notInTransaction)
+			_, err = applyBatch(newBatchTree(tree), ops, nil, notInTransaction)
 			var invalid *ErrInvalidOp
 			want := "operation 0: invalid document operation field \"" + test.field + "\": " + misread
 			if !errors.As(err, &invalid) || err.Error() != want {

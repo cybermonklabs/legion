@@ -198,6 +198,11 @@ func refusedPrompt(request savedRequest) []acp.ContentBlock {
 			"If that report has the facts that you meant, for example because it is your correction, run `dispatch task start` and go on. "+
 			"If it does not, tell your architect which facts are right and end your turn.", request.answer.Status, request.answer.Body, request.path))}
 	}
+	if request.wait() {
+		return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("Dispatch refused a wait that you declared, so it does not hold. The answer has the status %d: %s\n\n"+
+			"The wait is still in the file `%s`. If you still have to wait, correct what the answer names and declare the wait again with `dispatch declare-wait`. "+
+			"If you do not, run `dispatch task start` and go on.", request.answer.Status, request.answer.Body, request.path))}
+	}
 	return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("A report that you saved was refused. The answer has the status %d: %s\n\n"+
 		"The report is still in the file `%s`. Do not do the work again. "+
 		"Run `dispatch task start`. When you may start, correct what the answer names, or write the report anew, and report again. "+

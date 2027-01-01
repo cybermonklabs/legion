@@ -82,13 +82,14 @@ func TestInterruptedTurnThatSavedAWaitIsNotOwed(t *testing.T) {
 			return turn.Hold()
 		}
 		r.launch()
+		r.mayStart(firstLaunch)
 		r.turn("m1", "Do it.").next()
 		r.crash()
 		r.launch()
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.")
 		if len(r.daemon.waits) != 1 {
-			t.Fatalf("the daemon got the wait %d times, want once", len(r.daemon.waits))
+			t.Fatalf("Dispatch got the wait %d times, want once from its own run and never from the next", len(r.daemon.waits))
 		}
 	})
 }
