@@ -1,4 +1,4 @@
--- 20261231015014_project_release_cluster.up.sql — the cluster and namespace each project release ran in.
+-- 20270101180224_project_release_cluster.up.sql — the cluster and namespace each project release ran in.
 --
 -- project_releases.cluster names where a release read and deleted the project's Sandboxes: the UID of the Agent
 -- Sandbox CRD (sandboxes.agents.x-k8s.io) that the daemon's boot read in its cluster, a slash, and the daemon's
@@ -14,6 +14,6 @@
 --
 -- begin;
 -- alter table project_releases drop column if exists cluster;
--- delete from schema_version where version = 20261231015014;
+-- delete from schema_version where version = 20270101180224;
 -- commit;
 alter table project_releases add column cluster text;

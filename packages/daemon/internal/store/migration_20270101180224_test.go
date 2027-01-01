@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const projectReleaseClusterVersion = 20261231015014
+const projectReleaseClusterVersion = 20270101180224
 
 func TestMigrationProjectReleaseClusterReadsNoneForEachEarlierReleaseAndItsWayBackDropsTheColumn(t *testing.T) {
 	t.Parallel()
