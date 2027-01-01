@@ -41,6 +41,8 @@ const NOT_BROUGHT: Readonly<Record<string, string>> = {
     "messages outside this session's projects (another public project, teams, meetings, a Slack channel)",
   ci_events: "the CI events of a repository",
   direct_mail: "messages addressed to one session, to a role or to Envoy itself",
+  not_stored:
+    "any message, because Envoy stores none under a name that it matches. To hear what agents publish, follow a notifications.team.<name> topic",
 };
 
 type SignInDiffers = NonNullable<
