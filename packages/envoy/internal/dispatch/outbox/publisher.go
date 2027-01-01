@@ -91,8 +91,12 @@ type Deps struct {
 	Instance        uuid.UUID
 	Publisher       Publisher
 	SessionCopyForm subjectnames.SessionCopyForm
-	// Broker wakes the outbox for every event this process commits.
+	// Broker appends the outbox's own events. Without Events it also wakes the outbox for every event
+	// this process commits.
 	Broker *events.Broker
+	// Events wakes the outbox after every commit of an event, whichever process made it: cmd/dispatch
+	// passes its listener hub's wake on events.EventsChannel. With nil the outbox listens on that
+	// channel itself.
 	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
@@ -206,6 +210,7 @@ type Deps struct {
 
 	batches *batchCapability
 	prior   *priorSends
+	late    *lateCopies
 	take    uuid.UUID
 	// clock is the role-forward clock: it judges a resolution's fence and the
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
@@ -532,6 +537,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		done := settlement{released: map[string]struct{}{}, recorded: map[string]struct{}{}}
 		var parts []*ownerOutcomes
 		partOf := map[string]*ownerOutcomes{}
+		var settled []*batchEvent
+		var updated []int64
+		defer func() { deps.late.keep(settled, !done.lostHold, updated) }()
 		for _, event := range owned {
 			part := partOf[event.owner]
 			if part == nil {
@@ -557,6 +565,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			event.outcome.unrecorded = unrecordedRoles(event)
 			event.outcome.unmarked = !event.marked
 			part.outcomes = append(part.outcomes, event.outcome)
+			settled = append(settled, event)
 			if event.outcome.state == released {
 				done.released[event.owner] = struct{}{}
 			}
@@ -578,23 +587,24 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		}
 		write := func(together ...*ownerOutcomes) error {
 			var outcomes []outcome
-			var settled []*batchEvent
+			var due []*batchEvent
 			for _, part := range together {
 				outcomes = append(outcomes, part.outcomes...)
 				for _, event := range part.events {
 					if event.due {
-						settled = append(settled, event)
+						due = append(due, event)
 					}
 				}
 			}
-			reads, err := readGraphFacts(record, deps, settled)
+			reads, err := readGraphFacts(record, deps, due)
 			if err != nil {
 				return fmt.Errorf("record the batch's outcome: %w", err)
 			}
-			holds, err := recordBatch(record, deps, outcomes, holder, deliveredGraph(settled, reads, time.Now()))
+			holds, recorded, err := recordBatch(record, deps, outcomes, holder, deliveredGraph(due, reads, time.Now()))
 			if err != nil {
 				return err
 			}
+			updated = append(updated, recorded...)
 			for _, result := range outcomes {
 				if result.marks(holds) {
 					done.published++
@@ -1258,9 +1268,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 	return past
 }
 
-func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (bool, error) {
+func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, updated []int64, err error) {
 	if len(outcomes) == 0 {
-		return true, nil
+		return true, nil, nil
 	}
 	ids := make([]int64, 0, len(outcomes))
 	states := make([]string, 0, len(outcomes))
@@ -1337,13 +1347,12 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
-		return false, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, nil, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	if arms != "" {
 		arms = ",\n" + arms
 	}
 	args = append(args, stored...)
-	var holds bool
 	var recordedWarnings, leftOpen []int64
 	var closed int64
 	batch := &pgx.Batch{}
@@ -1409,11 +1418,12 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		)`+arms+`
 		select mine, (select count(*) from recorded where closed),
 			(select array_agg(warning_id) from recorded where warning_id is not null),
-			(select array_agg(id) from outcome where id = any($29::bigint[]) and state = 'released')
+			(select array_agg(id) from outcome where id = any($29::bigint[]) and state = 'released'),
+			(select array_agg(event_id) from recorded)
 		from event_record_hold
-	`, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds, &closed, &recordedWarnings, &leftOpen) })
+	`, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds, &closed, &recordedWarnings, &leftOpen, &updated) })
 	if err := deps.lanes.statement(func() error { return deps.Store.Pool.SendBatch(ctx, batch).Close() }); err != nil {
-		return false, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, nil, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(closed)
 	for index := range outcomes {
@@ -1431,7 +1441,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				"event_id", result.id, "reason", role.reason, "bytes", len(role.subject))
 		}
 	}
-	return holds, nil
+	return holds, updated, nil
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope
@@ -1442,6 +1452,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
 // resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
 // ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
+// At the end a session's copy goes from the list where the session's person may not see the event's
+// project now, and keeps the error that its send then fails with where that could not be read
+// (leaveOutUnseenCopies).
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) error {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
@@ -1553,6 +1566,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		event.unread = event.incomplete || wakes && dependencyErr != nil
 		event.intents = found.intentsOfEvent(event.event.ID)
 	}
+	leaveOutUnseenCopies(ctx, deps, resolvable)
 	return nil
 }
 

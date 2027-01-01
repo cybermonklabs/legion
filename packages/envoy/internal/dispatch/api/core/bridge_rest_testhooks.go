@@ -50,7 +50,9 @@ const DelegationResolveForTest = DelegationResolveForAPI
 
 var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
-const DuplicateTitleKeyPatternForTest = duplicateTitleKeyPattern
+var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
+
+var DuplicateTitleKeysForTest = duplicateTitleKeys
 
 var ErrJSONTooLargeForTest = ErrJSONTooLarge
 
@@ -108,7 +110,7 @@ func MessageEventForTest[T any](message model.Message, kind model.EventPayload[T
 	return MessageEvent(message, kind, actor, payload)
 }
 
-const MessageReplyChainsQueryForTest = messageReplyChainsQuery
+var MessageReplyChainsQueryForTest = messageReplyChainsQuery
 
 var MessageReplyPreviewForTest = MessageReplyPreview
 
@@ -202,8 +204,6 @@ var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
 const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
 
-var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
-
 var SearchFailedForTest = SearchFailed
 
 const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeout
@@ -232,7 +232,9 @@ type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
 
-const UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE
+var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
+
+var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 var V2BodyArmForTest = V2BodyArm
 
@@ -253,6 +255,8 @@ const DefinitionClaimWaitForTest = definitionClaimWait
 
 var ErrSweepCutoffForTest = ErrSweepCutoff
 
+var OwnTimeErrorForTest = func(err error) error { return ownTimeError{err} }
+
 const SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
 
 const SettleUnsentSideQuestionSetForTest = SettleUnsentSideQuestionSet
@@ -271,6 +275,8 @@ func SideQuestionClaimIdForTest(v *SideQuestionClaim) string { return v.id }
 func SideQuestionClaimQuestionForTest(v *SideQuestionClaim) string { return v.question }
 
 func SideQuestionClaimWriterForTest(v *SideQuestionClaim) string { return v.writer }
+
+const SweepCutOffLineForTest = sweepCutOffLine
 
 var SweepPassErrorForTest = SweepPassError
 

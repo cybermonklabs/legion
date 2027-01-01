@@ -17,8 +17,8 @@
 -- row, so that the roll-forward runs this file again. What it costs is what each version taken
 -- added: a registration given again after the roll-forward answers none. Each statement runs again
 -- with no error.
--- Run it in its place among the ways back the store's recorded application order determines
--- ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from
+-- Run it in its place among the ways back the store's recorded application order determines,
+-- only where recorded and absent from
 -- the destination release.
 --
 -- begin;

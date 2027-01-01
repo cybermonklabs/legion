@@ -239,7 +239,7 @@ func deliveryWritePhysical(t *testing.T, mode string, history int) ([]deliveryWr
 	record := func(family string, results []outcome) {
 		t.Helper()
 		trace.during(family, func() {
-			if held, err := recordBatch(t.Context(), box.deps, results, box.instance, graphWrite{}); err != nil || !held {
+			if held, _, err := recordBatch(t.Context(), box.deps, results, box.instance, graphWrite{}); err != nil || !held {
 				t.Fatalf("record the fixed publish outcomes: held=%t %v", held, err)
 			}
 		})

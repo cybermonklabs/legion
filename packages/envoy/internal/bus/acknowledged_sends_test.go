@@ -33,12 +33,12 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	requireBatchCovered(t, testwait.Receive(t, "observed batch", w.PublishBatchAsync(t.Context(), items[3:7]).Outcome), 4)
+	requireBatchCovered(t, testwait.Receive(t, "observed batch", w.PublishBatchAsync(t.Context(), bus.AsPublished(items[3:7])).Outcome), 4)
 	if err := testwait.Receive(t, "uncaptured send", w.PublishAsync(numberedEnvelope(uncapturedTopic, 100))); err == nil {
 		t.Fatal("uncaptured send accepted")
 	}
 	bustest.SetStreamAllowsBatches(t, client.Conn, false)
-	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items[7:]).Outcome); outcome.Err == nil {
+	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), bus.AsPublished(items[7:])).Outcome); outcome.Err == nil {
 		t.Fatal("disabled batch accepted")
 	}
 	mu.Lock()
@@ -80,7 +80,7 @@ func TestTheDetailedObserverNamesEachSendAndTheOldOneLeavesRequestsOut(t *testin
 	if err := testwait.Receive(t, "the single publish", client.WindowUntil(nil).PublishAsync(items[0])); err != nil {
 		t.Fatal(err)
 	}
-	requireBatchCovered(t, testwait.Receive(t, "the batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items[1:]).Outcome), 4)
+	requireBatchCovered(t, testwait.Receive(t, "the batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), bus.AsPublished(items[1:])).Outcome), 4)
 	request("first")
 	if err := testwait.Receive(t, "the refused publish", client.WindowUntil(nil).PublishAsync(numberedEnvelope(uncapturedTopic, 100))); err == nil {
 		t.Fatal("uncaptured send accepted")

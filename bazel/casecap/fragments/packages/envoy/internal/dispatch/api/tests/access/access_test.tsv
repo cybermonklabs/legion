@@ -124,7 +124,6 @@
 ["TestAStatusChangeLeavesOutAPrivateProjectsIssue"]	300
 ["TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne"]	300
 ["TestATokenFromItsExpiryOnGets401TokenExpired"]	300
-["TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed"]	300
 ["TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads"]	300
 ["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]	300
 ["TestAViewerWhoSeesARowWritesIt"]	300

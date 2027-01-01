@@ -32,7 +32,7 @@ func TestDeliveryStateLeavesCommittedEventsUnchanged(t *testing.T) {
 		{id: id, state: released, owedKnown: true, owed: []string{"notifications.agent.second"}, owedSeq: 1},
 		{id: id, state: published, reached: []string{"notifications.agent.second"}, owedKnown: true, owed: []string{}, owedSeq: 1},
 	} {
-		if holds, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); err != nil || !holds {
+		if holds, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); err != nil || !holds {
 			t.Fatalf("record %s: holds %t, %v", result.state, holds, err)
 		}
 		if after := committedEvent(t, database, id); !reflect.DeepEqual(after, before) {
@@ -65,7 +65,7 @@ func TestDeliveryStateUnchangedOutcomeWritesNoRow(t *testing.T) {
 	before := committedEvent(t, database, id)
 	version := deliveryVersion(t, database, id)
 	for range 2 {
-		if _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: released}}, box.instance, graphWrite{}); err != nil {
+		if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: released}}, box.instance, graphWrite{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -79,7 +79,7 @@ func TestDeliveryStateUnchangedOutcomeWritesNoRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	version = deliveryVersion(t, database, id)
-	if _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: owedAgain, owedKnown: true, owed: []string{}, owedSeq: 1}}, box.instance, graphWrite{}); err != nil {
+	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: owedAgain, owedKnown: true, owed: []string{}, owedSeq: 1}}, box.instance, graphWrite{}); err != nil {
 		t.Fatal(err)
 	}
 	if after := deliveryVersion(t, database, id); after != version {
@@ -99,7 +99,7 @@ func TestDeliveryStateRetryTimerUsesStateOnlySchedule(t *testing.T) {
 		t.Fatalf("a fresh event has a retry timer: %v", delay)
 	}
 	delay := time.Hour
-	if _, err := recordBatch(t.Context(), box.deps,
+	if _, _, err := recordBatch(t.Context(), box.deps,
 		[]outcome{{id: id, state: backedOff, attempts: 1, delay: &delay, failure: "retry"}},
 		box.instance, graphWrite{}); err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestDeliveryStateRetryTimerUsesStateOnlySchedule(t *testing.T) {
 	if delay, waiting := box.nextRetry(t.Context(), false); !waiting || delay < 50*time.Minute || delay > time.Hour {
 		t.Fatalf("retry timer = %v, waiting %t; want the state-only backoff", delay, waiting)
 	}
-	if _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: published}},
+	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: published}},
 		box.instance, graphWrite{}); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestDeliveryStateOldAndNewPublishersSerializeWithoutLosingAcks(t *testing.T
 	}
 	finished := make(chan error, 1)
 	go func() {
-		_, err := recordBatch(ctx, box.deps, []outcome{{
+		_, _, err := recordBatch(ctx, box.deps, []outcome{{
 			id: id, state: published, reached: []string{"notifications.agent.new"},
 			owedKnown: true, owed: []string{}, owedSeq: 1,
 		}}, box.instance, graphWrite{})
@@ -226,7 +226,7 @@ func TestDeliveryStateLostTakeKeepsSingleAcksAndRefusals(t *testing.T) {
 		refused:   []refusedDestination{{subject: "notifications.agent.refused", err: invalidDirectSubject}},
 		owedKnown: true, owed: []string{}, owedSeq: 9,
 	}
-	if holds, err := recordBatch(t.Context(), former.deps, []outcome{result}, former.instance, graphWrite{}); err != nil || holds {
+	if holds, _, err := recordBatch(t.Context(), former.deps, []outcome{result}, former.instance, graphWrite{}); err != nil || holds {
 		t.Fatalf("late record: holds %t, %v", holds, err)
 	}
 	var reached []string
@@ -243,7 +243,7 @@ func TestDeliveryStateLostTakeKeepsSingleAcksAndRefusals(t *testing.T) {
 		t.Fatalf("late record reached %v, refused %v, attempts %d, owed %#v, next %v", reached, refused, attempts, owed, next)
 	}
 	result = outcome{id: id, state: published, reached: []string{"notifications.agent.batched"}, owedKnown: true, owed: []string{}, owedSeq: 1}
-	if holds, err := recordBatch(t.Context(), current.deps, []outcome{result}, current.instance, graphWrite{}); err != nil || !holds {
+	if holds, _, err := recordBatch(t.Context(), current.deps, []outcome{result}, current.instance, graphWrite{}); err != nil || !holds {
 		t.Fatalf("current record: holds %t, %v", holds, err)
 	}
 	if after := committedEvent(t, database, id); after != before {
@@ -280,7 +280,7 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	version := deliveryVersion(t, database, event.ID)
-	if _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graph); err == nil {
+	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graph); err == nil {
 		t.Fatal("the fault control did not refuse settlement")
 	}
 	var tuples, queue, recipients int
@@ -297,7 +297,7 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `drop trigger refuse_state_settlement on event_delivery_state`); err != nil {
 		t.Fatal(err)
 	}
-	if holds, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graph); err != nil || !holds {
+	if holds, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graph); err != nil || !holds {
 		t.Fatalf("retry: holds %t, %v", holds, err)
 	}
 	requireTuple(t, database, graphstore.KindComment, comment, graphstore.TupleDeliveredTo, graphstore.KindSession, "atomic", true)

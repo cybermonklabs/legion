@@ -35,10 +35,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 )
 
-// Neither route validation, a role's name nor a follow bounds an addressee's length. A session's
-// update notifies nobody, so only a comment exercises the route arm for an oversized stored address.
+// Neither route validation nor a role's name bounds an addressee's length, and a stored follower can
+// have a longer id than a new one may. A session's update notifies nobody, so only a comment
+// exercises the route arm for an oversized stored address.
 func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), where the test server's broker warns.
 	published := &apitest.RecordingOutboxPublisher{}
@@ -100,11 +102,7 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 	follower, longFollower := apitest.RandText(native.NativeSessionIDMaxBytes), apitest.RandText(native.NativeSessionIDMaxBytes+1)
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
 	for _, session := range []string{follower, longFollower} {
-		if followed := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v1/asks/"+ask.ID+"/followers/"+session, map[string]any{
-			"actor": map[string]any{"kind": "session", "id": session},
-		}); followed.Code != http.StatusNoContent {
-			t.Fatalf("a session of %d bytes follows the ask: status=%d body=%.300s", len(session), followed.Code, followed.Body.String())
-		}
+		apitest.SeedExec(t, database, "a stored follower past the bound of a new one", `insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask.ID, session)
 	}
 	routeTo("session:" + apitest.RandText(32))
 	reply := comment(map[string]any{"body": "Which pool size do you need?", "ask_id": ask.ID})
@@ -170,8 +168,10 @@ type longRoles struct {
 	client   *envoybustest.Client
 	issue    string
 	logs     *logtest.Buffer
-	// held resolves every role to one live holder, and unheld to none.
+	// held resolves every role to one live holder, and unheld to none that lives.
 	held, unheld outbox.Deps
+	claims       *roleresolutiontest.Registry
+	sessions     *roleresolutiontest.SessionRegistry
 }
 
 func newLongRoles(t *testing.T) *longRoles {
@@ -194,7 +194,24 @@ func newLongRoles(t *testing.T) *longRoles {
 	rig.unheld = rig.held
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	rig.unheld.RoleClaims, rig.unheld.Sessions = holders, holders
+	conn := testnats.Connect(t, url)
+	envoybustest.Fixture(conn)
+	rig.claims = roleresolutiontest.OpenRoleRegistry(t, conn)
+	rig.sessions = roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionClock(func() time.Time {
+		return time.Now().Add(-roleresolution.GoneHorizon - time.Minute)
+	}))
 	return rig
+}
+
+func (rig *longRoles) claimForAGoneHolder(t *testing.T, role string) {
+	t.Helper()
+	const holder = "long-role-holder-gone"
+	if _, _, err := rig.claims.SetRole(holder, "test-machine", role, false); err != nil {
+		t.Fatalf("claim the role of %d bytes: %v", len(role), err)
+	}
+	if err := rig.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register the role's holder as gone: %v", err)
+	}
 }
 
 func (rig *longRoles) routeTo(t *testing.T, role string) {
@@ -340,11 +357,12 @@ func (rig *longRoles) expiries(t *testing.T, event int64) int {
 	return count
 }
 
-// A role's name has no bound, so its subject can be longer than events_person_words_destinations
-// takes (model.MaxRoleSubjectBytes). Such a role gets its row and its copy, its subject alone stays
+// A route bounds no role's name, so a role's subject can be longer than
+// events_person_words_destinations takes (model.MaxRoleSubjectBytes). Such a role gets its row and its copy, its subject alone stays
 // out of the published_destinations of a person's event, and nothing waits behind it: a repeat of
 // the batch gives the holder no second copy, the owner's next event goes out, and the notice that
-// its kept copy expired is passed over and leaves the next role's notice handled.
+// its kept copy expired is passed over and leaves the next role's notice handled. Such a copy is
+// kept only while a claim of the role stands.
 func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	t.Parallel()
 	rig := newLongRoles(t)
@@ -401,6 +419,7 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	}
 
 	long, other := apitest.RandText(3000), "the-next-role"
+	rig.claimForAGoneHolder(t, long)
 	rig.routeTo(t, long)
 	persons, agents := rig.Comment(t), rig.childAdded(t)
 	rig.Publish(t, rig.unheld, persons, agents)

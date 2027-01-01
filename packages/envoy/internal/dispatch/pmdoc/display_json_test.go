@@ -33,6 +33,23 @@ func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	}
 }
 
+func TestDisplayJSONBoundedEmptyAndNegativeLimits(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []int{0, 1} {
+		if got, fits := DisplayJSONBounded("", DisplayLatest, limit); !fits || got != nil {
+			t.Fatalf("empty text at limit %d: got %s, fits %v", limit, got, fits)
+		}
+	}
+	for _, markdown := range []string{"", "text"} {
+		if got, fits := DisplayJSONBounded(markdown, DisplayLatest, -1); fits || got != nil {
+			t.Fatalf("negative limit with %q: got %s, fits %v", markdown, got, fits)
+		}
+	}
+	if got, fits := ReadForDisplay("text", DisplayLatest).DisplayJSONBounded(-1); fits || got != nil {
+		t.Fatalf("negative parsed-tree limit: got %s, fits %v", got, fits)
+	}
+}
+
 func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	t.Parallel()
 	const limit int64 = 64

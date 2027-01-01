@@ -229,6 +229,33 @@ func TestTheBacklogCountsADirectMessageAsItsDeliveryAlone(t *testing.T) {
 	requireUnsent(t, withHeldRoles(Deps{Store: database}), "a direct message", map[string]int64{sendIntent: 2})
 }
 
+// The outbox sends a session no copy of an event of a project that the session's person may not see, so it owes
+// none. Where nothing can say what the person may see, a read of what is owed fails: with the copy or without it,
+// its answer could be wrong.
+func TestTheBacklogLeavesOutACopyWhosePersonMayNotSeeTheProject(t *testing.T) {
+	t.Parallel()
+	const outsider = "of-an-outsider"
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", new("session:"+outsider))
+	placeSessions(t, database, map[string][]string{outsider: {tieToOutsider}})
+	messagesOn(t, database, "T-1", 1)
+	deps := withHeldRoles(Deps{Store: database})
+	requireUnsent(t, deps, "while the project is public", map[string]int64{sendOwnerTopic: 1, sendSession: 1})
+	execAll(t, database, projectClosed)
+	requireUnsent(t, deps, "once the project is private", map[string]int64{sendOwnerTopic: 1})
+
+	deps.Store = tracedStore(t, database, &copiesQuestions{fail: true})
+	if err := readOwed(t.Context(), deps, ampleBudget, func(ctx context.Context, reader *owedReader) error {
+		_, err := reader.kinds(ctx)
+		return err
+	}); err == nil {
+		t.Error("the backlog is counted though nothing says who may see the project")
+	}
+	if owed, err := OldestOwed(t.Context(), deps); err == nil {
+		t.Errorf("the oldest owed is %+v though nothing says who may see the project", owed)
+	}
+}
+
 // A lane reads its first 100 events, so the 50 behind them are in no batch's list. They count.
 func TestTheBacklogCountsEventsPastTheWindow(t *testing.T) {
 	t.Parallel()

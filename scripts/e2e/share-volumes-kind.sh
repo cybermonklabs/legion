@@ -28,27 +28,45 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 release_shares() {
-  [ -n "$kind_node" ] && docker inspect "$kind_node" >/dev/null 2>&1 || return 0
+  [ -n "$kind_node" ] || return 0
   if [ "$1" -eq 0 ]; then
-    kind_k delete sandboxes --all -n legion --wait=true --timeout=120s >/dev/null 2>&1 || true
-    kind_k delete pods --all -n legion --wait=true --timeout=120s >/dev/null 2>&1 || true
+    kind_k_within 180 delete sandboxes --all -n legion --wait=true --timeout=120s >/dev/null 2>&1 ||
+      echo "could not delete the Sandboxes of namespace legion before the teardown" >&2
+    kind_k_within 180 delete pods --all -n legion --wait=true --timeout=120s >/dev/null 2>&1 ||
+      echo "could not delete the pods of namespace legion before the teardown" >&2
   fi
   local netns
-  netns=$(docker inspect -f '{{.NetworkSettings.SandboxKey}}' "$kind_node" 2>/dev/null) || return 0
+  if ! kind_sandbox_capture 60 docker inspect -f '{{.NetworkSettings.SandboxKey}}' "$kind_node" 2>/dev/null; then
+    echo "could not read the network namespace of $kind_node, so its NFS clients are not shut down" >&2
+    return 0
+  fi
+  netns=$kind_sandbox_captured
   # shellcheck disable=SC2016 # expanded by the namespace's shell
   local shutdown='d=$(mktemp -d) && mount -t sysfs sysfs "$d" && for s in "$d"/fs/nfs/*/shutdown; do [ -e "$s" ] && echo 1 >"$s"; done; umount "$d"; rmdir "$d"'
-  if ! sudo -n nsenter --net="$netns" sh -c "$shutdown" 2>/dev/null; then
+  if ! kind_sandbox_deadline 60 sudo -n nsenter --net="$netns" sh -c "$shutdown" 2>/dev/null; then
     echo "could not shut the node's NFS clients down (no passwordless sudo?); if $kind_node will not stop, run: sudo nsenter --net=$netns sh -c '$shutdown'" >&2
   fi
 }
 
 cleanup() {
-  local status=$? ended
+  local status=$? ended name
+  trap '' INT TERM
   ended=$(run_status "$status")
-  docker rm -f "$cluster-driver" "$cluster-probe" >/dev/null 2>&1 || true
+  for name in "$cluster-driver" "$cluster-probe"; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
+  done
   release_shares "$ended"
-  kind_sandbox_teardown "$ended" "$evidence"
-  rm -rf "$work"
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "share volumes kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "share volumes kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"

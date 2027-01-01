@@ -58,7 +58,7 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		if err := database.MigrateThrough(ctx, before); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, before); err != nil {
 			return err
 		}
 		// The broker's append writes the recipient tables and the delivery state, even on this schema from before

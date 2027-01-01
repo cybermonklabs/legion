@@ -16,9 +16,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueMessagesV2,
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       issueMessagesV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[messageThreadV2]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    issueMessagesV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[messageThreadV2]{}},
+		Refusals: core.ListRefusals(core.IssueMissingRefusal),
 	}
 })

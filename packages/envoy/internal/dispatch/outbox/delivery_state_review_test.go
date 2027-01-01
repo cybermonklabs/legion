@@ -29,7 +29,7 @@ func TestDeliveryStateRollbackMetadataKeepsNewerCompletion(t *testing.T) {
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
 	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
-	if _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: published,
+	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: published,
 		reached: []string{"notifications.agent.rollback"}, owedKnown: true, owed: []string{}, owedSeq: 1}},
 		box.instance, graphWrite{}); err != nil {
 		t.Fatal(err)
@@ -215,7 +215,7 @@ func TestDeliveryStateSettlesALegacyRowWithoutState(t *testing.T) {
 	}
 	leaveDeliveryRowsUnseeded(t, database, []int64{id})
 	box := holding(t, Deps{Store: database})
-	if holds, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: published,
+	if holds, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: published,
 		reached: []string{"notifications.agent.later"}}}, box.instance, graphWrite{}); err != nil || !holds {
 		t.Fatalf("legacy settlement holds=%t: %v", holds, err)
 	}
@@ -247,7 +247,7 @@ func TestDeliveryStateCompatibilityNoOpKeepsEventAndQueueVersions(t *testing.T) 
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: released}}, box.instance, graphWrite{}); err != nil {
+		if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: released}}, box.instance, graphWrite{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -258,7 +258,7 @@ func TestDeliveryStateCompatibilityNoOpKeepsEventAndQueueVersions(t *testing.T) 
 	if committedEvent(t, database, id) != before || deliveryVersion(t, database, id) != state || after != queue {
 		t.Fatalf("compatibility no-op wrote an event, state or queue: queue %s -> %s", queue, after)
 	}
-	if _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: owedAgain,
+	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: owedAgain,
 		owedKnown: true, owed: []string{"notifications.agent.changed"}, owedSeq: 1}}, box.instance, graphWrite{}); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestDeliveryStateOnlyAdditionalOutcomes(t *testing.T) {
 		{id: ids[0], state: blocked, delay: &delay, until: &until},
 		{id: ids[1], state: owedAgain, owedKnown: true, owed: []string{"notifications.agent.changed"}, owedSeq: 5},
 	} {
-		if _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); err != nil {
+		if _, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -308,7 +308,7 @@ func TestDeliveryStateOnlyAdditionalOutcomes(t *testing.T) {
 		{id: ids[2], state: released, refused: []refusedDestination{{subject: "notifications.agent.refused", err: invalidDirectSubject}}},
 		{id: ids[3], state: released, recipients: []eventRecipient{{Kind: model.RecipientKindSession, Addressee: "late-recipient", Reason: model.RecipientReasonPublished}}},
 	} {
-		if holds, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); err != nil || holds {
+		if holds, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); err != nil || holds {
 			t.Fatalf("without-hold record holds=%t: %v", holds, err)
 		}
 	}
@@ -322,11 +322,11 @@ func TestDeliveryStateOnlyAdditionalOutcomes(t *testing.T) {
 		where event_id = $1 and addressee = 'late-recipient'`, ids[3]).Scan(&recipients); err != nil || recipients != 1 {
 		t.Fatalf("recipient-only rows=%d: %v", recipients, err)
 	}
-	if _, err := recordBatch(t.Context(), current.deps, []outcome{{id: ids[4], state: published}}, current.instance, graphWrite{}); err != nil {
+	if _, _, err := recordBatch(t.Context(), current.deps, []outcome{{id: ids[4], state: published}}, current.instance, graphWrite{}); err != nil {
 		t.Fatal(err)
 	}
 	version := deliveryVersion(t, database, ids[4])
-	if _, err := recordBatch(t.Context(), box.deps, []outcome{{id: ids[4], state: released,
+	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: ids[4], state: released,
 		reached:    []string{"notifications.agent.too-late"},
 		recipients: []eventRecipient{{Kind: model.RecipientKindSession, Addressee: "too-late", Reason: model.RecipientReasonPublished}}}},
 		box.instance, graphWrite{}); err != nil {
@@ -374,7 +374,7 @@ func TestDeliveryStateOverlappingRecordsLockIDsInOrder(t *testing.T) {
 		deps.Store, deps.lanes = separate, newLanes(func() {})
 		go func() {
 			ctx := poolguard.ForConcurrentWorker(t.Context())
-			_, err := recordBatch(ctx, deps, []outcome{
+			_, _, err := recordBatch(ctx, deps, []outcome{
 				{id: order[0], state: published}, {id: order[1], state: published},
 			}, box.instance, graphWrite{})
 			finished <- err
@@ -410,7 +410,7 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	delay := time.Hour
-	if _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: backedOff, attempts: 3,
+	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: backedOff, attempts: 3,
 		delay: &delay, failure: "rollback", reached: []string{"notifications.agent.rollback"},
 		refused:   []refusedDestination{{subject: "notifications.agent.refused", err: invalidDirectSubject}},
 		owedKnown: true, owed: []string{}, owedSeq: 1}}, box.instance, graphWrite{}); err != nil {
@@ -526,7 +526,7 @@ func TestDeliveryStateModeChangeDuringMirrorRollsBackAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := outcome{id: id, state: published, reached: []string{"notifications.agent.mode-change"}}
-	if _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+	if _, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
 		t.Fatalf("mode changed inside mirror returned %v, want SQLSTATE 55000", err)
 	}
 	if committedEvent(t, database, id) != before || deliveryVersion(t, database, id) != version {
@@ -539,7 +539,7 @@ func TestDeliveryStateModeChangeDuringMirrorRollsBackAndRetries(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `drop trigger change_delivery_mode on event_delivery_state`); err != nil {
 		t.Fatal(err)
 	}
-	if holds, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); err != nil || !holds {
+	if holds, _, err := recordBatch(t.Context(), box.deps, []outcome{result}, box.instance, graphWrite{}); err != nil || !holds {
 		t.Fatalf("clean mirror retry holds=%t: %v", holds, err)
 	}
 	var equal bool

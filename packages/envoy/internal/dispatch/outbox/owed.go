@@ -318,6 +318,9 @@ func (r *owedReader) resolve(ctx context.Context, events []*batchEvent) ([]owedE
 			return nil, fmt.Errorf("resolve the destinations of event %d: %w", event.event.ID, event.resolveErr)
 		}
 		for _, dest := range event.destinationsOf {
+			if dest.unjudged != nil {
+				return nil, fmt.Errorf("resolve the destinations of event %d: %w", event.event.ID, dest.unjudged)
+			}
 			if dest.postIntentComment != "" {
 				comments[dest.postIntentComment] = struct{}{}
 			}
