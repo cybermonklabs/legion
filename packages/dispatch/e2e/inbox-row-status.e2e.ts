@@ -10,6 +10,7 @@ import {
   getIssue,
   patchIssue,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { inboxList } from "./inbox-pane";
 import {
   agentRowId,
@@ -87,6 +88,50 @@ async function expectStatus(
   const mark = row(page, id).locator("[data-inbox-row-status]");
   await expect(mark.locator("[data-status-glyph]")).toHaveAttribute("data-status-glyph", status);
   await expect(mark).toHaveText(`Status: ${words}`);
+}
+
+async function expectRoom(page: Page, id: string, what: string, titleRems: number): Promise<void> {
+  const item = row(page, id);
+  await expect(item.locator("[data-inbox-row-status]"), what).toBeVisible();
+  const read = await item.evaluate((element, least) => {
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const part = (selector: string): HTMLElement => {
+      const found = element.querySelector<HTMLElement>(selector);
+      if (found === null) throw new Error(`the row draws no ${selector}`);
+      return found;
+    };
+    const words = document.createRange();
+    words.selectNodeContents(part("[data-inbox-row-context] a > span"));
+    const key = words.getBoundingClientRect();
+    const edge = element.getBoundingClientRect().right;
+    const drawn = [...element.querySelectorAll<HTMLElement>("button, time, [data-status-glyph]")];
+    const nameOf = (node: HTMLElement): string =>
+      node.getAttribute("aria-label") ?? node.textContent ?? node.tagName;
+    const cut = [
+      ["the title", part("[data-inbox-row-head] .truncate")],
+      ["the issue's title", part("[data-inbox-row-context] a > .truncate")],
+    ] as const;
+    return {
+      cut: cut
+        .filter(([, node]) => node.scrollWidth > node.clientWidth && node.clientWidth < least * rem)
+        .map(([name, node]) => `${name} keeps ${node.clientWidth / rem} rem`),
+      outside: [...drawn, part("[data-inbox-row-context] a > span")]
+        .filter((node) => node.getBoundingClientRect().right > edge + 0.5)
+        .map(nameOf),
+      overKey: drawn
+        .filter((node) => {
+          const box = node.getBoundingClientRect();
+          return (
+            box.left < key.right - 0.5 &&
+            box.right > key.left + 0.5 &&
+            box.top < key.bottom - 0.5 &&
+            box.bottom > key.top + 0.5
+          );
+        })
+        .map(nameOf),
+    };
+  }, titleRems);
+  expect.soft(read, what).toEqual({ cut: [], outside: [], overKey: [] });
 }
 
 for (const width of [1440, 390]) {
@@ -228,6 +273,32 @@ test("on a phone the copy button's 44 px press lies over neither the issue's cut
     const [read] = await readPresses(copy);
     expect(read?.press).toEqual({ height: 44, width: 44 });
     expect(read?.faults.filter((fault) => /^(?:covers|meets) /.test(fault))).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seed the Inbox and load it once on a touch screen with large text.
+test("on a phone with 32 px text nothing lies over a row's issue key or runs out of the row, and both titles can be read", async ({
+  browser,
+}) => {
+  const seeded = await seed();
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await setDefaultFont(page, 32);
+    for (const [width, titleRems] of [
+      [390, 6],
+      [280, 3],
+    ] as const) {
+      await page.setViewportSize({ height: 844, width });
+      await expectRoom(page, seeded.ask, `the question at ${width} px`, titleRems);
+      await expectRoom(page, seeded.thread, `the thread at ${width} px`, titleRems);
+    }
   } finally {
     await context.close();
   }
