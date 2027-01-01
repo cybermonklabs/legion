@@ -579,8 +579,8 @@ test("a kept Change's Discard, while the change sends, is drawn refused and take
   try {
     const discard = within(card).getByRole<HTMLButtonElement>("button", { name: DISCARD_LABEL });
     const looks = discard.className.split(" ");
-    expect(discard.disabled).toBe(true);
-    expect(looks).toContain("disabled:text-text-disabled");
+    expect(discard.getAttribute("aria-disabled")).toBe("true");
+    expect(looks).toContain("aria-disabled:data-palette:text-text-disabled");
     expect(looks.filter((look) => look.endsWith("hover:border-accent"))).toEqual([
       "not-aria-disabled:not-disabled:hover:border-accent",
     ]);
