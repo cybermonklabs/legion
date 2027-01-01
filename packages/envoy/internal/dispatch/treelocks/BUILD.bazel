@@ -14,6 +14,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/treelocks",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -25,6 +26,7 @@ go_test(
     srcs = [
         "main_test.go",
         "rounds_test.go",
+        "turn_hooks_test.go",
     ],
     deadline = 60,
     embed = [":treelocks"],
@@ -37,5 +39,6 @@ go_test(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
