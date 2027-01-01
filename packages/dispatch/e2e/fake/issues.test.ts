@@ -485,11 +485,13 @@ test("the subscriber read answers an issue the scenario lists only among its iss
   const given = world({ issues: [{ key: "CORE-1", project: "CORE", title: "Alone" }] });
   const running = fake(issueEndpoints, given);
 
-  expect(await call(running, "GET", "/api/v1/issues/CORE-1/subscribers")).toEqual({
-    body: [],
+  const read = (key: string) =>
+    call(running, "GET", `/api/v2/issues/${key}/subscribers?limit=200&offset=0&sort=session_id`);
+  expect(await read("CORE-1")).toEqual({
+    body: { items: [], limit: 200, offset: 0, total: 0 },
     status: 200,
   });
-  expect((await call(running, "GET", "/api/v1/issues/CORE-2/subscribers")).status).toBe(501);
+  expect((await read("CORE-2")).status).toBe(501);
 });
 
 const QUESTION_AUTHOR = { id: "01a2c0de-0000-7000-8000-000000000001", kind: "session" } as const;

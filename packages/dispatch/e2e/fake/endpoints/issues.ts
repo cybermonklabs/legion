@@ -494,10 +494,14 @@ const threadAsks = issueAsksRead((world, key) =>
         .map((thread) => issueAskRow(thread, world))
 );
 
-const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
-  heldIssue(world, named(issueSubscribers, ask).key);
-  return [];
-});
+const issueSubscribers: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}/subscribers",
+  (world, ask) => {
+    heldIssue(world, named(issueSubscribers, ask).key);
+    return { items: [], limit: 200, offset: 0, total: 0 };
+  },
+  ["limit", "offset", "sort"]
+);
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,

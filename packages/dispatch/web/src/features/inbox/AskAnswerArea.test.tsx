@@ -67,7 +67,7 @@ beforeEach(() => {
     legion_registry: "ok",
     people: [],
   });
-  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
 });
 
