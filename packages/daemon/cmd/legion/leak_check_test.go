@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -22,12 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-const noSHA = "0000000000000000000000000000000000000000"
 
 func noSharedCheck(t *testing.T, checker string) {
 	t.Helper()
@@ -51,27 +47,6 @@ func noSharedCheck(t *testing.T, checker string) {
 }
 
 var theChecker = strings.Repeat("5e", 32)
-
-func aPushFixture(t *testing.T, message string) (dir, url, line string) {
-	t.Helper()
-	dir = t.TempDir()
-	fixture := fixturegit.Isolated(t, t.TempDir())
-	fixture.Run(dir, fixturegit.InitWorkTree("", "main")...)
-	fixture.Run(dir, "git", "commit", "--allow-empty", "--quiet", "-m", message)
-	sha := fixture.Run(dir, "git", "rev-parse", "HEAD")
-	url = filepath.Join(t.TempDir(), "remote.git")
-	fixture.Run(dir, fixturegit.InitBare(url, "main")...)
-	return dir, url, "refs/heads/main " + sha + " refs/heads/main " + noSHA + "\n"
-}
-
-const hostURL = "https://example.invalid/o/n.git"
-
-func aGuardedPushFixture(t *testing.T, message string) (dir, url, line string) {
-	t.Helper()
-	dir, url, line = aPushFixture(t, message)
-	fixturegit.Isolated(t, t.TempDir()).Run(dir, "git", "remote", "add", "upstream", hostURL)
-	return dir, url, line
-}
 
 func leakCheck(t *testing.T, stdin string, args ...string) (int, string) {
 	t.Helper()
@@ -107,76 +82,6 @@ func says(t *testing.T, printed string, wants []string) {
 	}
 }
 
-func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		message          string
-		standIn, checker string
-		code             int
-		says             []string
-	}{
-		{
-			name:    "the shared check refuses the push",
-			message: "a commit of nothing in particular",
-			standIn: leakguardtest.Refuses,
-			code:    3,
-			says:    []string{"LEAK CHECK: refusing the push to origin: the shared public leak check refused it", "one of ours"},
-		},
-		{
-			name:    "a clean push",
-			message: "a commit of nothing in particular",
-			standIn: leakguardtest.Passes,
-			code:    0,
-		},
-		{
-			name:    "no shared check resolves under a deployment that names one",
-			message: "a commit of nothing in particular",
-			checker: theChecker,
-			code:    2,
-			says:    []string{"LEAK CHECK SETUP ERROR: the push to origin: the shared public leak check could not be found"},
-		},
-		{
-			name:    "no shared check under a deployment that names none",
-			message: "a commit of nothing in particular",
-			code:    0,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir, url, line := aGuardedPushFixture(t, tc.message)
-			t.Chdir(dir)
-			if tc.standIn == "" {
-				noSharedCheck(t, tc.checker)
-			} else {
-				t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), tc.standIn))
-			}
-			code, printed := leakCheck(t, line, "pre-push", "origin", url)
-			if code != tc.code {
-				t.Errorf("exited %d, want %d: %s", code, tc.code, printed)
-			}
-			says(t, printed, tc.says)
-		})
-	}
-}
-
-func legionLeakCheckPrePush(t *testing.T, dir string, env map[string]string, line, url string) (int, string) {
-	t.Helper()
-	cmd := legionCommand(t, dir, env, "leak-check", "pre-push", "origin", url)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(line), &stdout, &stderr
-	code := 0
-	if err := cmd.Run(); err != nil {
-		exit, ok := err.(*exec.ExitError)
-		if !ok {
-			t.Fatalf("legion leak-check pre-push origin %s: %v", url, err)
-		}
-		code = exit.ExitCode()
-	}
-	if stdout.Len() > 0 {
-		t.Errorf("printed %q on standard output, want nothing", stdout.String())
-	}
-	return code, stderr.String()
-}
-
 func gitWithNoAdvertisedTips(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -196,17 +101,13 @@ func TestASignalToLeakChecksGroupStopsTheSharedCheck(t *testing.T) {
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
 		t.Fatalf("/proc does not answer (%v): this row reads from it whether the stand-in is still running", err)
 	}
-	dir, url, line := aGuardedPushFixture(t, "a commit of nothing in particular")
+	dir := t.TempDir()
 	for _, shape := range []struct {
 		name    string
 		stdin   string
 		args    []string
 		seconds map[syscall.Signal]string
 	}{
-		{
-			name: "leak-check pre-push", stdin: line, args: []string{"leak-check", "pre-push", "origin", url},
-			seconds: map[syscall.Signal]string{syscall.SIGINT: "86393", syscall.SIGHUP: "86394"},
-		},
 		{
 			name: "leak-check text", stdin: "a title\na body of nothing in particular\n", args: []string{"leak-check", "text", "the pull request body"},
 			seconds: map[syscall.Signal]string{syscall.SIGINT: "86391", syscall.SIGHUP: "86392"},
@@ -316,8 +217,6 @@ func TestLeakCheckRefusesACallItCannotRead(t *testing.T) {
 	}{
 		{name: "no shape at all", code: 2, says: "Usage:\n  legion leak-check [flags]\n"},
 		{name: "a shape it does not know", args: []string{"pre-receive"}, code: 2, says: `legion leak-check: unknown command "pre-receive" for "legion leak-check"`},
-		{name: "a pre-push with no url", args: []string{"pre-push", "origin"}, code: 2, says: leakCheckPrePushUsage},
-		{name: "a pre-push with a third argument", args: []string{"pre-push", "origin", "url", "extra"}, code: 2, says: leakCheckPrePushUsage},
 		{name: "a text with no kind", args: []string{"text"}, code: 2, says: leakCheckTextUsage},
 		{name: "a credentials scan with no kind", args: []string{"credentials"}, code: 2, says: leakCheckCredentialsUsage},
 	} {
@@ -332,364 +231,5 @@ func TestLeakCheckRefusesACallItCannotRead(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "leak-check", "--help"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "Usage:\n  legion leak-check [flags]\n") {
 		t.Errorf("legion leak-check --help = %d, stdout %q, stderr %q; want exit 0 and its usage", code, out.String(), errb.String())
-	}
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
-func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
-	const token = "FAKEtok3nZQ9x"
-	remote := "https://" + token + "@github.com/" + noSuchRepo + ".git"
-	shown := redact.URLCredentials(leakguard.PushName(remote))
-	refusedPush := func(t *testing.T, check, message string) (int, string) {
-		dir, url, line := aGuardedPushFixture(t, message)
-		t.Chdir(dir)
-		t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), check))
-		return leakCheck(t, line, "pre-push", remote, url)
-	}
-	for _, tc := range []struct {
-		name string
-		code int
-		says string
-		run  func(t *testing.T) (int, string)
-	}{
-		{
-			name: "a call it cannot read", code: leakguard.StatusSetupFailure, says: leakCheckPrePushUsage,
-			run: func(t *testing.T) (int, string) { return leakCheck(t, "", "pre-push", remote) },
-		},
-		{
-			name: "update lines it cannot read", code: leakguard.StatusSetupFailure,
-			says: "LEAK CHECK SETUP ERROR: " + shown + ": git's update lines could not be read",
-			run:  func(t *testing.T) (int, string) { return leakCheck(t, "a b c\n", "pre-push", remote, remote) },
-		},
-		{
-			name: "the shared check refuses", code: leakguard.StatusRefused,
-			says: "LEAK CHECK: refusing " + shown + ": the shared public leak check refused it",
-			run: func(t *testing.T) (int, string) {
-				return refusedPush(t, leakguardtest.Refuses, "a commit of nothing in particular")
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			code, printed := tc.run(t)
-			if code != tc.code {
-				t.Errorf("exited %d, want %d: %s", code, tc.code, strings.ReplaceAll(printed, token, "<the token>"))
-			}
-			if strings.Contains(printed, token) {
-				t.Errorf("printed the token the remote carries: %s", strings.ReplaceAll(printed, token, "<the token>"))
-			}
-			if !strings.Contains(printed, tc.says) {
-				t.Errorf("printed %q, want it to hold %q", strings.ReplaceAll(printed, token, "<the token>"), tc.says)
-			}
-		})
-	}
-}
-
-const (
-	refusedFile = "notes.txt"
-	refusedLine = "the runner answers at " + leakguardtest.InventedHost
-)
-
-func aPushOfARefusedLine(t *testing.T, root string) (fixture fixturegit.Runner, dir, line string) {
-	t.Helper()
-	dir = filepath.Join(root, "repo")
-	fixture = fixturegit.Isolated(t, t.TempDir())
-	fixture.Run(root, fixturegit.InitWorkTree(dir, "main")...)
-	if err := os.WriteFile(filepath.Join(dir, refusedFile), []byte(refusedLine+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fixture.Run(dir, "git", "add", "--", refusedFile)
-	fixture.Run(dir, "git", "commit", "--quiet", "-m", "a commit of nothing in particular")
-	sha := fixture.Run(dir, "git", "rev-parse", "HEAD")
-	return fixture, dir, "refs/heads/main " + sha + " refs/heads/main " + noSHA + "\n"
-}
-
-func writeLegacyRemote(t *testing.T, dir, kind, name, content string) {
-	t.Helper()
-	legacy := filepath.Join(dir, ".git", kind)
-	if err := os.MkdirAll(legacy, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacy, name), []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLeakCheckPrePushClearsAPushThatCanOnlyWriteToALocalPath(t *testing.T) {
-	type row struct {
-		name string
-		push func(t *testing.T, root string) (line, url string)
-	}
-	var rows []row
-	for _, local := range []struct {
-		name string
-		url  func(root string) string
-	}{
-		{"an absolute path", func(root string) string { return filepath.Join(root, "remote.git") }},
-		{"a path from ./", func(string) string { return "./remote.git" }},
-		{"a path from ../", func(string) string { return "../remote.git" }},
-		{"a file URL with no host", func(root string) string { return "file://" + filepath.Join(root, "remote.git") }},
-	} {
-		rows = append(rows,
-			row{local.name + " from a repository with no remote", func(t *testing.T, root string) (string, string) {
-				_, dir, line := aPushOfARefusedLine(t, root)
-				t.Chdir(dir)
-				return line, local.url(root)
-			}},
-			row{local.name + " from a repository whose remotes origin and upstream are local paths", func(t *testing.T, root string) (string, string) {
-				fixture, dir, line := aPushOfARefusedLine(t, root)
-				fixture.Run(dir, "git", "remote", "add", "origin", filepath.Join(root, "origin.git"))
-				fixture.Run(dir, "git", "remote", "add", "upstream", "../upstream.git")
-				t.Chdir(dir)
-				return line, local.url(root)
-			}},
-		)
-	}
-	rows = append(rows,
-		row{"an absolute path from a bare repository, where the hook runs in the git directory", func(t *testing.T, root string) (string, string) {
-			fixture, dir, line := aPushOfARefusedLine(t, root)
-			bare := filepath.Join(root, "bare.git")
-			fixture.Run(root, fixturegit.InitBare(bare, "main")...)
-			fixture.Run(dir, "git", "push", "--quiet", bare, "main")
-			t.Chdir(bare)
-			return line, filepath.Join(root, "remote.git")
-		}},
-		row{"an absolute path with GIT_DIR naming the repository from another directory", func(t *testing.T, root string) (string, string) {
-			_, dir, line := aPushOfARefusedLine(t, root)
-			t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
-			t.Chdir(t.TempDir())
-			return line, filepath.Join(root, "remote.git")
-		}},
-		row{"an absolute path under GIT_SSH_COMMAND, as .github/scripts/release-push.sh exports it", func(t *testing.T, root string) (string, string) {
-			_, dir, line := aPushOfARefusedLine(t, root)
-			t.Setenv("GIT_SSH_COMMAND", "ssh -F /dev/null -o BatchMode=yes")
-			t.Chdir(dir)
-			return line, filepath.Join(root, "remote.git")
-		}},
-		row{"an absolute path from a repository whose .git/remotes and .git/branches files name local paths", func(t *testing.T, root string) (string, string) {
-			_, dir, line := aPushOfARefusedLine(t, root)
-			writeLegacyRemote(t, dir, "remotes", "legacy", "URL: "+filepath.Join(root, "legacy-remote.git")+"\n")
-			writeLegacyRemote(t, dir, "branches", "old", filepath.Join(root, "legacy-branch.git")+"#main\n")
-			t.Chdir(dir)
-			return line, filepath.Join(root, "remote.git")
-		}},
-	)
-	for _, tc := range rows {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, check := range []struct {
-				name string
-				set  func(t *testing.T) string
-			}{
-				{"with no shared check under a deployment that names one", func(t *testing.T) string {
-					noSharedCheck(t, theChecker)
-					return ""
-				}},
-				{"with a stand-in check that records each run", func(t *testing.T) string {
-					record := filepath.Join(t.TempDir(), "runs")
-					t.Setenv("LEAK_CHECK_RECORD", record)
-					t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Recording(leakguardtest.Passes)))
-					return record
-				}},
-			} {
-				t.Run(check.name, func(t *testing.T) {
-					line, url := tc.push(t, t.TempDir())
-					record := check.set(t)
-					if code, printed := leakCheck(t, line, "pre-push", "origin", url); code != 0 || printed != "" {
-						t.Errorf("legion leak-check pre-push origin %s = exit %d, stderr %q; want exit 0 and nothing printed", url, code, printed)
-					}
-					if record == "" {
-						return
-					}
-					if ran := readRecord(t, record); ran != "" {
-						t.Errorf("the stand-in check ran: %q", ran)
-					}
-				})
-			}
-		})
-	}
-}
-
-type localPush struct {
-	root, dir, local string
-	fixture          fixturegit.Runner
-}
-
-func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		push   func(t *testing.T, r localPush) string
-		remote string
-		github bool
-	}{
-		{name: "a local URL in a repository that also has a remote at the host URL", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			r.fixture.Run(r.dir, "git", "remote", "add", "upstream", hostURL)
-			return r.local
-		}},
-		{name: "origin's url local and its pushurl the host URL", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			r.fixture.Run(r.dir, "git", "remote", "set-url", "--push", "origin", hostURL)
-			return r.local
-		}},
-		{name: "origin local, rewritten to the host URL by url.<host>.insteadOf", push: func(t *testing.T, r localPush) string {
-			origin := filepath.Join(r.root, "origin.git")
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", origin)
-			r.fixture.Run(r.dir, "git", "config", "url."+hostURL+".insteadOf", origin)
-			return r.local
-		}},
-		{name: "another remote's url local, rewritten for its push to the host URL by url.<host>.pushInsteadOf", push: func(t *testing.T, r localPush) string {
-			upstream := filepath.Join(r.root, "upstream.git")
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			r.fixture.Run(r.dir, "git", "remote", "add", "upstream", upstream)
-			r.fixture.Run(r.dir, "git", "config", "url."+hostURL+".pushInsteadOf", upstream)
-			return r.local
-		}},
-		{name: "origin sets remote.origin.vcs", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			r.fixture.Run(r.dir, "git", "config", "remote.origin.vcs", "invented")
-			return r.local
-		}},
-		{name: "origin sets remote.origin.receivepack", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			r.fixture.Run(r.dir, "git", "config", "remote.origin.receivepack", "git-receive-pack")
-			return r.local
-		}},
-		{name: "remote.origin.receivepack set through GIT_CONFIG_PARAMETERS", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			url := r.local
-			t.Setenv("GIT_CONFIG_PARAMETERS", "'remote.origin.receivepack'='git-receive-pack'")
-			return url
-		}},
-		{name: "remote.origin.vcs set through a GIT_CONFIG_COUNT block", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			url := r.local
-			t.Setenv("GIT_CONFIG_COUNT", "1")
-			t.Setenv("GIT_CONFIG_KEY_0", "remote.origin.vcs")
-			t.Setenv("GIT_CONFIG_VALUE_0", "invented")
-			return url
-		}},
-		{name: "GIT_CONFIG=/dev/null over a remote.origin.receivepack that writes to another bare repository", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.root, fixturegit.InitBare(filepath.Join(r.root, "other.git"), "main")...)
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			r.fixture.Run(r.dir, "git", "config", "remote.origin.receivepack", "git-receive-pack '"+filepath.Join(r.root, "other.git")+"' #")
-			url := r.local
-			t.Setenv("GIT_CONFIG", os.DevNull)
-			return url
-		}},
-		{name: "GIT_INVENTED_NAME, a GIT_ name the guard does not know", push: func(t *testing.T, r localPush) string {
-			url := r.local
-			t.Setenv("GIT_INVENTED_NAME", "1")
-			return url
-		}},
-		{name: "origin sets remote.origin.inventedkey, a key the guard does not know", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			r.fixture.Run(r.dir, "git", "config", "remote.origin.inventedkey", "invented")
-			return r.local
-		}},
-		{name: "remote..receivepack, which git applies to the remote named .receivepack, writes to another bare repository", remote: ".receivepack", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.root, fixturegit.InitBare(filepath.Join(r.root, "other.git"), "main")...)
-			url := r.local
-			r.fixture.Run(r.dir, "git", "config", "remote..receivepack.url", url)
-			r.fixture.Run(r.dir, "git", "config", "remote..receivepack", "git-receive-pack '"+filepath.Join(r.root, "other.git")+"' #")
-			return url
-		}},
-		{name: "remote.inventedtop, a key of the section remote with no remote's name", push: func(t *testing.T, r localPush) string {
-			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
-			r.fixture.Run(r.dir, "git", "config", "remote.inventedtop", "invented")
-			return r.local
-		}},
-		{name: "the mark is set", push: func(t *testing.T, r localPush) string {
-			url := r.local
-			t.Setenv(leakguard.PushNamesReceivePackVar, "1")
-			return url
-		}},
-		{name: "GIT_EXEC_PATH names another directory", push: func(t *testing.T, r localPush) string {
-			url := r.local
-			t.Setenv("GIT_EXEC_PATH", t.TempDir())
-			return url
-		}},
-		{name: "that directory also holds a git, which logs each run and whose log must stay empty", push: func(t *testing.T, r localPush) string {
-			url := r.local
-			execPath, log := t.TempDir(), filepath.Join(t.TempDir(), "runs")
-			if err := execfile.Write(filepath.Join(execPath, "git"), []byte("#!/bin/sh\necho ran >> '"+log+"'\nexit 0\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("GIT_EXEC_PATH", execPath)
-			t.Cleanup(func() {
-				if ran := readRecord(t, log); ran != "" {
-					t.Errorf("the git in GIT_EXEC_PATH ran: %q", ran)
-				}
-			})
-			return url
-		}},
-		{name: "a .git/remotes file whose URL is the host URL", push: func(t *testing.T, r localPush) string {
-			writeLegacyRemote(t, r.dir, "remotes", "legacy", "URL: "+hostURL+"\n")
-			return r.local
-		}},
-		{name: "a .git/branches file whose URL is the host URL", push: func(t *testing.T, r localPush) string {
-			writeLegacyRemote(t, r.dir, "branches", "old", hostURL+"#main\n")
-			return r.local
-		}},
-		{name: "remote.git", push: func(_ *testing.T, r localPush) string {
-			r.fixture.Run(r.dir, fixturegit.InitBare(filepath.Join(r.dir, "remote.git"), "main")...)
-			return "remote.git"
-		}},
-		{name: "file://localhost/abs/remote.git", push: func(_ *testing.T, r localPush) string { return "file://localhost" + r.local }},
-		{name: "file://otherhost/abs/remote.git", push: func(_ *testing.T, r localPush) string { return "file://otherhost" + r.local }},
-		{name: "host:remote.git", push: func(*testing.T, localPush) string { return "host:remote.git" }},
-		{name: "git@github.com:invented-org/invented-repo.git", github: true, push: func(*testing.T, localPush) string {
-			return "git@github.com:invented-org/invented-repo.git"
-		}},
-		{name: "ext::sh", push: func(*testing.T, localPush) string { return "ext::sh" }},
-		{name: "foo::/abs/remote.git", push: func(_ *testing.T, r localPush) string { return "foo::" + r.local }},
-		{name: hostURL, push: func(*testing.T, localPush) string { return hostURL }},
-		{name: "git://127.0.0.1:9418/remote.git", push: func(*testing.T, localPush) string {
-			return "git://127.0.0.1:9418/remote.git"
-		}},
-		{name: "https://github.com/invented-org/invented-repo.git", github: true, push: func(*testing.T, localPush) string {
-			return "https://github.com/invented-org/invented-repo.git"
-		}},
-		{name: ".", push: func(*testing.T, localPush) string { return "." }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			remote := cmp.Or(tc.remote, "origin")
-			for _, check := range []struct {
-				name string
-				set  func(t *testing.T, url string) (int, string)
-				skip bool
-			}{
-				{name: "with no shared check under a deployment that names one", set: func(t *testing.T, _ string) (int, string) {
-					noSharedCheck(t, theChecker)
-					pointer := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "public-leak-check", "path")
-					return 2, "LEAK CHECK SETUP ERROR: the push to " + remote + ": the shared public leak check could not be found: " +
-						"PUBLIC_LEAK_CHECK names none, public-leak-check.sh is on no PATH entry, and the pointer file " + pointer +
-						" could not be read: no such file or directory\n"
-				}},
-				{name: "with a stand-in check that refuses", set: func(t *testing.T, _ string) (int, string) {
-					t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses))
-					return 3, "LEAK CHECK: refusing the push to " + remote + ": the shared public leak check refused it\n  LEAK CHECK: refusing: one of ours\n"
-				}},
-				{name: "with a stand-in check that passes", skip: tc.github, set: func(t *testing.T, url string) (int, string) {
-					t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
-					return 0, ""
-				}},
-			} {
-				if check.skip {
-					continue
-				}
-				t.Run(check.name, func(t *testing.T) {
-					root := t.TempDir()
-					fixture, dir, line := aPushOfARefusedLine(t, root)
-					r := localPush{root: root, dir: dir, local: filepath.Join(root, "remote.git"), fixture: fixture}
-					fixture.Run(root, fixturegit.InitBare(r.local, "main")...)
-					url := tc.push(t, r)
-					t.Chdir(dir)
-					code, want := check.set(t, url)
-					gotCode, printed := leakCheck(t, line, "pre-push", remote, url)
-					if gotCode != code || printed != want {
-						t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr\n%s\nwant exit %d and\n%s", remote, url, gotCode, printed, code, want)
-					}
-				})
-			}
-		})
 	}
 }

@@ -114,6 +114,7 @@ type world struct {
 	run    Run
 	bound  time.Duration
 	make   Start
+	real   Service
 	client Client
 	log    []string
 	broken []string
@@ -124,6 +125,7 @@ type world struct {
 	ownUntil   time.Time
 	claimsWait time.Time
 	otherGone  bool
+	otherCame  bool
 	seq        uint64
 
 	calls     int
@@ -140,6 +142,7 @@ type world struct {
 	stopping  bool
 	ended     bool
 	beat      map[string]time.Time
+	stoodAt   time.Time
 	up        bool
 	conn      int
 	rights    string
@@ -160,12 +163,16 @@ type world struct {
 }
 
 type role struct {
-	lease *lease
-	mail  []*stored
-	gapAt uint64
+	shown   Shown
+	lease   *lease
+	written []lease
+	mail    []*stored
+	gapAt   uint64
+
+	losses, next uint64
+	lossesAt     map[uint64]uint64
 
 	wanted bool
-	forced time.Time
 	gaveUp time.Time
 
 	gapsSaved []uint64
@@ -183,12 +190,16 @@ type role struct {
 type reading struct {
 	reached uint64
 	over    bool
+	losses  uint64
 }
 
 type namedGap struct {
 	after, bound uint64
 	came         bool
+	isPassed     bool
 }
+
+type openClaim struct{ at, told time.Time }
 
 type present struct {
 	told Told
@@ -200,6 +211,7 @@ type present struct {
 	worksUntil time.Time
 
 	gapsGiven []uint64
+	gapsShown []uint64
 	gapsKnown map[uint64]namedGap
 	gapsDue   []uint64
 	reading   reading
@@ -226,6 +238,7 @@ type present struct {
 	toldToClaim   bool
 	claimDueAt    time.Time
 	claimedAsTold time.Time
+	claimedOn     int
 	lost          bool
 	askMode       string
 	askAt         time.Time
@@ -233,8 +246,15 @@ type present struct {
 	twiceAt       time.Time
 	isUp          bool
 	claimMode     string
+	claimsOut     []time.Time
+	unsettled     []openClaim
+	keptOpen      bool
 	askSent       bool
+	isFound       bool
+	foundNone     bool
+	found         *uint64
 	heldSinceAsk  bool
+	isGranted     bool
 	askUnclear    bool
 	mayLose       bool
 	mayPend       bool
@@ -267,6 +287,14 @@ type present struct {
 	toldAt             time.Time
 	newerTold          int
 	pushedAt           time.Time
+	beatCauses         int
+	readCauses         int
+	droppedAt          time.Time
+	rowMayBeOver       bool
+	dropOpen           bool
+	startFrom          time.Time
+	idleAt             time.Time
+	movedAt            time.Time
 }
 
 type known struct {
@@ -470,7 +498,7 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	serve := func(after time.Duration, then func(raw []byte)) {
 		w.later(after, func() {
 			w.mu.Lock()
-			raw := w.serve(c, o.env, rights, r.forced, misses)
+			raw := w.serve(c, o.env, rights, misses)
 			w.mu.Unlock()
 			then(raw)
 		})
@@ -642,6 +670,9 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 			} else {
 				w.beat[key] = time.Now()
 			}
+			if w.real != nil {
+				w.real.Beat(o.env.Session, o.env.Process, end)
+			}
 		})
 	}
 	reply := func(b Beat, retry, after time.Duration) {
@@ -652,6 +683,9 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 				return
 			}
 			w.say("     %s: %s", kind, b)
+			if b == Stands {
+				w.stoodAt = time.Now()
+			}
 			if (b == Stands || b == Ended || b == Refused) && under == w.reconnects {
 				w.beatOwed = false
 			}
@@ -730,6 +764,7 @@ func (w *world) start(previous string) {
 		}
 	}
 	w.up, w.stopping, w.ended, w.beaten, w.upAt = true, false, false, false, time.Now()
+	w.stoodAt = w.upAt
 	w.say("== %s starts in session %d", env.Process, w.sessions+1)
 	o := &Outside{world: w, env: env}
 	w.out = o

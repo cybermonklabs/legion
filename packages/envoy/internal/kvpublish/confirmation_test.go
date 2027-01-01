@@ -35,6 +35,9 @@ var atNoRevision = map[string]write{
 	"remove": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
 		return 0, kvpublish.Remove(ctx, conn, subject)
 	},
+	"once": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return kvpublish.Once(ctx, conn, "KV_MARKS", subject, "word.1", []byte("x"))
+	},
 }
 
 func confirmed(stream string, sequence uint64) string {
@@ -120,6 +123,9 @@ func TestAWriteThatNamesNoStreamIsNotSent(t *testing.T) {
 	maps.Copy(writes, atNoRevision)
 	writes["update_with_headers"] = func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
 		return kvpublish.UpdateHeaders(ctx, conn, "", subject, []byte("x"), nil, 7)
+	}
+	writes["once"] = func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return kvpublish.Once(ctx, conn, "", subject, "word.1", []byte("x"))
 	}
 	for name, do := range writes {
 		t.Run(name, func(t *testing.T) {

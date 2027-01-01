@@ -191,10 +191,6 @@ func TestNoReadTakesAnotherMessage(t *testing.T) {
 			_, err := client.LastStoredMessage(ctx, topic)
 			return err
 		}},
-		"StoredHeaderBlock, at another number": {Stream, topic, message{Subject: topic, Sequence: 8}, func(ctx context.Context, client *Client) error {
-			_, err := client.StoredHeaderBlock(ctx, Stream, 7)
-			return err
-		}},
 		"FirstStoredAfter, not above the number": {Stream, topic, message{Subject: topic, Sequence: 6}, func(ctx context.Context, client *Client) error {
 			_, _, err := client.FirstStoredAfter(ctx, 6, []string{topic})
 			return err
