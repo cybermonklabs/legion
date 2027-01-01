@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -115,12 +114,7 @@ func TestTheSocketAnswersABoardsSubscribeWithASnapshot(t *testing.T) {
 		t.Fatalf("the snapshot's revisions %v hold no revision of the columns", snapshot.Revs.Fields)
 	}
 
-	apitest.LogRetitle(t, rig.Database, "Ship the widgets", "HUB-4")
-	head, err := delivery.ChangesHead(t.Context(), rig.Database.Pool)
-	if err != nil {
-		t.Fatalf("read the newest change of the log: %v", err)
-	}
-	hub.WaitChangeCursor(t, head.Seq)
+	apitest.ChangeIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "Ship the widgets"}, "alice")
 	hub.PassQuiet(t)
 	delta := client.Delta(t, "b")
 	testserver.RequireBoardTitles(t, "the change's delta", delta.Set["columns"], map[string]string{"HUB-4": "Ship the widgets"})

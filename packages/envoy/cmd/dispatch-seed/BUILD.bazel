@@ -35,7 +35,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
-        "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",

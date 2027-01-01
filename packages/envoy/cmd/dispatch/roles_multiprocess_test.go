@@ -2521,7 +2521,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart",
 		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
 	}},
-	{job: jobDeliveryChangesAge, check: (*workerAloneRig).checkDeliveryChangesAge},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
 		and not exists (select from dpop_proofs where jti = 'worker-alone-expired')`)},
@@ -3557,12 +3556,6 @@ func (r *workerAloneRig) checkSuggestion() {
 	r.waitSQL(`select event_id >= $1 from suggestion_outcome_cursor`, r.high)
 	r.waitSQL(`select exists (select from write_suggestions where source_issue_key = 'ACME-5' and suggested_id = 'ACME-6'
 		and outcome = 'acted_on' and outcome_detail = 'the suggested issue was updated directly')`)
-}
-
-func (r *workerAloneRig) checkDeliveryChangesAge() {
-	r.waitFor("/metrics to hold the age of the oldest waiting delivery change", func() bool {
-		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_delivery_changes_waiting_oldest_seconds ")
-	})
 }
 
 const workerAloneBuild = "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"

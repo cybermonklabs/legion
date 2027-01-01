@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The metric `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is gone: remove the panels and alerts that read it. Dispatch's server no longer reads, moves or prunes the tables `delivery_changes` and `delivery_changes_pending`. An open Legion board or an issue's Legion view follows the event log and the daemon's reports, and its frames keep `seq`, now always `"0"`, and `changed_at`, now always null. A later release drops both tables.
+time: 2027-01-01T07:00:00Z
+custom:
+  Issue: INFRA-10519

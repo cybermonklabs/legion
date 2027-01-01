@@ -272,12 +272,6 @@ func LockDeliverySessionGroups() Take {
 
 func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
 
-// TryDeliveryChangeLog is the try of the change log's key as an SQL expression, which the statement
-// that moves the waiting changes reads through Fragment (delivery.ChangeMover). That statement
-// tries the key only while a change waits, and its answer does not say whether it tried, so the
-// registry does not time it.
-func TryDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Tried, Transaction, "") }
-
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
 // untimed, and logs one delivery change. Each argument is an SQL expression for the function's
 // parameter in that position. A statement embeds the call to log a change as a write of the changed
