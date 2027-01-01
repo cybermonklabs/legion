@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Artifact } from "../../api/types";
+import type { Artifact } from "@legion/contracts";
 import { conversationPage, IDS, sampleNodes, treeNode } from "./tree-fixtures";
 import {
   conversationAsked,

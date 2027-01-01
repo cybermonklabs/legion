@@ -1,6 +1,5 @@
+import type { DisplayTree } from "@legion/contracts";
 import { createContext, type ReactNode, useContext } from "react";
-
-import type { DisplayTree } from "../../../api/types";
 import { plainHeadlineText, useMarkdownHeadline } from "../../refs/markdown-engine";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import type { TextSource } from "../../refs/text-references";
