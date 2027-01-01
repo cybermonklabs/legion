@@ -27,7 +27,16 @@ type stagingSteps struct {
 
 	mu           sync.Mutex
 	inside, most int
-	starts       []error
+	writes       []stagingWrite
+}
+
+type stagingWrite struct {
+	call string
+	err  error
+}
+
+func (w stagingWrite) String() string {
+	return fmt.Sprintf("%s: %v", w.call, w.err)
 }
 
 func newStagingSteps(released bool) *stagingSteps {
@@ -38,10 +47,16 @@ func newStagingSteps(released bool) *stagingSteps {
 	return s
 }
 
-func (s *stagingSteps) started() []error {
+func (s *stagingSteps) wrote(call string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]error(nil), s.starts...)
+	s.writes = append(s.writes, stagingWrite{call: call, err: err})
+}
+
+func (s *stagingSteps) written() []stagingWrite {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]stagingWrite(nil), s.writes...)
 }
 
 func (s *stagingSteps) mostInside() int {
@@ -79,11 +94,15 @@ func (p stagingStepProbe) InFlightStaging(ctx context.Context, repo string) (mer
 	return p.StagingStore.InFlightStaging(ctx, repo)
 }
 
+func (p stagingStepProbe) NextHalf(ctx context.Context, repo string, inspect mergebot.StagingPullReader) (mergebot.Staging, []int, bool, error) {
+	split, half, ok, err := p.StagingStore.NextHalf(ctx, repo, inspect)
+	p.steps.wrote("NextHalf", err)
+	return split, half, ok, err
+}
+
 func (p stagingStepProbe) StartStaging(ctx context.Context, g mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
 	started, err := p.StagingStore.StartStaging(ctx, g, drops)
-	p.steps.mu.Lock()
-	p.steps.starts = append(p.steps.starts, err)
-	p.steps.mu.Unlock()
+	p.steps.wrote("StartStaging", err)
 	return started, err
 }
 
@@ -233,9 +252,10 @@ func TestTwoProcessesNeverRunARepositorysStagingStepAtOnce(t *testing.T) {
 
 // TestAStagingStepWhoseLeaseSessionDiedWritesNothingOnceAnotherProcessSteps: PostgreSQL frees a
 // lease whose session ended, while the step that took it runs on. Process B then takes the
-// repository's staging lease at a due claim and steps it, and the staging that process A's step
-// goes on to start is refused (duty.ErrFenced): no staging is recorded, and A's pass logs that a
-// later holder ended it.
+// repository's staging lease at a due claim and steps it, and the first store write that process
+// A's step goes on to make (the half cursor it saves before it starts a staging) is refused
+// (duty.ErrFenced): A makes no other write, no staging is recorded, and A's pass logs that a later
+// holder ended it.
 func TestAStagingStepWhoseLeaseSessionDiedWritesNothingOnceAnotherProcessSteps(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -258,12 +278,8 @@ func TestAStagingStepWhoseLeaseSessionDiedWritesNothingOnceAnotherProcessSteps(t
 
 	close(aSteps.release)
 	testwait.Receive(t, "A's step to end after the release", aDone)
-	starts := aSteps.started()
-	if len(starts) != 1 {
-		t.Fatalf("A tried to start %d stagings after the release, want 1; A logged:\n%s", len(starts), a.logs.String())
-	}
-	if !errors.Is(starts[0], duty.ErrFenced) {
-		t.Fatalf("A's start of a staging after B took %s answered %v, want duty.ErrFenced; A logged:\n%s", stagingLease, starts[0], a.logs.String())
+	if writes := aSteps.written(); len(writes) != 1 || !errors.Is(writes[0].err, duty.ErrFenced) {
+		t.Fatalf("A's staging writes after B took %s answered %v, want one, refused with duty.ErrFenced; A logged:\n%s", stagingLease, writes, a.logs.String())
 	}
 	if all := r.all(t); len(all) != 0 {
 		t.Fatalf("A recorded stagings %+v after B took %s, want none", all, stagingLease)

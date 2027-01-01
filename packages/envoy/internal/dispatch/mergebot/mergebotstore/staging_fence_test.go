@@ -82,6 +82,19 @@ func refused(ok bool, err error, what string) error {
 	return err
 }
 
+func splitStaging(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+	t.Helper()
+	s, p := openStore(t)
+	g := anyStaging(t, mergebot.ModeStage, 7, 8, 9)
+	if ok, err := s.StartStaging(t.Context(), g, nil); !ok || err != nil {
+		t.Fatalf("StartStaging = %v, %v", ok, err)
+	}
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{7, 8}, {9}}, mergebot.ModeStage); !ok || err != nil {
+		t.Fatalf("EndStaging = %v, %v", ok, err)
+	}
+	return s, p, g
+}
+
 // TestAStagingStepWriteOfAFormerLeaseHolderIsRefused: a staging step writes under the generation of
 // its repository's staging lease (duty.ExclusiveFenced). Once a later holder advanced it, each
 // write of the step that took the earlier one answers duty.ErrFenced and changes nothing, and the
@@ -152,18 +165,24 @@ func TestAStagingStepWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
 			return s.RecordStagingRefsDeleted(ctx, g.Repo, g.ID)
 		}},
-		{write: "SettleStageEraHalves", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
-			s, p := openStore(t)
-			g := anyStaging(t, mergebot.ModeStage, 7, 8, 9)
-			if ok, err := s.StartStaging(t.Context(), g, nil); !ok || err != nil {
-				t.Fatalf("StartStaging = %v, %v", ok, err)
-			}
-			if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{7, 8}, {9}}, mergebot.ModeStage); !ok || err != nil {
-				t.Fatalf("EndStaging = %v, %v", ok, err)
-			}
-			return s, p, g
-		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+		{write: "SettleStageEraHalves", fixture: splitStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
 			return s.SettleStageEraHalves(ctx, g.Repo)
+		}},
+		{write: "ConsumeStagingHalf", fixture: splitStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			ok, err := s.ConsumeStagingHalf(ctx, g.Repo, g.ID, []int{9}, nil)
+			return refused(ok, err, "the half was not consumed")
+		}},
+		{write: "RetireStagingHalf", fixture: splitStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			ok, err := s.RetireStagingHalf(ctx, g.Repo, g.ID, []int{9}, []mergebot.StagingPullFact{{Number: 9, Known: true, State: mergebot.PullRequestState{Closed: true}}})
+			return refused(ok, err, "the half was not retired")
+		}},
+		{write: "NextHalf", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+			s, p := openStore(t)
+			record(t, s, group(t, p, fencedRepo, day))
+			return s, p, mergebot.Staging{Repo: fencedRepo}
+		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			_, _, _, err := s.NextHalf(ctx, g.Repo, nil)
+			return err
 		}},
 		{write: "KeepStagingClaim", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
 			s, p := openStore(t)
