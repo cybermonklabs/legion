@@ -1389,8 +1389,10 @@ func (l *landing) end(ctx context.Context, reason string) error {
 	return err
 }
 
-func (l *landing) fail(ctx context.Context, reason string) error {
-	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
+// fail stops the landing for reason and records lefts, the departures that end it, in one durable
+// write (LandStore.FailLanding), then settles what the landing posted.
+func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft) error {
+	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, lefts...); err != nil {
 		return err
 	}
 	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", "repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
@@ -1401,14 +1403,14 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 	return l.rollback(ctx, found.waiting, reason)
 }
 
+// failFor fails the landing because member was not ready at head. Its not-ready departure and the
+// landing's failure are one write: a stop between them would leave a departure that the next pass
+// cannot tell from a landing that merged without the member.
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
-		return err
-	}
-	return l.fail(ctx, reason)
+	return l.fail(ctx, reason, left)
 }
 
 func (l *landing) rollback(ctx context.Context, waiting bool, reason string) error {
@@ -1446,6 +1448,9 @@ func (l *landing) rollback(ctx context.Context, waiting bool, reason string) err
 	return err
 }
 
+// recoverFinishedLanding finishes, in stage mode, a land-mode landing whose last merge already
+// landed. Where members left the landing alone, main may hold another tree than the tested tree:
+// the finish logs it, as the land-mode finish does.
 func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
@@ -1457,10 +1462,10 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	}
 	departed := len(members) < len(l.s.Members)
 	units := StagingUnits(members)
-	mainAt := l.s.BaseSHA
+	mainAt, landed := l.s.BaseSHA, ""
 	for i, unit := range units {
 		if action, confirmed := confirmedIn(merges, unit); confirmed {
-			mainAt = action.top().Commit
+			mainAt, landed = action.top().Commit, action.top().Tree
 			continue
 		}
 		if i != len(units)-1 {
@@ -1481,10 +1486,6 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		if err != nil || reason != "" || !departed && commits[len(commits)-1].Tree != l.s.Tree {
 			return false, err
 		}
-		if tree := commits[len(commits)-1].Tree; tree != l.s.Tree {
-			l.b.log().Info("dispatch: merge bot: main holds a tree other than the tested tree; members left the landing alone",
-				"repo", l.s.Repo, "staging", l.s.ID, "number", unit[len(unit)-1].Number, "tree", tree, "tested_tree", l.s.Tree)
-		}
 		reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits, action.requiresDirectTrailers(merges))
 		if err != nil {
 			return false, err
@@ -1496,8 +1497,14 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		if err := l.store.ConfirmMerge(ctx, action.ID, layers, action.directReply() == ""); err != nil {
 			return false, err
 		}
+		mainAt, landed = layers[len(layers)-1].Commit, layers[len(layers)-1].Tree
 	}
-	return l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
+	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
+	if err == nil && finished && departed && landed != l.s.Tree {
+		l.b.log().Info("dispatch: merge bot: main holds a tree other than the tested tree; members left the landing alone",
+			"repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "tree", landed, "tested_tree", l.s.Tree)
+	}
+	return finished, err
 }
 
 func (l *landing) stop(ctx context.Context, reason string) error {

@@ -297,7 +297,11 @@ including its class prefix when present. The check still needs a `negative_contr
 Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
 The build-service bot takes eligible heads without a direct result for this staging check.
 Before the first merge, it requires a result from the accepted staging run for each applicable staging check.
-A failure, a missing result or a target absent from that run holds the member at its tested head.
+A failure, a missing result or a target absent from that run makes the member leave the landing
+alone as `check_not_proven`, with the check's ID as its test, and its issue is told. The stack
+layers above it leave too, as `layer_below_left`. The other members merge from the same staging
+commit with no new test, and the full run on `main` tests the tree they land. Later groups leave
+the member's head out until the head changes. Where no member stays, the landing fails.
 The bot records the checks it proved and compares them with the checks of each unit when it rereads readiness for that unit.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
@@ -702,8 +706,9 @@ A layer cannot stay in a staging without the layer below it. When a staging ends
 departures, each layer above a departed member that has no departure of its own leaves too, as `layer_below_left` with the number
 of the layer directly below it as its test (`#<number>`), and its issue is told. A member that
 leaves a landing in flight, with a `not_ready` departure, takes no layer above it with it: the
-landing stops and the staging is discarded. A `layer_below_left` departure keeps no head out of a later group:
-the layer goes in again once the layer below it does.
+landing stops and the staging is discarded. The bot writes that departure and the landing's failure
+in one transaction, so a stop between them leaves neither. A `layer_below_left` departure keeps no
+head out of a later group: the layer goes in again once the layer below it does.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a

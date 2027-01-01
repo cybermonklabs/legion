@@ -36,9 +36,9 @@ type failingThen struct {
 	then func()
 }
 
-func (s failingThen) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string) error {
+func (s failingThen) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string, lefts ...mergebot.StagingLeft) error {
 	s.then()
-	return s.landingStore.FailLanding(ctx, repo, staging, reason)
+	return s.landingStore.FailLanding(ctx, repo, staging, reason, lefts...)
 }
 
 func (s failingThen) RecordLandingDeparture(ctx context.Context, left ...mergebot.StagingLeft) error {
@@ -53,12 +53,12 @@ type stopsAtTheFirstFailure struct {
 	stopped *bool
 }
 
-func (s stopsAtTheFirstFailure) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string) error {
+func (s stopsAtTheFirstFailure) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string, lefts ...mergebot.StagingLeft) error {
 	if !*s.stopped {
 		*s.stopped = true
 		return errors.New("the process stopped before the landing's failure")
 	}
-	return s.landingStore.FailLanding(ctx, repo, staging, reason)
+	return s.landingStore.FailLanding(ctx, repo, staging, reason, lefts...)
 }
 
 type planningThen struct {
