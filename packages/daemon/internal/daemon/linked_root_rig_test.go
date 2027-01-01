@@ -205,10 +205,12 @@ var rootHistories = []rootHistory{
 
 type historyBoard struct {
 	*xpBoard
-	closes        int
-	reads         atomic.Int64
-	workflows     atomic.Int64
-	omitLifecycle bool
+	closes          int
+	reads           atomic.Int64
+	workflows       atomic.Int64
+	omitLifecycle   bool
+	omitReadmission bool
+	filled, asked   atomic.Int64
 }
 
 func (b *historyBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
