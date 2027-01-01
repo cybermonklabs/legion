@@ -50,6 +50,13 @@ func queryMode(conn *pgx.Conn) pgx.QueryExecMode {
 	return mode
 }
 
+func refuseBatchBegin(batch *pgx.Batch) error {
+	if pgx.FailedBatchResults(batch, nil).Tx() == nil {
+		return nil
+	}
+	return &RefusedMethodError{Method: "Batch.BeginTx"}
+}
+
 func refuseBatchMode(conn *pgx.Conn, batch *pgx.Batch) error {
 	mode := queryMode(conn)
 	switch {
@@ -63,7 +70,7 @@ func refuseBatchMode(conn *pgx.Conn, batch *pgx.Batch) error {
 	return nil
 }
 
-var errWrittenArgument = &RefusedMethodError{Method: "an argument in the query mode simple protocol, which pgx writes into the text (use WithLiterals)"}
+var errWrittenArgument = &RefusedMethodError{Method: "an argument in the query mode simple protocol, which pgx writes into the text (a test writes such a text with WithLiterals)"}
 
 // refuseWrittenArguments refuses arguments that pgx would write into the text: it finds the parameters
 // with a lexer of its own, which takes the e of where'\' for the start of an escape string, so an
