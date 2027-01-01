@@ -11,7 +11,10 @@ go_library(
 go_test(
     name = "groups_test",
     size = "medium",  # keep
-    srcs = ["groups_test.go"],
+    srcs = [
+        "groups_test.go",
+        "order_test.go",
+    ],
     tools = ["go_sdk"],  # keep
     deps = [
         ":groups",
