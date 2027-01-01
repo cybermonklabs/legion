@@ -27,11 +27,10 @@ type readMessage struct {
 func (r readMessage) sign() *native.FanoutSign {
 	known := r.Known
 	known.StoredAt = cmp.Or(known.StoredAt, r.gapAt)
-	sign := signAt(known, r.write, r.m)
-	if r.digest != "" && r.write == "" {
-		sign.PublicationDigest = r.digest
+	if r.write != "" {
+		return signOfList(known, r.write)
 	}
-	return sign
+	return signAt(known, cmp.Or(r.digest, digestOf(known, r.m)))
 }
 
 type reads struct {
@@ -99,7 +98,7 @@ func (c *core) readSoFar(ctx context.Context) *reads {
 	case read := <-answer:
 		return read
 	case <-ctx.Done():
-		return &reads{}
+		return newReads(0, nil)
 	}
 }
 

@@ -65,6 +65,18 @@ type core struct {
 	lookedMessage *route.Message
 	lastRead      readMessage
 	reads         *reads
+	stretch       *stretch
+	mailServed    uint64
+	clock         func() moment
+	untold        map[*session]bool
+	othersPassed  map[string]StoredList
+	ages          *moment
+	agesBusy      bool
+	placeWritten  time.Time
+	lookedAt      moment
+	lostPlace     bool
+	led           bool
+	goodLead      look.Leadership
 	compared      uint64
 	readAll       bool
 	stores        Stores
@@ -89,7 +101,7 @@ type core struct {
 
 func newCore(r *Runner) *core {
 	return &core{
-		r: r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), room: make(chan uint64, 1),
+		r: r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), untold: make(map[*session]bool), clock: clockNow, room: make(chan uint64, 1),
 		quiet: readLane{limit: r.cfg.QuietReads}, reading: readLane{limit: r.cfg.RowWrites}, mailRoom: make(chan struct{}, r.cfg.Window),
 	}
 }
@@ -135,10 +147,23 @@ func (c *core) load(start Start) {
 	}
 	c.logID, c.mailboxID = start.Place.LogID, start.Place.MailboxID
 	c.stores, c.bucket = start.Stores, start.bucket
-	c.read, c.applied = start.Place.LogSeq, start.Place.LogSeq
-	c.front = newFrontier(start.Place)
+	c.stretch, c.mailServed = newStretch(start.Place, start.Unread, start.next), start.Place.MailboxSeq
+	if start.lost {
+		c.mailServed = everyEntry
+	}
+	if start.written.IsZero() && !start.lost {
+		start.written = time.Now()
+	}
+	c.lostPlace, c.placeWritten = start.lost, start.written
+	now := c.clock()
+	c.lookedAt = now.ago(now.wall.Sub(start.written))
+	from, begins := c.stretch.start, start.Place
+	begins.LogSeq, begins.LogAt = from.Seq, from.StoredAt
+	c.read, c.applied = from.Seq, from.Seq
+	c.front = newFrontier(begins)
 	c.front.holding = true
-	c.reads, c.compared = newReads(start.Place.LogSeq, start.compared), start.copiesRead
+	c.reads, c.compared = newReads(from.Seq, start.compared), start.copiesRead
+	c.reads.add(readMessage{Known: from})
 	c.reads.add(readMessage{Known: c.placedAt().Known})
 	c.route = route.New(c.d.Lists, c.d.Visible, c.d.Routing...)
 	c.route.Owns(c.owns)
@@ -146,9 +171,6 @@ func (c *core) load(start Start) {
 		s := c.session(name)
 		s.row, s.revision, s.named = c.underPresent(row.Row), row.Revision, row.Row.List
 		s.rowCopy = s.row.Copy
-		if !s.row.Gap {
-			s.source = s.row.MessageID
-		}
 	}
 	passed := newestPassed(start.Lists, start.Place.LogSeq)
 	entries := c.lookAtLists(start, passed)
@@ -165,8 +187,8 @@ func (c *core) load(start Start) {
 		}
 		s := c.session(name)
 		s.passed = &list
-		if named := s.row.List; named == nil || named.LogID != c.logID || named.LogSeq < list.Entry.Seq {
-			applyList(&s.row, c.accepted(list))
+		if c.isNewer(s.row.List, list) {
+			state.ApplyList(&s.row, c.accepted(list))
 		}
 	}
 	for name, row := range start.Rows {
@@ -174,13 +196,35 @@ func (c *core) load(start Start) {
 			c.changed = append(c.changed, changedRow{s: s, revision: row.Revision})
 		}
 	}
+	lowered := c.front.add(from.Seq, from.StoredAt, 1)
 	for name, mark := range start.Behind {
 		s := c.session(name)
-		s.behind = &behind{mark: c.markUnderPresent(mark), stored: true}
-		c.tellMarked(s)
+		s.behind = &behind{mark: c.markUnderPresent(mark), stored: true, written: start.markWritten[name]}
+		if s.behind.written.IsZero() {
+			s.behind.written = time.Now()
+		}
+		c.owesFromStart(s, lowered)
 	}
-	c.tellStoodStill(start.Unread, passed)
+	c.front.complete(lowered)
+	c.passedOfOthers(passed)
+	for name, mark := range start.Behind {
+		if s := c.sessions[name]; mark.OwesSince != 0 {
+			c.ask(s, look.Asked{Since: mark.OwesSince, Written: uint64(s.behind.written.UnixMilli())}, 0, nil)
+			c.keepDebt(s)
+		}
+	}
+	c.tellStoodStill(start.Unread)
+	if start.ages.written != nil {
+		c.takeAges(start.ages)
+	}
+	for name := range start.Behind {
+		c.tellMarked(c.sessions[name])
+	}
 	c.tellNotReadable(start.NotReadable)
+}
+
+func (c *core) isNewer(named *native.FanoutListEntry, list StoredList) bool {
+	return named == nil || named.LogID != c.logID || named.LogSeq < list.Entry.Seq
 }
 
 func (c *core) accepted(list StoredList) native.FanoutListEntry {
@@ -201,11 +245,13 @@ func (c *core) session(name string) *session {
 	return s
 }
 
-func (c *core) work(do func(context.Context) func()) {
+func (c *core) work(do func(context.Context) func()) { c.workFor(requestTimeout, do) }
+
+func (c *core) workFor(limit time.Duration, do func(context.Context) func()) {
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
-		ctx, cancel := context.WithTimeout(c.ctx, requestTimeout)
+		ctx, cancel := context.WithTimeout(c.ctx, limit)
 		defer cancel()
 		c.r.queue.put(do(ctx))
 	}()
@@ -311,6 +357,7 @@ func (c *core) arrive(m route.Message) {
 	m.LogID = c.logID
 	c.read, c.lastRead = m.Seq, readMessage{Known: look.Known{LogID: c.logID, Seq: m.Seq, StoredAt: m.StoredAt}, m: &m}
 	c.reads.add(c.lastRead)
+	c.stretch.take(c.lastRead.Known)
 	c.arrived = append(c.arrived, m)
 	if !c.retrying {
 		c.apply()
@@ -324,12 +371,14 @@ func (c *core) apply() {
 		if err := c.message(m); err != nil {
 			slog.ErrorContext(c.ctx, "fanout: a slice cannot route a message and waits at it", "slice", c.cfg.Slice, "log_seq", m.Seq, "error", err)
 			c.retrying = true
+			c.causes()
 			c.later(c.apply)
 			return
 		}
 		c.arrived[0] = route.Message{}
 		c.arrived = c.arrived[1:]
 	}
+	c.causes()
 }
 
 func (c *core) message(m route.Message) error {
@@ -355,7 +404,9 @@ func (c *core) message(m route.Message) error {
 		if s.row.List == nil {
 			s.entry, s.judged = &list, false
 		}
-		applyList(&s.row, c.accepted(list))
+		if c.isNewer(s.row.List, list) {
+			state.ApplyList(&s.row, c.accepted(list))
+		}
 		if missing := s.missing; missing != nil && missing.at == m.Seq {
 			s.missing = nil
 			gap := native.FanoutGap{Reason: native.FanoutGapListMissing, LastLostLogSeq: missing.last, Since: c.sincePlace()}
@@ -383,6 +434,17 @@ func (c *core) message(m route.Message) error {
 	}
 	for name, copies := range bySession(m, verdict.Copies) {
 		c.takeLive(c.session(name), work, copies)
+	}
+	var impossible error
+	for _, drop := range verdict.Dropped {
+		if drop.Reason == route.DropUnreadable {
+			impossible = drop.Err
+			s := c.session(drop.Session)
+			c.takeLive(s, work, c.noCopy(s, m))
+		}
+	}
+	if impossible != nil {
+		slog.ErrorContext(c.ctx, "fanout: no copy can be made of a message, so each of its sessions is told of it", "slice", c.cfg.Slice, "log_seq", m.Seq, "error", impossible)
 	}
 	for _, name := range verdict.Behind {
 		s := c.session(name)

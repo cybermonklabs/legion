@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/reads.go b/packages/envoy/internal/fanout/slice/reads.go
 --- a/packages/envoy/internal/fanout/slice/reads.go
 +++ b/packages/envoy/internal/fanout/slice/reads.go
-@@ -82,9 +82,6 @@
+@@ -81,9 +81,6 @@
  }
  
  func (r *reads) foundRight(lead look.Lead, seen *reads) {

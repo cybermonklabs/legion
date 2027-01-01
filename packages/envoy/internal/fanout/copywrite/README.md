@@ -97,6 +97,8 @@ A row writer ignores such a result for its row and history, but still settles th
 A server that answers with an error other than a wrong last number or a missing answer has decided.
 The copy ends after one publish and one leader read that has not found it, and the caller decides when to send it again.
 `Result.Cause` is the typed reason; `Result.Err` holds the server's text for a log line, never for a decision.
+The leader can list the session's newest entry and not give it out.
+After twenty tries, a tenth of a second apart, that entry counts as missing, and the copy goes behind it.
 
 |`Outcome`|`Cause`|Meaning|
 |---|---|---|
@@ -104,7 +106,7 @@ The copy ends after one publish and one leader read that has not found it, and t
 |`Refused`|`OtherRefusal`|The server gave another reason, for example a message above the stream's size limit.|
 |`HeldBack`|`NoCause`|The message stands under no log, although an entry of its stay and log has its number or a higher one.|
 |`Unknown`|`NoAnswer`|`Owned` gave an error while no server answered or where another log's entry stands, or the writer or its connection was closed.|
-|`Unknown`|`RecoveryRequired`|The mailbox cannot be read or contradicts the known number: an unreadable copy, a refusal that names number 0 for an empty mailbox, a broken chain or an entry of a later stay.|
+|`Unknown`|`RecoveryRequired`|The mailbox cannot be read or contradicts the known number: an unreadable copy below the newest one, a refusal that names number 0 for an empty mailbox, a broken chain or an entry of a later stay.|
 |`Unknown`|`LowerNumber`|The session's newest number in the stream, `Answer.Seq`, lies below its own copy's; it is zero when the session has no copy left.|
 |`Unknown`|`InvalidCopy`|The copy cannot be encoded; nothing was published.|
 |`Unknown`|`SessionHeld`|An earlier copy of the session did not come to stand, so nothing was published.|

@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "signkey",
-    srcs = ["signkey.go"],
+    srcs = [
+        "signkey.go",
+        "sum.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/signkey",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/listenerwire/native"],

@@ -20,6 +20,7 @@ type copyWork struct {
 	seq    uint64
 	logID  string
 	logSeq uint64
+	names  uint64
 	at     int64
 	row    bool
 }
@@ -81,7 +82,12 @@ func (f *frontier) found(r copywrite.Result) *copyWork {
 		logID = ""
 	}
 	f.stored(w, r.Answer.Seq, logID, r.Header.LogSeq, r.Header.LogTime)
+	w.names = highestNamed(r)
 	return w
+}
+
+func highestNamed(r copywrite.Result) uint64 {
+	return max(r.Header.LogSeq, r.Gap.LogSeq, r.Gap.LastLostLogSeq)
 }
 
 func (f *frontier) known() uint64 {
@@ -95,14 +101,14 @@ func (f *frontier) endHold() { f.holding, f.newest = false, max(f.newest, f.mail
 
 func (f *frontier) cannotLand(w *copyWork) { delete(f.unknown, w) }
 
-func (f *frontier) place() native.FanoutPlace {
+func (f *frontier) place(start uint64) native.FanoutPlace {
 	p := f.p
 	p.MailboxSeq = f.known()
 	for w := range f.unknown {
 		p.MailboxSeq = min(p.MailboxSeq, w.floor)
 	}
 	for _, w := range f.copies {
-		if !w.row && w.seq <= p.MailboxSeq {
+		if (!w.row || w.names > start) && w.seq <= p.MailboxSeq {
 			p.MailboxSeq = w.seq - 1
 		}
 	}
