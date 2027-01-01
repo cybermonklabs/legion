@@ -60,6 +60,7 @@ import {
 } from "./record-delivery";
 import {
   type Binding,
+  type CompletionPayload,
   type ConfirmedHostRecords,
   type ConfirmedOutcome,
   type DeliveryWork,
@@ -179,7 +180,7 @@ export interface SessionMailHarness {
       readonly storedAt: number;
     }
   ): HandedOn | undefined;
-  show(message: HostMessage): Placed<DurableEffect>;
+  show(message: HostMessage, begin: () => Promise<void>): Placed<DurableEffect>;
   note(line: HostLine): Placed<DurableEffect>;
   isCommand(text: string): boolean;
   accept(
@@ -290,6 +291,7 @@ interface OpenMail {
   asked?: Promise<Acceptance | typeof LATE>;
   work?: SettledWork;
   placed?: Placed<unknown>;
+  begun?: Promise<void>;
   end?: (outcome: ConfirmedOutcome | Promise<ConfirmedOutcome>) => void;
   stopping?: Promise<readonly StoppedMessage[]>;
   stopped?: ConfirmedOutcome | Promise<ConfirmedOutcome>;
@@ -307,7 +309,7 @@ interface Held {
 }
 interface Standing extends Omit<Held, "by"> {
   readonly by: Held["by"] | "name" | "earlier";
-  readonly fate: "shown" | "not-known" | "not-shown";
+  readonly fate: "shown" | "refused" | "not-known" | "not-shown";
   readonly mayHaveBeenSeen: boolean;
 }
 interface SavedAnswer {
@@ -425,6 +427,9 @@ const refusedFor = (reason: string): ConfirmedOutcome => ({
   reason,
   refusal: { kind: "host_refused" },
 });
+
+const isRefusal = (outcome: CompletionPayload["outcome"]): boolean =>
+  outcome.kind === "refused" && outcome.refusal !== undefined;
 
 function effectOf(outcome: ConfirmedOutcome | ImportedOutcome): DurableEffect {
   if (outcome.kind !== "conversation") throw new Error("the host's line has no saved row");
@@ -980,6 +985,20 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     });
   };
 
+  const beginCard = async (entry: OpenMail): Promise<void> => {
+    entry.signal.throwIfAborted();
+    entry.begun = append({ kind: "hand-over", payload: { identity: entry.identity } });
+    await entry.begun;
+  };
+  const endTakenBack = async (begun: Promise<void>, identity: HandledIdentity): Promise<void> => {
+    try {
+      await begun;
+      await append({ kind: "hand-over", payload: { identity, takenBack: true } });
+    } catch (error) {
+      failed("the record does not say that a message was taken back", error);
+    }
+  };
+
   const placeHere = async (
     entry: OpenMail,
     begin: BeginCommand
@@ -1016,7 +1035,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         tellNotRun = () => saveAndSend(entry, person, NOT_RUN_NOW);
     }
     entry.signal.throwIfAborted();
-    const shown = handTo(() => harness.show(messageOf(entry)));
+    const shown = handTo(() => harness.show(messageOf(entry), () => beginCard(entry)));
     entry.placed = shown;
     return shownAs(shown, async (effect) => {
       await tellNotRun?.();
@@ -1174,11 +1193,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       }
     };
     const outcome = await run();
-    const isRefused =
-      outcome === undefined
-        ? isRejected
-        : outcome.kind === "refused" && outcome.refusal !== undefined;
-    if (isRefused) return "never";
+    if (outcome === undefined ? isRejected : isRefusal(outcome)) return "never";
     return entry.isSaved ? "handled" : known(entry);
   };
 
@@ -1197,7 +1212,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       again,
       () => {
         signal.throwIfAborted();
-        const placed = handTo(() => harness.show({ ...messageOf(entry), identity: again }));
+        const card = { ...messageOf(entry), identity: again };
+        const placed = handTo(() => harness.show(card, async () => undefined));
         entry.placed = placed;
         return placed;
       },
@@ -1252,7 +1268,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     identity: HandledIdentity,
     storedAt: number,
     signal: AbortSignal,
-    isKnown: (view: RecordView) => boolean
+    fateIn: (view: RecordView) => "shown" | "refused" | undefined
   ): Promise<Standing["fate"]> => {
     await bound(Promise.resolve(setup.handledBefore), signal);
     const { replaced, connectedAt, connectedAtEnvoy } = (await view()).native;
@@ -1267,7 +1283,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         fate = "not-known";
         continue;
       }
-      if (isKnown(earlier.view)) return "shown";
+      const known = fateIn(earlier.view);
+      if (known !== undefined) return known;
       const there = { ...identity, sessionId: earlier.binding.sessionId };
       const row = await earlier.records
         .findRepeat(earlier.binding, there, now())
@@ -1281,16 +1298,20 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return fate;
   };
 
-  const mailBefore = ({ identity, mail, signal }: OpenMail): Promise<Standing["fate"]> => {
+  const mailBefore = (entry: OpenMail): Promise<Standing["fate"]> => {
+    const { identity, mail, rendered, signal } = entry;
     const { id, givenAt, storedAt } = mail;
-    return givenAt === undefined
-      ? fateBefore(identity, storedAt, signal, ({ native }) => native.messageIds.has(id))
-      : fateBefore(
-          againIdentity(id, givenAt),
-          givenAt,
-          signal,
-          ({ native }) => native.replays.get(id)?.has(givenAt) === true
-        );
+    if (givenAt !== undefined)
+      return fateBefore(againIdentity(id, givenAt), givenAt, signal, ({ native }) =>
+        native.replays.get(id)?.has(givenAt) === true ? "shown" : undefined
+      );
+    return fateBefore(identity, storedAt, signal, ({ completions, native }) => {
+      if (!native.messageIds.has(id)) return undefined;
+      const wasRefused =
+        rendered.rejectedDelivery !== undefined ||
+        completions.some(({ messageId, outcome }) => messageId === id && isRefusal(outcome));
+      return wasRefused ? "refused" : "shown";
+    });
   };
 
   const heldBy = async (identity: HandledIdentity): Promise<Held> => {
@@ -1314,7 +1335,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       (held.by === undefined || held.isUnfinished === true);
     const asksEarlier = !isNamed && (held.by === undefined || mail.givenAt !== undefined);
     const fate = asksEarlier ? await mailBefore(entry) : "not-shown";
-    if (isNamed || fate === "shown")
+    if (isNamed || fate === "shown" || fate === "refused")
       return { ...held, by: isNamed ? "name" : "earlier", fate, mayHaveBeenSeen: true };
     const mayHaveBeenSeen =
       fate === "not-known" ||
@@ -1340,7 +1361,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const isFirstCopy = !openBefore(entry).some((other) => isSameMessage(other.identity, identity));
     const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
     if (by === "name") return "handled-before";
-    if (by === "earlier") return known(entry);
+    if (by === "earlier") return fate === "refused" ? "never" : known(entry);
     if (person !== undefined && mail.givenAt === undefined)
       entry.running = harness.stillHandling(identity);
     if (entry.running !== undefined) {
@@ -1570,8 +1591,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const gap = gapOf(given, current, admit);
       if (hasGap(current, gap)) return undefined;
       if ("role" in given) {
-        const isTold = (view: RecordView): boolean => hasGap(view, gap);
-        const fate = await fateBefore(lineIdentity(gap.lineId), given.at, closing.signal, isTold);
+        const fate = await fateBefore(lineIdentity(gap.lineId), given.at, closing.signal, (view) =>
+          hasGap(view, gap) ? "shown" : undefined
+        );
         if (fate === "shown") {
           await append({ kind: "native-session", payload: { gaps: [gap.gapId] } });
           return undefined;
@@ -1646,6 +1668,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         entry.isKept = true;
         return false;
       }
+      if (entry.begun !== undefined) await endTakenBack(entry.begun, entry.identity);
     }
     entry.gone.abort(new Error("the message is put off"));
     return true;
