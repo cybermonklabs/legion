@@ -130,6 +130,9 @@ type heldDurable struct {
 	clock       intakeClock
 	holdClock   clock.Clock
 
+	startAtFirstRetained bool
+	reportedGrantDenial  bool
+
 	mu           sync.Mutex
 	delivering   *intakeDelivery
 	finalizers   sync.WaitGroup
@@ -236,6 +239,9 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 		}
 	}
 	info, err := d.lookupDurable(ctx)
+	if d.reportPullGrantDenial(err) {
+		return 0
+	}
 	if err == nil && d.boundElsewhere(info) {
 		return 0
 	}
