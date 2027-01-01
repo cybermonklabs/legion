@@ -6,8 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -225,17 +223,4 @@ func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
 		dropped[id] = struct{}{}
 	})
 	return dropped
-}
-
-// kept for one release: stored-ask-state
-func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (map[string]bool, error) {
-	kept := false
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		kept = pmdoc.TypeWaitsOnPerson(node.Type) && holdsKeptAskAttribute(node)
-		return !kept
-	})
-	if !kept {
-		return nil, nil
-	}
-	return askBlocksWithAnAsk(ctx, tx, artifactID, tree)
 }

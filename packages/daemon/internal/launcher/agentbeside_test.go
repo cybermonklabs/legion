@@ -17,7 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
@@ -167,6 +169,20 @@ func TestBesideOutlivesTheRun(t *testing.T) {
 	}
 }
 
+// emptySessions is a sessions database without a conversation, where the launcher reads those of Oh My Pi.
+func emptySessions(t *testing.T) string {
+	t.Helper()
+	dsn := testdb.PlainDatabase(t, "legion_launcher_answer_test")
+	conn, err := ompsessions.ConnectURL(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(ompsessions.CreateTables(t.Context(), conn), conn.Close(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	return dsn
+}
+
 func TestBesideGivesBackBeforeASuspend(t *testing.T) {
 	t.Parallel()
 	const runs = `while :; do sleep 0.02; done`
@@ -263,6 +279,10 @@ func TestTheFirstAnswerOfEachProgram(t *testing.T) {
 			var said lockedBuffer
 			m.stderr = &said
 			command.Argv, command.Agent.Program = []string{ownExecutable(t), agentProgramArgument}, program
+			if program == shimwire.AgentProgramOhMyPi {
+				env = append(env, "HOME="+t.TempDir(), ompsessions.StorageVariable+"="+ompsessions.SQLStorage)
+				active.sessions = emptySessions(t)
+			}
 			ctx, end := context.WithCancel(t.Context())
 			defer end()
 			if err := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})}); err != nil {
