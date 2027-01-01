@@ -50,6 +50,8 @@ const runtimeFailedLeg = "test-x86_64 (2)"
 
 const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
 
+const runtimeOOMUnchanged = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":1},"control":"ran"}`
+
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	if run.Event == "pull_request" && name == mergebot.CICheck {
 		return run.ID * 100
@@ -128,14 +130,6 @@ func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion stri
 	return false
 }
 
-func (h *mergeBotRuntime) bazelArtifact(evidence string) []byte {
-	bep := runtimeZipEntry{"bep.json", []byte(evidence)}
-	if h.scenario.BazelOOM == "" {
-		return runtimeZipEntries(bep)
-	}
-	return runtimeZipEntries(bep, runtimeZipEntry{"oom-kills.json", []byte(h.scenario.BazelOOM)})
-}
-
 func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 	if h.scenario.OneCIJob {
 		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
@@ -149,7 +143,9 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 %s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
 `, execution, runtimeBEPFailedLabel)
-		return run.ID * 100, "bazel-bep", h.bazelArtifact(h.identifiedBEP(run, evidence))
+		bep := runtimeZipEntry{"bep.json", []byte(h.identifiedBEP(run, evidence))}
+		counts := runtimeZipEntry{"oom-kills.json", []byte(runtimeOOMUnchanged)}
+		return run.ID * 100, "bazel-bep", runtimeZipEntries(bep, counts)
 	}
 	if run.Push == 1 && h.scenario.Failure != "" && h.scenario.Failure != "missing" {
 		inputs := []string{"pkg/BUILD.bazel", "pkg/one.go"}

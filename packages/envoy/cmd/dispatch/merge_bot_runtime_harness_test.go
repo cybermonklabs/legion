@@ -137,7 +137,6 @@ type runtimeScenario struct {
 	Failure                   string
 	OneCIJob                  bool
 	BuildService              bool
-	BazelOOM                  string
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
 	Members                   int

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -18,12 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const runtimeOOMUnchanged = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":1},"control":"ran"}`
-
 type runtimeOneJobRow struct {
-	name, failure, counts, label, cause string
-	pulls                               int
-	want                                mergebot.StagingVerdict
+	name, failure, label, cause string
+	pulls                       int
+	want                        mergebot.StagingVerdict
 }
 
 // TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact runs one whole Dispatch process for each
@@ -34,10 +31,10 @@ type runtimeOneJobRow struct {
 func TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact(t *testing.T) {
 	t.Parallel()
 	runtimeOneJobLandRead(t, []runtimeOneJobRow{
-		{"matching_label_without_inputs", "one", runtimeOOMUnchanged, runtimeBEPFailedLabel, "splits", 3, mergebot.StagingSplits},
-		{"missing_artifact", "missing", "", "", "unknown", 3, mergebot.StagingSplits},
-		{"singleton_with_label", "one", runtimeOOMUnchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
-		{"singleton_test_killed", "test-killed", runtimeOOMUnchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"matching_label_without_inputs", "one", runtimeBEPFailedLabel, "splits", 3, mergebot.StagingSplits},
+		{"missing_artifact", "missing", "", "unknown", 3, mergebot.StagingSplits},
+		{"singleton_with_label", "one", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_test_killed", "test-killed", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 	})
 }
 
@@ -51,7 +48,7 @@ func runtimeOneJobLandRead(t *testing.T, rows []runtimeOneJobRow) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := startMergeBotRuntime(t, "land", runtimeScenario{
-				Name: row.name, Failure: row.failure, OneCIJob: true, Pulls: row.pulls, BazelOOM: row.counts,
+				Name: row.name, Failure: row.failure, OneCIJob: true, Pulls: row.pulls,
 			})
 			s := h.awaitStaging("the first group verdict", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			left, err := mergebotstore.New(h.database.Pool).DayStagingLeft(t.Context(), runtimeRepo, s.StartedAt)
@@ -74,12 +71,15 @@ func runtimeOneJobLandRead(t *testing.T, rows []runtimeOneJobRow) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			labels := strings.Fields(row.label)
+			var tests []string
+			if row.label != "" {
+				tests = []string{row.label}
+			}
 			if !slices.ContainsFunc(causes, func(c mergebot.RunCause) bool {
 				return c.Run == s.Pushes[0].Run && c.Attempt == 1 && c.GroupSHA == s.SHA &&
-					c.Verdict == row.cause && len(c.Named) == 0 && slices.Equal(c.Tests, labels)
+					c.Verdict == row.cause && len(c.Named) == 0 && slices.Equal(c.Tests, tests)
 			}) {
-				t.Fatalf("run %d causes %+v: want %s with tests %v and no attributed member", s.Pushes[0].Run, causes, row.cause, labels)
+				t.Fatalf("run %d causes %+v: want %s with tests %v and no attributed member", s.Pushes[0].Run, causes, row.cause, tests)
 			}
 		})
 	}
@@ -95,9 +95,14 @@ const (
 // group beside an agent's pass, with a ci-ok job, and one for a green merge group without an agent's
 // result, with one ci job. mergebot's TestJudgeRunReadsTheStagingGates reads each CI shape as green
 // and red, and the results read takes nothing from a merge group's CI for a check without ci_check.
+// Each proof waits for the staging's verdict, not for its end alone: a passing verdict keeps a
+// staging that land mode started in flight until it lands (EndStaging), and no required check of
+// this test's GitHub ends with success at the staging commit, so under agent-pass-for-red-group the
+// red group would never land and its staging would never end.
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
 	t.Parallel()
 	requireGroupProofDatabase(t)
+	selected := 0
 	for _, row := range []struct {
 		red  bool
 		job  string
@@ -109,20 +114,14 @@ func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
 		if !runtimeSelect(t, "group-ci-and-results", row.name) {
 			continue
 		}
-		switch *mergeBotRuntimeControl {
-		case "agent-pass-for-red-group":
-			if !row.red {
-				continue
-			}
-		case "green-group-for-agent-result":
-			if row.red {
-				continue
-			}
-		}
+		selected++
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			proveGroupCIAndDispatch(t, row.name, row.job, row.red)
 		})
+	}
+	if runtimeControls[*mergeBotRuntimeControl].Subtest == "group-ci-and-results" && selected == 0 {
+		t.Fatalf("control %s selects no row of this test", *mergeBotRuntimeControl)
 	}
 }
 
