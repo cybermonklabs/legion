@@ -165,6 +165,16 @@ rules:
         value: 5
         reason: A session whose mail is unknown asks again after at most 38 seconds, so a fault that lasts is counted at least 7 times in 5 minutes. Single reads that fail stay below that, and a store that was away for 4 minutes shows for less than 10. What is left then is a value that this build cannot read, or a session that replaced more of them than can be read in 4 seconds, and nothing repairs either by itself.
 
+  - name: envoy_catchup_mail_waits
+    owner: catchup
+    summary: A message has waited for more than 15 minutes for a session whose host could take it.
+    expr: max(envoy_catchup_oldest_owed_seconds) > ${seconds}
+    for: 0s
+    params:
+      seconds:
+        value: 900
+        reason: A host hears of new mail in its next heartbeat and gets it within seconds. The service counts a copy only from its second look on, at least 60 seconds after the first, so a session that comes back to old mail and gets it does not show, and the rule needs no time of its own. A copy that a host has does not count, nor one that waits behind 16 which the host has not confirmed, since an agent can work on them for hours.
+
   - name: envoy_catchup_heartbeats_refused
     owner: catchup
     summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
