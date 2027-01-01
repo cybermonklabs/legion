@@ -1,0 +1,1030 @@
+diff --git a/docs/site/src/content/docs/dispatch/server/search.md b/docs/site/src/content/docs/dispatch/server/search.md
+index 68dd48ab4216..93024711c3a8 100644
+--- a/docs/site/src/content/docs/dispatch/server/search.md
++++ b/docs/site/src/content/docs/dispatch/server/search.md
+@@ -30,7 +30,8 @@ Use a post's own write time for `updated_since`: its issue's `updated_at` advanc
+ The BM25 indexes share statistics across readable and unreadable projects, so filtering access does not isolate ranking from unreadable text.
+ Each kind's own index scores on that kind's statistics alone, so scores that must compare across kinds come from the indexes over every kind once those are built.
+ A row that the reader may not read never counts toward the cut of a keyword list, neither of the one list (`SearchKeywordListRows`) nor of one kind (`SearchKindDepth`).
+-It does count toward `searchBM25ConditionCandidateLimit`, which bounds the cost of the read.
++It does count toward the limits of the lookup of a condition (`searchBM25ConditionCandidateLimit`, and for the one list the 20,000 rows of `searchConditionMetShare`), which bound the cost of the read.
++The number of rows up to which the one list takes a kind from that lookup (`searchConditionListed`) counts only rows that the reader may read.
+ On production, with that limit nine searches of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than by the ordered scans, and two whose words about 200,000 rows held 0.23 and 0.24 s slower.
+ In a search of the present that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
+ The capped count does so too, except for status comments where the reader may not read every project: eight counts at 4 MB took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
+@@ -164,16 +165,22 @@ Its total holds the rows whose `search` column matches, as a capped count does,
+ The `search` column of a comment, an ask or a message comes from the very text that the index holds, so a scan does not unpack it to test the words again.
+ It does where the text has 131,072 bytes or more (`SearchKeywordListUncutText`), because PostgreSQL's limit can cut the column of such a text.
+ The column of an issue or a document is always tested: a document's text begins with its name, which its column does not hold.
+-A search that names kinds, and one without a condition that reads the own index of each kind, sends a capped count of its own.
++A search without a condition that names kinds, or that reads the own index of each kind, sends a capped count of its own.
+ That count runs after the page.
+ Where it runs out of the search's time, the answer keeps its page, `total` is `reachable` and `total_capped` is true.
+-A search with a condition first looks its matches up by its words.
+-A kind with at most 120 of them (`SearchKeywordListMatches`) takes its best 100 from those and is not scanned.
+-For a reader of every project it goes on through the matches of all kinds until it has 1,001, so the read gives the total too, and the search sends no count.
+-It sends one where more than 100,000 rows hold the words, or where looking them up takes longer than its share of the time, because the read then does not know every match.
+-The rows of every project count towards those 100,000, so the search of a reader who may not read every project always sends a count: whether it does must not tell them of other rows.
+-Their read gives no total, so it looks up at most 121 matches of a kind.
+-A kind with a few more matches than 120 is scanned until 100 rows pass, which can take most of the words' lists in the index.
++A search with a condition first looks up the rows that meet it, its quotes and excluded words included (`SearchParameters.conditionRows`), however many rows hold its words.
++Two statements do so.
++The first finds the rows that meet the condition and asks nothing about the reader, an issue's status or the time of its last change.
++PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as three functions of the access rules are not, or that looks up a row of another table for each row.
++The first asks for up to four worker processes (`searchConditionScan`).
++PostgreSQL chooses how many from its own statistics of how often a word stands in the whole table, so rows that the reader may not read count in that choice, which changes no statement, no row and not how far a scan goes.
++The second tests every filter, keeps the rows that the reader may read and counts them, so the read gives the total and the search sends no count.
++Without free workers and with its pages on the disk, a phrase whose words stand in very many rows can take longer than a search may: so can a second large phrase beside the build of a meaning graph, and with uploaded files the slowest phrase that was measured.
++A kind with at most 1,000 of them (`searchConditionListed`) takes its best 100 from those and is not scanned.
++For documents that number is 250, because the exact score of a long text costs as much as many steps of a scan.
++A kind with more matches is scanned, and the scan compares the address of each row with those that were found, in place of testing its words again.
++Where more than 20,000 rows meet the condition (`searchConditionMetShare`), the lookup stops, each kind is scanned with the condition as its test, and the second statement counts up to 1,001.
++The rows of every project count towards those 20,000, but the search sends the same statements on both sides of that number, so they tell a reader nothing of other rows.
+ A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+ Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
+ The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
+@@ -207,7 +214,7 @@ Measure from 1.7.0 on whether it is still needed.
+ Rescoring cannot recover a candidate that an incorrect index score leaves outside the scan's limit.
+ With a list for each kind on production, a rescore of the first 20 answered the reference top 10 in 516 of 519 lists, as a rescore of 50 did, and took 0.64 s at the median against 1.00 s; with no rescore, 513 lists were right.
+ 
+-Keep operator-condition candidates in one shared CTE: reading the condition separately for each kind repeats a phrase's heap recheck over the same candidates.
++With a list for each kind, keep operator-condition candidates in one shared CTE: reading the condition separately for each kind repeats a phrase's heap recheck over the same candidates.
+ The condition-word scan has `searchConditionWordsBudget` because cold heap reads can take much longer than warm counts (for 11 searches, 9 to 148 ms warm and, calculated at 0.687 ms a page, at most 3.3 to 36.8 s cold); an incomplete count must fall back to ordered scans.
+ PostgreSQL 18 estimates 64 bytes per heap page for an exact bitmap, so 16 MB covers about 262,000 pages rather than an arbitrarily large table; `search_items` had 155,902.
+ The materialized candidate CTE can spill under `work_mem`, and each kind reads those candidates again.
+diff --git a/packages/envoy/.changes/unreleased/INFRA-7302-condition-rows-Fixed-20270101-073000.yaml b/packages/envoy/.changes/unreleased/INFRA-7302-condition-rows-Fixed-20270101-073000.yaml
+new file mode 100644
+index 000000000000..7678dfc28b2a
+--- /dev/null
++++ b/packages/envoy/.changes/unreleased/INFRA-7302-condition-rows-Fixed-20270101-073000.yaml
+@@ -0,0 +1,12 @@
++kind: Fixed
++body: |-
++  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a search with quotes, an OR or an excluded word no longer
++  walks the keyword indexes only because more than 100,000 rows hold its words. It first finds the rows
++  that meet the whole condition, with worker processes where PostgreSQL has them free, and then keeps
++  and counts those that the reader may read, so it sends no count of its own. A kind with at most 1,000
++  such rows, 250 for documents, is listed from them, each by its exact score. The indexes are walked
++  with the condition as a test only where more than 20,000 rows meet it. With `kinds`, the default,
++  nothing changes. The change needs no migration and no setting.
++time: 2027-01-01T07:30:00Z
++custom:
++  Issue: INFRA-7302
+diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver/search_bm25.go b/packages/envoy/internal/dispatch/api/apitest/testserver/search_bm25.go
+index ff7f22df6121..b0145431efe1 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/testserver/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/apitest/testserver/search_bm25.go
+@@ -224,8 +224,15 @@ func ExplainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
+ 		}
+ 	}
+ 	_, names := searchkit.SearchParametersBm25ReadForTest(parameters, path)
++	arguments := searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)
++	if *searchkit.SearchParametersListsForTest(&parameters) == searchkit.SearchOneKeywordListForTest {
++		arguments, _, err = searchkit.KeywordListArgumentsForTest(ctx, tx, parameters, engine, path, names, nil, time.Now().Add(searchkit.SearchStatementBound))
++		if err != nil {
++			t.Fatalf("read the arguments of the one list for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
++		}
++	}
+ 	var raw []byte
+-	if err := tx.QueryRow(ctx, explain+read, searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)...).Scan(&raw); err != nil {
++	if err := tx.QueryRow(ctx, explain+read, arguments...).Scan(&raw); err != nil {
+ 		t.Fatalf("explain the bm25 read for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
+ 	}
+ 	if _, err := tx.Exec(ctx, searchkit.SearchBM25ReadPlanResetForTest); err != nil {
+diff --git a/packages/envoy/internal/dispatch/api/core/search_keyword_list.go b/packages/envoy/internal/dispatch/api/core/search_keyword_list.go
+index 463afc59251c..957399ab0082 100644
+--- a/packages/envoy/internal/dispatch/api/core/search_keyword_list.go
++++ b/packages/envoy/internal/dispatch/api/core/search_keyword_list.go
+@@ -126,10 +126,6 @@ type SearchKeywordListGate struct {
+ 	Source, Holds string `json:"-" dispatch:"private"`
+ }
+ 
+-func SearchKeywordListHoldsAll(matches string, cutoff int) string {
+-	return "(select count(*) from " + matches + ") <= " + strconv.Itoa(cutoff)
+-}
+-
+ const SearchKeywordListRowsKept = `select coalesce(sum(items), 0) >= $2, coalesce(bool_or(listed), false)
+   from search_word_projects where project_key = any($1::text[])`
+ 
+diff --git a/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel b/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel
+index abf932546924..0a4ec4decef2 100644
+--- a/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel
+@@ -22,6 +22,7 @@ go_library(
+         "search_bm25.go",
+         "search_bm25_author.go",
+         "search_builtin.go",
++        "search_condition_rows.go",
+         "search_exact_key.go",
+         "search_exact_number.go",
+         "search_items.go",
+diff --git a/packages/envoy/internal/dispatch/api/search/searchkit/bridge_search_testhooks.go b/packages/envoy/internal/dispatch/api/search/searchkit/bridge_search_testhooks.go
+index efa339390563..3c51071dc1e2 100644
+--- a/packages/envoy/internal/dispatch/api/search/searchkit/bridge_search_testhooks.go
++++ b/packages/envoy/internal/dispatch/api/search/searchkit/bridge_search_testhooks.go
+@@ -134,6 +134,17 @@ var ScanBM25ReadForTest = scanBM25Read
+ 
+ var ScanKeywordListForTest = scanKeywordList
+ 
++var KeywordListArgumentsForTest = keywordListArguments
++
++const SearchConditionMetShareForTest = searchConditionMetShare
++
++func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int) (settings []string, statement string, arguments []any) {
++	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most)
++	return searchConditionScan, statement, arguments
++}
++
++func SearchParametersLookedRowsForTest(v *SearchParameters) *int { return &v.lookedRows }
++
+ const SearchEngineReadingForTest = searchEngineReadingSQL
+ 
+ var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead) SearchKeywordLists {
+@@ -149,12 +160,12 @@ const (
+ )
+ 
+ func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths core.SearchKeywordListDepthsForTest) (string, bool) {
+-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), core.SearchQueryParts{Words: true, Conditions: true}, true)
++	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), core.SearchQueryParts{Words: true})
+ }
+ 
+ func keywordListDepthsForTest(depths core.SearchKeywordListDepthsForTest) core.SearchKeywordListDepths {
+ 	read := depths.Depths()
+-	read.Looked = searchBM25ConditionCandidateLimit
++	read.Looked = searchConditionListed
+ 	return read
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/api/search/searchkit/search.go b/packages/envoy/internal/dispatch/api/search/searchkit/search.go
+index 82b7b5ba10a9..8ed8b1caa1bc 100644
+--- a/packages/envoy/internal/dispatch/api/search/searchkit/search.go
++++ b/packages/envoy/internal/dispatch/api/search/searchkit/search.go
+@@ -651,7 +651,7 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
+ 	} else {
+ 		read := func(projects searchProjectScope, window searchWindow, path searchBM25Path) (string, bool) {
+ 			if lists == SearchOneKeywordList {
+-				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, core.SearchWordsAlone, false)
++				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, core.SearchWordsAlone)
+ 			}
+ 			return searchBM25ReadSQL(projects, window, k, missing, path, searchBM25ProductionDepths)
+ 		}
+diff --git a/packages/envoy/internal/dispatch/api/search/searchkit/search_condition_rows.go b/packages/envoy/internal/dispatch/api/search/searchkit/search_condition_rows.go
+new file mode 100644
+index 000000000000..7e25c94f68b8
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/search/searchkit/search_condition_rows.go
+@@ -0,0 +1,208 @@
++package searchkit
++
++import (
++	"cmp"
++	"context"
++	"fmt"
++	"strconv"
++	"strings"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++
++	"github.com/sjawhar/envoy/internal/dispatch/api/core"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
++)
++
++const (
++	searchConditionListed         = 1000
++	searchConditionDocumentsShare = 4
++	searchConditionMetShare       = 20
++	searchConditionRowsName       = "condition_rows"
++	searchNamedKinds              = SearchKinds(1<<searchIssueKind | 1<<searchDocumentKind)
++)
++
++var searchConditionScan, searchConditionScanReset = func() (set, reset []string) {
++	set, reset = []string{"set local enable_bitmapscan = on", "set local work_mem = '64MB'"}, []string{"set local enable_bitmapscan = off", searchCountWorkMemReset}
++	for _, setting := range []string{"max_parallel_workers_per_gather = 4", "min_parallel_table_scan_size = '64kB'", "parallel_setup_cost = 0", "parallel_tuple_cost = 0", "cpu_tuple_cost = 10"} {
++		name, _, _ := strings.Cut(setting, " ")
++		set, reset = append(set, "set local "+setting), append(reset, "set local "+name+" to default")
++	}
++	return set, reset
++}()
++
++type searchConditionRows struct {
++	kinds, items []string
++	matched      *int64
++}
++
++func (r *searchConditionRows) add(kind, item string) {
++	r.kinds, r.items = append(r.kinds, kind), append(r.items, item)
++}
++
++func (r *searchConditionRows) scanEach(asked SearchKinds) {
++	for at, kind := range SearchIndexedKinds {
++		if asked&(1<<at) == 0 {
++			r.add(kind, "")
++		}
++	}
++}
++
++func searchReadsConditionRows(parts core.SearchQueryParts, path searchBM25Path, missing store.SearchIndexSet) bool {
++	return parts.Words && parts.Conditions && path != searchBM25Wide && !missing.Has(searchBM25CountIndex)
++}
++
++func searchConditionOf(projects searchProjectScope, p searchBM25Params) string {
++	return searchBM25CountLabel(projects, SearchOneKeywordList) + ` and s.search @@ ` + searchParam(p.must) + `::tsquery
++   and (s.search @@ ` + searchBM25AnyWord("$1") + `) is true`
++}
++
++func searchConditionMetSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds) string {
++	p := searchBM25Params{must: 3, author: 4, since: 5, seen: 6}
++	if window == searchUntil {
++		p.until, p.seen = 6, 7
++	}
++	met := `select s.ctid::text
++  from search_items s
++ where ` + searchConditionOf(projects, p) + searchBM25KindFilter(kinds) + `
++   and ` + searchBM25AuthorFilter(p) + `
++   and (` + searchParam(p.since) + `::timestamptz is null or s.kind = 'issue' or s.written_at >= ` + searchParam(p.since) + `)`
++	if p.until > 0 {
++		met += `
++   and (` + searchParam(p.until) + `::timestamptz is null or s.kind = 'issue' or s.written_at < ` + searchParam(p.until) + `)`
++	}
++	return met + "\n limit " + searchParam(p.seen)
++}
++
++func (p SearchParameters) conditionMet(engine searchEngine, asked SearchKinds, most int) (statement string, arguments []any) {
++	arguments = []any{engine.ranked, p.projectArgument(), engine.conditions, p.Author, p.Since}
++	if p.Until != nil {
++		arguments = append(arguments, p.Until)
++	}
++	return searchConditionMetSQL(p.projectScope(), p.conditionWindow(), asked), append(arguments, most)
++}
++
++func searchConditionReadableSQL(projects searchProjectScope, p searchBM25Params, kinds SearchKinds) string {
++	met, most := "s.ctid = any($"+strconv.Itoa(p.viewer+1)+"::text[]::tid[])", "$"+strconv.Itoa(p.viewer+2)+"::bigint"
++	filters, projected := searchBM25FiltersOn(projects, kinds, p, ""), "0"
++	if kinds&(1<<searchCommentKind) == 0 {
++		filters += "\n     and not " + searchBM25StatusItem(p)
++		projected = `(select count(*) from (select 1 ` + searchBM25ProjectedComments(projects, p, "true", searchBM25FiltersOn(projects, 0, p, "")) + `
++   where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p) + `
++   limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
++	}
++	return fmt.Sprintf(`with readable as materialized (
++  select s.kind, s.ctid::text as item
++    from search_items s
++   where %[1]s%[2]s
++   limit %[3]s)
++select kind, item, 0 from readable
++union all
++select '', '', %[4]s + case when %[3]s is null or (select count(*) from readable) > %[5]d then 0
++  else (select count(*) from (select 1 from search_items s where %[6]s%[2]s
++   limit %[7]d) matched) end`, met, filters, most, projected, searchTotalCap, searchConditionOf(projects, p), searchTotalCap+1)
++}
++
++func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, authored *int64, deadline time.Time) (searchConditionRows, error) {
++	found, asked := searchConditionRows{kinds: []string{}, items: []string{}}, p.Kinds.candidateKinds()
++	if path == searchBM25Author && authored != nil && *authored <= core.SearchKeywordListMatches {
++		found.scanEach(asked)
++		return found, nil
++	}
++	most := cmp.Or(p.lookedRows, searchConditionListed) * searchConditionMetShare
++	met, err := p.rowsThatMeetTheCondition(ctx, tx, engine, asked, most+1)
++	if err != nil {
++		return found, fmt.Errorf("find the rows that meet the search's condition: %w", err)
++	}
++	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
++		return found, err
++	}
++	rows, err := p.readableOf(ctx, tx, engine, asked, met, len(met) <= most)
++	if err != nil {
++		return found, fmt.Errorf("read which rows that meet the search's condition its reader may read: %w", err)
++	}
++	return rows, setSearchRemainingBound(ctx, tx, p, deadline, 0)
++}
++
++func (p SearchParameters) conditionWindow() searchWindow {
++	if p.Until != nil {
++		return searchUntil
++	}
++	return searchSince
++}
++
++func (p SearchParameters) rowsThatMeetTheCondition(ctx context.Context, tx pgx.Tx, engine searchEngine, asked SearchKinds, most int) (items []string, err error) {
++	batch := &pgx.Batch{}
++	for _, setting := range searchConditionScan {
++		store.QueueExec(batch, "set the settings of the scan", setting)
++	}
++	statement, arguments := p.conditionMet(engine, asked, most)
++	batch.Queue(statement, arguments...).Query(func(rows pgx.Rows) (err error) {
++		items, err = pgx.CollectRows(rows, pgx.RowTo[string])
++		return err
++	})
++	err = tx.SendBatch(ctx, batch).Close()
++	return items, err
++}
++
++func (p SearchParameters) readableOf(ctx context.Context, tx pgx.Tx, engine searchEngine, asked SearchKinds, met []string, whole bool) (searchConditionRows, error) {
++	found, counted := searchConditionRows{kinds: []string{}, items: []string{}}, int64(0)
++	var most *int64
++	if !whole {
++		most = new(int64(searchTotalCap + 1))
++	}
++	batch := &pgx.Batch{}
++	batch.Queue(searchConditionReadableSQL(p.projectScope(), searchBM25ReadParams(p.conditionWindow()), asked), append(searchBM25CountArguments(p, engine), met, most)...).Query(func(rows pgx.Rows) error {
++		var kind, item string
++		var apart int64
++		_, err := pgx.ForEachRow(rows, []any{&kind, &item, &apart}, func() error {
++			if counted += apart; kind != "" {
++				found.add(kind, item)
++			}
++			return nil
++		})
++		return err
++	})
++	for _, setting := range searchConditionScanReset {
++		store.QueueExec(batch, "set the settings back", setting)
++	}
++	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
++		return found, err
++	}
++	if whole || len(found.items) > searchTotalCap {
++		counted += int64(len(found.items))
++	}
++	found.matched = new(min(counted, searchTotalCap+1))
++	if !whole {
++		found.kinds, found.items = []string{}, []string{}
++		found.scanEach(asked)
++	}
++	return found, nil
++}
++
++func searchConditionRowsCTE(after int) string {
++	return fmt.Sprintf(`%s as materialized (
++  select w.kind, nullif(w.item, '')::tid as item from unnest($%d::text[], $%d::text[]) w(kind, item))`, searchConditionRowsName, after+1, after+2)
++}
++
++func searchConditionRowsOf(kind string) string {
++	return searchConditionRowsName + " c where c.kind = " + kind
++}
++
++func searchConditionRowsListed(kind string, listed int) string {
++	return fmt.Sprintf("(select count(*) = count(c.item) and count(*) <= case %s when 'document' then %d else %d end from %s)",
++		kind, listed/searchConditionDocumentsShare, listed, searchConditionRowsOf(kind))
++}
++
++func searchConditionRowsMatches(kind string, listed int) string {
++	quoted := store.QuoteLiteral(kind)
++	return fmt.Sprintf(`condition_%s as materialized (
++  select s.kind, s.id, s.written_at, s.ctid as item, s.name
++    from search_items s
++   where %s and s.ctid = any(array(select c.item from %s)))`, kind, searchConditionRowsListed(quoted, listed), searchConditionRowsOf(quoted))
++}
++
++func searchConditionRowsTests(kind, tests string) string {
++	rows := searchConditionRowsOf(store.QuoteLiteral(kind))
++	return fmt.Sprintf(`case when (select count(c.item) > 0 from %[1]s) then s.ctid in (select c.item from %[1]s) else %[2]s end`, rows, tests)
++}
+diff --git a/packages/envoy/internal/dispatch/api/search/searchkit/search_keyword_list.go b/packages/envoy/internal/dispatch/api/search/searchkit/search_keyword_list.go
+index 368f3caa8273..46d91f3a15ca 100644
+--- a/packages/envoy/internal/dispatch/api/search/searchkit/search_keyword_list.go
++++ b/packages/envoy/internal/dispatch/api/search/searchkit/search_keyword_list.go
+@@ -12,7 +12,6 @@ import (
+ 	"github.com/jackc/pgx/v5"
+ 
+ 	"github.com/sjawhar/envoy/internal/contracts"
+-	"github.com/sjawhar/envoy/internal/dispatch/access"
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+ 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+@@ -30,7 +29,7 @@ var searchKeywordListProductionDepths = core.SearchKeywordListDepths{
+ 	Rows:     core.SearchKeywordListRows,
+ 	Scan:     searchKeywordListScan,
+ 	KindRows: contracts.SearchKindDepth,
+-	Looked:   searchBM25ConditionCandidateLimit,
++	Looked:   searchConditionListed,
+ 	KindScan: contracts.SearchKindDepth,
+ }
+ 
+@@ -195,9 +194,9 @@ func searchKeywordListCounts(kinds SearchKinds, missing store.SearchIndexSet, pa
+ 	return path == searchBM25Wide && kinds == 0 && !missing.Has(searchBM25CountIndex) && !missing.Has(searchBM25NewestIndex)
+ }
+ 
+-func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths core.SearchKeywordListDepths, parts core.SearchQueryParts, conditionTotal bool) (read string, names bool) {
++func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths core.SearchKeywordListDepths, parts core.SearchQueryParts) (read string, names bool) {
+ 	p := searchBM25ReadParams(window)
+-	viewer, must := searchParam(p.viewer), searchParam(p.must)
++	viewer := searchParam(p.viewer)
+ 	label := searchBM25Label(projects)
+ 	asksWords := label + ` and numnode(plainto_tsquery('english', $1)) > 0 and `
+ 	anyWord := asksWords + `s.search @@ ` + searchBM25AnyWord("$1")
+@@ -233,15 +232,19 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow,
+ 			from.Scans = []string{scan.settled()}
+ 		}
+ 	}
+-	complete := searchKeywordListComplete{upTo: core.SearchKeywordListMatches, total: conditionTotal}
+-	conditions := parts.Conditions && path != searchBM25Wide && !missing.Has(searchBM25CountIndex)
++	var complete searchKeywordListComplete
++	conditions := searchReadsConditionRows(parts, path, missing)
+ 	if conditions {
+-		complete.gates = append(complete.gates, core.SearchKeywordListGate{Source: "condition", Holds: searchBM25ConditionGate(must, depths.Looked)})
+-		ctes = append(ctes, searchBM25ConditionCandidates(must, depths.Looked))
++		complete.gates = append(complete.gates, core.SearchKeywordListGate{Source: "condition", Holds: searchConditionRowsListed("held.kind", depths.Looked)})
++		after := p.viewer
++		if readsTitles && kinds&searchNamedKinds != searchNamedKinds {
++			after += 2
++		}
++		ctes = append(ctes, searchConditionRowsCTE(after))
+ 	}
+ 	author := searchParam(p.author)
+ 	if path == searchBM25Author {
+-		complete.gates = append(complete.gates, core.SearchKeywordListGate{Source: "author", Holds: author + " <> ''"})
++		complete.gates = append(complete.gates, core.SearchKeywordListGate{Source: "author", Holds: author + " <> '' and held.matches <= " + strconv.Itoa(core.SearchKeywordListMatches)})
+ 	}
+ 	var ownKinds, titles []string
+ 	for at, kind := range SearchIndexedKinds {
+@@ -259,16 +262,15 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow,
+ 				text, kindTest, unseen = "s.text", "s.kind = "+store.QuoteLiteral(kind), core.SearchKeywordListUnseen(core.SearchKeywordListOwnProbeOf(store.QuoteLiteral(kind)))
+ 				ownKinds = append(ownKinds, kind)
+ 			}
++			tests := asksWords + searchKeywordListHeld(kind) + kindFilters
+ 			if conditions {
+-				ctes = append(ctes, searchBM25ConditionMatches(kind, anyWord, kindFilters, must, depths.Looked, complete.countedLimit("condition_"+kind)))
++				ctes, tests = append(ctes, searchConditionRowsMatches(kind, depths.Looked)), searchConditionRowsTests(kind, tests)
+ 			}
+ 			if path == searchBM25Author {
+-				ctes = append(ctes, searchBM25AuthorMatches(kind, anyWord, kindFilters, author, must, complete.upTo+1))
++				ctes = append(ctes, searchBM25AuthorMatches(kind, anyWord, kindFilters, author, searchParam(p.must), core.SearchKeywordListMatches+1))
+ 			}
+ 			complete.kinds = append(complete.kinds, kind)
+-			scan := searchKeywordListIndexScan{
+-				index: index, text: text, tests: kindTest + " and " + asksWords + searchKeywordListHeld(kind) + kindFilters, rows: depths.KindScan, unseen: unseen,
+-			}
++			scan := searchKeywordListIndexScan{index: index, text: text, tests: kindTest + " and " + tests, rows: depths.KindScan, unseen: unseen}
+ 			from.Scans = append(from.Scans, complete.unanswered(kind, scan.settled()))
+ 		}
+ 		if readsTitles && searchBM25Named(kind) {
+@@ -291,23 +293,19 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow,
+ 	if kinds != 0 {
+ 		among, rows = "partition by r.kind ", depths.KindRows
+ 	}
+-	counts, projected, whole, projectedCount := searchKeywordListCounts(kinds, missing, path), "", "", ""
++	counts, projected, projectedCount := searchKeywordListCounts(kinds, missing, path), "", ""
+ 	if kinds&(1<<searchCommentKind) == 0 {
+ 		projected = "status_comments"
+ 		limit := rows
+ 		if counts {
+ 			limit = searchTotalCap + 1
+ 		}
+-		whole, projectedCount = " and "+core.SearchKeywordListHoldsAll(projected, limit-1), " + (select count(*) from "+projected+")"
++		projectedCount = " + (select count(*) from " + projected + ")"
+ 		ctes = append(ctes, projected+" as materialized "+searchBM25RankProjectedComments(projects, p, searchKeywordListScoreOf(searchBM25ProbeName, core.SearchKeywordListCounted("select normalized.text"), searchBM25TextScoreOf("normalized.text", searchBM25Index)), limit, searchBM25FiltersOf(projects, p, "", "comment")))
+ 	}
+ 	matched := "null::bigint"
+-	switch {
+-	case counts:
++	if counts {
+ 		matched = fmt.Sprintf("least(coalesce(max(matched) over (), 0)%s, %d)::bigint", projectedCount, searchTotalCap+1)
+-	case conditions && conditionTotal:
+-		matched = fmt.Sprintf("case when %s%s then least(%s%s, %d)::bigint end",
+-			searchBM25ConditionGate(must, depths.Looked), whole, strings.Join(complete.counts, " + "), projectedCount, searchTotalCap+1)
+ 	}
+ 	return "with " + strings.Join(ctes, ",\n     ") + `
+ select list, kind, id, written_at, open, ` + matched + ` as matched
+@@ -316,28 +314,14 @@ select list, kind, id, written_at, open, ` + matched + ` as matched
+ }
+ 
+ type searchKeywordListComplete struct {
+-	gates         []core.SearchKeywordListGate
+-	kinds, counts []string
+-	upTo          int
+-	total         bool
+-}
+-
+-func (c *searchKeywordListComplete) countedLimit(name string) string {
+-	if !c.total {
+-		return strconv.Itoa(c.upTo + 1)
+-	}
+-	rest := strconv.Itoa(searchTotalCap + 1)
+-	for _, count := range c.counts {
+-		rest += " - " + count
+-	}
+-	c.counts = append(c.counts, "(select count(*) from "+name+")")
+-	return fmt.Sprintf("greatest(%d, %s)", c.upTo+1, rest)
++	gates []core.SearchKeywordListGate
++	kinds []string
+ }
+ 
+ func (c searchKeywordListComplete) answered() string {
+ 	var held, gates []string
+ 	for _, gate := range c.gates {
+-		gates = append(gates, "\n     and (held.source <> "+store.QuoteLiteral(gate.Source)+" or "+gate.Holds+")")
++		gates = append(gates, "(held.source <> "+store.QuoteLiteral(gate.Source)+" or "+gate.Holds+")")
+ 		for _, kind := range c.kinds {
+ 			held = append(held, fmt.Sprintf("select %s as kind, %s as source, (select count(*) from %s_%s) as matches", store.QuoteLiteral(kind), store.QuoteLiteral(gate.Source), gate.Source, kind))
+ 		}
+@@ -345,8 +329,8 @@ func (c searchKeywordListComplete) answered() string {
+ 	return fmt.Sprintf(`%s as materialized (
+   select distinct on (held.kind) held.kind, held.source, held.matches
+     from (%s) held
+-   where held.matches <= %d%s
+-   order by held.kind, held.source)`, core.SearchKeywordListAnswered, strings.Join(held, "\n          union all "), c.upTo, strings.Join(gates, ""))
++   where %s
++   order by held.kind, held.source)`, core.SearchKeywordListAnswered, strings.Join(held, "\n          union all "), strings.Join(gates, "\n     and "))
+ }
+ 
+ func (c searchKeywordListComplete) unanswered(kind, scan string) string {
+@@ -517,8 +501,21 @@ func (p SearchParameters) keywordListFirstBatch() string {
+ 	return ""
+ }
+ 
++func keywordListArguments(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, path searchBM25Path, names bool, authored *int64, until time.Time) (arguments []any, matched *int64, err error) {
++	arguments = searchBM25ReadArguments(parameters, engine, names)
++	if !searchReadsConditionRows(engine.parts(), path, parameters.missingIndexes) {
++		return arguments, authored, nil
++	}
++	found, err := parameters.conditionRows(ctx, tx, engine, path, authored, until)
++	return append(arguments, found.kinds, found.items), cmp.Or(authored, found.matched), err
++}
++
+ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, path searchBM25Path, statement string, names bool, until time.Time) (searchBM25Read, error) {
+-	arguments := searchBM25ReadArguments(parameters, read.engine, names)
++	arguments, matched, err := keywordListArguments(ctx, tx, parameters, read.engine, path, names, read.matched, until)
++	if err != nil {
++		return searchBM25Read{path: read.path}, err
++	}
++	read.matched = matched
+ 	depths := parameters.keywordListDepths()
+ 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
+ 	for {
+@@ -574,7 +571,7 @@ func (p SearchParameters) keywordListRead(path searchBM25Path, depths core.Searc
+ 		window = searchUntil
+ 	}
+ 	depths.Looked = cmp.Or(p.lookedRows, depths.Looked)
+-	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts, access.SeesEveryRow(p.Viewer))
++	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts)
+ }
+ 
+ func searchPageCut(lists SearchKeywordLists) string {
+diff --git a/packages/envoy/internal/dispatch/api/tests/parts.bzl b/packages/envoy/internal/dispatch/api/tests/parts.bzl
+index a60e853e9f83..5cb1a233c023 100644
+--- a/packages/envoy/internal/dispatch/api/tests/parts.bzl
++++ b/packages/envoy/internal/dispatch/api/tests/parts.bzl
+@@ -191,6 +191,7 @@ _PARTS = {
+         "one_list_kind_scan_ends",
+         "one_list_kind_scans",
+         "one_list_long_texts",
++        "one_list_lookup",
+         "one_list_order",
+         "one_list_pages",
+         "one_list_private_full",
+diff --git a/packages/envoy/internal/dispatch/api/tests/search/search_condition_lookup_test.go b/packages/envoy/internal/dispatch/api/tests/search/search_condition_lookup_test.go
+new file mode 100644
+index 000000000000..0ae256fd0513
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/tests/search/search_condition_lookup_test.go
+@@ -0,0 +1,219 @@
++//go:build testhooks
++
++package search_test
++
++import (
++	"context"
++	"fmt"
++	"math/rand/v2"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++
++	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
++	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
++	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
++	"github.com/sjawhar/envoy/internal/explaintest"
++)
++
++var lookupWays = []struct{ name, rows string }{
++	{"complete", `select w.kind, w.item from search_condition_words_whole(condition, most, '1 hour') w`},
++	{"cut off by its number of rows", `select w.kind, w.item from search_condition_words_whole(condition, most, '1 hour') w, generate_series(1, most) limit most`},
++	{"cut off by its time", `select w.kind, w.item from search_condition_words_whole(condition, most, '0 milliseconds') w`},
++	{"cut off and taken as complete", `select w.kind, w.item from search_condition_words_whole(condition, most, '0 milliseconds') w where w.kind is not null`},
++}
++
++// TestALookupCutOffChangesNoAnswerOfASearchWithQuotes asks the same searches while their lookup of
++// the rows with all words is complete, while it ends at its limit of rows, and while it ends at its
++// limit of time. A restricted member and a full one, who both may not read PRIV, get the same rows in
++// the same order and the same total each time from a list for each kind. Of the kinds, one has so few
++// matches that the complete lookup lists it, one has a little more than a list keeps, and one has more
++// than the lookup may list.
++func TestALookupCutOffChangesNoAnswerOfASearchWithQuotes(t *testing.T) {
++	t.Parallel()
++	database, searches := conditionWorld(t)
++	apitest.SeedExec(t, database, "the lookup under a second name", `alter function search_condition_words(tsquery, integer, interval) rename to search_condition_words_whole`)
++	hidden := hiddenItems(t, database, "PRIV")
++	var complete map[string]string
++	for at, way := range lookupWays {
++		apitest.SeedExec(t, database, "the lookup "+way.name, `create or replace function search_condition_words(condition tsquery, most integer, budget interval)
++			returns table(kind text, item tid) language sql stable as `+store.QuoteLiteral(way.rows))
++		control := at == len(lookupWays)-1
++		least := 100
++		if control {
++			least = 0
++		}
++		answers := lookupAnswers(t, database, searches, hidden, least)
++		if at == 0 {
++			complete = answers
++			continue
++		}
++		requireTheCompleteAnswers := func(tb testing.TB) {
++			tb.Helper()
++			for name, want := range complete {
++				if answers[name] != want {
++					tb.Errorf("%s, with the lookup %s: the answer is %s\nwant that of the complete lookup, %s", name, way.name, answers[name], want)
++				}
++			}
++		}
++		if !control {
++			requireTheCompleteAnswers(t)
++			continue
++		}
++		explaintest.RequireControlFails(t, "the lookup "+way.name, "the control",
++			"the same rows, order and total however the lookup ends from an answer that misses rows", nil, requireTheCompleteAnswers)
++	}
++}
++
++// TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds asks the same searches of the one
++// list while its lookup lists every match, while a kind holds more matches than it lists, and while it
++// ends at its limit of rows. Each time a restricted member and a full one, who both may not read PRIV,
++// get the rows, the order and the total of every row that meets the condition, scored one by one.
++func TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds(t *testing.T) {
++	t.Parallel()
++	database, searches := conditionWorld(t)
++	for way, looked := range map[string]int{"lists every match": 0, "scans the kinds of many matches": 130, "ends at its limit": 4} {
++		for _, search := range searches {
++			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
++				name := search.name + ", where the lookup " + way
++				engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
++				if err != nil {
++					t.Fatal(err)
++				}
++				projects := []string{"HOME", "SIDE"}
++				if search.fields.Project != "" {
++					projects = projects[:1]
++				}
++				all := slices.DeleteFunc(scoredItems(t, ctx, tx, engine, projects), func(item scoredItem) bool { return len(search.kinds) > 0 && !slices.Contains(search.kinds, item.kind) })
++				parameters := search.parameters(t, oneList)
++				*searchkit.SearchParametersLookedRowsForTest(&parameters) = looked
++				read := readKeywordList(t, ctx, tx, parameters)
++				requireSameList(t, name, bm25BodyList(read), itemNames(bestItems(all, search.kinds, true)))
++				if matched := *searchkit.SearchBM25ReadMatchedForTest(&read); matched == nil || *matched != int64(len(all)) {
++					t.Errorf("%s: the read tells the total %v, want %d", name, matched, len(all))
++				}
++			})
++		}
++	}
++}
++
++// TestTheLookupOfAConditionMayTakeWorkers holds the lookup's first statement, with and without the
++// filters of a search, to functions and tables that PostgreSQL lets a worker process read: one that it
++// does not would leave a phrase of very many rows to one process, and every answer as it was.
++func TestTheLookupOfAConditionMayTakeWorkers(t *testing.T) {
++	t.Parallel()
++	database, _ := conditionWorld(t)
++	since := keywordRowsEpoch
++	for name, fields := range map[string]searchkit.SearchParametersFieldsForTest{
++		"alone":        {Viewer: readerOf("HOME"), Text: `"aurora tidewater"`},
++		"with filters": {Viewer: readerOf("HOME"), Text: `"aurora tidewater"`, Project: "HOME", Status: "todo", Author: "alice", Since: &since, Until: &since},
++	} {
++		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
++			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, fields.Text)
++			if err != nil {
++				t.Fatal(err)
++			}
++			settings, statement, arguments := searchkit.SearchConditionMetForTest(keywordListSearch{fields: fields}.parameters(t, oneList), engine, 100)
++			for _, setting := range append(slices.Clip(settings), "set local enable_seqscan = off", "set local min_parallel_table_scan_size = 0") {
++				if _, err := tx.Exec(ctx, setting); err != nil {
++					t.Fatal(err)
++				}
++			}
++			rows, err := tx.Query(ctx, "explain "+statement, arguments...)
++			if err != nil {
++				t.Fatal(err)
++			}
++			plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
++			if err != nil {
++				t.Fatal(err)
++			}
++			if text := strings.Join(plan, "\n"); !strings.Contains(text, "Workers Planned: ") {
++				t.Errorf("%s: the lookup is planned without workers:\n%s", name, text)
++			}
++		})
++	}
++}
++
++func conditionWorld(t *testing.T) (database *store.Store, searches []keywordListSearch) {
++	t.Helper()
++	draw := rand.New(rand.NewPCG(7302, 500))
++	var rows []keywordRow
++	add := func(project, kind string, count, strength int, text func(words string) string) {
++		for range count {
++			words := strings.TrimSpace(strings.Repeat("aurora tidewater ", strength+draw.IntN(3)))
++			rows = append(rows, keywordRow{kind: kind, project: project, text: text(words), at: keywordRowsEpoch.Add(time.Duration(draw.IntN(40)) * time.Hour)})
++		}
++	}
++	plain := func(words string) string { return words + " " + keywordFiller(3+draw.IntN(120), draw) }
++	excluded := func(words string) string { return "sentinel " + plain(words) }
++	apart := func(string) string { return "tidewater " + keywordFiller(3+draw.IntN(60), draw) + " aurora" }
++	matches := map[string]int{"issue": 7, "document": 70, "ask": 110, "comment": 150, "message": 125}
++	for _, kind := range keywordListKinds {
++		add("HOME", kind, matches[kind], 1, plain)
++		add("HOME", kind, 12, 1, excluded)
++		add("SIDE", kind, 12, 1, apart)
++		add("PRIV", kind, 40, 4, plain)
++	}
++	database = newKeywordListWorld(t, rows, "HOME", "SIDE", "PRIV")
++	spillSearchIndexes(t, database)
++	restricted, full := readerOf("HOME", "SIDE"), model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true, Sees: []string{"HOME", "SIDE"}}
++	for reader, viewer := range map[string]model.Viewer{"a restricted member": restricted, "a full member": full} {
++		for _, text := range []string{`"aurora tidewater"`, `aurora tidewater -sentinel`, `"aurora tidewater" OR sentinel`} {
++			searches = append(searches,
++				keywordListSearch{name: reader + ", " + text, fields: searchkit.SearchParametersFieldsForTest{Viewer: viewer, Text: text}},
++				keywordListSearch{name: reader + ", " + text + " in HOME", fields: searchkit.SearchParametersFieldsForTest{Viewer: viewer, Text: text, Project: "HOME"}},
++				keywordListSearch{name: reader + ", " + text + " among asks", fields: searchkit.SearchParametersFieldsForTest{Viewer: viewer, Text: text}, kinds: []string{"ask"}})
++		}
++	}
++	return database, searches
++}
++
++func hiddenItems(t testing.TB, database *store.Store, project string) map[string]bool {
++	t.Helper()
++	rows, err := database.Pool.Query(t.Context(), `select kind || ' ' || id from search_items where project_key = $1`, project)
++	if err != nil {
++		t.Fatal(err)
++	}
++	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
++	if err != nil || len(names) == 0 {
++		t.Fatalf("%s holds %d items (%v), want some", project, len(names), err)
++	}
++	hidden := map[string]bool{}
++	for _, name := range names {
++		hidden[name] = true
++	}
++	return hidden
++}
++
++func lookupAnswers(t testing.TB, database *store.Store, searches []keywordListSearch, hidden map[string]bool, least int) map[string]string {
++	t.Helper()
++	answers := map[string]string{}
++	for _, search := range searches {
++		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
++			parameters := search.parameters(t, kindLists)
++			read := readKeywordList(t, ctx, tx, parameters)
++			read, err := searchkit.CountBM25ForTest(ctx, tx, parameters, read)
++			if err != nil {
++				t.Fatalf("count the matches of %s: %v", search.name, err)
++			}
++			matched := *searchkit.SearchBM25ReadMatchedForTest(&read)
++			ids, kinds, of := searchkit.SearchBM25ReadIdsForTest(&read), searchkit.SearchBM25ReadKindsForTest(&read), searchkit.SearchBM25ReadListsForTest(&read)
++			if matched == nil || len(ids) < least {
++				t.Fatalf("%s: %d rows, total known %t, want at least %d rows and a total", search.name, len(ids), matched != nil, least)
++			}
++			answer := make([]string, len(ids))
++			for at := range ids {
++				if hidden[kinds[at]+" "+ids[at]] {
++					t.Errorf("%s: place %d holds %s %s of PRIV", search.name, at+1, kinds[at], ids[at])
++				}
++				answer[at] = of[at] + " " + kinds[at] + " " + ids[at]
++			}
++			answers[search.name] = fmt.Sprintf("total %d, %d rows: %s", *matched, len(ids), strings.Join(answer, ", "))
++		})
++	}
++	return answers
++}
+diff --git a/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_restricted_test.go b/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_restricted_test.go
+index 6bfaa0d0c816..1df66232cf28 100644
+--- a/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_restricted_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_restricted_test.go
+@@ -317,41 +317,49 @@ func TestAPersonWhoseAccessChangesDuringASearchGetsTheListsOfOneAccess(t *testin
+ }
+ 
+ // TestHiddenRowsAtTheLimitOfTheLookupChangeNoStatementOfASearch searches for a quote. The read looks up
+-// the rows of every project that hold its words, and gives that up past a limit. A row that the reader
+-// may not read takes the number of those rows from the limit to one more. The search of a restricted
+-// member, and of another person beside a private project, sends the same statements before and after it.
+-//
+-// Control: a reader from whom nothing is hidden gets the total from the read up to the limit, and past
+-// it from a count, so the row does cross the limit.
++// the rows that hold it, and past a limit it takes the scans instead. A row that the reader may not read
++// takes the number of those rows from the limit to one more. The search of a restricted member, and of
++// another person beside a private project, sends the same statements and gives the same answer before and
++// after it.
+ func TestHiddenRowsAtTheLimitOfTheLookupChangeNoStatementOfASearch(t *testing.T) {
+ 	t.Parallel()
+ 	w := newSettingWorld(t)
+ 	const words, quote = "The aurora stands over the harbour once more.", "q=%22aurora+stands%22&keywords_only=true"
+-	cross := func(hidden string, readers map[string]bool) {
++	add := func(project string) (rows int) {
+ 		t.Helper()
+-		var rows int
+-		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from search_items where search @@ to_tsquery('english', 'aurora & stands')`).Scan(&rows); err != nil {
++		apitest.SearchComment(t, w.handler, project+"-1", "alice", words)
++		apitest.DrainSearchItems(t, t.Context(), w.database)
++		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from search_items where search @@ phraseto_tsquery('english', 'aurora stands')`).Scan(&rows); err != nil {
+ 			t.Fatal(err)
+ 		}
+-		w.served.KeywordListLookedRows = rows
++		return rows
++	}
++	cross := func(hidden string, readers ...string) {
++		t.Helper()
++		limit := add(hidden)
++		for limit%searchkit.SearchConditionMetShareForTest != 0 {
++			limit = add(hidden)
++		}
++		w.served.KeywordListLookedRows = limit / searchkit.SearchConditionMetShareForTest
+ 		type search struct{ reader, query string }
+ 		before := map[search]settingAnswer{}
+-		for reader := range readers {
++		for _, reader := range readers {
+ 			for _, query := range []string{quote, quote + "&project=HOME"} {
+ 				before[search{reader, query}] = w.search(t, true, true, reader, query)
+ 			}
+ 		}
+-		apitest.SearchComment(t, w.handler, hidden+"-1", "alice", words)
+-		apitest.DrainSearchItems(t, t.Context(), w.database)
++		if rows := add(hidden); rows != limit+1 {
++			t.Fatalf("%d rows hold the quote, want one past the limit of %d", rows, limit)
++		}
+ 		for of, was := range before {
+ 			got := w.search(t, true, true, of.reader, of.query)
+-			if same := slices.Equal(got.sent, was.sent); same != readers[of.reader] {
+-				t.Errorf("%s for %s: with %d rows that hold the words the search sends %d statements, and %d with one more of %s; the same: %t, want %t",
+-					of.query, of.reader, rows, len(was.sent), len(got.sent), hidden, same, readers[of.reader])
++			if !slices.Equal(got.sent, was.sent) || got.body != was.body {
++				t.Errorf("%s for %s: one row of %s past the limit of %d changes the search, which sends %d statements and then %d\nit answers %s\nand then   %s",
++					of.query, of.reader, hidden, limit, len(was.sent), len(got.sent), was.body, got.body)
+ 			}
+ 		}
+ 	}
+-	cross("OPEN", map[string]bool{settingRestrictedReader: true, settingFullReader: false})
++	cross("OPEN", settingRestrictedReader)
+ 	w.hide(t, "VAULT")
+-	cross("VAULT", map[string]bool{settingRestrictedReader: true, settingFullReader: true})
++	cross("VAULT", settingRestrictedReader, settingFullReader)
+ }
+diff --git a/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_ties_test.go b/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_ties_test.go
+index 521eea8186c7..5c15e9fd63d3 100644
+--- a/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_ties_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_ties_test.go
+@@ -314,9 +314,9 @@ func TestAKindsScanEndsWhereItsHundredBestAreSettled(t *testing.T) {
+ }
+ 
+ // TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan searches for a phrase, and for the words
+-// of one author, that hold around a hundred and twenty comments. Up to that
+-// number the read takes every match by itself and lists the best hundred of them. Past it, the scan
+-// lists them. Either way the list is the exhaustive one, and the read of a phrase gives its total to a reader of
++// of one author, that hold around a hundred and twenty comments. Up to that number, which is the limit
++// of an author's rows and here also that of a phrase's, the read takes every match by itself and lists
++// the best hundred of them. Past it, the scan lists them. Either way the list is the exhaustive one, and the read of a phrase gives its total to a reader of
+ // every project.
+ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
+ 	t.Parallel()
+@@ -357,6 +357,11 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
+ 		}
+ 		return scanned
+ 	}
++	limited := func(search keywordListSearch) searchkit.SearchParametersForTest {
++		parameters := search.parameters(t, oneList)
++		*searchkit.SearchParametersLookedRowsForTest(&parameters) = depth
++		return parameters
++	}
+ 	for at, count := range counts {
+ 		first, second := pair(at)
+ 		home := searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: fmt.Sprintf(`"%s %s"`, first, second)}
+@@ -384,7 +389,7 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
+ 				for _, item := range all {
+ 					phrase[item.id] = true
+ 				}
+-				read := readKeywordList(t, ctx, tx, search.parameters(t, oneList))
++				read := readKeywordList(t, ctx, tx, limited(search))
+ 				if path := searchkit.SearchBM25ReadPathForTest(&read); path != search.path {
+ 					t.Errorf("%s: read on the path %q, want %q", name, path, search.path)
+ 				}
+@@ -392,7 +397,7 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
+ 				if search.path == pathOneAuthor {
+ 					return
+ 				}
+-				if scanned := scansTheComments(search.parameters(t, oneList)); scanned != (count > depth) {
++				if scanned := scansTheComments(limited(search)); scanned != (count > depth) {
+ 					t.Errorf("%s: the scan of the comments' index is run: %t, want it only past %d matches", name, scanned, depth)
+ 				}
+ 				if total := *searchkit.SearchBM25ReadMatchedForTest(&read); total == nil || *total != int64(count) {
+diff --git a/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_total_test.go b/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_total_test.go
+index 1c7abfd8a4fb..08e00d1054ac 100644
+--- a/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_total_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/search/search_keyword_list_total_test.go
+@@ -579,12 +579,10 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
+ 	}
+ }
+ 
+-// TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart searches for a quote, and for words beside
+-// an exclusion, before and after a project is made private. While every reader may read every project,
+-// the read of the list counts the matches. From then on the read tells no total and the search sends
+-// a count of its own, so that neither its steps nor its time follow the matches of the project that
+-// the reader may not read.
+-func TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart(t *testing.T) {
++// TestAReaderWhoMayNotReadEveryProjectGetsTheTotalOfAConditionFromTheRead searches for a quote, and
++// for words beside an exclusion, before and after a project is made private. Each time the read of the
++// list tells the total of the rows that the reader may read, and the search sends no count of its own.
++func TestAReaderWhoMayNotReadEveryProjectGetsTheTotalOfAConditionFromTheRead(t *testing.T) {
+ 	t.Parallel()
+ 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
+ 	for project, comments := range map[string]int{"HOME": 3, "PRIV": 4} {
+@@ -594,7 +592,7 @@ func TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart(t *testing.T) {
+ 		}
+ 	}
+ 	testserver.SeedMember(t, database, deps, "bob", "full", "")
+-	requireCounts := func(moment string, total int, countedApart bool) {
++	requireTotal := func(moment string, total int) {
+ 		t.Helper()
+ 		apitest.DrainSearchItems(t, t.Context(), database)
+ 		for _, text := range []string{`"aurora sentinel"`, "tidewater -ferry"} {
+@@ -606,60 +604,12 @@ func TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart(t *testing.T) {
+ 				t.Errorf("%s, %s: the total is %d of %d results, want %d", moment, text, answer.Total, len(answer.Results), total)
+ 			}
+ 			record := oneSearchRecord(t, database, "id = $1::uuid", id)
+-			if counted := slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepCountForTest); counted != countedApart {
+-				t.Errorf("%s, %s: the search took the steps %v, want a count of its own: %t", moment, text, searchStepNames(record.Steps), countedApart)
++			if slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepCountForTest) {
++				t.Errorf("%s, %s: the search took the steps %v, want no count of its own", moment, text, searchStepNames(record.Steps))
+ 			}
+ 		}
+ 	}
+-	requireCounts("while every project is open", 7, false)
++	requireTotal("while every project is open", 7)
+ 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
+-	requireCounts("beside a private project", 3, true)
+-}
+-
+-// TestAReadThatTellsNoTotalLooksUpNoMatchPastItsList searches for a quote that 400 comments of HOME
+-// hold. The read of a reader of every project looks each of them up, because it tells the total. The
+-// read of a reader of HOME alone tells none, so it stops at the first match past those that it lists
+-// without a scan. Both lists are the same.
+-func TestAReadThatTellsNoTotalLooksUpNoMatchPastItsList(t *testing.T) {
+-	t.Parallel()
+-	const comments = 400
+-	rows := make([]keywordRow, comments)
+-	for at := range rows {
+-		rows[at] = keywordRow{kind: "comment", project: "HOME", text: "aurora sentinel" + strings.Repeat(" ledger", at%9), at: keywordRowsEpoch.Add(time.Duration(at) * time.Hour)}
+-	}
+-	database := newKeywordListWorld(t, rows, "HOME")
+-	var lists [2][]string
+-	for at, reader := range []struct {
+-		name   string
+-		viewer model.Viewer
+-		looked float64
+-		total  bool
+-	}{
+-		{"a reader of every project", apitest.EveryProjectViewer, comments, true},
+-		{"a reader of HOME alone", readerOf("HOME"), core.SearchKeywordListMatches + 1, false},
+-	} {
+-		parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: reader.viewer, Project: "HOME", Text: `"aurora sentinel"`}}.parameters(t, oneList)
+-		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+-			read := readKeywordList(t, ctx, tx, parameters)
+-			lists[at] = bm25BodyList(read)
+-			if matched := *searchkit.SearchBM25ReadMatchedForTest(&read); (matched != nil) != reader.total || matched != nil && *matched != comments {
+-				t.Errorf("%s: the read tells the total %v, want one of %d rows: %t", reader.name, matched, comments, reader.total)
+-			}
+-		})
+-		parameters = onLists(t, database, parameters, oneList)
+-		sent, _ := searchkit.SearchParametersBm25ReadForTest(parameters, searchkit.SearchBM25NarrowForTest)
+-		plan := testserver.ExplainBM25ReadOnCurrentItems(t, t.Context(), database, "explain (analyze, format json) ", sent, searchkit.SearchBM25NarrowForTest, parameters)
+-		nodes := explaintest.Nodes(t, plan)
+-		at := slices.IndexFunc(nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE condition_comment" })
+-		if at < 0 {
+-			t.Fatalf("%s: the plan holds no part condition_comment:\n%s", reader.name, explaintest.Outline(t, plan))
+-		}
+-		if nodes[at].Rows != reader.looked {
+-			t.Errorf("%s: the read looked %v matches of the quote up, want %v", reader.name, nodes[at].Rows, reader.looked)
+-		}
+-	}
+-	if len(lists[0]) != contracts.SearchKindDepth {
+-		t.Errorf("a reader of every project gets %d comments, want %d", len(lists[0]), contracts.SearchKindDepth)
+-	}
+-	requireSameList(t, "a reader of HOME alone", lists[1], lists[0])
++	requireTotal("beside a private project", 3)
+ }
+diff --git a/packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_totals/TestAReadThatTellsNoTotalLooksUpNoMatchPastItsList b/packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_lookup/TestALookupCutOffChangesNoAnswerOfASearchWithQuotes
+similarity index 100%
+rename from packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_totals/TestAReadThatTellsNoTotalLooksUpNoMatchPastItsList
+rename to packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_lookup/TestALookupCutOffChangesNoAnswerOfASearchWithQuotes
+diff --git a/packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_totals/TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart b/packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_lookup/TestTheLookupOfAConditionMayTakeWorkers
+similarity index 100%
+rename from packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_totals/TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart
+rename to packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_lookup/TestTheLookupOfAConditionMayTakeWorkers
+diff --git a/packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_lookup/TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds b/packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_lookup/TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds
+new file mode 100644
+index 000000000000..e69de29bb2d1
+diff --git a/packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_totals/TestAReaderWhoMayNotReadEveryProjectGetsTheTotalOfAConditionFromTheRead b/packages/envoy/internal/dispatch/api/tests/search/test_membership/one_list_totals/TestAReaderWhoMayNotReadEveryProjectGetsTheTotalOfAConditionFromTheRead
+new file mode 100644
+index 000000000000..e69de29bb2d1
