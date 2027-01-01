@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
@@ -844,7 +845,7 @@ func TestAConditionalEditThatConflictsIsMadeOnce(t *testing.T) {
 
 func TestEachV2WriteDeclaresWriteConflict(t *testing.T) {
 	t.Parallel()
-	_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	_, document := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	writes := 0
 	for path, operations := range document.Paths {
 		for method, operation := range operations {
