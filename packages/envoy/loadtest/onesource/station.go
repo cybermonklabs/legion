@@ -414,7 +414,7 @@ func (s *Station) Alone(ctx context.Context, build Build, pass Pass) (items []It
 
 func (s *Station) calm() *Machine {
 	if s.machine == nil && s.Calm > 0 {
-		s.machine = &Machine{Takes: func(ctx context.Context) float64 { return speed(ctx, s.Log, s.Database) }, Every: machineEvery, Within: s.Calm, Log: s.Log}
+		s.machine = &Machine{Takes: func(ctx context.Context) float64 { return speed(ctx, s.Log, s.Database, turnsCalculation) }, Every: machineEvery, Fresh: machineFresh, Within: s.Calm, Log: s.Log}
 	}
 	return s.machine
 }

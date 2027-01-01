@@ -7,6 +7,7 @@ import (
 
 const (
 	machineEvery = 10 * time.Second
+	machineFresh = 2 * time.Second
 
 	turnsAgain = 2
 )
@@ -15,10 +16,12 @@ const (
 type Machine struct {
 	Takes  func(context.Context) float64
 	Every  time.Duration
+	Fresh  time.Duration
 	Within time.Duration
 	Log    *Log
 
-	best float64
+	best, last float64
+	at         time.Time
 }
 
 func (m *Machine) now(ctx context.Context) float64 {
@@ -29,7 +32,15 @@ func (m *Machine) now(ctx context.Context) float64 {
 	if took > 0 && (m.best == 0 || took < m.best) {
 		m.best = took
 	}
+	m.last, m.at = took, time.Now()
 	return took
+}
+
+func (m *Machine) first(ctx context.Context) float64 {
+	if m != nil && time.Since(m.at) < m.Fresh {
+		return m.last
+	}
+	return m.now(ctx)
 }
 
 func (m *Machine) within() time.Duration {
@@ -42,8 +53,7 @@ func (m *Machine) within() time.Duration {
 func (m *Machine) slow(took float64) bool { return m != nil && took > (1+tenth)*m.best }
 
 func (m *Machine) rested(ctx context.Context, left *time.Duration) (float64, error) {
-	for waits := false; ; waits = true {
-		took := m.now(ctx)
+	for took, waits := m.first(ctx), false; ; took, waits = m.now(ctx), true {
 		if !m.slow(took) || *left <= 0 {
 			return took, nil
 		}

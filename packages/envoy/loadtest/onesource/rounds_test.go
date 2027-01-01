@@ -136,6 +136,35 @@ func TestATurnWaitsForAMachineThatIsAsFastAsAtItsBest(t *testing.T) {
 	}
 }
 
+func TestTheCalculationAfterATurnIsTheOneBeforeTheNext(t *testing.T) {
+	t.Parallel()
+	bench, _ := opened(t, 0)
+	for _, c := range []struct {
+		name  string
+		fresh time.Duration
+		want  [][2]float64
+	}{
+		{"right after it", time.Minute, [][2]float64{{99, 98}, {98, 97}, {97, 96}}},
+		{"some time after it", 0, [][2]float64{{99, 98}, {97, 96}, {95, 94}}},
+	} {
+		ran := 0.0
+		bench.Runs, bench.Machine = 1, &onesource.Machine{Fresh: c.fresh, Takes: func(context.Context) float64 { ran++; return 100 - ran }}
+		var turns []*onesource.Turn
+		for _, name := range []string{"one", "two", "three"} {
+			turns = append(turns, onesource.NewTurn(name, onesource.OfReads, func(int) (float64, float64) { return 1, 1 }))
+		}
+		items, err := bench.Measure(context.Background(), turns, onesource.Pass{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, item := range items {
+			if item.Rounds[0].Fixed != c.want[i] {
+				t.Errorf("%s: turn %d stands between %v; want %v", c.name, i+1, item.Rounds[0].Fixed, c.want[i])
+			}
+		}
+	}
+}
+
 func TestATrialThatWaitsForNoCalmMachineRunsNoCalculation(t *testing.T) {
 	t.Parallel()
 	if machine := (&onesource.Station{}).CalmForTest(); machine != nil {
