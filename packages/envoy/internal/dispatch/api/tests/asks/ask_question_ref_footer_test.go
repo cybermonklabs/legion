@@ -92,13 +92,15 @@ func TestAReferenceTheWordingCitesGetsItsFooterWhenARewordDropsIt(t *testing.T) 
 }
 
 // An ask an older server stored, whose question ends with a `Ref:` line and which has no record of
-// its attachments, keeps that line through a reword only while the ask holds its edge to the line's target.
+// its attachments, keeps that line through a reword only while the ask holds its edge to the line's
+// target: an ask with no edge, or with an edge to another record alone, drops it.
 func TestALegacyFooterIsKeptOnlyWhileTheAskHoldsItsEdge(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "A legacy footer")
 	target := "dispatch://" + rig.otherIssue(t, "The legacy target")
-	legacy := func() string {
-		askID := rig.ask(t, "Which way?\n\nRef: "+target)
+	other := "dispatch://" + rig.otherIssue(t, "Another record")
+	legacy := func(wording string) string {
+		askID := rig.ask(t, wording+"\n\nRef: "+target)
 		if row := attachedRecordOf(t, rig.database, askID); row.found {
 			t.Fatalf("the ask opened with a plain question records its attachments %+v, want no record, as an older server left it", row)
 		}
@@ -107,12 +109,21 @@ func TestALegacyFooterIsKeptOnlyWhileTheAskHoldsItsEdge(t *testing.T) {
 		}
 		return askID
 	}
-	held, dropped := legacy(), legacy()
+	held, dropped, elsewhere := legacy("Which way?"), legacy("Which way?"), legacy("Which way? See "+other)
 	if _, err := rig.database.Pool.Exec(t.Context(), `delete from refs where from_kind = 'ask' and from_id = $1`, dropped); err != nil {
 		t.Fatalf("drop the edges of ask %s: %v", dropped, err)
 	}
 	if edges := mentionEdges(t, rig.database, dropped, target); edges != 0 {
 		t.Fatalf("ask %s still has %d edges to %s", dropped, edges, target)
+	}
+	ref, _ := text.ParseRef(target, text.Origins{})
+	footer, _ := refs.TargetOf(ref)
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from refs where from_kind = 'ask' and from_id = $1 and to_kind = $2 and to_id = $3`,
+		elsewhere, footer.Kind, footer.ID); err != nil {
+		t.Fatalf("drop the edge of ask %s to %s: %v", elsewhere, target, err)
+	}
+	if toTarget, toOther := mentionEdges(t, rig.database, elsewhere, target), mentionEdges(t, rig.database, elsewhere, other); toTarget != 0 || toOther != 1 {
+		t.Fatalf("ask %s has %d edges to %s and %d to %s, want only the one to %s", elsewhere, toTarget, target, toOther, other, other)
 	}
 
 	for _, row := range []struct {
@@ -120,6 +131,7 @@ func TestALegacyFooterIsKeptOnlyWhileTheAskHoldsItsEdge(t *testing.T) {
 	}{
 		{"the ask that holds its edge", held, "Which way now?\n\nRef: " + target},
 		{"the ask whose edge is gone", dropped, "Which way now?"},
+		{"the ask whose one edge is to another record", elsewhere, "Which way now?"},
 	} {
 		apitest.RequireTaken(t, "reword "+row.name, rig.edit(t, row.askID, map[string]any{"question": "Which way now?"}), http.StatusOK)
 		requireQuestion(t, "after the reword of "+row.name, rig, row.askID, row.want)
