@@ -205,7 +205,7 @@ type passSlice interface {
 	OwedAnew(session string, turn uint64)
 }
 
-func (p passMail) Judge(asked route.Judgement) (route.Answer, []byte, error) {
+func (p passMail) Judge(asked route.Judgement) (route.Answer, route.Shown, error) {
 	p.judged[asked.Session] = p.of.of.on.Load()
 	return p.Visibility.Judge(asked)
 }
@@ -328,7 +328,7 @@ func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 		OwnCopies: look.NewMailboxes(mail, mail, look.Config{Loss: start.Stores.Mailboxes.Now.Loss}),
 		Look:      lookAt(log, start.Stores.Log.Now.Loss), Lists: records.Decoder{}, Visible: c.visible, Routing: c.routing,
 		Renew:  func(ctx context.Context, _ int) (state.Owner, error) { return s.taken.Renew(ctx) },
-		Marked: p.join, Wakes: c.wakesFor(start.Stores.Mailboxes.Ancestry),
+		Marked: p.join, Wakes: c.wakesFor(start.Stores.Mailboxes.Ancestry), History: history,
 	})
 	owed := passMail{passSlice: runner, Visibility: c.visible, of: s, judged: map[string]*Stores{}}
 	p.pass = oldlog.New(oldlog.Config{Slice: cfg.Slice, LogID: start.Stores.Log.ID()}, oldlog.Dependencies{

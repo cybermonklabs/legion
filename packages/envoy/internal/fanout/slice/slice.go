@@ -138,6 +138,9 @@ type Dependencies struct {
 	// goroutine and must not block.
 	Marked func(session string, mark native.FanoutBehind, turn uint64)
 	Wakes  *Wakes
+	// History is asked for the lists behind a handover that leads to a name of which the slice has read no list.
+	// Without one, such a handover leads nowhere until the log brings that name's next list.
+	History History
 }
 
 // Row is a stored row and its revision; revision zero is a session without one.

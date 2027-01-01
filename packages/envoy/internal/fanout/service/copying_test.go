@@ -25,7 +25,9 @@ func (h *handed) OwedAnew(_ string, turn uint64) { h.anew = append(h.anew, turn)
 
 type everything struct{}
 
-func (everything) Judge(route.Judgement) (route.Answer, []byte, error) { return route.Whole, nil, nil }
+func (everything) Judge(route.Judgement) (route.Answer, route.Shown, error) {
+	return route.Whole, route.Shown{}, nil
+}
 
 func TestMailThatThePassJudgedBeforeAMoveIsAskedAgain(t *testing.T) {
 	c := newCopying(Values{}, clock.Real())

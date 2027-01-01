@@ -23,11 +23,13 @@ func (s *Start) readLists(ctx context.Context, cfg Config, d Takeover) error {
 	return nil
 }
 
+type unreadNames interface {
+	error
+	Unread() []string
+}
+
 func (s *Start) withoutUnread(ctx context.Context, cfg Config, err error) error {
-	var unread interface {
-		error
-		Unread() []string
-	}
+	var unread unreadNames
 	if !errors.As(err, &unread) {
 		return err
 	}
