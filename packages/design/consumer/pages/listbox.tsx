@@ -13,7 +13,7 @@ import { useState } from "react";
 export const title = "Listbox";
 
 const APP_FLOOR = `@media (width < 80rem) and (any-pointer: coarse) {
-  [data-app-floor] button { min-width: 44px; min-height: 44px; }
+  [data-app-floor] :is(button, input) { min-width: 44px; min-height: 44px; }
 }`;
 
 const ROWS = ["api", "docs", "web"];

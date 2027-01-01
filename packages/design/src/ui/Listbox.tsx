@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef, ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode, Ref } from "react";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
@@ -41,7 +41,7 @@ export type ListboxSearchProps = Omit<
 };
 
 const SEARCH =
-  "block min-h-7 w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-empty-state pointer-coarse:min-h-9";
+  "block min-h-7! w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-empty-state focus-visible:-outline-offset-1 any-pointer-fine:text-sm! pointer-coarse:min-h-9!";
 
 export function ListboxSearch({ className, ...props }: ListboxSearchProps) {
   return (
@@ -55,6 +55,52 @@ export function ListboxSearch({ className, ...props }: ListboxSearchProps) {
       role="combobox"
       type="search"
     />
+  );
+}
+
+const HEAD_IN_POPUP = "sticky -top-1 z-(--layer-popup) -mx-1 -mt-1 bg-surface px-1";
+
+export function ListboxHead({
+  children,
+  htmlFor,
+  inline = false,
+  ref,
+}: {
+  readonly children: ReactNode;
+  readonly htmlFor: string;
+  readonly inline?: boolean;
+  readonly ref?: Ref<HTMLLabelElement>;
+}) {
+  return (
+    <label
+      {...usePaletteMark()}
+      className={`block py-1 any-pointer-coarse:pointer-fine:py-2 ${inline ? "" : HEAD_IN_POPUP}`}
+      htmlFor={htmlFor}
+      ref={ref}
+    >
+      {children}
+    </label>
+  );
+}
+
+export function ListboxNote({
+  children,
+  failed = false,
+  id,
+}: {
+  readonly children: ReactNode;
+  readonly failed?: boolean;
+  readonly id?: string;
+}) {
+  return (
+    <p
+      {...usePaletteMark()}
+      className={`py-1 pr-2 pl-8 text-sm ${failed ? "text-danger" : "text-text-muted"}`}
+      id={id}
+      role={failed ? "alert" : undefined}
+    >
+      {children}
+    </p>
   );
 }
 
@@ -112,6 +158,28 @@ export function ListboxAction({ className, ...props }: ListboxActionProps) {
       data-design-focus=""
       type="button"
     />
+  );
+}
+
+const FOOT_IN_POPUP =
+  "sticky -bottom-1 -mx-1 -mb-1 border-t border-border bg-surface p-1 any-pointer-coarse:pointer-fine:py-2";
+
+export function ListboxFoot({
+  children,
+  footRef,
+  inline = false,
+  ...action
+}: Omit<ListboxActionProps, "className"> & {
+  readonly footRef?: Ref<HTMLDivElement>;
+  readonly inline?: boolean;
+}) {
+  return (
+    <div {...usePaletteMark()} className={inline ? undefined : FOOT_IN_POPUP} ref={footRef}>
+      <ListboxAction {...action}>
+        <span className="w-4 shrink-0" />
+        {children}
+      </ListboxAction>
+    </div>
   );
 }
 
