@@ -117,7 +117,7 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			case p.Account == natslayout.SystemAccount:
 				grant = natsgrant.HoldCensus()
 			case p.Account == natslayout.ClientsAccount && l.Step == natslayout.StepNative:
-				grant = natslayout.OperatorAtNative()
+				grant = natsgrant.NativeOperator()
 			case p.Account == natslayout.ClientsAccount:
 				grant = natsgrant.Operator(natsgrant.OperatorPhasePrepare)
 			default:

@@ -2,6 +2,7 @@ package topology
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/legiontasks"
@@ -18,22 +19,30 @@ const (
 	NativeServers
 )
 
-// ServersOf says on which servers a stream stands in a deployment with two sets. It is the one place that says so.
-// A stream that it doesn't name is an error, and its caller must not assume a side.
-func ServersOf(stream string) (ServerSet, error) {
-	switch stream {
-	case native.MailboxStream,
-		"KV_" + native.FanoutBucket,
-		"KV_" + FanoutLivenessBucket,
-		"KV_" + SessionRecordsBucket,
-		"KV_envoy_role_leases",
-		"KV_envoy_role_outcomes",
-		"KV_envoy_role_succession",
+// NativeStreams are the streams that stand on NativeServers in a deployment with two sets. No other list says so.
+func NativeStreams() []string {
+	return []string{
+		native.MailboxStream,
 		"ENVOY_ROLE_MAILBOXES_0",
 		"ENVOY_ROLE_MAILBOXES_1",
 		"ENVOY_ROLE_MAILBOXES_2",
-		"ENVOY_ROLE_MAILBOXES_3":
+		"ENVOY_ROLE_MAILBOXES_3",
+		"KV_envoy_role_leases",
+		"KV_envoy_role_succession",
+		"KV_" + native.FanoutBucket,
+		"KV_" + FanoutLivenessBucket,
+		"KV_" + SessionRecordsBucket,
+		"KV_envoy_role_outcomes",
+	}
+}
+
+// ServersOf says on which servers a stream stands in a deployment with two sets. A stream that neither it nor
+// NativeStreams names is an error, and its caller must not assume a side.
+func ServersOf(stream string) (ServerSet, error) {
+	if slices.Contains(NativeStreams(), stream) {
 		return NativeServers, nil
+	}
+	switch stream {
 	case consumernames.NotificationStream,
 		CICopiesStream,
 		CIEventsStream,

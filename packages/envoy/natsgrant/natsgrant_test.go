@@ -1322,6 +1322,7 @@ func TestOperatorIsExactly(t *testing.T) {
 		require.Equal(t, natsgrant.Permissions{Publish: want, Subscribe: inbox}, got, "Operator(%s)", phase)
 	}
 	require.Equal(t, natsgrant.Permissions{Publish: operatorPrepare(), Subscribe: inbox}, natsgrant.HeldClientsOperator())
+	require.Equal(t, natsgrant.Permissions{Publish: operatorReleased(), Subscribe: inbox}, natsgrant.NativeOperator())
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_ENVOY_HOLD_PROBE.none"},
 		Subscribe: []string{"_ENVOY_HOLD_PROBE.none"},
