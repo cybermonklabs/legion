@@ -49,9 +49,11 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 	t.Parallel()
 	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{frames: answerOfTheVault()}})
 	stranger := w.mintToken(t, w.outsider, "the outsider's token that lists the private project, which they never were in", apitest.PrivateTestProject)
-	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider, stranger)
-	agent, tokens := w.agents[0], w.tokens()
 	const hidden, public = apitest.PrivateTestProject, apitest.BrokerTestProject
+	losesOne, loseOne := w.agentThatLoses(t, "the agent whose token loses one of its two projects", slices.Sorted(slices.Values([]string{hidden, public})))
+	losesAll, loseAll := w.agentThatLoses(t, "the agent whose token loses its only project", []string{hidden})
+	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider, stranger, losesOne, losesAll)
+	agent, tokens := w.agents[0], w.tokens()
 	only := func(callers ...goingCaller) []goingCaller { return callers }
 
 	questions := []struct {
@@ -74,6 +76,8 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 		{name: "with the private project's token, of the public project", asker: w.hidden, project: public, before: tokens, after: only(w.hidden), left: only(w.hidden)},
 		{name: "with a token that doesn't see its project", asker: w.open, project: hidden, before: tokens},
 		{name: "with an agent, of every project", asker: agent, before: only(agent), after: only(agent)},
+		{name: "with an agent that loses one of its two projects, of every project", asker: losesOne, before: only(losesOne), after: only(losesOne)},
+		{name: "with an agent that loses its only project, of every project", asker: losesAll, before: only(losesAll), after: only(losesAll)},
 		{name: "with an agent, of the private project", asker: agent, project: hidden, before: only(agent), after: only(agent)},
 		{name: "at the sign-in, stored without its asker", asker: w.member, unnamed: true, before: only(w.member), after: only(w.member), left: only(w.member)},
 		{name: "with a token, stored without its asker", asker: w.hidden, unnamed: true, before: tokens},
@@ -125,6 +129,8 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 	w.rig.MakePrivate(t)
 	walk("once a project is private", true, func(at int) []goingCaller { return questions[at].after })
 	w.takeTheMemberOff(t)
+	loseOne(public)
+	loseAll()
 	walk("once the member left the project", true, func(at int) []goingCaller { return questions[at].left })
 }
 
