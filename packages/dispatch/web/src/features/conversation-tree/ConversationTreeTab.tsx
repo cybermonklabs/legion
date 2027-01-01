@@ -19,6 +19,7 @@ import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
+import { copyText } from "../../lib/clipboard";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { whatScrolls } from "../doc/readers-place";
@@ -95,6 +96,7 @@ import {
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
+import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
@@ -230,6 +232,7 @@ function ReadersTree({
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
+  const [copySaid, setCopySaid] = useState("");
   const liveNow = useRef(lines.live);
   liveNow.current = lines.live;
   const editingRow = lines.live === null ? undefined : rowOfLineKey(lines.live);
@@ -992,6 +995,17 @@ function ReadersTree({
           zoomTo(id);
           return;
         }
+        if (act === "copy") {
+          select(id, false);
+          const reference = rowReference(row.node, issueKey);
+          if (reference === undefined) return;
+          setCopySaid("");
+          void copyText(reference).then((copied) => {
+            acts.say(id, copied ? undefined : TREE_WORDS.notes.copyFailed);
+            setCopySaid(copied ? TREE_WORDS.notes.copied : "");
+          });
+          return;
+        }
         if (act === "edit") {
           startEdit(row);
           return;
@@ -1029,6 +1043,7 @@ function ReadersTree({
       acts,
       deleteRow,
       focusRowSoon,
+      issueKey,
       leaveRow,
       moveRow,
       openBeside,
@@ -1374,6 +1389,9 @@ function ReadersTree({
         words: folded.has(row.id) ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
       });
     }
+    if (rowReference(row.node, issueKey) !== undefined) {
+      items.push({ act: "copy", words: TREE_WORDS.menu.copy });
+    }
     items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
     return items;
   };
@@ -1512,6 +1530,9 @@ function ReadersTree({
                 </div>
               </div>
             </div>
+            <span className="sr-only" data-tree-copied="" role="status">
+              {copySaid}
+            </span>
           </div>
         </TreeTitlesProvider>
       </TreeRowWordsHeld>
