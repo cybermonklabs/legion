@@ -74,17 +74,20 @@ func TestASignInWaitsForItsGroupOnce(t *testing.T) {
 			require.Len(t, held.began, signInGroups+2)
 		})
 	})
-	t.Run("7 seconds end the wait, and the read goes on", func(t *testing.T) {
+	t.Run("the limit of the call alone ends the wait, and the read goes on", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
+			const limit = 9 * time.Second
 			c := clocktest.New(time.Unix(1798525300, 0))
 			g, held := newLogReads(signInGroups, newReadGroups()), heldReads{make(chan struct{}), make(chan uint64, 20)}
 			for range signInGroups {
 				g.groups <- struct{}{}
 			}
+			ctx, stop := c.WithTimeout(t.Context(), limit)
+			defer stop()
 			answer := make(chan error, 1)
-			go func() { answer <- g.awaitGroup(t.Context(), c, 1, held.read) }()
+			go func() { answer <- g.awaitGroup(ctx, c, 1, held.read) }()
 			synctest.Wait()
-			c.Advance(SignInWait - time.Millisecond)
+			c.Advance(limit - time.Millisecond)
 			synctest.Wait()
 			require.Empty(t, answer)
 			c.Advance(time.Millisecond)

@@ -3,10 +3,10 @@
 # must fail: TestASignInWaitsForItsGroupOnce
 --- a/packages/envoy/internal/catchup/lists/groups.go
 +++ b/packages/envoy/internal/catchup/lists/groups.go
-@@ -87,7 +87,7 @@
+@@ -85,7 +85,7 @@
+ 	if r.read.fresh(c, group) {
+ 		return nil
  	}
- 	ctx, cancel := c.WithTimeout(ctx, SignInWait)
- 	defer cancel()
 -	read := r.flights.DoChan(strconv.FormatUint(group, 10), func() (any, error) {
 +	read := r.flights.DoChan(strconv.FormatUint(seq, 10), func() (any, error) {
  		return nil, r.loadGroup(context.WithoutCancel(ctx), c, group, load)

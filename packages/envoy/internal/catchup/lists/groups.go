@@ -53,8 +53,8 @@ func (k *Keeper) logReadsOf(c *call) *logReads {
 
 // AwaitGroup waits for a sign-in until both ends of the group of seq, 1,000 numbers of the log, were read in the last
 // minute. The server then has their blocks in memory, so that the condition of a write loads none while other writes
-// wait. For that a number without a message is as good, and so is a message with a broken header. It ends after SignInWait,
-// or earlier with ctx, whose deadline can hold the wait for a place too.
+// wait. For that a number without a message is as good, and so is a message with a broken header. ctx alone limits the
+// wait: a sign-in has SignInWait from its arrival for its place and its group together.
 //
 // At most four groups are read at one time, three for sign-ins and one for all others, which wait behind no sign-in.
 func (k *Keeper) AwaitGroup(ctx context.Context, store *stores.Store, seq uint64) error {
@@ -85,8 +85,6 @@ func (r *logReads) awaitGroup(ctx context.Context, c clock.Clock, seq uint64, lo
 	if r.read.fresh(c, group) {
 		return nil
 	}
-	ctx, cancel := c.WithTimeout(ctx, SignInWait)
-	defer cancel()
 	read := r.flights.DoChan(strconv.FormatUint(group, 10), func() (any, error) {
 		return nil, r.loadGroup(context.WithoutCancel(ctx), c, group, load)
 	})
