@@ -36,7 +36,7 @@ func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	})
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
-	response := apitest.StreamUntilDrafted(t, rig.Handler, "/api/v2/asks/"+id+"/rewrites/stream", "alice", release)
+	response := apitest.StreamUntilDrafted(t, rig.Handler, rewriteOfAsk(id), "alice", release)
 	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("the stream answered %d %q %s", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
@@ -75,7 +75,7 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 	})
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
-	target := "/api/v2/asks/" + id + "/rewrites/stream"
+	target := rewriteOfAsk(id)
 	serve := func(request *http.Request) <-chan *httptest.ResponseRecorder {
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -87,8 +87,9 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 	}
 	token := httptest.NewRequest(http.MethodGet, target, nil)
 	token.Header.Set("Authorization", "Bearer agent-token")
+	apitest.Accepting(apitest.EventStream, token)
 	others := map[string]<-chan *httptest.ResponseRecorder{
-		"bob":              serve(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")),
+		"bob":              serve(apitest.Accepting(apitest.EventStream, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob"))),
 		"the shared token": serve(token),
 	}
 	presser := apitest.StreamUntilDrafted(t, rig.Handler, target, "alice", release)
@@ -114,7 +115,7 @@ func TestARewriteStreamOfAnAskWithNoRunEndsAtOnce(t *testing.T) {
 			rig.Rewrite(id)
 			rig.WaitRewrite(id, model.RewriteRewritten)
 		}
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "alice")
+		response := apitest.StreamRequest(t, rig.Handler, rewriteOfAsk(id), "alice")
 		if frames := apitest.StreamFrames(response.Body.String()); response.Code != http.StatusOK || len(frames) != 1 || frames[0] != "end {}" {
 			t.Fatalf("%s: the stream answered %d with frames %q, want one end frame", when, response.Code, frames)
 		}
@@ -189,14 +190,18 @@ func TestARewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
 		rig.Issue); err != nil {
 		t.Fatalf("make the ask's project private: %v", err)
 	}
-	absent := apitest.DispatchRequestBearer(t, rig.Handler, "/api/v2/asks/"+missing+"/rewrites/stream")
-	hidden := apitest.DispatchRequestBearer(t, rig.Handler, "/api/v2/asks/"+id+"/rewrites/stream")
+	stream := func(id string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		rig.Handler.ServeHTTP(response, apitest.Accepting(apitest.EventStream, apitest.NewAgentRequest(t, http.MethodGet, rewriteOfAsk(id), nil, "agent-token")))
+		return response
+	}
+	absent, hidden := stream(missing), stream(id)
 	if want := strings.ReplaceAll(absent.Body.String(), missing, id); absent.Code != http.StatusNotFound ||
 		hidden.Code != absent.Code || hidden.Body.String() != want {
 		t.Fatalf("the stream of an ask the token cannot read: %d %s, want what a missing ask answers: %d %s",
 			hidden.Code, hidden.Body.String(), absent.Code, want)
 	}
-	owner := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "alice")
+	owner := apitest.StreamRequest(t, rig.Handler, rewriteOfAsk(id), "alice")
 	if frames := apitest.StreamFrames(owner.Body.String()); owner.Code != http.StatusOK || len(frames) != 1 || frames[0] != "end {}" {
 		t.Fatalf("the owner's stream answered %d with frames %q, want one end frame", owner.Code, frames)
 	}
@@ -340,11 +345,12 @@ func TestTheStreamEndsWhenTheRunStops(t *testing.T) {
 	}
 	served := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, served.Close)
-	request, err := http.NewRequest(http.MethodGet, served.URL+"/api/v2/asks/"+id+"/rewrites/stream", nil)
+	request, err := http.NewRequest(http.MethodGet, served.URL+rewriteOfAsk(id), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("X-Dispatch-User", "alice")
+	apitest.Accepting(apitest.EventStream, request)
 	client := &http.Client{Timeout: 30 * time.Second}
 	response, err := client.Do(request)
 	if err != nil {

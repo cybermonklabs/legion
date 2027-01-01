@@ -444,6 +444,42 @@ func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 	f.expectStatus(t, f.other, http.MethodGet, "/api/v1/issues/"+issue, http.StatusOK)
 }
 
+// GET /asks/{id}/rewrite reads as GET /asks/{id} reads, in JSON and as a stream, save for the judge:
+// its credential reads the ask, and the rewrite as the ask carries it, and is answered 401 at the
+// rewrite's own address in both forms, as at the stream that address replaces.
+func TestARewriteReadsAsItsAskReadsSaveToTheJudge(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	ask := "/api/v2/asks/" + f.answeredAsk(t, f.rig.Issue(t, apitest.BrokerTestProject, "A rewrite's readers", nil), "Who reads the rewrite?")
+	asPerson := func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		return apitest.NewDispatchRequest(t, method, path, body, apitest.BrokerTestPerson)
+	}
+	for _, row := range []struct {
+		name    string
+		request func(t *testing.T, method, path string, body any) *http.Request
+		rewrite int
+	}{
+		{"a person", asPerson, http.StatusOK},
+		{"the judge", f.Class(judgeFixtureService).Request, http.StatusUnauthorized},
+	} {
+		for _, read := range []struct {
+			path, accept string
+			want         int
+		}{
+			{ask, "", http.StatusOK},
+			{ask + "/rewrite", "", row.rewrite},
+			{ask + "/rewrite", apitest.EventStream, row.rewrite},
+			{ask + "/rewrites/stream", apitest.EventStream, row.rewrite},
+		} {
+			response := f.rig.Serve(apitest.Accepting(read.accept, row.request(t, http.MethodGet, read.path, nil)))
+			if response.Code != read.want {
+				t.Errorf("%s's GET %s accepting %q: %d %s, want %d", row.name, read.path, read.accept, response.Code, response.Body, read.want)
+			}
+		}
+	}
+}
+
 func TestTheJudgeReadsAnIssueItsSpecAndAnAskOnV2(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)

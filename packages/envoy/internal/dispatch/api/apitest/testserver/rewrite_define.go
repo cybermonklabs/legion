@@ -172,7 +172,7 @@ func (rig *RewriteRig) Ask(question string, options ...map[string]string) string
 
 func (rig *RewriteRig) Rewrite(id string) askroutes.AskRewriteAnswer {
 	rig.T.Helper()
-	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
+	response := rig.RewriteWithout(id)
 	if response.Code != http.StatusAccepted {
 		rig.T.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
 	}

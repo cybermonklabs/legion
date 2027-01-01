@@ -1870,10 +1870,12 @@ export class DispatchApiClient {
   }
 
   rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
-    const { body, method, path } =
-      instructions === undefined
-        ? writeRequest("post", "/api/v2/asks/{id}/rewrites", { id })
-        : writeRequest("post", "/api/v2/asks/{id}/instructed-rewrites", { id }, { instructions });
+    const { body, method, path } = writeRequest(
+      "put",
+      "/api/v2/asks/{id}/rewrite",
+      { id },
+      instructions === undefined ? undefined : { instructions }
+    );
     return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 

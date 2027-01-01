@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,7 +34,8 @@ import (
 const MaxInstructions = 2_000
 
 const (
-	rewriteRoute    = "/api/v2/asks/{id}/rewrites"
+	rewriteRoute    = "/api/v2/asks/{id}/rewrite"
+	plainRoute      = "/api/v2/asks/{id}/rewrites"
 	instructedRoute = "/api/v2/asks/{id}/instructed-rewrites"
 )
 
@@ -51,13 +53,24 @@ type AskRewriteAnswer struct {
 
 // Rewrite has a model reword an ask.
 func (h *Routes) Rewrite(w http.ResponseWriter, r *http.Request) {
-	h.rewrite(w, r, rewriteRoute, func() (string, error) { return "", h.refuseBody(r) })
+	h.rewrite(w, r, plainRoute, func() (string, error) { return "", h.refuseBody(r) })
 }
 
-// RewriteWithInstructions has a model reword an ask as a person instructs it. body is the body that
-// input was read from, and undeclared are its members that input does not hold.
+// PutRewrite has a model reword an ask, as a person instructs it where the body holds instructions.
+// body is the body that input was read from, and undeclared are its members that input does not hold.
+func (h *Routes) PutRewrite(w http.ResponseWriter, r *http.Request, input AskRewriteInput, body []byte, undeclared []string) {
+	h.rewriteInstructed(w, r, rewriteRoute, input, body, undeclared)
+}
+
+// RewriteWithInstructions is PutRewrite at the address of an instructed rewording alone.
 func (h *Routes) RewriteWithInstructions(w http.ResponseWriter, r *http.Request, input AskRewriteInput, body []byte, undeclared []string) {
-	h.rewrite(w, r, instructedRoute, func() (string, error) { return instructionsOf(input, body, undeclared) })
+	h.rewriteInstructed(w, r, instructedRoute, input, body, undeclared)
+}
+
+func (h *Routes) rewriteInstructed(w http.ResponseWriter, r *http.Request, route string, input AskRewriteInput, body []byte, undeclared []string) {
+	h.rewrite(w, r, route, func() (string, error) {
+		return instructionsOf(r.Method+" "+strings.TrimPrefix(route, "/api/v2"), input, body, undeclared)
+	})
 }
 
 func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, instructions func() (string, error)) {
@@ -96,7 +109,7 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 	defer worker.Release()
 	requested, err := h.Asks.StartRun(r.Context(), run, person)
 	if requested.Found {
-		h.Kit.RunRewrite(r.Context(), worker, person, route, requested, with)
+		h.Kit.RunRewrite(r.Context(), worker, person, r.Method, route, requested, with)
 	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
@@ -177,10 +190,9 @@ func quotedNames(names []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-func instructionsOf(input AskRewriteInput, body []byte, undeclared []string) (string, error) {
+func instructionsOf(route string, input AskRewriteInput, body []byte, undeclared []string) (string, error) {
 	if len(undeclared) > 0 {
-		return "", apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/instructed-rewrites takes instructions alone, and this body also holds %s",
-			quotedNames(undeclared))
+		return "", apicode.Refuse(apicode.InvalidJSON, "%s takes instructions alone, and this body also holds %s", route, quotedNames(undeclared))
 	}
 	if input.Instructions == "" {
 		var members map[string]*string
@@ -197,6 +209,30 @@ func instructionsOf(input AskRewriteInput, body []byte, undeclared []string) (st
 	return lineending.ToLF(instructions), nil
 }
 
+// ReadRewrite answers the newest rewording of an ask by a model, as the ask's read carries it and null
+// where it was never reworded, or streams what the model wrote so far of its words.
+func (h *Routes) ReadRewrite(w http.ResponseWriter, r *http.Request) {
+	streams := draftstream.Asked(w, r)
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	found, err := h.one(r.Context(), asks.Reader{Who: caller.Actor}, r.PathValue("id"), asking.Showing{})
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	ask := found.Asks[0].Wire()
+	if streams {
+		h.streamDraft(w, r, caller, ask.ID)
+		return
+	}
+	reader := h.Kit.Trees(r.Context(), texttrees.Wanted(r))
+	rewrite := texttrees.AskRewrite(ask.Rewrite, reader)
+	reader.Resolve()
+	h.Kit.Answer(w, http.StatusOK, rewrite)
+}
+
 // StreamRewrite streams what a model wrote so far of the words of an ask.
 func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request, selector *string) {
 	caller, ok := h.caller(w, r)
@@ -210,6 +246,10 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request, selector 
 	if _, ok := h.projectReader(w, r, caller, id); !ok {
 		return
 	}
+	h.streamDraft(w, r, caller, id)
+}
+
+func (h *Routes) streamDraft(w http.ResponseWriter, r *http.Request, caller Caller, id string) {
 	person, _ := apiform.PersonLogin(caller.Actor)
 	var started *time.Time
 	var invalid bool

@@ -426,6 +426,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	"PATCH /api/v2/asks/{id}": {
 		{Name: "a reword made over words a later reword replaced", Change: refusalRewordOverOlderWords, Code: apicode.NodeChanged},
 	},
+	"PUT /api/v2/asks/{id}/rewrite": {
+		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
+	},
 	"POST /api/v2/asks/{id}/rewrites": {
 		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
 	},

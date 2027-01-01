@@ -57,8 +57,7 @@ import (
 var lastTenthOfADay = time.Date(2026, time.October, 20, 23, 59, 59, 900_000_000, time.UTC)
 
 // On Rewrite and Define's anthropic group, whose effort is off, a Rewrite asks for thinking
-// disabled with no output_config effort, and a Define asks for thinking disabled at effort low
-// (dispatch://INFRA-1588/artifact/effort-low-quality-md).
+// disabled with no output_config effort, and a Define asks for thinking disabled at effort low.
 func TestARewriteAsksForThinkingDisabledWithNoEffortAndADefineAtEffortLow(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRigWith(t, []string{"btw", "steer"}, apitest.RewriteRigOptions{Kind: agentloop.AnthropicMessages})
@@ -224,7 +223,7 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	press := func() (askroutes.AskRewriteAnswer, *model.WriteRecipients) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
+		response := rig.RewriteWithout(id)
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
 		}
@@ -892,7 +891,7 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 	}
 	press := func(trees bool) *httptest.ResponseRecorder {
 		t.Helper()
-		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
+		request := apitest.NewDispatchRequest(t, http.MethodPut, "/api/v2/asks/"+id+"/rewrite", nil, "alice")
 		if trees {
 			request.Header.Set(texttrees.Header, "1")
 		}
@@ -1723,7 +1722,7 @@ func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
 	id := rig.Ask(apitest.RewriteQuestion)
-	if response := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", map[string]any{}, "agent-token"); response.Code != http.StatusForbidden {
+	if response := apitest.AgentRequest(t, rig.Handler, http.MethodPut, "/api/v2/asks/"+id+"/rewrite", map[string]any{}, "agent-token"); response.Code != http.StatusForbidden {
 		t.Fatalf("an agent's Rewrite: %d %s, want 403", response.Code, response.Body.String())
 	}
 	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{
@@ -1731,7 +1730,7 @@ func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("alice's answer: %d %s", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice"); response.Code != http.StatusConflict ||
+	if response := rig.RewriteWithout(id); response.Code != http.StatusConflict ||
 		!strings.Contains(response.Body.String(), "ASK_NOT_OPEN") {
 		t.Fatalf("a Rewrite of an answered ask: %d %s, want 409 ASK_NOT_OPEN", response.Code, response.Body.String())
 	}
@@ -1752,7 +1751,7 @@ func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 		requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
 		before := apitest.CountRows(t, rig.Database, requested)
 		apitest.RequireDeletedAnswer(t, "a Rewrite of "+subject.Name+", deleted",
-			apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+subject.Ask+"/rewrites", nil, "alice"))
+			rig.RewriteWithout(subject.Ask))
 		if after := apitest.CountRows(t, rig.Database, requested); after != before+1 {
 			t.Errorf("the refused Rewrite of %s moved the rewrite_requested rows from %d to %d, want one more", subject.Name, before, after)
 		}
@@ -1892,7 +1891,7 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/rewrites", nil, "alice")
+		answered <- rig.RewriteWithout(id)
 	}()
 	if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, rig.Database, "the Rewrite", answered); answeredEarly {
 		t.Fatalf("the Rewrite answered %d %s while this test held the issue's owner lock", early.Code, early.Body.String())
@@ -1968,8 +1967,8 @@ func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 		t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
 	}
 	definition := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created)
-	target := "/api/v2/definitions/" + definition.ID + "/stream"
-	other := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "bob")
+	target := "/api/v2/definitions/" + definition.ID
+	other := apitest.StreamRequest(t, rig.Handler, target, "bob")
 	if other.Code != http.StatusNotFound || !strings.Contains(other.Body.String(), "DEFINITION_NOT_FOUND") {
 		t.Fatalf("another person's stream = %d %s, want DEFINITION_NOT_FOUND", other.Code, other.Body)
 	}
@@ -3266,15 +3265,15 @@ func TestTheDefinitionsRoutesServeNoOtherPerson(t *testing.T) {
 	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions/"+defined.ID, nil, "bob"); response.Code != http.StatusNotFound {
 		t.Fatalf("bob's read of alice's definition: %d %s, want 404", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/definitions", nil, "bob"); response.Code != http.StatusOK ||
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions", nil, "bob"); response.Code != http.StatusOK ||
 		len(apitest.DecodeBody[core.PageForTest[graphkit.DefinitionReadForTest]](t, response).Items) != 0 {
 		t.Fatalf("bob's definitions: %d %s, want none", response.Code, response.Body.String())
 	}
-	mine := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/definitions", nil, "alice")
+	mine := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions", nil, "alice")
 	if list := apitest.DecodeBody[core.PageForTest[graphkit.DefinitionReadForTest]](t, mine); len(list.Items) != 1 || list.Items[0].ID != defined.ID || list.Total != 1 {
 		t.Fatalf("alice's definitions = %+v, want hers", list)
 	}
-	if response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/definitions", nil, "agent-token"); response.Code != http.StatusForbidden {
+	if response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions", nil, "agent-token"); response.Code != http.StatusForbidden {
 		t.Fatalf("an agent's read of the definitions: %d, want 403", response.Code)
 	}
 }
