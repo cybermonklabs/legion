@@ -238,8 +238,10 @@ func (c *core) writeNote(sign native.FanoutSign) {
 }
 
 func (c *core) causes() {
-	cause := ""
+	cause, since := "", time.Now()
 	switch {
+	case c.stand != nil:
+		cause, since = c.stand.Cause, time.Unix(0, c.stand.Since)
 	case c.signed:
 		cause = native.FanoutStopSignNote
 	case c.holed || c.unlooked || c.retrying || len(c.short) > 0:
@@ -248,10 +250,10 @@ func (c *core) causes() {
 	if cause != c.stopCause {
 		c.stopCause = cause
 		if cause != "" {
-			c.stoodSince = time.Now()
+			c.stoodSince = since
 		}
 	}
-	held := c.signed || len(c.short) > 0
+	held := c.holdsBack()
 	freed := c.held && !held
 	c.held = held
 	if freed {
@@ -259,6 +261,10 @@ func (c *core) causes() {
 			c.send(s)
 		}
 	}
+}
+
+func (c *core) holdsBack() bool {
+	return c.signed || len(c.short) > 0 || c.stand != nil || c.ending != nil
 }
 
 func (c *core) hole(h *logread.Hole) {
@@ -321,9 +327,9 @@ func (c *core) passHole(unread look.Range) {
 func (c *core) readOn(next uint64) {
 	c.holed = false
 	c.causes()
-	c.limit = 0
-	c.workers.Add(1)
-	go c.readLog(next, c.owner.Process)
+	if c.ending == nil {
+		c.readLogFrom(next)
+	}
 }
 
 // Lost says that the log no longer holds a part of what the old-log pass read for a session. The slice looks

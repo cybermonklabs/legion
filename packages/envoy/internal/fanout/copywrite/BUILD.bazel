@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "copywrite.go",
         "mailboxes.go",
+        "present.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/copywrite",
     visibility = ["//packages/envoy:__subpackages__"],
