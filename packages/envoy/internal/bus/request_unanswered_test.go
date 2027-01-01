@@ -44,11 +44,14 @@ func TestOnlyAWaitThatEndedWithoutAWordOfTheHubIsUnanswered(t *testing.T) {
 			t.Errorf("%s, for an asker who left: it is unanswered, and he did not wait for an answer", name)
 		}
 	}
+	uncertain := &publishUncertain{subject: "a.subject", violation: nats.ErrPermissionViolation}
 	for name, heard := range map[string]error{
-		"no responders":                nats.ErrNoResponders,
-		"a refusal":                    deniedPublishError("a.subject", nats.ErrPermissionViolation),
-		"a refusal, and then the time": fmt.Errorf("%w: %w", context.DeadlineExceeded, ErrPublishDenied),
-		"a reply":                      nil,
+		"no responders":                        nats.ErrNoResponders,
+		"a refusal":                            deniedPublishError("a.subject", nats.ErrPermissionViolation),
+		"a refusal, and then the time":         fmt.Errorf("%w: %w", context.DeadlineExceeded, ErrPublishDenied),
+		"a refusal that can be another send's": uncertain,
+		"such a refusal, and then the time":    uncertainOver(uncertain, maybeSent{context.DeadlineExceeded}),
+		"a reply":                              nil,
 	} {
 		for who, ctx := range waits {
 			if got := unlessHeard(ctx, heard); errors.Is(got, ErrUnanswered) || !errors.Is(got, heard) {
@@ -195,4 +198,38 @@ func TestARequestSaysThatNobodyAnsweredHoweverItsWaitEnded(t *testing.T) {
 			t.Errorf("the request says %v, want the server's word that nobody serves the subject", err)
 		}
 	})
+}
+
+func TestARefusalThatNoRepeatCanPlaceIsAWordOfTheHub(t *testing.T) {
+	t.Parallel()
+	const subject = "test.request.refused"
+	for name, connect := range map[string]func(t *testing.T, url, seed string) *nats.Conn{
+		"on the connection of a client": func(t *testing.T, url, seed string) *nats.Conn {
+			client, err := Connect([]string{url}, WithEnvironment(testnats.SeedOnly(seed)))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(client.Close)
+			return client.Connection()
+		},
+		"on a connection that no client owns": func(t *testing.T, url, seed string) *nats.Conn {
+			conn, err := testnats.ConnectSeed(t, url, seed)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(conn.Close)
+			return conn
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			grant := testnats.StartNkeyGranted(t, public, "_INBOX.>")
+			conn := connect(t, grant.URL, seed)
+			_, err := RequestConfirmedOnConn(testwait.Context(t), conn, subject, nil)
+			if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrUnanswered) {
+				t.Errorf("the request whose subject the grant refuses while it waits says %v, want the hub's refusal, which nobody can place, and no word that nobody answered it", err)
+			}
+		})
+	}
 }
