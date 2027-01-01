@@ -403,7 +403,7 @@ func (state *startupState) serve() {
 
 func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregister func()) shutdownPlan {
 	background := state.background
-	grace := shutdownGrace(state.boot)
+	grace := stopGrace
 	return shutdownPlan{
 		progress: &state.stopping, server: state.server, documents: state.documentService, pool: state.database.Pool,
 		background: slices.Concat([]stopStep{
