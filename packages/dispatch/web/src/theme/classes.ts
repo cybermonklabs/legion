@@ -5,6 +5,7 @@ import * as P from "./palette";
 import {
   badgeBlocking,
   calloutDangerBg,
+  focusVisibleRing,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButtonText,
@@ -766,6 +767,8 @@ export const pageComposer = {
     "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:not-any-pointer-coarse:mb-1 any-pointer-coarse:mb-3 md:any-pointer-coarse:mb-4",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
 } as const;
+const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
+export const pageSend = `${pageSendBox} bg-page-ink`;
 
 export const pageComposerControl = "inline-flex items-center justify-center";
 
@@ -935,10 +938,6 @@ export const referencePillBorder = "border-reference-line";
 export const newDividerLine = "bg-callout-info-line";
 
 export const progressBarFill = "bg-focus";
-
-export const switchOnBg = "bg-switch-on";
-export const switchOffBg = "bg-line-strong";
-export const switchThumbBg = "bg-on-accent";
 
 export const answerChart = {
   bar: "fill-focus",

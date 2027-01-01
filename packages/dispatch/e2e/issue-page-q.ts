@@ -114,6 +114,17 @@ export function controlLook(control: Locator): Promise<ControlLook> {
   });
 }
 
+export function computedBorderWidth(page: Page, width: string): Promise<string> {
+  return page.evaluate((written) => {
+    const probe = document.createElement("i");
+    probe.style.border = `${written} solid`;
+    document.body.append(probe);
+    const computed = getComputedStyle(probe).borderTopWidth;
+    probe.remove();
+    return computed;
+  }, width);
+}
+
 export function decisionsFoot(page: Page): Locator {
   return issuePage(page).locator("[data-decisions-foot] button");
 }

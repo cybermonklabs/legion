@@ -1,10 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
-import { issueAsksQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
@@ -24,12 +22,9 @@ import {
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
-import { PlainText } from "../refs/plain-text";
-import { type DeletablePost, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { AgentStateWords } from "../refs/SessionName";
-import { WHOLE_TEXT } from "../refs/task-comments";
 import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
@@ -39,7 +34,6 @@ import {
 } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import { DeletedLine } from "./node-line";
 import {
   conversationItem,
   type Landing,
@@ -289,6 +283,15 @@ function finish(writer: OutlineWriter, place: LinePlace, landing: Landing): void
   place.giveBack(landing.mayFocus);
 }
 
+function storedId(answer: unknown): string | undefined {
+  return typeof answer === "object" &&
+    answer !== null &&
+    "id" in answer &&
+    typeof answer.id === "string"
+    ? answer.id
+    : undefined;
+}
+
 interface LineAim {
   readonly author: Actor | undefined;
   readonly kind: NodeType;
@@ -311,19 +314,8 @@ function WriteLine({
   writer: OutlineWriter;
 }): ReactNode {
   const { reply, statement } = writer;
-  const held = useHeldSend(writer.sendKey);
-  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
-  const replyParent = replyParentOf(reply, comments.data ?? [], messages.data ?? []);
-  const answered =
-    reply !== null && held?.status === "refused" && held.request.replyTo?.id === reply.id
-      ? answeredPost(
-          held.refusal,
-          replyParent,
-          replyParent?.body ?? asks.data?.find((ask) => ask.id === reply.id)?.question
-        )
-      : undefined;
   const anchor = useMemo(
     () =>
       statement === undefined
@@ -394,12 +386,7 @@ function WriteLine({
           },
     target:
       aim === undefined ? undefined : (
-        <TargetNamed
-          answered={answered}
-          author={aim.author}
-          doing={CONTROL_LABELS.replying_to}
-          kind={aim.kind}
-        />
+        <TargetNamed author={aim.author} doing={CONTROL_LABELS.replying_to} kind={aim.kind} />
       ),
     uploadedUnanswered: ANSWER_LINES.uploaded_unanswered,
     uploading: ANSWER_LINES.uploading,
@@ -416,13 +403,18 @@ function WriteLine({
         if (next === "ask" || next === "comment") writer.setKind(next);
         return undefined;
       }}
-      onSent={() =>
-        finish(writer, place, { mayFocus: place.sendFocus(), to: aim?.landsOn ?? "newest", under })
+      onSent={(answer) =>
+        finish(writer, place, {
+          made: storedId(answer),
+          mayFocus: place.sendFocus(),
+          to: aim?.landsOn ?? "newest",
+          under,
+        })
       }
       outline={look}
       owner={owner}
       replyKept={writer.replyKept}
-      replyParent={replyParent}
+      replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
       replyTo={reply}
     />
   );
@@ -509,36 +501,21 @@ function EditLine({
   );
 }
 
-type AnsweredPost = { readonly deleted: PostDeletion } | { readonly words: string };
-
-function answeredPost(
-  refusal: Error,
-  post: DeletablePost | undefined,
-  words: string | undefined
-): AnsweredPost | undefined {
-  const deleted = postDeletion(post);
-  if (deleted !== null) return { deleted };
-  const gone = refusal instanceof ApiError && refusal.code === "POST_DELETED";
-  return gone || words === undefined || words === "" ? undefined : { words };
-}
-
 function TargetNamed({
-  answered,
   author,
   doing,
   kind,
 }: {
-  answered?: AnsweredPost | undefined;
   author: Actor | undefined;
   doing: string;
   kind: NodeType;
 }): ReactNode {
-  const named = (
+  return (
     <>
       <span {...pageChrome}>{doing}</span>{" "}
       {author === undefined ? null : (
         <>
-          <b className="min-w-0 truncate font-semibold text-page-ink">
+          <b className="font-semibold text-page-ink">
             <AgentName actor={author} author inline stateWords={TARGET_STATE_WORDS} />
           </b>{" "}
           <span aria-hidden="true">{CONTROL_LABELS.target_separator}</span>{" "}
@@ -546,20 +523,5 @@ function TargetNamed({
       )}
       <span {...pageChrome}>{NODE_TYPE_NAMES[kind]}</span>
     </>
-  );
-  if (answered === undefined) return named;
-  return (
-    <span className="flex min-w-0 gap-1 [&>:not(b)]:shrink-0">
-      {named} <span aria-hidden="true">{CONTROL_LABELS.target_separator}</span>{" "}
-      <span className="max-w-max grow basis-1/3 truncate">
-        {"words" in answered ? (
-          <PlainText markdown={answered.words} taskComments={WHOLE_TEXT}>
-            {(words) => words ?? answered.words}
-          </PlainText>
-        ) : (
-          <DeletedLine deleted={answered.deleted} />
-        )}
-      </span>
-    </span>
   );
 }

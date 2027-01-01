@@ -99,14 +99,6 @@ const ICON_RAIL_PALETTE: Palette = {
   "text-disabled": "icon-rail-text",
   "text-muted": "icon-rail-text",
 };
-const DECISION_PALETTE: Palette = {
-  "border-strong": "page-decision",
-  "on-primary": "page-paper",
-  primary: "page-decision",
-  surface: "page-paper",
-  "surface-hover": "page-mark",
-  text: "page-decision",
-};
 const APP_ROLES = "the app's colours, kept for the parts inside the page";
 type Expect = (role: string, colour: string) => readonly [property: string, value: string];
 const ownColour: Expect = (role, colour) => [`--color-${role}`, `var(--color-${colour})`];
@@ -116,7 +108,6 @@ const PALETTE_RULES: Readonly<Record<string, readonly [palette: Palette, expect:
     PAGE_PALETTE,
     (role) => [`--color-${role}`, `var(--app-${role})`],
   ],
-  "[data-palette=page-decision]": [DECISION_PALETTE, ownColour],
   "[data-palette=rail]": [RAIL_PALETTE, ownColour],
   "[data-palette=icon-rail]": [ICON_RAIL_PALETTE, ownColour],
   [APP_ROLES]: [PAGE_PALETTE, (role) => [`--app-${role}`, `var(--color-${role})`]],
@@ -258,7 +249,6 @@ for (const [index, scheme] of (["light", "dark"] as const).entries()) {
 }
 if (differences.length === 0) {
   console.log(`the new issue page: ${Object.keys(PAGE_PALETTE).length} of its own roles match`);
-  console.log(`a decision on it: ${Object.keys(DECISION_PALETTE).length} of its own roles match`);
   console.log(`the navigation column: ${Object.keys(RAIL_PALETTE).length} of its own roles match`);
   console.log(`the icon rail: ${Object.keys(ICON_RAIL_PALETTE).length} of its own roles match`);
 } else {

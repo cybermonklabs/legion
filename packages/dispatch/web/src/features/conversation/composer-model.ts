@@ -83,11 +83,11 @@ export type ReplyParent = DeletablePost & { readonly edited_at?: string | null }
 
 type ReadPost = ReplyParent & { readonly id: string };
 
-export function replyParentOf<C extends ReadPost, M extends ReadPost>(
+export function replyParentOf(
   target: ReplyTarget | null,
-  comments: readonly C[],
-  messages: readonly { readonly message: M; readonly replies: readonly M[] | null }[]
-): C | M | undefined {
+  comments: readonly ReadPost[],
+  messages: readonly { readonly message: ReadPost; readonly replies: readonly ReadPost[] | null }[]
+): ReplyParent | undefined {
   if (target === null) return undefined;
   if (target.parentKind === "comment") {
     return comments.find((comment) => comment.id === target.id);

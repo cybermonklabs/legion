@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a pasted file has no form in user-event
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
@@ -33,9 +33,7 @@ import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { DeletedBody } from "../refs/PostMarks";
 import { parseIssuePath } from "../refs/page-routes";
-import { POST_MARK_WORDS } from "../refs/post-marks";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
@@ -316,9 +314,7 @@ test("a pending send and its refusal stay in the footer through preset-only swit
   expect(composerBox()).not.toHaveAttribute("hidden");
   expect(writeField()).toHaveValue("Sent at rest");
   expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT);
-  const retry = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry });
-  expect(retry).toHaveAttribute("data-palette", "page");
-  await user.click(retry);
+  await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
   await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
   expect(createComment.mock.calls[1]?.[1]).toEqual({ body: "Sent at rest" });
   await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
@@ -560,9 +556,7 @@ for (const target of GONE_TARGETS) {
       page.redrawOutline(target.gone());
       await waitFor(() => expect(goneDrafts()).toHaveLength(1));
       const gone = { gone: goneDrafts(), kept: keptLines() };
-      const offered = within(composerBox()).getByRole("button", { name: press });
-      expect(offered).toHaveAttribute("data-palette", "page");
-      await user.click(offered);
+      await user.click(within(composerBox()).getByRole("button", { name: press }));
       await waitFor(() => expect(goneDrafts()).toEqual([]));
       expect(writeField()).toHaveFocus();
       const stored = unsentDraftsOf(page.client).readAway(
@@ -851,10 +845,6 @@ type AfterRefusal =
   | "move with r"
   | "move with Reply";
 
-function refusedReplyTo(author: string, words: string): string {
-  return `${replyingTo(author, "comment")} · ${words}`;
-}
-
 async function afterRefusedPlannerReply(
   then: AfterRefusal,
   { ownLink, remount }: { readonly ownLink: boolean; readonly remount: boolean }
@@ -891,9 +881,7 @@ async function afterRefusedPlannerReply(
   if (remount) {
     first.view.unmount();
     page = renderPage({}, plannerOutline(), first.client);
-    await waitFor(() =>
-      expect(targetWords()).toBe(refusedReplyTo("Planner", "The relay is fixed"))
-    );
+    await waitFor(() => expect(targetWords()).toBe(replyingTo("Planner", "comment")));
     expect(page.writer().reply?.id).toBe("comment-3");
     expect(writeField().value).toBe(written);
   }
@@ -1071,7 +1059,7 @@ test("a box mounted again over a refused reply takes no focus, and the reader's 
   );
 
   page.remountWriter();
-  await waitFor(() => expect(targetWords()).toBe(refusedReplyTo("bob", "Earlier words")));
+  await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
   expect(writeField().value).toBe(written);
   expect(document.activeElement, "the refused reply drawn again took the focus").toBe(
     document.body
@@ -1101,7 +1089,7 @@ test("a link to the agent the reader writes at the front over a refused reply, i
 
   first.view.unmount();
   const page = renderPage({}, plannerOutline(), first.client);
-  await waitFor(() => expect(targetWords()).toBe(refusedReplyTo("Planner", "The relay is fixed")));
+  await waitFor(() => expect(targetWords()).toBe(replyingTo("Planner", "comment")));
   expect(page.writer().reply?.id).toBe("comment-3");
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
   await user.click(writeField());
@@ -1728,7 +1716,7 @@ test("r on a statement keeps the box on a refused reply, and the send carries th
 
   await page.press(user, "spec#b-r1", "r");
   await waitFor(() => expect(writeField()).toHaveFocus());
-  expect(targetWords()).toBe(refusedReplyTo("bob", "Earlier words"));
+  expect(targetWords()).toBe(replyingTo("bob", "comment"));
   expect(page.writer().reply?.id).toBe("comment-1");
   expect(page.writer().statement).toBeUndefined();
   expect(writeField().value).toBe("My reply to bob");
@@ -1741,58 +1729,15 @@ test("r on a statement keeps the box on a refused reply, and the send carries th
   });
 });
 
-test("a box that keeps a refused reply shows the words it answers, also after Reply on another comment of that agent", async () => {
-  const user = userEvent.setup();
-  stub(
-    spyOn(api, "createComment").mockRejectedValue(
-      new ApiError(400, { code: "INVALID_INPUT", error: "The reply was refused." })
-    )
-  );
-  const drawn = plannerOutline();
-  reads.comments.push(
-    commentRecord("comment-3", PLANNER, "The relay is fixed"),
-    commentRecord("comment-4", PLANNER, "The queue is **empty**")
-  );
-  const page = renderPage(
-    {},
-    {
-      ...drawn,
-      children: [...drawn.children, commentNode("comment-4", PLANNER, "The queue is **empty**")],
-    }
-  );
-  await replyToPlanner(user, page);
-  await user.keyboard("Thanks{Enter}");
-  await waitFor(() =>
-    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT)
-  );
-  const kept = refusedReplyTo("Planner", "The relay is fixed");
-  expect(targetWords()).toBe(kept);
-
-  await page.press(user, "comment-4", "r");
-  await waitFor(() => expect(writeField()).toHaveFocus());
-  expect(page.writer().reply?.id).toBe("comment-3");
-  expect(targetWords()).toBe(kept);
-
-  await user.click(
-    within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
-  );
-  await page.press(user, "comment-4", "r");
-  await waitFor(() => expect(targetWords()).toBe(replyingTo("Planner", "comment")));
-});
-
 type DrawnPage = Pick<BoxPage, "press" | "writer">;
 
-async function refuseReply(
-  user: UserEvent,
-  page: DrawnPage,
-  row: "ask-1" | "comment-1" = "comment-1"
-): Promise<void> {
+async function refuseReply(user: UserEvent, page: DrawnPage): Promise<void> {
   stub(
     spyOn(api, "createComment").mockRejectedValue(
       new ApiError(400, { code: "INVALID_INPUT", error: "The reply was refused." })
     )
   );
-  await page.press(user, row, "r");
+  await page.press(user, "comment-1", "r");
   await waitFor(() => expect(writeField()).toHaveFocus());
   await user.keyboard("My reply to bob{Enter}");
   await waitFor(() =>
@@ -1801,77 +1746,13 @@ async function refuseReply(
 }
 
 async function onRefusedReply(page: DrawnPage): Promise<void> {
-  expect(targetWords()).toBe(refusedReplyTo("bob", "Earlier words"));
+  expect(targetWords()).toBe(replyingTo("bob", "comment"));
   expect(page.writer().answer).toBeUndefined();
   expect(page.writer().editing).toBeUndefined();
   expect(page.writer().reply?.id).toBe("comment-1");
   await waitFor(() => expect(writeField()).toHaveFocus());
   expect(writeField().value).toBe("My reply to bob");
 }
-
-function rewriteBobsComment(client: QueryClient, body: string, fields: Partial<CommentWithTrees>) {
-  reads.comments = [
-    commentRecord("comment-1", BOB, body, fields),
-    commentRecord("comment-2", ALICE, "My own words"),
-  ];
-  return act(() => client.invalidateQueries({ queryKey: ["comments", KEY] }));
-}
-
-test("a reply the server refuses because its comment is deleted never shows the comment's words", async () => {
-  const user = userEvent.setup();
-  const page = renderPage();
-  stub(
-    spyOn(api, "createComment").mockRejectedValue(
-      new ApiError(409, { code: "POST_DELETED", error: "The comment or message is deleted." })
-    )
-  );
-  await page.press(user, "comment-1", "r");
-  await waitFor(() => expect(writeField()).toHaveFocus());
-  await user.keyboard("My reply to bob{Enter}");
-  await waitFor(() =>
-    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(
-      COMPOSER_ANSWER_WORDS.refused.POST_DELETED
-    )
-  );
-  expect(targetWords(), "while the page still lists the comment").toBe(
-    replyingTo("bob", "comment")
-  );
-
-  await rewriteBobsComment(page.client, "", {
-    deleted_at: "2026-11-05T12:00:00Z",
-    deleted_by: BOB,
-  });
-  await waitFor(() => expect(targetWords()).toContain(POST_MARK_WORDS.deleted_by));
-  const { container, unmount } = render(
-    <DeletedBody actorName="bob" deleted={{ at: "2026-11-05T12:00:00Z", by: BOB }} />
-  );
-  const today = container.textContent;
-  unmount();
-  expect(targetWords()).toBe(`${replyingTo("bob", "comment")} · ${today}`);
-  expect(writeField().value).toBe("My reply to bob");
-});
-
-test("the line of a refused reply shows the words its comment has now", async () => {
-  const user = userEvent.setup();
-  const page = renderPage();
-  await refuseReply(user, page);
-  expect(targetWords()).toBe(refusedReplyTo("bob", "Earlier words"));
-
-  await rewriteBobsComment(page.client, "Words of **now**", { edited_at: EDITED_AT });
-  await waitFor(() => expect(targetWords()).toBe(refusedReplyTo("bob", "Words of now")));
-});
-
-test("the line of a refused reply to a question shows the question as it stands", async () => {
-  const user = userEvent.setup();
-  const page = renderPage();
-  await refuseReply(user, page, "ask-1");
-  const line = (question: string) => `${replyingTo("carol", "ask")} · ${question}`;
-  expect(targetWords()).toBe(line("Question ask-1?"));
-
-  reads.asks = [askRecord("ask-1", { question: "Which box goes first?" })];
-  await act(() => page.client.invalidateQueries({ queryKey: ["asks", KEY] }));
-  await waitFor(() => expect(targetWords()).toBe(line("Which box goes first?")));
-});
 
 test("an Edit keeps the box on a refused reply", async () => {
   const user = userEvent.setup();
@@ -1925,9 +1806,9 @@ test("a refused reply let go with the target line's control frees a Reply on ano
   const page = renderPage();
   await refuseReply(user, page);
 
-  const letGo = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue });
-  expect(letGo).toHaveAttribute("data-palette", "page");
-  await user.click(letGo);
+  await user.click(
+    within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
+  );
   await waitFor(() => expect(targetWords()).toBeNull());
 
   await page.press(user, "ask-2", "r");
@@ -1966,9 +1847,6 @@ test("a stopped reply let go with the target line's control is sent under a new 
     const tried = createComment.mock.calls.length;
     expect(tried).toBeGreaterThan(0);
     down = false;
-    expect(
-      within(composerBox()).getByRole("button", { name: CONTROL_LABELS.discard_draft })
-    ).toHaveAttribute("data-palette", "page");
 
     await clocked.click(
       within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })

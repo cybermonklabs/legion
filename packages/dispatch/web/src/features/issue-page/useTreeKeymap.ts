@@ -166,8 +166,6 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const control = rowElement()?.querySelector<HTMLButtonElement>(rowActionSelector(action));
     return control == null || control.disabled ? null : control;
   };
-  const onWaitingControl = (): boolean =>
-    document.activeElement?.matches('button[aria-busy="true"]') === true;
   const focusedMargin = () => {
     const margin = document.activeElement?.closest("[data-text-margin]");
     return margin != null && tree.container.current?.contains(margin) ? margin : undefined;
@@ -347,7 +345,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         tree.onReport("");
         control.click();
       },
-      when: () => !onWaitingControl() && rowAction("keep") !== null,
+      when: () => rowAction("keep") !== null,
     },
     {
       effect: "moves the reader",

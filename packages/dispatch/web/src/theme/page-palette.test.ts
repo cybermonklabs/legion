@@ -2,9 +2,6 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { colorRoles, rolesReadIn } from "@legion/design/checks";
-import { Button } from "@legion/design/ui";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 
 import { PAGE_PALETTE, rolesSetBy } from "./page-palette-fixture";
 
@@ -73,28 +70,4 @@ test.each(PALETTES)(
 
 test("each role the palette sets goes back to the app's colour where the mark ends", () => {
   expect(rolesSetBy(`${PAGE_PALETTE} > :not(${PAGE_PALETTE})`)).toEqual(rolesSetBy(PAGE_PALETTE));
-});
-
-test("a decision's Keep and Change take each colour they read from the decision's palette", () => {
-  const drawn = (["primary", "secondary"] as const)
-    .map((variant) =>
-      renderToStaticMarkup(
-        createElement(Button, {
-          // biome-ignore lint/correctness/noChildrenProp: Button types `children` as a required prop, which createElement's positional children do not fill in a file that writes no JSX.
-          children: "Keep",
-          variant,
-        })
-      )
-    )
-    .join();
-  const read = rolesReadIn(drawn, colorRoles(THEME_CSS));
-  const mapped = rolesSetBy('[data-palette="page-decision"]');
-  expect(
-    read.filter((role) => !mapped.includes(role)),
-    "roles a button reads that the palette does not map"
-  ).toEqual([]);
-  expect(
-    mapped.filter((role) => !read.includes(role)),
-    "roles mapped that neither button reads"
-  ).toEqual([]);
 });

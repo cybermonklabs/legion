@@ -5,11 +5,11 @@ import {
   pageField,
   pagePaperBg,
   pageRowHoverBg,
+  pageSend,
   pageStateText,
   pageWaitingChip,
 } from "../web/src/theme/classes";
 import {
-  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -44,10 +44,10 @@ async function readPalettes(page: Page): Promise<Palettes> {
     details: `border ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
     failed: pageStateText.failed,
     field: `border ${pageField}`,
-    filled: pageInkFill,
     frame: `${pagePaperBg} ${pageInkText}`,
     passed: pageStateText.passed,
     quiet: pageQuietText,
+    send: pageSend,
     waiting: `border ${pageWaitingChip}`,
   };
   const palettes = await page.evaluate(
@@ -139,9 +139,9 @@ async function readPalettes(page: Page): Promise<Palettes> {
       const field = getComputedStyle(part(issuePage, "input", classes.field));
       const quietInk = inkOf(part(issuePage, "span", classes.quiet));
       const failedInk = inkOf(part(issuePage, "span", classes.failed));
-      const filled = getComputedStyle(part(issuePage, "button", classes.filled));
       const passedInk = inkOf(part(issuePage, "span", classes.passed));
       const waiting = getComputedStyle(part(issuePage, "span", classes.waiting));
+      const send = getComputedStyle(part(issuePage, "button", classes.send));
       const action = part(issuePage, "button", classes.action);
       action.textContent = "Issue action";
       return {
@@ -161,8 +161,8 @@ async function readPalettes(page: Page): Promise<Palettes> {
           "empty-state": quietInk,
           link: inkOf(issuePage),
           "ink-muted-strong": details.color,
-          "on-primary": filled.color,
-          primary: filled.backgroundColor,
+          "on-primary": send.color,
+          primary: send.backgroundColor,
           success: passedInk,
           surface: details.backgroundColor,
           "surface-recessed": pageBackground,
