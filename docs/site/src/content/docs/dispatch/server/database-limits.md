@@ -224,7 +224,7 @@ Let the holder finish or end it, then start that run again.
 The lock watch reads what a migration's statement waits for while the statement runs.
 It dials a connection of its own, outside every pool, and closes it when the statement returns.
 The watch of a background build of an owed or search index takes a connection of the index builds' own pool instead.
-The watch of a meaning graph build, or of the drop of a retired index, takes one of the shared pool.
+The watch of a meaning graph build, or of the drop of a retired index, takes one of the system pool, the larger part of the shared pool.
 Where that pool is too small for the watch of a graph build, the build has none.
 When an attempt runs past what is left of the run's 3 minutes, the watch cancels the migration's own statement if that statement waits for an `ACCESS EXCLUSIVE` lock on a table or index, or waits for any lock while the migration holds an `ACCESS EXCLUSIVE` lock on a table or index that existed before the attempt.
 The reads that queue behind such a lock then go on.

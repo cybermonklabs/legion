@@ -429,10 +429,23 @@ commit;
 
 ## Row security
 
-No server runs a statement as `dispatch_app` or `dispatch_open` yet: each request works on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
-`Open` gives that pool the whole shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so a server that opens a request pool must first give its system pool the smaller part that `divideShared` names.
-That server must then check each size against the part that it bounds: the floor of 3 (the shared pool's `Floor` in `role_pools.go`) against the system part, where the meaning graphs build, and `DISPATCH_MEANING_SLOTS` against the request part, where searches read.
-In a system part of fewer than 3 connections, no meaning graph builds.
+One read runs on the request pool: which events of a page the reader of a live socket may see (`hiddenEvents`), for a reader who does not see every row.
+It runs on the server's request pool (`OpenRequestStore`, `Deps.Requests`).
+Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
+In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
+Every other statement runs on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
+
+The two pools divide the shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so the request pool adds no connection to a process.
+`divideShared` gives the request pool 4 connections where the roles include `api` or `rooms`, fewer in a shared pool of less than 7, and 2 in any other process, and the system pool the rest.
+A server opens its store `WithSystemPart`.
+A command opens no request pool, so its system pool is the whole shared pool.
+Check each size against the part that it bounds.
+Searches read on the system pool, so `DISPATCH_MEANING_SLOTS` is checked against the system part.
+The meaning graphs build there too, and none builds in fewer than 3 connections, so the system part has a floor of 3 and the request part one of 2.
+
+A server gets no request pool where a role of requests is missing, may not be taken by the server's login, or can pass the policies (`ErrRequestRolesUnusable`).
+While row security is off and nobody is limited, such a server logs `dispatch: requests run as the tables' owner until this server starts again` with each fault, and serves: the read then runs on the system pool.
+In every other state it refuses to start.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
 Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login every table that has it.
@@ -513,6 +526,7 @@ Start the release again once they have ended. End one that does not end by itsel
 - A table whose entry says `ClosedLater` still has a handler that reads or writes it in a request. Close it in the change that moves the last such handler, and take its line out of [`row_security_closed_later.go`](row_security_closed_later.go) there. The switch refuses until then (`tablesLeftOpen`).
 - PostgreSQL applies the policies of a partitioned table only to a statement that names that table, so each partition carries them too, from the transaction that makes it (`protectPartition`). A server closes a partition that a server of the release before made (`protectPartitions`).
 - Where no leakproof condition finds the rows that a request needs, it takes their keys from a function that runs as the owner. Such a function applies the policy's own rule before any limit, and answers nothing of a hidden row. `RowSecurityPredicate` renders the rule into it, and the test beside each compares its answers with what the policy lets through.
+- Two functions give a rule a fact about a row that the reader may not see: `dispatch_conversation_first`, which post began a direct conversation, and `dispatch_session_of_another`, whether a session belongs to another person than the named one. A rule that read those tables itself would take a hidden post for the end of the conversation, and a hidden person for none. `access.ConversationFirstSQL` and `access.SessionOfAnotherPersonSQL` call them, and each later route that judges a conversation asks there.
 - Five functions tell a hidden name from one that nothing has: `dispatch_hidden_projects` and `dispatch_project_hidden_private` for a project's key and `dispatch_role_held_hidden` for a role, because an access rule asks for the difference, and `session_title_readable` and `dispatch_session_recorded` for an agent, because the list of agents has to tell an agent without a title from one whose title is hidden, and one that never used Dispatch from one whose entries are hidden. Each answers only about the names that it is given.
 - `dispatch_session_visible`, `dispatch_session_content_visible` and `session_title_readable` take their reader from the settings of the transaction, so a caller cannot name another one. `session_clause_visible` and `session_content_visible` take it as an argument, because servers of earlier builds call them so.
 - A row in `agent_sessions` is no proof that the agent used Dispatch, because a migration gave one to each agent of the listener's list. A rule that asks for a record of an agent asks `dispatch_session_recorded`.
@@ -725,8 +739,14 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Every server reads the block schema through its own pool (`getBlockSchema`).
      The rows of the schema belong to no project, so under the policies a limited person would get an incomplete one.
 
+   - Each server that logged at its start that requests run as the tables' owner has started again since, and did not log it.
+     Such a server opened no request pool, so it runs its requests as the owner until it starts again, also once the roles are repaired.
+
 3. Turn it on with `envoy-dispatch row-security on`.
    It refuses, changes nothing and exits 1 while one of these holds, and says which:
+
+   - A role of requests (`dispatch_app` or `dispatch_open`) is missing, may not be taken by the login of this command, or can pass the policies (`requestRolesUnusable`).
+     The refusal names each fault.
 
    - A step of the key fill is not finished.
 

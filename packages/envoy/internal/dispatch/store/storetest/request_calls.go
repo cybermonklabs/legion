@@ -562,6 +562,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueComponentMembers},
 		Calls: ownerCalls(`select * from public.dispatch_component_member_keys(array['CAT/cat-child'])`),
 	},
+	"dispatch_conversation_first": {
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueMessages, catalogueComments},
+		Calls: ownerCalls(
+			`select public.dispatch_conversation_first('message', '`+catalogueDirectMessageID+`')`,
+			`select public.dispatch_conversation_first('message', '`+catalogueMessageID+`')`,
+			`select public.dispatch_conversation_first('comment', '`+catalogueCommentID+`')`,
+		),
+	},
 	"dispatch_direct_message_keys": {
 		Rows:  []string{catalogueMessages},
 		Calls: ownerCalls(`select * from public.dispatch_direct_message_keys('a')`),
@@ -752,6 +760,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_session_last_event_keys": {
 		Rows:  []string{catalogueProject, catalogueSession, catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_session_last_event_keys(array['cat-session'])`),
+	},
+	"dispatch_session_of_another": {
+		Rows:  []string{catalogueTiedSession},
+		Calls: ownerCalls(`select public.dispatch_session_of_another('cat-tied', 'b')`),
 	},
 	"dispatch_session_recorded": {
 		Rows: []string{catalogueListedSessions, catalogueListedWrites, catalogueTiedSession},

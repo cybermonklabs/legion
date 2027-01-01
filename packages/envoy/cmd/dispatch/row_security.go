@@ -74,6 +74,7 @@ var (
 	byHandBeforeRowSecurity = []string{
 		"each release that protects rows is in production",
 		"what \"Row security switch\" in packages/envoy/internal/dispatch/store/README.md asks of the releases that are live",
+		"each server that logged at its start that requests run as the tables' owner has started again since, and did not log it",
 	}
 	byHandBeforeALimitedPerson = []string{
 		"every route has met its time limits for 24 hours with row security on",

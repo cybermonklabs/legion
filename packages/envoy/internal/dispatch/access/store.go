@@ -661,8 +661,11 @@ func newestSessionOwners(session string) string {
 // SessionOfAnotherPersonSQL is SessionOfAnotherPerson as an SQL condition over two SQL
 // expressions, session and login, for a statement that judges many sessions at once (the event
 // log's reads of a direct conversation's events). A null session names no session and is false.
+// It answers for a session of a hidden project as for any other, also in a request: the row that names
+// the person is hidden there, and a statement that read the table itself would take the session for one
+// that is nobody's.
 func SessionOfAnotherPersonSQL(session, login string) string {
-	return `exists (select 1 from (` + newestSessionOwners(session) + `) newest where newest.login <> ` + login + `)`
+	return `public.dispatch_session_of_another(` + session + `, ` + login + `)`
 }
 
 // SessionOfAnotherPerson reports whether any newest tie names a person other than login.
