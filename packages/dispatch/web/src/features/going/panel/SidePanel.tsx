@@ -27,6 +27,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
+import { HISTORY_PATH } from "../history/history-route";
 import { askOpenRun } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
 import { QueuedWords } from "../plan-card/QueuedWords";
@@ -34,8 +35,8 @@ import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
-import { errorWords } from "../plan-card/useRun";
 import { RunControls } from "../RunControls";
+import { errorWords } from "../run-states";
 import { usePanelCovers } from "./panel-covers";
 import {
   askInPanel,
@@ -54,8 +55,6 @@ import { usePanelScope, useWatchPageSelection } from "./usePanelScope";
 export const PANEL_ID = "going-side-panel";
 
 const PAGE_ID = "main-content";
-
-const HISTORY_PATH = "/command-bar";
 
 const ASK_PLACEHOLDER = "Ask a follow-up…";
 
@@ -172,7 +171,7 @@ function PanelBody({
             typed: taking.words,
           };
           keepRun(kept);
-          askOpenRun(made.id, "panel");
+          askOpenRun(made.id, "panel", true);
         },
         (error: unknown) => {
           setFailed(errorWords(error, START_FAILED));

@@ -334,6 +334,29 @@ test("an applied plan's title gives the time its run ended, in the turn and as a
   }
 });
 
+test("a run whose sign-in ended while it made the changes says so in its status, with what it made", async () => {
+  const bar = openBar();
+  try {
+    await approve(bar);
+    const rows = threeRows.map((row, at) => ({
+      ...row,
+      state: at === 0 ? ("done" as const) : ("approved" as const),
+    }));
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(rows, { state: "approved" }),
+      state: "stopped",
+      stop_reason: "SESSION_ENDED: the person this run acts for signed out",
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "stopped" });
+    expect(statusNow().textContent).toBe(
+      "Stopped because your sign-in ended. Made 1 of 3 changes."
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a follow-up after Made 3 changes keeps that result and its Undo above the new turn", async () => {
   const bar = openBar();
   bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({ lines: [], run: "run-1" }));
