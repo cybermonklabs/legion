@@ -2726,7 +2726,7 @@ esac
                     self.assertRegex(output.get("version", ""), r'^\d+\.\d+\.\d+$',
                                      f"expected semver version, got: {result.stdout}")
                     logged = npm_calls.read_text().strip().splitlines()
-                    self.assertEqual(logged, ["view --json --prefer-online @sjawhar/claude-envoy version"],
+                    self.assertEqual(logged, ["view --json --prefer-online @sjawhar/claude-envoy versions"],
                                      f"npm stub called with wrong args: {logged}")
 
     def test_untagged_cipher_package_plans_from_its_tracked_layout(self):
@@ -3127,7 +3127,7 @@ esac
                 logged = npm_calls.read_text().strip().splitlines()
                 self.assertEqual(
                     logged,
-                    ["view --json --prefer-online @sjawhar/pi-envoy version"],
+                    ["view --json --prefer-online @sjawhar/pi-envoy versions"],
                     f"npm stub called with wrong args: {logged}")
 
     def test_erroneous_pack_decision_rejected(self):

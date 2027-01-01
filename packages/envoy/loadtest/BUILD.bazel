@@ -237,6 +237,7 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/meaningwork",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
@@ -307,6 +308,7 @@ go_test(
 )
 
 # gazelle:exclude mentions_test.go
+# gazelle:exclude metrics_acquire_test.go
 # gazelle:exclude metrics_test.go
 # gazelle:exclude schedule_test.go
 # keep
@@ -315,10 +317,15 @@ go_test(
     size = "small",
     srcs = [
         "mentions_test.go",
+        "metrics_acquire_test.go",
         "metrics_test.go",
         "schedule_test.go",
     ],
     embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/metrics",
+    ],
 )
 
 go_binary(
@@ -559,6 +566,7 @@ go_test(
     embed = [":loadtest_lib"],
     env = LOADTEST_ENV,  # keep
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,
     tools = [
         "tar",

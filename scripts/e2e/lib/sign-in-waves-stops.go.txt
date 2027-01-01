@@ -1,0 +1,248 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	wavesStopAfter    = time.Second
+	wavesProbeEvery   = 10 * time.Millisecond
+	wavesSlowCommit   = 10 * time.Millisecond
+	wavesSlowCommitIn = 3 * time.Second
+)
+
+// wavesServer is the one PostgreSQL server of all sides. A commit of the driver's own every 10 ms shows how
+// long a commit takes at each moment.
+type wavesServer struct {
+	control *pgx.Conn
+	mu      sync.Mutex
+	probes  []wavesProbe
+}
+
+type wavesProbe struct {
+	at   time.Time
+	took time.Duration
+}
+
+type wavesStop struct {
+	began, ended time.Time
+	err          error
+}
+
+func newWavesServer(t *testing.T) *wavesServer {
+	t.Helper()
+	connect := func() *pgx.Conn {
+		conn, err := pgx.Connect(t.Context(), os.Getenv("LEGION_TEST_PG_DSN"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	s := &wavesServer{control: connect()}
+	if _, err := s.control.Exec(t.Context(), `create table if not exists waves_probe (number int)`); err != nil {
+		t.Fatal(err)
+	}
+	s.requireDurableCommits(t)
+	probing, ctx, ended := connect(), t.Context(), make(chan struct{})
+	go func() {
+		defer close(ended)
+		for ctx.Err() == nil {
+			at := time.Now()
+			if _, err := probing.Exec(ctx, `insert into waves_probe values (1)`); err != nil {
+				if ctx.Err() == nil {
+					t.Errorf("the driver's own commit: %v", err)
+				}
+				return
+			}
+			s.mu.Lock()
+			s.probes = append(s.probes, wavesProbe{at, time.Since(at)})
+			s.mu.Unlock()
+			testwait.Pause(wavesProbeEvery)
+		}
+	}()
+	t.Cleanup(func() {
+		<-ended
+		if err := s.commits(false); err != nil {
+			t.Errorf("let the commits go on: %v", err)
+		}
+	})
+	return s
+}
+
+// slowCommits is how long the driver's own commits of 10 ms or more took together in the wave's first 3 s,
+// without those that the stop made slow.
+func (s *wavesServer) slowCommits(began time.Time, stop wavesStop) (sum time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.probes {
+		inTheStop := !stop.ended.IsZero() && p.at.Before(stop.ended.Add(20*time.Millisecond)) && p.at.Add(p.took).After(stop.began.Add(-30*time.Millisecond))
+		if p.took >= wavesSlowCommit && !inTheStop && !p.at.Before(began) && p.at.Before(began.Add(wavesSlowCommitIn)) {
+			sum += p.took
+		}
+	}
+	return sum
+}
+
+// longestCommit is the longest of the driver's own commits that were under way between from and to: how long
+// the commits really stood still.
+func (s *wavesServer) longestCommit(from, to time.Time) (longest time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.probes {
+		if p.at.Before(to) && p.at.Add(p.took).After(from) {
+			longest = max(longest, p.took)
+		}
+	}
+	return longest
+}
+
+type wavesCounters struct{ commits, syncs, cpu int64 }
+
+func (s *wavesServer) counters(t *testing.T) (now wavesCounters) {
+	t.Helper()
+	if err := s.control.QueryRow(t.Context(), `select (select sum(xact_commit)::bigint from pg_stat_database),
+		(select coalesce(sum(fsyncs), 0)::bigint from pg_stat_io where object = 'wal'),
+		coalesce((regexp_match(pg_read_file('/sys/fs/cgroup/cpu.stat', true), '(?n)^usage_usec (\d+)'))[1]::bigint / 1000, 0)`).
+		Scan(&now.commits, &now.syncs, &now.cpu); err != nil {
+		t.Fatal(err)
+	}
+	return now
+}
+
+// commits stops every commit of the server, or lets them go on. A stopped commit waits after its own flush
+// for a standby that does not exist, as it would for a disk that does not answer. Reads go on.
+func (s *wavesServer) commits(stop bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	setting := `alter system reset synchronous_standby_names`
+	if stop {
+		setting = `alter system set synchronous_standby_names = 'waves_stop'`
+	}
+	for _, statement := range []string{setting, `select pg_reload_conf()`} {
+		if _, err := s.control.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	for {
+		var waiting bool
+		if err := s.control.QueryRow(ctx, `select exists(select from pg_stat_activity where wait_event = 'SyncRep')`).Scan(&waiting); err != nil {
+			return fmt.Errorf("no commit followed %q: %w", setting, err)
+		}
+		if waiting == stop {
+			return nil
+		}
+		testwait.Pause(time.Millisecond)
+	}
+}
+
+// standStill stops the commits for length, a second after its call.
+func (s *wavesServer) standStill(length time.Duration) (stop wavesStop) {
+	if length == 0 {
+		return stop
+	}
+	testwait.Pause(wavesStopAfter)
+	if stop.err = s.commits(true); stop.err != nil {
+		return stop
+	}
+	stop.began = time.Now()
+	testwait.Pause(length)
+	stop.err, stop.ended = s.commits(false), time.Now()
+	return stop
+}
+
+// run makes the waves of plan. The side that begins changes with each turn, so that no side always has the
+// server at the same moment of its own work.
+func (s *wavesServer) run(t *testing.T, plan string, sides []*wavesSide, rounds int, hangs []time.Duration) {
+	t.Helper()
+	switch plan {
+	case "stops":
+		for turn := range rounds {
+			for h, hang := range hangs {
+				for _, kind := range []string{wavesNew, wavesKnown, wavesOver} {
+					for i := range sides {
+						sides[(turn+h+i)%len(sides)].measured(t, s, kind, turn, hang)
+					}
+				}
+			}
+		}
+	case "alone":
+		for turn := range rounds {
+			for _, hang := range hangs {
+				s.alone(t, sides, turn, hang)
+			}
+		}
+	default:
+		t.Fatalf("unknown plan %q", plan)
+	}
+}
+
+// alone signs in with one session after another, on every side at once, each while the commits stand still
+// for hang from before it began.
+func (s *wavesServer) alone(t *testing.T, sides []*wavesSide, turn int, hang time.Duration) {
+	t.Helper()
+	for _, side := range sides {
+		side.prepare(t, wavesNew)
+	}
+	for _, kind := range []string{wavesNew, wavesKnown, wavesOver} {
+		if kind == wavesOver {
+			for _, side := range sides {
+				side.prepare(t, wavesOver)
+			}
+		}
+		from, took, refused := time.Now(), make([][]time.Duration, len(sides)), make([]int, len(sides))
+		for index := range min(20, len(sides[0].sessions)) {
+			if hang != 0 {
+				if err := s.commits(true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var signing sync.WaitGroup
+			connections := make([]net.Conn, len(sides))
+			for i, side := range sides {
+				signing.Go(func() {
+					began := time.Now()
+					var err error
+					for connections[i], err = side.signIn(t.Context(), side.sessions[index]); err != nil; connections[i], err = side.signIn(t.Context(), side.sessions[index]) {
+						if refused[i]++; refused[i] > 200 {
+							t.Errorf("%s: a session alone does not get in: %v", side.name, err)
+							return
+						}
+						testwait.Pause(100 * time.Millisecond)
+					}
+					took[i] = append(took[i], time.Since(began))
+				})
+			}
+			if hang != 0 {
+				testwait.Pause(hang)
+				if err := s.commits(false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			signing.Wait()
+			if t.Failed() {
+				t.FailNow()
+			}
+			for _, connection := range connections {
+				_ = connection.Close()
+			}
+		}
+		longest := s.longestCommit(from, time.Now())
+		for i, side := range sides {
+			slices.Sort(took[i])
+			wavesEmit(t, map[string]any{"kind": "alone", "side": side.name, "wave": kind, "turn": turn, "hang_ms": hang.Milliseconds(), "sessions": len(took[i]), "refused": refused[i],
+				"longest_commit_ms": longest.Milliseconds(), "median_ms": took[i][len(took[i])/2].Milliseconds(), "last_ms": took[i][len(took[i])-1].Milliseconds()})
+		}
+	}
+}

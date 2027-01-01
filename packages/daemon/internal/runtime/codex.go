@@ -35,7 +35,9 @@ const (
 	CodexPodTokenFile          = "/var/run/operator/token"
 	CodexRepositoryVariable    = "LEGION_CODEX_REPOSITORY"
 	// CodexTagsCommandVariable is the operator's shell command whose output a Codex launch sends as the gateway's
-	// x-litellm-tags request header. The launch runs it once, in its own environment, before Codex starts.
+	// x-litellm-tags request header. The launch runs it once, in its own environment (LEGION_ISSUE, LEGION_ROLE,
+	// LEGION_TREE and OTEL_RESOURCE_ATTRIBUTES among it), before Codex starts, and Codex sends the header with every
+	// Responses request, a fresh launch's and a resume's alike. A command that prints nothing sends no header.
 	CodexTagsCommandVariable = "LEGION_CODEX_TAGS_COMMAND"
 	// CodexTagsVariable holds that output for Codex's env_http_headers; the launch sets it and nothing else may.
 	CodexTagsVariable = "LEGION_CODEX_TAGS"
@@ -319,6 +321,8 @@ use_legacy_landlock = false
 enabled = true
 wait_agent_enabled = true
 non_code_mode_only = false
+[tools.experimental_request_user_input]
+enabled = false
 [permissions.legion_worker]
 extends = ":workspace"
 [permissions.legion_worker.network]

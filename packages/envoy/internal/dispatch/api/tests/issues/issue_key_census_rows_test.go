@@ -117,8 +117,6 @@ func issueKeyBodyRows() []issueKeyRow {
 		issueKeyValid(issueKeyRefused("PATCH /api/v1/issues/{key}", "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"}))),
 		issueKeyRefused("POST /api/v1/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 		issueKeyRefused("POST /api/v1/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
-		issueKeyAnswered("POST /api/v1/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
-		issueKeyAnswered("POST /api/v1/issues/{key}/lenses", "triggered_by", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"triggered_by": "dispatch://$"})),
 		issueKeyRefused("POST /api/v1/issues/{key}/results", "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
 			setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
 		issueKeyAnswered("POST /api/v1/issues/{key}/results/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
@@ -267,7 +265,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 		t.Helper()
 		project, request := issueBase(t, tour, route)
 		key := request.Path["key"]
-		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+key+"/lenses",
+		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+key+"/lenses",
 			map[string]any{"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem}, "alice")
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())
@@ -325,9 +323,6 @@ func issueKeyPathRows() []issueKeyRow {
 		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": check}),
 		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
 		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/settle", map[string]any{}),
-		issueKeyPathRow("POST /api/v1/issues/{key}/lenses", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, func(unborn string) any {
-			return map[string]any{"on": "dispatch://" + unborn + "/spec", "kind": "trade-off"}
-		})),
 		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath,
 			issueKeyFixedBody(map[string]any{"name": "notes.md", "content": "A note on an issue not yet created."}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("slug", "spec"),
