@@ -225,6 +225,10 @@ The four share one module, which pins their dependency versions, and one image; 
   A message that a listener handed over is judged by the name that it was first published on too, and one that does not tell that name goes only to a session that may see every project.
   `logread` reads the log in order, `copywrite` writes the conditional copies, and `state` keeps the rows, marks, places, claims, notes and loss values and says what a list entry changes in a row.
   `owner` claims the slices of one process and ends those of a dead one, and `followers` answers who follows a topic.
+  `slice` runs one slice under one claim: what a takeover reads and proves before the first copy, then the copies, the rows and the log place.
+  `look` says whether the log and the mailboxes still hold what fan-out knows from its own work, and `signkey` judges the note with which a confirmed loss stops every slice.
+  `oldlog` gives the sessions that are behind their mail, beside the slice's main reading.
+  `notice` wakes absent sessions, and `metrics` serves how late each slice is and why one stands still.
   No program runs these packages yet.
   Copies of one session stay ordered while unrelated sessions proceed independently.
   A higher number in a mailbox never proves that a message was served: only the message's own copy for that stay does, under whatever log identity it stands, or a gap of the same stay and log that covers it.
