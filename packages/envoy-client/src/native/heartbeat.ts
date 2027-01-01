@@ -1,6 +1,7 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import type { SessionNotice } from "./host";
+import { NAMED_MIN_MS } from "./wait";
 
 const AGAIN_FIRST_MS = 2_000;
 const AGAIN_MAX_MS = 30_000;
@@ -12,7 +13,7 @@ const STANDS = { silent: false, refused: false, unfit: undefined } as const;
 
 export type HeartbeatEvent =
   | { readonly kind: "up" | "down" | "no-rights" | "time" }
-  | { readonly kind: "end" }
+  | { readonly kind: "end"; readonly hurriesUntil?: number | undefined }
   | { readonly kind: "beat-by"; readonly at: number }
   | { readonly kind: "answer"; readonly beat: number; readonly answer: HeartbeatAnswer };
 
@@ -34,9 +35,10 @@ export interface Heartbeat {
   readonly open: Sent | undefined;
   readonly presences: readonly Sent[];
   readonly endsFrom: number;
+  readonly hurriesUntil: number;
   readonly nextAt: number;
   readonly againAt: number | undefined;
-  readonly mailAt?: number;
+  readonly mailAt?: number | undefined;
   readonly notBefore: number;
   readonly tries: number;
   readonly since: number | undefined;
@@ -64,6 +66,7 @@ export function newHeartbeat(): Heartbeat {
     open: undefined,
     presences: [],
     endsFrom: 0,
+    hurriesUntil: 0,
     nextAt: 0,
     againAt: undefined,
     notBefore: 0,
@@ -91,6 +94,7 @@ export function heartbeatStep(
     now
   );
   const isEnd = state.ending !== "no";
+  const hurries = isEnd && now < state.hurriesUntil;
   const again = state.againAt !== undefined && now >= state.againAt;
   const regularAt = Math.max(state.nextAt, state.notBefore) - (again ? AGAIN_FIRST_MS : 0);
   const isRegular = !isEnd && now >= regularAt;
@@ -98,7 +102,7 @@ export function heartbeatStep(
     !isEnd && state.mailAt !== undefined && now >= Math.max(state.mailAt, state.notBefore);
   let send: HeartbeatStep["send"];
   if (state.up && state.ending !== "done" && (isRegular || again || mailDue)) {
-    const tries = state.tries + 1;
+    const tries = hurries ? 0 : state.tries + 1;
     const beat = state.beats + 1;
     send = { beat, end: isEnd };
     state = {
@@ -107,7 +111,7 @@ export function heartbeatStep(
       open: { beat, at: now },
       presences: isEnd ? state.presences : [...state.presences, { beat, at: now }],
       tries,
-      againAt: isEnd ? now + END_AGAIN_MS : Math.max(now + wait(tries, random), state.notBefore),
+      againAt: hurries ? now + END_AGAIN_MS : Math.max(now + wait(tries, random), state.notBefore),
       mailAt: undefined,
       since: state.since ?? now,
       nextAt: isRegular ? now + SESSION_HEARTBEAT_MS : state.nextAt,
@@ -159,10 +163,19 @@ function taken(
       return { ...state, up: false, open: undefined, since: state.since ?? now };
     case "no-rights":
       return { ...state, up: false, open: undefined, since: undefined };
-    case "end":
-      return state.ending === "no"
-        ? { ...state, ending: "yes", open: undefined, endsFrom: state.beats + 1, againAt: now }
-        : state;
+    case "end": {
+      const { hurriesUntil = Infinity } = event;
+      return state.ending === "yes"
+        ? { ...state, hurriesUntil }
+        : {
+            ...state,
+            ending: "yes",
+            hurriesUntil,
+            open: undefined,
+            endsFrom: state.beats + 1,
+            againAt: now,
+          };
+    }
     case "answer": {
       const { answer, beat } = event;
       const presences = state.presences.filter((sent) => sent.beat !== beat);
@@ -178,6 +191,8 @@ function taken(
       if (beat !== open?.beat) {
         const sent = state.presences.find((one) => one.beat === beat);
         const isInTime = sent !== undefined && now < sent.at + ANSWER_MAX_MS;
+        if (isInTime && answer.result === "unavailable")
+          return { ...named(state, answer.retry_after_ms, now), presences };
         const isNewest = since !== undefined && beat > refusedBeat;
         const stands = isInTime && isNewest && answer.result === "stands";
         if (!stands) return { ...state, presences, refusedBeat };
@@ -186,15 +201,9 @@ function taken(
       }
       if (answer.result === "unavailable") {
         if (now >= open.at + ANSWER_MAX_MS) return state;
-        const named = Math.min(answer.retry_after_ms, AGAIN_MAX_MS);
-        const notBefore = Math.max(state.notBefore, now + named);
-        return {
-          ...state,
-          open: undefined,
-          presences,
-          againAt: Math.max(now + wait(state.tries, random), notBefore),
-          notBefore,
-        };
+        const againAt = now + wait(state.tries, random);
+        const next = named({ ...state, againAt }, answer.retry_after_ms, now);
+        return { ...next, open: undefined, presences };
       }
       const quiet = {
         ...state,
@@ -239,6 +248,17 @@ export function isAwaited(state: Heartbeat, beat: number): boolean {
   if (state.ending === "done") return false;
   if (state.ending === "yes" && beat >= state.endsFrom) return true;
   return beat === state.open?.beat || state.presences.some((sent) => sent.beat === beat);
+}
+
+function named(state: Heartbeat, ms: number, now: number): Heartbeat {
+  const until = now + Math.min(Math.max(ms, NAMED_MIN_MS), AGAIN_MAX_MS);
+  const notBefore = Math.max(state.notBefore, until);
+  const { againAt } = state;
+  return {
+    ...state,
+    notBefore,
+    ...(againAt === undefined ? {} : { againAt: Math.max(againAt, notBefore) }),
+  };
 }
 
 function wait(tries: number, random: () => number): number {

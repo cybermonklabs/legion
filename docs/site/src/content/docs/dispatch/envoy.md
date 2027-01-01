@@ -56,8 +56,8 @@ notifications.github.<owner>.<repo>.pr.<n>.mention    comments that mention the 
 notifications.github.<owner>.<repo>.pr.<n>.checks     a commit's checks have all finished
 notifications.github.<owner>.<repo>.merge_group      queue group checks requested or destroyed
 notifications.github.<owner>.<repo>.repository       repository lifecycle or visibility
-notifications.github.unknown.unknown.installation   installation deleted or suspended
-notifications.github.unknown.unknown.installation_repositories  repositories removed
+notifications.github.unknown.unknown.installation   installation created, deleted, suspended, unsuspended or its new permissions accepted
+notifications.github.unknown.unknown.installation_repositories  repositories added or removed
 notifications.github.unknown.unknown.github_app_authorization   authorization revoked
 notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
@@ -71,8 +71,9 @@ notifications.github.<owner>.<repo>.body                     a pull request, rev
 
 With `ENVOY_GITHUB_REPOSITORY_CACHE=on`, the webhook listener publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
 The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
-The daemon subscribes to this subject so it can recheck the affected value on demand.
+The daemon subscribes to this subject so it can recheck the affected value on demand, and passes each notice to the repository's cache, which fetches from GitHub on it.
 While the setting is unset, nothing is published there, and the daemon learns of the change when what it knows is old enough to be checked again: 30 minutes for the head of a branch, and 24 hours for a repository's default branch or a new name.
+A repository cache then fetches when an issue pod names a tip it lacks, or one hour after its last fetch.
 
 An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
 names that kind in the kind position, the token after the repository. For example,
@@ -244,15 +245,15 @@ Repository authority events use numeric repository ids, not repository names, to
 The supported repository actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 The payload carries `kind`, `action`, `repository_id`, current `repo` and optional `installation_id`, all as strings.
 Installation events carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
-Their actions are `deleted`, `suspend` and, for `installation_repositories`, `removed`.
-If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and Dispatch invalidates every repository.
-The listener publishes no action that grants the App authority: `installation` `created`, `new_permissions_accepted` and `unsuspend`, and `installation_repositories` `added`.
-Dispatch ends no authority on such an event.
+Their actions are `deleted`, `suspend`, `created`, `new_permissions_accepted` and `unsuspend`, and, for `installation_repositories`, `removed` and `added`; `added` lists `repositories_added`.
+If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and the event names every repository of the installation.
+On such an event for an action that ends authority, Dispatch invalidates every repository.
+The actions `created`, `new_permissions_accepted`, `unsuspend` and `added` grant the App authority: on them Dispatch ends no authority, invalidates nothing and writes nothing.
 An authorization revocation carries the sender's numeric `github_user_id`.
 
 The listener publishes one envelope per delivery through the existing JetStream path.
 Unknown delivery fields do not change its meaning, and unsupported actions publish nothing.
-Dispatch records delivery deduplication and durable invalidation before it acknowledges the message.
+For an action that ends authority, Dispatch records delivery deduplication and durable invalidation before it acknowledges the message.
 A failed durable write is retried.
 Neither a publicized event nor a delayed event grants source access.
 The `dispatch_github_authority` notification prompts hot-cache eviction, with durable generation checks after a reconnect.
@@ -383,36 +384,40 @@ left.
 
 A head's settlement has a bound of its own, 983,040 bytes, and lists each current run and the id of
 each replaced one. A head with several thousand check runs can pass it while its packed record still
-fits. The listener shortens no settlement to make it fit, so such a head gets none at all, not even
-one that gives each check name's newest run alone. The listener measures the settlement when it
-publishes it, not when it records a delivery: while one workflow run's start is not recorded yet, no
-run of its jobs' names counts as replaced, so the settlement lists each of them in full. Past the
-bound the listener logs `checks settlement refused` and keeps the refused state's hash in the record
-as `refused_hash`. The record still takes every later delivery, and the listener tries the
-settlement again once what it reports changes: the head's current runs, suites or statuses, its list
-of runs becoming whole, or the merge window's result. While the record lacks a workflow run's start
-or attempt, the listener asks Dispatch to read the head, at the growing pauses of a held head.
+fits. The listener shortens no settlement to make it fit, so such a head gets no further one, not even
+one that gives each check name's newest run alone. A settlement published before stays the head's
+last, and can say that every check passed although one has failed since. The listener measures the
+settlement when it publishes it, not when it records a delivery: while one workflow run's start is
+not recorded yet, no run of its jobs' names counts as replaced, so the settlement lists each of them
+in full. Past the bound the listener logs `checks settlement refused` and keeps the refused state's
+hash in the record as `refused_hash`. The record still takes every later delivery, and the listener
+tries the settlement again once what it reports changes: the head's current runs, suites or
+statuses, its list of runs becoming whole, or the merge window's result. While the record lacks a
+workflow run's start or attempt, or its list of runs is not whole, the listener asks Dispatch to read
+the head, at the growing pauses of a held head.
 
 Where the packed record would pass its bound, or the list takes more than 4 MiB unpacked and so is
-not packed, the record keeps none of the delivery's observation and is marked overflowed; where the
+not packed, the record keeps none of the delivery's observation and is marked overflowed. Where the
 mark itself would pass the bound, the record also drops its run history, which no reader reads from
-an overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
-bytes, to at most 393,234 bytes. The bucket sets no value limit of its own, and the NATS server's
-`max_payload` is 1,048,576 bytes. A claim of a settlement and Dispatch's hold of a verify request
-are writes of the record too: one that would take it past its bound marks it overflowed in the same
-way, publishes nothing and logs `ci record refused a settlement's mark past its bound` once. A
-delivery's refusal logs `github ci record refused` (or its `suite`, `suite event` or
-`status` form), the line the webhook-refused alarm counts, whose error names the record's key,
-`<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery
-of it would meet the same full record. A redelivery that meets the refusal again logs the line
-behind `redelivery <delivery>: `, which the alarm does not count, so the alarm counts each
-delivery's first refusal only. An overflowed record refuses in the same way each later
+an overflowed record, and may then pass the bound by the mark's 18 bytes, to at most 393,234 bytes.
+A record that is larger still, as one stored before this bound can be, is emptied: its checks,
+suites, statuses and claim go too, and it keeps its head, its overflow and webhook marks, and its
+count of settlements. The bucket sets no value limit of its own, and the NATS server's `max_payload`
+is 1,048,576 bytes. A claim of a settlement and Dispatch's hold of a verify request are writes of
+the record too: one that would take it past its bound marks it overflowed in the same way, publishes
+nothing and logs `ci record refused a settlement's mark past its bound` once. A delivery's refusal
+logs `github ci record refused` (or its `suite`, `suite event` or `status` form), the line the
+webhook-refused alarm counts, whose error names the record's key,
+`<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery of it
+would meet the same full record. A redelivery that meets the refusal again logs the line behind
+`redelivery <delivery>: `, which the alarm does not count, so the alarm counts each delivery's first
+refusal only. An overflowed record refuses in the same way each later
 write that would change it; a refused job-attempt or dropped-run note logs `github CI job attempt
 refused` or `github dropped CI run note refused`, which the alarm also counts, and the note still
-goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no
-whole run list, and the record stays overflowed until the bucket's age limit removes it, 7 days
-after its last write, or the pull request gets a new head. A size refusal from NATS itself leaves
-no mark and answers `503`, so a redelivery can store the delivery once NATS accepts it.
+goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no whole
+run list, and the record stays overflowed until the bucket's age limit removes it, 7 days after its
+last write, or the pull request gets a new head. A size refusal from NATS itself leaves no mark and
+answers `503`, so a redelivery can store the delivery once NATS accepts it.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
 record's `github ci record failed: <error>`), names after the error the delivery, its event and,
@@ -623,11 +628,13 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
-  that issue. A message a person sends to one session reaches only that session. Dispatch reads the
-  claim's holder and the route when it sends the copy. With `DISPATCH_RECIPIENTS_AT_COMMIT=on` the
-  write records both at the event's commit instead, so a copy sent after the claim or the route
-  changed hands still reaches the session the write recorded. A role route's copy reaches whoever
-  holds the role when the copy is delivered.
+  that issue. A message a person sends to one session reaches only that session.
+  Dispatch reads the claim's holder and the route when it sends the copy.
+  With `DISPATCH_RECIPIENTS_AT_COMMIT=on` the write instead records at the event's commit every session that the event goes to, whatever the reason.
+  A recorded session still gets that copy when, before Dispatch sends it, the session unfollowed the ask, left the comment's thread, or lost the issue's claim or its route.
+  With either value, an edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
+  A role route's copy reaches whoever holds the role when the copy is delivered.
+  In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 
@@ -685,18 +692,15 @@ The results routes report failures they encounter when they read CI, regardless 
 A reset of the event log publishes no state again: until a check's next event, only a change of its
 state counts as a change.
 
-A release of Dispatch that withheld the event still stored
-each state, and the first start of a release that appends it publishes one event for each of
-those stored states. None of them is a change anybody made then, so each such event carries
-`quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
-shown it. A check's state of no result (`state: no`, `reason: no_result`) before any CI run of the
-check ended at the head carries `quiet: true` the same way where the check held no state at the
-head, as each check of a push's new head does and as a check a version of the Verification
-document adds does at each open head, or where the check already held a state of no result there:
-it tells a session of no change it can act on. A state of no result that replaces a pass, a fail
-or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `skipped`,
-`cancelled`), is not quiet. The `yes` of a check new at a head that already holds states, as a
-check a version of the Verification document adds is, carries `quiet: true` too, since a check
+Some `check.state_changed` events carry `quiet: true` in the payload and the envelope, and a session
+subscribed to the issue's topic is not shown them. A check's state of no result (`state: no`,
+`reason: no_result`) before any CI run of the check ended at the head is quiet where the check
+held no state at the head, as each check of a push's new head does and as a check a version of the
+Verification document adds does at each open head, or where the check already held a state of no
+result there: it tells a session of no change it can act on. A state of no result that replaces a
+pass, a fail or `unknown`, or that follows a CI run that ended proving nothing (`neutral`,
+`skipped`, `cancelled`), is not quiet. The `yes` of a check new at a head that already holds states,
+as a check a version of the Verification document adds is, carries `quiet: true` too, since a check
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
 form (`check: null`) there. The form is quiet unless the removal can make the head ready.

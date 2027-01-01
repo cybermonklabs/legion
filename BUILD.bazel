@@ -149,6 +149,7 @@ _MAIN_CACHE_PHASES = [
         data = [
             ".github/scripts/build-service.sh",
             ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-collect-test-reports.py",
             ".github/scripts/ci-disk-floor.py",
             ".github/scripts/ci-failed-targets.py",
             ".github/scripts/ci-larger-parts.py",
@@ -240,6 +241,7 @@ tool_harness_test(
         data = [
             ".github/scripts/build-service.sh",
             ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-collect-test-reports.py",
             ".github/scripts/ci-disk-floor.py",
             ".github/scripts/ci-failed-targets.py",
             ".github/scripts/ci-oom-kills.sh",
@@ -247,6 +249,7 @@ tool_harness_test(
             ".github/scripts/ci-package-results.py",
             ".github/scripts/ci-required.py",
             ".github/scripts/ci_build_and_test_test.py",
+            ".github/scripts/ci_concurrency_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
             ".github/workflows/ci.yaml",
         ] + glob([".github/scripts/ci-steps/*.sh"]),

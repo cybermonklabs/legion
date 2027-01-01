@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/privacy-state/acks/{store}", Caller: core.CallerRule{Kind: core.CallerPrivacyStoreForAPI},
+		Method: http.MethodPut, Pattern: "/projects/{key}/privacy-state/acks/{store}", Caller: core.CallerRule{Kind: core.CallerPrivacyStoreForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, PrivacyStoresReach: true,
 		Description: "Record a listed store's acknowledgement at the project's open privacy revision. " +
 			"Send held when access is held, or none when the store holds no data for the project. " +
@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoRequestKey: true,
 		GoingExempt:  "a listed store acknowledges the project's privacy revision itself, which no agent's command does",
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal,
 			{Condition: apicode.PrivacyAckHeldInvalid, Code: apicode.InvalidBody},
 		},
 		RefusalForm: core.RefusalProblem,

@@ -184,6 +184,7 @@ type copyBodyText struct {
 	MentionDedupeKeys map[string]string `json:"mention_dedupe_keys"`
 	OriginSubject     string            `json:"origin_subject"`
 	OriginProject     string            `json:"origin_project"`
+	ProtectedProjects []string          `json:"protected_projects"`
 	Body              string            `json:"body"`
 }
 

@@ -154,7 +154,7 @@ func readTokenAnswer(r *recordReader) TokenAnswer {
 		Scope:             r.visibleText("scope", TokenAnswerScopeMaxBytes, "a canonical scope"),
 		ReadOnly:          r.boolean("read_only"),
 		ApproveOnly:       r.boolean("approve_only"),
-		Projects:          readProjects(r, math.MaxInt),
+		Projects:          readProjects(r, "projects", math.MaxInt),
 		BindingGeneration: r.integer("binding_generation", JSONSequenceMax),
 		OnBehalfOf:        r.matching("on_behalf_of", ValidOnBehalfOf, onBehalfOfRule),
 	}
@@ -167,13 +167,13 @@ func readTokenAnswer(r *recordReader) TokenAnswer {
 	return a
 }
 
-func readProjects(r *recordReader, max int) []string {
+func readProjects(r *recordReader, key string, max int) []string {
 	if r.failed() != nil {
 		return nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(r.fields["projects"]))
+	decoder := json.NewDecoder(bytes.NewReader(r.fields[key]))
 	if open, _ := decoder.Token(); open != json.Delim('[') {
-		r.fail("projects is not a list")
+		r.fail("%s is not a list", key)
 		return nil
 	}
 	projects := []string{}
@@ -181,11 +181,11 @@ func readProjects(r *recordReader, max int) []string {
 		var project string
 		switch {
 		case len(projects) == max:
-			r.fail("projects holds more than %d keys", max)
+			r.fail("%s holds more than %d keys", key, max)
 		case decoder.Decode(&project) != nil || !projectKeyPattern.MatchString(project):
-			r.fail("projects holds no project key")
+			r.fail("%s holds no project key", key)
 		case len(projects) > 0 && projects[len(projects)-1] >= project:
-			r.fail("projects is not sorted and unique")
+			r.fail("%s is not sorted and unique", key)
 		}
 		if r.failed() != nil {
 			return nil

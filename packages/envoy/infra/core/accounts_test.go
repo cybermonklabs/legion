@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/natslayout/verify"
-	"github.com/sjawhar/envoy/topology"
 )
 
 var updateStepGoldens = flag.Bool("update-step-goldens", false, "rewrite the step renders' goldens in testdata")
@@ -309,16 +308,12 @@ func requireImportsAreDeclared(t *testing.T, l natslayout.Layout, text string) {
 			got := services[k]
 			require.Equal(t, want.From, got.from, "%s's import of %s", declared.Name, want.Subject)
 			require.Equal(t, want.Subject, got.subject, "%s's service import %d", declared.Name, k)
-			require.Equal(t, want.LocalSubject(), got.local, "%s's import of %s arrives on another subject than the declaration's", declared.Name, want.Subject)
+			require.Equal(t, want.Subject, got.local, "%s's import of %s arrives under another name", declared.Name, want.Subject)
 		}
 	}
 }
 
-// Each rendered service import's local subject is the one its declaration names: its own subject
-// for a same-name import, its alias for an alias. So the render adds no alias the declaration does
-// not hold, and drops none it does: on each step's production render, and on the containment render
-// from fixture context-source rows, which hold the epoch consumer's two aliases.
-func TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias(t *testing.T) {
+func TestEveryRenderedServiceImportKeepsItsName(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -327,51 +322,20 @@ func TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias(t *testing.T) {
 			requireImportsAreDeclared(t, declaredStep(t, step, productionInputs(t, a.EdgeMachines)), renderedStep(t, a))
 		})
 	}
-	t.Run("context-rows", func(t *testing.T) {
-		t.Parallel()
-		a := stepRenderInput(t, natslayout.StepContainment)
-		text, err := core.RenderStep(a, contextInputs())
-		require.NoError(t, err)
-		l := declaredStep(t, natslayout.StepContainment, contextInputs())
-		requireImportsAreDeclared(t, l, text)
-		require.Contains(t, text, `"to": "`+contextInfoRow.Local+`"`, "the epoch consumer's info crosses under no alias")
-	})
 }
 
-func fixtureFlowControlLayout() natslayout.Layout {
-	first, second := contextFlowFirstRow.Local, contextFlowSecondRow.Local
-	rows := contextInputs()
+func fixtureStoreLayout() natslayout.Layout {
 	return natslayout.Layout{
 		Step:           natslayout.StepContainment,
 		CalloutAccount: natslayout.ClientsAccount,
 		Accounts: []natslayout.Account{
-			{Name: natslayout.JetStreamAccount, Why: "fixture", JetStream: &natslayout.JetStream{Streams: []string{bus.Stream}}, ServiceImports: []natslayout.ServiceImport{
-				{Subject: first, From: natslayout.StoreAccount}, {Subject: second, From: natslayout.StoreAccount},
-			}},
-			{Name: natslayout.StoreAccount, Why: "fixture", JetStream: &natslayout.JetStream{Streams: []string{"KV_envoy_context_records"}}, ServiceExports: []natslayout.ServiceExport{
-				{Subject: first, To: []string{natslayout.JetStreamAccount}}, {Subject: second, To: []string{natslayout.JetStreamAccount}},
-			}},
+			{Name: natslayout.JetStreamAccount, Why: "fixture", JetStream: &natslayout.JetStream{Streams: []string{bus.Stream}}},
+			{Name: natslayout.StoreAccount, Why: "fixture", JetStream: &natslayout.JetStream{Streams: []string{outcomesStream}}},
 			{Name: natslayout.ClientsAccount, Why: "fixture"},
 		},
-		Disjoint: []natslayout.DisjointPair{{
-			Account: natslayout.JetStreamAccount, First: first, Second: second,
-			FirstForm: "$JS.FC.KV_envoy_context_records.*.*", SecondForm: "$JS.FC._.*.KV_envoy_context_records.*.*",
-			ClientDeny: natsgrant.FlowControlDenyForms(),
-		}},
-		ContextSourceServices: rows.ContextSourceServices,
-		ContextSourceStreams:  rows.ContextSourceStreams,
 	}
 }
 
-// No subject a client or the server can publish in an account reaches two of its service imports:
-// nats-server v2.15.4 subscribes each service import and delivers a message to every subscription
-// that matches it. The render's check counts the declared imports and, in a JetStream-enabled
-// account, the server's own $JS.API.> import less the direct gets and pull next requests it drops,
-// and passes two overlapping imports only as a disjoint pair the declaration lists with a deny that
-// covers every subject both match. It passes each step's production render and the containment
-// render from fixture context-source rows; on fixture renders it refuses a same-name CONSUMER.INFO
-// import into a JetStream-enabled account (server-import) and refuses the listed flow-control pair
-// with its deny removed (deny-open).
 func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -382,33 +346,14 @@ func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 			require.NoError(t, core.DeliveryRefusal(renderedStep(t, a), deliveryInputsOf(l)))
 		})
 	}
-	t.Run("context-rows", func(t *testing.T) {
-		t.Parallel()
-		a := stepRenderInput(t, natslayout.StepContainment)
-		text, err := core.RenderStep(a, contextInputs())
-		require.NoError(t, err)
-		l := declaredStep(t, natslayout.StepContainment, contextInputs())
-		require.NotEmpty(t, l.Disjoint, "the fixture rows list the flow-control pair")
-		require.NoError(t, core.DeliveryRefusal(text, deliveryInputsOf(l)))
-	})
 
 	a := stepRenderInput(t, natslayout.StepContainment)
 	t.Run("server-import", func(t *testing.T) {
 		t.Parallel()
-		l := fixtureFlowControlLayout()
-		info := contextInfoRow.Subject
-		l.Accounts[0].ServiceImports = append(l.Accounts[0].ServiceImports, natslayout.ServiceImport{Subject: info, From: natslayout.StoreAccount})
-		l.Accounts[1].ServiceExports = append(l.Accounts[1].ServiceExports, natslayout.ServiceExport{Subject: info, To: []string{natslayout.JetStreamAccount}})
+		l := fixtureStoreLayout()
+		layoutServiceImport(t, &l, natslayout.JetStreamAccount, natslayout.StoreAccount, outcomesInfo)
 		err := core.DeliveryRefusal(unverifiedRender(t, a, l), deliveryInputsOf(l))
-		requireDeliveryFault(t, err, verify.RuleDoubleDelivery, "server-import", natslayout.JetStreamAccount, info)
-	})
-	t.Run("deny-open", func(t *testing.T) {
-		t.Parallel()
-		l := fixtureFlowControlLayout()
-		text := unverifiedRender(t, a, l)
-		l.Disjoint[0].ClientDeny = nil
-		err := core.DeliveryRefusal(text, deliveryInputsOf(l))
-		requireDeliveryFault(t, err, verify.RuleDisjointPair, "deny-cover", natslayout.JetStreamAccount, contextFlowSecondRow.Local)
+		requireDeliveryFault(t, err, verify.RuleDoubleDelivery, "server-import", natslayout.JetStreamAccount, outcomesInfo)
 	})
 }
 
@@ -462,28 +407,17 @@ type mutatedLayoutRow struct {
 	subject string
 }
 
-func layoutServiceImportOf(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceImport {
-	t.Helper()
-	a := layoutAccount(t, l, account)
-	i := slices.IndexFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == subject })
-	require.GreaterOrEqual(t, i, 0, "%s imports no service %s", account, subject)
-	return &a.ServiceImports[i]
-}
-
-func layoutServiceExportOf(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceExport {
-	t.Helper()
-	a := layoutAccount(t, l, account)
-	i := slices.IndexFunc(a.ServiceExports, func(e natslayout.ServiceExport) bool { return e.Subject == subject })
-	require.GreaterOrEqual(t, i, 0, "%s exports no service %s", account, subject)
-	return &a.ServiceExports[i]
-}
-
 func mutatedLayoutRows() []mutatedLayoutRow {
 	firstHold, containment := natslayout.StepFirstHold, natslayout.StepContainment
 	jetStream, clients, store := natslayout.JetStreamAccount, natslayout.ClientsAccount, natslayout.StoreAccount
 	mapped := func(subject string, local natslayout.Local) func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
 		return func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
 			layoutStreamImport(t, l, jetStream, clients, subject, local)
+		}
+	}
+	imported := func(subject string) func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+		return func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+			layoutServiceImport(t, l, jetStream, store, subject)
 		}
 	}
 	dispatchAllows := func(subject string) func(t *testing.T, _ *natslayout.Layout, a *core.Authorization) {
@@ -503,76 +437,28 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 		{"map-dollar-placeholder", firstHold, mapped("ordinary.*.>", natslayout.MapTo("notifications.envoy.$1.session.>")), verify.RuleProtectedStreamImport, "notifications.envoy.*.session.>"},
 		{"map-wildcard-function", firstHold, mapped("ordinary.*.>", natslayout.MapTo("notifications.envoy.{{wildcard(1)}}.session.>")), verify.RuleProtectedStreamImport, "notifications.envoy.*.session.>"},
 		{"map-partial-overlap", firstHold, mapped("ordinary.*", natslayout.MapTo("notifications.envoy.kept.$1.p1")), verify.RuleProtectedStreamImport, "notifications.envoy.kept.*.p1"},
-		{"map-context-head", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutStreamImport(t, l, store, clients, "ordinary.x", natslayout.MapTo("$KV.envoy_context_records.head.c1"))
-		}, verify.RuleProtectedStreamImport, "$KV.envoy_context_records.head.c1"},
-		{"context-source-subject-to-clients", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutStreamImport(t, l, clients, store, contextStreamRow.Subject, natslayout.SameName())
-		}, verify.RuleContextSourceCrossing, contextStreamRow.Subject},
-		{"context-source-first-flow-control-to-clients", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImport(t, l, clients, store, contextFlowFirstRow.Subject, "")
-		}, verify.RuleContextSourceCrossing, contextFlowFirstRow.Subject},
-		{"context-source-second-flow-control-to-clients", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImport(t, l, clients, store, contextFlowSecondRow.Subject, "")
-		}, verify.RuleContextSourceCrossing, contextFlowSecondRow.Subject},
-		{"context-source-info-to-clients", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImport(t, l, clients, store, contextInfoRow.Subject, "")
-		}, verify.RuleContextSourceCrossing, contextInfoRow.Subject},
-		{"context-source-reset-to-clients", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImport(t, l, clients, store, contextResetRow.Subject, "")
-		}, verify.RuleContextSourceCrossing, contextResetRow.Subject},
+		{"map-store-key", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+			layoutStreamImport(t, l, store, clients, "ordinary.x", natslayout.MapTo("$KV.envoy_role_outcomes.head.c1"))
+		}, verify.RuleJetStreamAccountImport, "$KV.envoy_role_outcomes.head.c1"},
+		{"flow-control-without-a-create", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+			layoutServiceImport(t, l, clients, store, outcomesFlowFirst)
+		}, verify.RuleFlowControlExport, outcomesFlowFirst},
+		{"flow-control-in-the-domain-form", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+			layoutServiceImport(t, l, clients, store, outcomesFlowSecond)
+		}, verify.RuleFlowControlExport, outcomesFlowSecond},
 		{"static-user-in-clickhouse", firstHold, func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
 			l.Placements = append(l.Placements, natslayout.Placement{Occupant: natslayout.Occupant{Kind: natslayout.KindStatic, User: a.Users[0].Name}, Account: natslayout.ClickHouseAccount})
 		}, verify.RuleStaticUserAccount, natslayout.KindStatic + "/example-listener"},
 		{"double-delivery-declared", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImport(t, l, clients, jetStream, "$JS.API.STREAM.INFO.*", "")
+			layoutServiceImport(t, l, clients, jetStream, "$JS.API.STREAM.INFO.*")
 		}, verify.RuleDoubleDelivery, "$JS.API.STREAM.INFO.*"},
-		{"double-delivery-server-import", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImport(t, l, jetStream, store, "$JS.API.STREAM.INFO.KV_envoy_context_records", "")
-		}, verify.RuleDoubleDelivery, "$JS.API.STREAM.INFO.KV_envoy_context_records"},
-		{"disjoint-forms-intersect", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			l.Disjoint[0].SecondForm = l.Disjoint[0].FirstForm
-		}, verify.RuleDisjointPair, contextFlowSecondRow.Local},
-		{"disjoint-deny-partial", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			l.Disjoint[0].ClientDeny = []string{"$JS.FC._.*.KV_envoy_context_records.>"}
-		}, verify.RuleDisjointPair, contextFlowSecondRow.Local},
-		{"disjoint-deny-overlap-only", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			l.Disjoint[0].ClientDeny = []string{"$JS.FC.KV_envoy_context_records.c1.>"}
-		}, verify.RuleDisjointPair, contextFlowSecondRow.Local},
-		{"disjoint-form-uncovered", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			l.Disjoint[0].FirstForm = "$JS.FC.other.*.*"
-		}, verify.RuleDisjointPair, "$JS.FC.other.*.*"},
-		{"disjoint-extra-listing", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			pair := l.Disjoint[0]
-			pair.Account = clients
-			l.Disjoint = append(l.Disjoint, pair)
-		}, verify.RuleDisjointPair, contextFlowSecondRow.Local},
-		{"same-name-jsapi-into-js-account", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Alias = ""
-		}, verify.RuleJSAPIAlias, contextInfoRow.Subject},
-		{"same-name-reset-into-js-account", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImportOf(t, l, jetStream, contextResetRow.Subject).Alias = ""
-		}, verify.RuleDoubleDelivery, contextResetRow.Subject},
-		{"alias-under-jsapi", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Alias = "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-9"
-		}, verify.RuleJSAPIAlias, contextInfoRow.Subject},
-		{"alias-reserved-token", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Alias = "$JS.ACK.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
-		}, verify.RuleJSAPIAlias, contextInfoRow.Subject},
-		{"alias-not-js-prefix", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Alias = "envoyctx.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
-		}, verify.RuleJSAPIAlias, contextInfoRow.Subject},
-		{"alias-names-local-stream", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Alias = "$JS.envoyctx.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ctx-epoch-1"
-		}, verify.RuleJSAPIAlias, contextInfoRow.Subject},
-		{"alias-protected", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Alias = "notifications.envoy.authority.cinfo"
-		}, verify.RuleJSAPIAlias, contextInfoRow.Subject},
-		{"alias-maps-wide", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			wide := "$JS.API.CONSUMER.INFO.KV_envoy_context_records.*"
-			layoutServiceImportOf(t, l, jetStream, contextInfoRow.Subject).Subject = wide
-			layoutServiceExportOf(t, l, store, contextInfoRow.Subject).Subject = wide
-		}, verify.RuleJSAPIAlias, "$JS.API.CONSUMER.INFO.KV_envoy_context_records.*"},
+		{"double-delivery-server-import", containment, imported("$JS.API.STREAM.INFO." + outcomesStream), verify.RuleDoubleDelivery, "$JS.API.STREAM.INFO." + outcomesStream},
+		{"double-delivery-flow-control-pair", containment, func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
+			imported(outcomesFlowFirst)(t, l, a)
+			imported(outcomesFlowSecond)(t, l, a)
+		}, verify.RuleDoubleDelivery, outcomesFlowSecond},
+		{"same-name-jsapi-into-js-account", containment, imported(outcomesInfo), verify.RuleDoubleDelivery, outcomesInfo},
+		{"same-name-reset-into-js-account", containment, imported(outcomesReset), verify.RuleDoubleDelivery, outcomesReset},
 		{"static-dispatch-direct-get", firstHold, dispatchAllows("$JS.API.DIRECT.GET.ENVOY_CONTROL.>"), verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"},
 		{"static-dispatch-direct-get-key", firstHold, dispatchAllows(controlKeyGet), verify.RuleControlDirectGet, controlKeyGet},
 		{"static-dispatch-direct-get-wildcard", firstHold, dispatchAllows("$JS.API.DIRECT.GET.*.>"), verify.RuleControlDirectGet, "$JS.API.DIRECT.GET.*.>"},
@@ -580,30 +466,18 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 	}
 }
 
-// renderLayout refuses every layout the verifier refuses, naming the rule and the subject, so no
-// refused layout reaches the text a hub applies: each of the verifier's stream-import mutations, a
-// mapping by a $N placeholder and by the wildcard function among them; each context-source row
-// crossed into CLIENTS rather than Notifications; a static user forced into CLICKHOUSE; a static
-// user built on natsgrant.Dispatch whose allow reaches the control store's direct get, by its
-// key-wide pattern, a literal key under it, a wildcard over every stream's direct get and the whole
-// JetStream API, each of whose refusals is among those returned whatever other rule also refuses
-// it; and one mutation for each of the verifier's double-delivery, disjoint-pair and jsapi-alias
-// rows. Each refusal is the verifier's, never the render's own check's, so each row shows the
-// verifier judges the layout the text is written from; the check's own refusals are
-// TestTheRenderCheckRefusesEachDeliveryFault's. Each row mutates the containment cut's or the first
-// hold's declaration with the fixture context-source rows, which passes unmutated.
 func TestTheRenderRefusesWhatTheVerifierRefuses(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
 		a := stepRenderInput(t, step)
-		_, err := core.RenderLayout(a, declaredStep(t, step, contextInputs()))
-		require.NoError(t, err, "the unmutated %s declaration with the fixture rows", step)
+		_, err := core.RenderLayout(a, declaredStep(t, step, edgeInputs()))
+		require.NoError(t, err, "the unmutated %s declaration", step)
 	}
 	for _, row := range mutatedLayoutRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, row.step)
-			l := declaredStep(t, row.step, contextInputs())
+			l := declaredStep(t, row.step, edgeInputs())
 			row.mutate(t, &l, &a)
 			text, err := core.RenderLayout(a, l)
 			require.Empty(t, text, "a refused layout rendered text")
@@ -783,7 +657,7 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 
 	t.Run("topology-rows", func(t *testing.T) {
 		t.Parallel()
-		fault := errors.New("natslayout: the context-source service row example.subject names no local subject")
+		fault := errors.New("natslayout: fan-out's reader of example.stream names no durable")
 		faulty := func([]string) (natslayout.Inputs, error) { return natslayout.Inputs{}, fault }
 		for _, step := range layoutSteps {
 			t.Run(string(step), func(t *testing.T) {
@@ -812,7 +686,7 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 			_, err := core.RenderStep(a, in)
 			require.NoError(t, err, "the base's inputs must render for the row's refusal to mean anything")
 			const directGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness"
-			in.CatchupStorageCalls = append(slices.Clone(in.CatchupStorageCalls), natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
+			in.CatchupStorageCalls = append(slices.Clone(in.CatchupStorageCalls), natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: natslayout.ResponseSingleton})
 			text, err := core.RenderStep(a, in)
 			refuses(t, text, err, "accountLayout")
 			var refusal verify.Refusal
@@ -854,50 +728,6 @@ func TestAStepChangeRollsThePods(t *testing.T) {
 	}
 }
 
-// The containment step renders through the verified path from inputs built from fixture
-// context-source rows, through the seam Render calls with TopologyInputs: the verifier passes it
-// and the text carries the rows' crossings. refused-row: the same fixture's layout with one
-// context-source row's export moved from Notifications to CLIENTS is refused naming
-// context-source-crossing, so the verifier judges the very rows the render writes.
-func TestTheContainmentRenderPassesItsVerifierWithContextRows(t *testing.T) {
-	t.Parallel()
-	a := stepRenderInput(t, natslayout.StepContainment)
-	text, err := core.RenderStep(a, contextInputs())
-	require.NoError(t, err)
-	jetStream := renderedAccounts(t, text)[natslayout.JetStreamAccount]
-	for _, row := range []natslayout.ContextService{contextInfoRow, contextResetRow, contextFlowFirstRow, contextFlowSecondRow} {
-		require.True(t, slices.ContainsFunc(jetStream.imports, func(i renderedImport) bool {
-			return i.service && i.subject == row.Subject && i.local == row.Local
-		}), "Notifications does not import %s on %s", row.Subject, row.Local)
-	}
-
-	t.Run("refused-row", func(t *testing.T) {
-		t.Parallel()
-		l := declaredStep(t, natslayout.StepContainment, contextInputs())
-		jetStream := layoutAccount(t, &l, natslayout.JetStreamAccount)
-		jetStream.ServiceImports = slices.DeleteFunc(jetStream.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == contextInfoRow.Subject })
-		export := layoutServiceExportOf(t, &l, natslayout.StoreAccount, contextInfoRow.Subject)
-		export.To = []string{natslayout.ClientsAccount}
-		clients := layoutAccount(t, &l, natslayout.ClientsAccount)
-		clients.ServiceImports = append(clients.ServiceImports, natslayout.ServiceImport{Subject: contextInfoRow.Subject, From: natslayout.StoreAccount, Alias: contextInfoRow.Local})
-		_, err := core.RenderLayout(a, l)
-		requireRenderRefusal(t, err, verify.RuleContextSourceCrossing, contextInfoRow.Subject)
-	})
-
-	t.Run("deny-on-the-meet-alone", func(t *testing.T) {
-		t.Parallel()
-		l := declaredStep(t, natslayout.StepContainment, contextInputs())
-		require.Len(t, l.Disjoint, 1)
-		meet, ok := natsgrant.SubjectsMeet(l.Disjoint[0].First, l.Disjoint[0].Second)
-		require.True(t, ok)
-		require.False(t, slices.ContainsFunc([]string{l.Disjoint[0].First, l.Disjoint[0].Second}, func(p string) bool { return server.SubjectMatchesFilter(p, meet) }),
-			"a deny of the subjects both imports match covers a whole import")
-		l.Disjoint[0].ClientDeny = []string{meet}
-		_, err := core.RenderLayout(a, l)
-		require.NoError(t, err, "a deny that covers only what both imports match is refused")
-	})
-}
-
 func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -906,7 +736,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 			a := stepRenderInput(t, step)
 			in := productionInputs(t, a.EdgeMachines)
 			in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
-				Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: topology.ResponseStream,
+				Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: natslayout.ResponseStream,
 			})
 			with, err := core.RenderStep(a, in)
 			require.NoError(t, err, "the render with catch-up's storage calls")
@@ -929,7 +759,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 				from := holder(c.Target)
 				want = append(want, renderedImport{service: true, from: from, subject: c.Call, local: c.Call})
 				response := ""
-				if c.Response == topology.ResponseStream {
+				if c.Response == natslayout.ResponseStream {
 					response = "stream"
 				}
 				require.Equal(t, response, got[from].serviceExports[c.Call], "the response type of %s's export of %s", from, c.Call)
@@ -949,7 +779,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		a := stepRenderInput(t, natslayout.StepFirstHold)
 		in := productionInputs(t, a.EdgeMachines)
 		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], roleDeadLetters)
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: roleDeadLetters, Target: bus.Stream, Response: topology.ResponseSingleton})
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: roleDeadLetters, Target: bus.Stream, Response: natslayout.ResponseSingleton})
 		_, err := core.RenderStep(a, in)
 		requireRenderRefusal(t, err, verify.RuleClassification, roleDeadLetters)
 	})
@@ -960,7 +790,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 			a := stepRenderInput(t, step)
 			in := productionInputs(t, a.EdgeMachines)
 			for _, read := range controlReads {
-				in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: read, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
+				in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: read, Target: "ENVOY_CONTROL", Response: natslayout.ResponseSingleton})
 			}
 			text, err := core.RenderStep(a, in)
 			require.NoError(t, err, "the %s render with the control store's leader reads", step)
@@ -976,7 +806,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		const directGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness"
 		a := stepRenderInput(t, natslayout.StepFirstHold)
 		in := productionInputs(t, a.EdgeMachines)
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: natslayout.ResponseSingleton})
 		text, err := core.RenderStep(a, in)
 		require.Empty(t, text, "a refused input rendered text")
 		var refused *core.InputError

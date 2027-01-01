@@ -77,7 +77,8 @@ func recipientsArm(atCut bool, bound string) string {
 		  and r.addressee = $1 and r.event_at >= $2`
 	if atCut {
 		return arm + ` and r.event_at <= $3::timestamptz
-		  and (r.at_commit or e.published_at <= $3::timestamptz)`
+		  and (r.at_commit or (select case when d.id is not null then d.published_at else e.published_at end
+		      from (select 1) one left join event_delivery_state d on d.id = e.id) <= $3::timestamptz)`
 	}
 	if bound == "" {
 		return arm
@@ -949,7 +950,7 @@ func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session 
 var unfoundQuery = `select ` + access.UnfoundSessionClause("$1::text", "$2")
 
 // Unfound reports whether session is one that OutOfSight reports, or one that Dispatch has no record of
-// for a viewer that names a person (access.UnfoundSessionClause).
+// (access.UnfoundSessionClause).
 func Unfound(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
 	return judgeSession(ctx, q, unfoundQuery, viewer, session)
 }

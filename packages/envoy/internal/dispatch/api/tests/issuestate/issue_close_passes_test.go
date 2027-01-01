@@ -647,7 +647,7 @@ const (
 func closeStatements(t *testing.T, route closeRoute, questions ...string) {
 	t.Helper()
 	const (
-		small, larger = 10, 100
+		small, larger = 10, 50
 
 		kinds                                       = 5
 		createdEmpty, emptiedByAnEdit, indexCleared = 0, 1, 2

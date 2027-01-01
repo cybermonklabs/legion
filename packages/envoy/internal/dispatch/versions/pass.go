@@ -182,7 +182,7 @@ func Pass(ctx context.Context, db DB, gate Gate, wait LockWait, tryRoom RoomTry,
 		if err := db.QueryRow(ctx, `select marked from artifact_version_pass_sweep`).Scan(&total); err != nil {
 			return report, fmt.Errorf("read what the version pass's sweep marked: %w", err)
 		}
-		left, err := recordLeft(ctx, db)
+		left, err := recordLeft(ctx, db, Left)
 		if err != nil {
 			return report, err
 		}
@@ -671,8 +671,8 @@ func Left(ctx context.Context, q Querier) (int, error) {
 	return left, nil
 }
 
-func recordLeft(ctx context.Context, db DB) (int, error) {
-	left, err := Left(ctx, db)
+func recordLeft(ctx context.Context, db DB, count func(context.Context, Querier) (int, error)) (int, error) {
+	left, err := count(ctx, db)
 	if err != nil {
 		return 0, err
 	}
@@ -702,18 +702,12 @@ func CountLeft(ctx context.Context, db DB) (left int, counted bool, err error) {
 	if len(took) == 0 {
 		return 0, false, nil
 	}
-	if !took[0] {
-		left, err = recordLeft(ctx, db)
-		return left, err == nil, err
+	count := Left
+	if took[0] {
+		count = countOwedLeft
 	}
-	left, err = countOwedLeft(ctx, db)
-	if err != nil {
-		return 0, false, err
-	}
-	if _, err := db.Exec(ctx, `update artifact_version_pass_sweep set left_rows = $1, left_at = now()`, left); err != nil {
-		return 0, false, fmt.Errorf("record the rows the version pass owes: %w", err)
-	}
-	return left, true, nil
+	left, err = recordLeft(ctx, db, count)
+	return left, err == nil, err
 }
 
 func countOwedLeft(ctx context.Context, q Querier) (int, error) {

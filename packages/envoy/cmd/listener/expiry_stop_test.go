@@ -1287,20 +1287,8 @@ func TestAStopKeepsWhatOnlyAReplacedRelayWaitedFor(t *testing.T) {
 	r.requireLoss(t, "after the stream's front has passed it", expiryReturn{resume: &r.resume}, lost)
 }
 
-func TestAStopLeavesNoLossUntoldAfterAnEarlierNotice(t *testing.T) {
-	t.Parallel()
-	r := newExpiryStopRig(t)
-	back := expiryReturn{resume: &r.resume}
-	lose := func() uint64 {
-		lost := r.store(t, r.inbox())
-		r.pass(t, walkedAge)
-		r.ageOut(t, lost)
-		return lost
-	}
-	told := r.requireLoss(t, "after the first loss", back, lose())
-	r.requireNoLoss(t, "at its confirmation", back.confirming(told))
-	second := lose()
-	r.requireNoLoss(t, "after the second loss, with nothing answered since the notice", back)
+func (r *expiryStopRig) returnsDuringItsStop(t *testing.T) {
+	t.Helper()
 	registered, err := r.deps.sessions.Refresh(testwait.Context(t), r.sessionID)
 	if err != nil {
 		t.Fatalf("read the session's registration: %v", err)
@@ -1318,7 +1306,55 @@ func TestAStopLeavesNoLossUntoldAfterAnEarlierNotice(t *testing.T) {
 	if end := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, r.sessionID, nil, nil); end != consumerHeld || !again.Load() {
 		t.Fatalf("UNKNOWN: the stop ended as %d, want %d, and the session registered again after the delete's read: %t", end, consumerHeld, again.Load())
 	}
-	r.requireLoss(t, "at the return", back, second)
+}
+
+func TestAStopLeavesNoLossUntoldWhereTheSessionReturnsMeanwhile(t *testing.T) {
+	t.Parallel()
+	t.Run("after an earlier notice", func(t *testing.T) {
+		t.Parallel()
+		r := newExpiryStopRig(t)
+		back := expiryReturn{resume: &r.resume}
+		lose := func() uint64 {
+			lost := r.store(t, r.inbox())
+			r.pass(t, walkedAge)
+			r.ageOut(t, lost)
+			return lost
+		}
+		told := r.requireLoss(t, "after the first loss", back, lose())
+		r.requireNoLoss(t, "at its confirmation", back.confirming(told))
+		second := lose()
+		r.requireNoLoss(t, "after the second loss, with nothing answered since the notice", back)
+		r.returnsDuringItsStop(t)
+		r.requireLoss(t, "at the return", back, second)
+	})
+	t.Run("of a message that only its relay knows of", func(t *testing.T) {
+		t.Parallel()
+		r := newExpiryStopRig(t)
+		lost := r.store(t, r.inbox())
+		stored, err := r.harness.client.JS().GetMsg(bus.Stream, lost)
+		if err != nil {
+			t.Fatalf("read message %d: %v", lost, err)
+		}
+		relay := r.relayStarts(t)
+		takeStoredExpiry(r.relays, &relayRun{sessionID: r.sessionID, relay: relay}, r.stream,
+			bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data, StreamSeq: lost, ConsumerSeq: 1, Delivered: 1, StoredAt: stored.Time}, false)
+		waits := func() bool {
+			return r.relays.expiryWaits(r.sessionID, session.ExpiryKey{StreamID: r.stream, Sequence: lost})
+		}
+		if !waits() {
+			t.Fatalf("UNKNOWN: the relay does not wait for the answer to the message at %d", lost)
+		}
+		r.ageOut(t, lost)
+		r.returnsDuringItsStop(t)
+		if !waits() {
+			t.Fatalf("the late delete made the relay of a session that has registered again forget the message at %d, which left the stream unanswered", lost)
+		}
+		if err := r.relays.judgeExpiry(testwait.Context(t), r.sessionID); err != nil {
+			t.Fatalf("judge the session's record: %v", err)
+		}
+		r.finishBeside(relay)
+		r.requireLoss(t, "at the return", expiryReturn{resume: &r.resume}, lost)
+	})
 }
 
 func TestAStopKeepsWhatWasReadWhereAnotherWriteLandsFirst(t *testing.T) {

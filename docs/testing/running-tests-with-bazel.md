@@ -11,6 +11,15 @@ bazel run //:gazelle                                               # refresh Go 
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
 
+A Go test that sets `shards` is one target for each part, and its plain name runs the first part alone.
+`//packages/envoy/internal/dispatch/delivery:delivery_test` is one part of 32, so its green says nothing about the other 31.
+To run every part of a test:
+
+```sh
+target=//packages/envoy/internal/dispatch/delivery:delivery_test
+bazel test $(bazel query "filter('^$target(_shard_[0-9]+)?\$', ${target%:*}:all)")
+```
+
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
 For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launcher's API test command](gos-package-deadline.md).

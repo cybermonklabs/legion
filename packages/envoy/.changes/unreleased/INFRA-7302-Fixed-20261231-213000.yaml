@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a search that keeps 100 rows of each kind keeps no more than
+  100 comments. Before, status comments came on top of the 100 and could push out rows of other kinds.
+  A person whose access changes while a search runs gets the keyword lists of the same access as the
+  rows. Before, a person who became a restricted member during a search could get the one list once,
+  although `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED` was `kinds`.
+time: 2026-12-31T21:30:00Z
+custom:
+  Issue: INFRA-7302

@@ -442,6 +442,22 @@ describe("searchAnswer: a count that stopped at its cap", () => {
     expect(details).toMatchObject({ total: 1000, total_capped: true, reachable: 300 });
   });
 
+  test("a count that ran out of time shows the hits within reach as the least number of matches", () => {
+    const search: SearchResponse = {
+      ...fakeSearchResponse([hit], { ...page, total: 300 }),
+      total_capped: true,
+    };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 300+, 9 ms)',
+      "The search ran out of time before it counted every match, so there may be more than the 300 that the pages reach; narrow the query or name a project to find them.",
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+      "Next page: offset 1.",
+    ]);
+    expect(details).toMatchObject({ total: 300, total_capped: true, reachable: 300 });
+  });
+
   test("an exact count of the same size shows no + and its details carry no total_capped", () => {
     const { text, details } = searchAnswer(
       fakeSearchResponse([hit], page),

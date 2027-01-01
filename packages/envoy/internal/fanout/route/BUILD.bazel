@@ -77,6 +77,7 @@ _CONTROLS = [(
     ("size-before-cut", "TestRecipientCutPrecedesTheSizeDecision", "recipient cut became too_large:"),
     ("uncut-body-stored", "TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject", "the copy of a session without PRIV holds PRIV's text:"),
     ("listener-fields-kept", "TestACopyHoldsNothingThatDispatchStoresForItsServersAlone", "the copy of ses_b holds"),
+    ("protecting-projects-left-out", "TestACopyNamesTheProjectsThatProtectItsMessageOrIsNotMade/message", "the message copy names the protecting projects [], want HIDE and PRIV"),
     ("github-body-kept", "TestGitHubsBodyDoesNotCountInTheSize", "bytes alone became [too_large], want one message"),
     ("github-body-by-its-plain-name", "TestTheCopyBodyLeavesGitHubsBodyOut", "the copy of a message with the field \"github\\u005fbody\" holds"),
     ("mention-keys-of-the-uncut-text", "TestACopyHoldsNothingThatItsReadersCutTookOut/message", "the message copy of ses_a holds \"ses_b\", which its cut takes out"),
