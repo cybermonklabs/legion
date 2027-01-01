@@ -1,4 +1,5 @@
 import {
+  type FocusEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -8,6 +9,7 @@ import {
   useState,
 } from "react";
 
+import { type Following, followPresses } from "../../../hooks/useHeldThroughPress";
 import {
   pageGanttActual,
   pageGanttLink,
@@ -23,11 +25,10 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { useReleaseFocus } from "../IssueTree";
-import { useRowOnScreen } from "../NodeRow";
-import { type OneLineBox, useOneLineBox } from "../one-line";
-import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, PLAN_WORDS } from "../page-words";
+import { useRowOnScreen } from "../../issue-page/NodeRow";
+import { type OneLineBox, useOneLineBox } from "../../issue-page/one-line";
+import { authorText, pageChrome } from "../../issue-page/page-structure";
+import { CONTROL_LABELS, PLAN_WORDS } from "../../issue-page/page-words";
 import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks } from "./GanttTimeMarks";
 import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
 import { axisOf, type GanttAxis, type GanttTick, type WallClock, wallClock } from "./gantt-time";
@@ -36,11 +37,10 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
 /**
  * The Gantt chart draws rows of its own type (`GanttRow`) on one time axis, as `planChart`
  * (`plan-order.ts`) lays them out.
- * The Plan view draws the plan's tasks with it (`PlanFilterBody.tsx`). Its caller hands it
- * the words of each row (`children`, by the part of the row), the handlers of a row's focus and
- * Enter (`onFocusRow`, `onEnterRow`), the landing on the row the address names (`land`,
- * `onLand`). Its keys are `useGanttKeys` (`gantt-keys.ts`), and its axis's words and time marks
- * are drawn by `GanttTimeMarks.tsx`.
+ * The Plan view draws the plan's tasks with it (`PlanGantt.tsx`). Its caller hands it
+ * the words of each row (`children`, by the part of the row), and the handlers of a row's focus
+ * and Enter (`onFocusRow`, `onEnterRow`). Its keys are `useGanttKeys` (`gantt-keys.ts`), and its
+ * axis's words and time marks are drawn by `GanttTimeMarks.tsx`.
  *
  * The chart draws its head row, then its rows in the layout's order, with the arrows over them.
  * The head row's groups are, in this order: the heading over the rows' labels; the axis, with
@@ -90,13 +90,12 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * a row - the row's own, or a link of it that a pointer went down on - is the focus on that row:
  * the row takes the mark, the heavier arrows, the caller's `onFocusRow` and the Tab stop, and the
  * keys, which find the row that holds the focus, move from there. The focus leaving the chart lets
- * go of its row as the outline's rows do (`IssueTree.tsx`'s `useReleaseFocus`).
+ * go of its row (`useLetGo`).
  *
  * A cycle's row takes the focus too, as a bar row does, and stands for one of its rows: the one
  * the address names (`reveal`), else its first. The one Tab stop is the row the reader last stood
  * on, else the row the address names, else the first bar row, else the first cycle's. Each row
- * places itself on screen as an outline row does (`NodeRow.tsx`'s `useRowOnScreen`), so the keys
- * move the focus without the browser's own scroll.
+ * places itself on screen as an outline row does (`NodeRow.tsx`'s `useRowOnScreen`).
  *
  * At 761 px and above each group is a column of the chart (`CHART_COLUMNS`). At 760 px and below
  * the head row and the arrows are not drawn, and each row is one card on which its groups wrap:
@@ -142,16 +141,13 @@ export interface GanttChartProps {
   readonly heading: string;
   /** Whether the page takes Escape from a row before the chart is left. */
   readonly holdsEscape: boolean;
-  /** The row the address names while it is the chart's to put the focus on. */
-  readonly land: string | undefined;
   /** `planChart`'s answer. */
   readonly layout: GanttLayout;
   /** Enter on a row, by the key of the row it stands for. */
   readonly onEnterRow: (key: string) => void;
-  /** A row taking the focus, by the key of the row it stands for. */
-  readonly onFocusRow: (key: string) => void;
-  /** Lands on `row`, the element of the row the address names (`land`), by that row's key. */
-  readonly onLand: (row: HTMLElement, key: string) => void;
+  /** A row taking the focus, by the key of the row it stands for; and the focus leaving the
+   *  chart, with `undefined` and where it went. */
+  readonly onFocusRow: (key: string | undefined, to?: EventTarget | null) => void;
   /** The row the address names: the row a cycle's row stands for where it is one of its own. */
   readonly reveal: string | undefined;
   /** The marks a row's element spreads, by the key of the row it stands for. */
@@ -231,16 +227,55 @@ function sameArrow(one: GanttArrow, other: GanttArrow): boolean {
   );
 }
 
+function useLetGo(onLeave: () => void): (tree: HTMLElement) => void {
+  const left = useRef<HTMLElement | null>(null);
+  const following = useRef<Following | undefined>(undefined);
+  useEffect(() => {
+    const release = () => {
+      following.current?.stop();
+      following.current = undefined;
+      const tree = left.current;
+      left.current = null;
+      if (tree !== null && !tree.contains(document.activeElement)) onLeave();
+    };
+    const pressed = (event: PointerEvent) => {
+      following.current ??= followPresses(release);
+      following.current.press(event);
+    };
+    const escaped = (event: KeyboardEvent) => {
+      if (event.key === "Escape") release();
+    };
+    const listening = new AbortController();
+    const options = { capture: true, signal: listening.signal };
+    document.addEventListener("pointerdown", pressed, options);
+    window.addEventListener("keydown", escaped, options);
+    return () => {
+      listening.abort();
+      following.current?.stop();
+      following.current = undefined;
+    };
+  }, [onLeave]);
+  return useCallback(
+    (tree: HTMLElement) => {
+      if (following.current === undefined) {
+        left.current = null;
+        onLeave();
+      } else {
+        left.current = tree;
+      }
+    },
+    [onLeave]
+  );
+}
+
 export function GanttChart({
   children: draw,
   draws,
   heading,
   holdsEscape,
-  land,
   layout,
   onEnterRow,
   onFocusRow,
-  onLand,
   reveal,
   rowMarks,
   thirdHeading,
@@ -290,19 +325,16 @@ export function GanttChart({
     setStop(place.key);
     onFocusRow(place.stands);
   };
-  // The chart lets go of its focused row by its caller's rule: its mark and its heavier arrows go
-  // as the outline's row lets go of its look. A focus moving within the chart is no leave.
+  // The chart lets go of its focused row: its mark and its heavier arrows go as the outline's row
+  // lets go of its look. A focus moving within the chart is no leave.
   const leave = useCallback(() => setFocused(undefined), []);
-  const blur = useReleaseFocus({ editing: false, onLeave: leave });
-  // The row the address names takes the focus by the caller's landing, once it is drawn.
-  useEffect(() => {
-    if (land === undefined) return;
-    const index = places.findIndex((place) => place.stands === land);
-    if (index === -1) return;
-    const row = chart.current?.querySelectorAll<HTMLElement>(CHART_ROW).item(index) ?? null;
-    if (row === null) return;
-    onLand(row, land);
-  }, [land, onLand, places]);
+  const letGo = useLetGo(leave);
+  const blur = (event: FocusEvent<HTMLDivElement>): void => {
+    const to = event.relatedTarget;
+    if (to instanceof Node && event.currentTarget.contains(to)) return;
+    letGo(event.currentTarget);
+    onFocusRow(undefined, to);
+  };
 
   // The arrows, from where the browser laid the rows out, read again whenever the chart's box
   // changes. An arrow whose row is not drawn, or no shape of which meets its end, is not drawn.

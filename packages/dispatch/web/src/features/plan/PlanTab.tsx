@@ -395,8 +395,8 @@ export function PlanTab({
   documentHasWords,
   issueKey,
 }: RoleDocumentTabProps): ReactNode {
-  const { key, pathname, search } = useLocation();
-  const legacy = pathname.endsWith("/steps");
+  const { key, pathname, search, state } = useLocation();
+  const legacy = pathname.endsWith("/steps") || state?.fromSteps === true;
   const addressed = new URLSearchParams(search).get("task") || undefined;
   const saved = active && (legacy || addressed !== undefined);
   const addressPosition = useMemo<RunAddress | undefined>(

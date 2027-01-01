@@ -7,10 +7,11 @@ import type {
   AgentStreamSubagentsFrame,
 } from "@legion/contracts";
 import { Status, type StatusValue } from "@legion/design/forms";
-import { type ReactNode, useContext, useEffect, useId, useState } from "react";
+import { type ReactNode, useContext, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useNow } from "../../hooks/useNow";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { inlineWarningText, surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -145,19 +146,6 @@ export function TodoList({ plan }: { plan: AgentStreamPlanFrame }): ReactNode {
   );
 }
 
-const CLOCK_MS = 1_000;
-
-export function useNow(ticking: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const clock = window.setInterval(() => setNow(Date.now()), CLOCK_MS);
-    return () => window.clearInterval(clock);
-  }, [ticking]);
-  return now;
-}
-
 function SubagentRow({
   now,
   sends,
@@ -229,7 +217,9 @@ export function SubagentList({
   const finishedId = useId();
   const { finished, unfinished } = splitSubagents(frame.subagents);
   const sends = sendsTranscripts(frame);
-  const now = useNow(unfinished.some(({ startedAt }) => startedAt !== undefined));
+  const now = useNow(
+    unfinished.some(({ startedAt }) => startedAt !== undefined) ? 1_000 : undefined
+  );
   return (
     <div className="flex flex-col gap-2" data-testid="agent-subagent-list">
       {unfinished.length === 0 ? null : (

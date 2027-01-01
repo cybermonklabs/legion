@@ -1,6 +1,3 @@
-import type { Artifact } from "../../../api/types";
-import { documentOfNode } from "../issue-artifacts";
-import type { NodeChip, TreeNode } from "../issue-tree";
 import { axisOf, dayEnd, type GanttAxis, HOUR, MINUTE, wallClock } from "./gantt-time";
 
 /**
@@ -42,57 +39,6 @@ export interface GanttCycle {
 }
 
 export type GanttEntry = GanttCycle | { readonly kind: "row"; readonly row: GanttRow };
-
-export function neededIds(task: TreeNode): readonly string[] {
-  if (task.type !== "plan_task") return [];
-  let ids: Set<string> | undefined;
-  for (const { localNeedId } of task.chips) {
-    if (localNeedId === undefined) continue;
-    ids ??= new Set();
-    ids.add(localNeedId);
-  }
-  return ids === undefined ? [] : [...ids];
-}
-
-export function taskDocumentIds(
-  tasks: readonly TreeNode[],
-  artifacts: ReadonlyMap<string, Artifact>
-): readonly string[] {
-  return [
-    ...new Set(
-      tasks.flatMap((task) => {
-        const held = documentOfNode(task.id, artifacts);
-        return held === undefined ? [] : [held.artifact.id];
-      })
-    ),
-  ];
-}
-
-export function writtenOrder(
-  tasks: readonly TreeNode[],
-  artifacts: ReadonlyMap<string, Artifact>,
-  written: ReadonlyMap<string, readonly string[]>
-): readonly TreeNode[] {
-  const places = new Map<string, number>();
-  let place = 0;
-  for (const [id, blocks] of written) {
-    for (const block of blocks) {
-      places.set(`${id} ${block}`, place);
-      place += 1;
-    }
-  }
-  const placeOf = (task: TreeNode): number => {
-    const held = documentOfNode(task.id, artifacts);
-    const at = held === undefined ? undefined : places.get(`${held.artifact.id} ${held.blockId}`);
-    return at ?? Number.POSITIVE_INFINITY;
-  };
-  return tasks
-    .map((task, index) => ({ index, place: placeOf(task), task }))
-    .sort((one, other) =>
-      one.place === other.place ? one.index - other.index : one.place - other.place
-    )
-    .map((held) => held.task);
-}
 
 /** Rows in the chart's order, each once at its first place. A dependency on a key no row has
  *  gives no edge. */
@@ -384,9 +330,4 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
     now,
     rows: lines,
   };
-}
-
-export function needsChip(task: TreeNode, needed: TreeNode): NodeChip | undefined {
-  if (task.type !== "plan_task") return undefined;
-  return task.chips.find((chip) => chip.localNeedId === needed.id);
 }

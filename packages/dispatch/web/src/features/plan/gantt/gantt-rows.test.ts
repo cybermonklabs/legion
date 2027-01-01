@@ -10,16 +10,15 @@ import type {
   IssueSteps,
   StepRecord,
 } from "../../../api/types";
+import { PLAN_WORDS } from "../../issue-page/page-words";
 import { stepRecord } from "../../steps/step-record-fixture";
-import { artifact, issueDetails, node } from "../decisions-filter/decisions-fixtures";
-import type { NodeChip, TreeNode } from "../issue-tree";
-import { BLOCK_ATTRIBUTE_LABELS, PLAN_WORDS } from "../page-words";
-import { blockNodeId } from "../statement-rules";
+import type { PlanTask } from "../plan-tasks";
 import {
   estimateMinutes,
   estimateWords,
   type GanttIssue,
   issueRows,
+  type PlanTaskReads,
   planTaskRows,
 } from "./gantt-rows";
 import type { GanttAxis } from "./gantt-time";
@@ -68,43 +67,49 @@ function iso(at: number): string {
 }
 
 const PLAN_SLUG = "plan-md";
-const SPEC_DOCUMENT = artifact("artifact-spec", "spec", true);
-const PLAN_DOCUMENT = artifact("artifact-plan", PLAN_SLUG);
 
-/** The issue's read: its spec and its plan, the plan named as its plan document, open unless
- *  `closedAt` is given. */
-function theIssue(closedAt: string | null = null): IssueDetails {
+const PLAN_REFERENCE = `dispatch://CORE-1/artifact/${PLAN_SLUG}`;
+
+function theIssue(closedAt: string | null = null): Pick<IssueDetails, "closed_at"> {
+  return { closed_at: closedAt };
+}
+
+interface Named {
+  readonly name: string;
+  readonly task: PlanTask;
+}
+
+function task(
+  blockId: string,
+  extra: { readonly needs?: readonly string[]; readonly text?: string } = {}
+): Named {
   return {
-    ...issueDetails(),
-    artifacts: [SPEC_DOCUMENT, PLAN_DOCUMENT],
-    closed_at: closedAt,
-    plan_artifact_id: PLAN_DOCUMENT.id,
+    name: extra.text ?? `Task ${blockId}.`,
+    task: { id: blockId, needs: extra.needs ?? [], reference: taskRef(blockId), serves: [] },
   };
 }
 
-/** One task as the Plan view builds it: its block node id, words and needs chips. */
-function task(blockId: string, extra: Partial<TreeNode> = {}): TreeNode {
-  return node({
-    id: blockNodeId(PLAN_SLUG, blockId),
-    text: `Task ${blockId}.`,
-    type: "plan_task",
-    ...extra,
-  });
+function taskRef(blockId: string): string {
+  return `${PLAN_REFERENCE}#b-${blockId}`;
 }
 
-/** The node id of the plan's task `blockId`, as a task's `needs` names it. */
 function taskId(blockId: string): string {
-  return blockNodeId(PLAN_SLUG, blockId);
+  return blockId;
 }
 
-function needs(...ids: string[]): NodeChip[] {
-  return ids.map((id) => ({
-    answered: true,
-    gone: false,
-    label: BLOCK_ATTRIBUTE_LABELS.needs,
-    localNeedId: taskId(id),
-    ref: `dispatch://CORE-1/artifact/${PLAN_SLUG}#b-${id}`,
-  }));
+function needs(...ids: string[]): string[] {
+  return ids.map(taskRef);
+}
+
+function rowsOf({
+  tasks,
+  ...reads
+}: Omit<PlanTaskReads, "names" | "tasks"> & { readonly tasks: readonly Named[] }) {
+  return planTaskRows({
+    ...reads,
+    names: new Map(tasks.map(({ name, task }) => [task.reference, name])),
+    tasks: tasks.map((named) => named.task),
+  });
 }
 
 /** A plan blocks read with the sizes written on the blocks, not on tree nodes, each `size` item
@@ -300,7 +305,7 @@ function asIssues(sketches: readonly Sketch[]): readonly GanttRow[] {
  *  where it has times: a running step record from its start, or a passed merge record that ends
  *  at its end. */
 function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
-  return planTaskRows({
+  return rowsOf({
     blocks: blocks(
       Object.fromEntries(
         sketches.flatMap((one) =>
@@ -337,7 +342,7 @@ function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
     ),
     tasks: sketches.map((one) =>
       task(blockOf(one.label), {
-        chips: needs(...(one.blockedBy ?? []).map(blockOf)),
+        needs: needs(...(one.blockedBy ?? []).map(blockOf)),
         text: one.label,
       })
     ),
@@ -374,7 +379,7 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
     },
   ]);
   expect(
-    planTaskRows({
+    rowsOf({
       issue: theIssue(),
       blocks: blocks({ t2: 45 }),
       steps: steps({
@@ -386,8 +391,8 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
       tasks: [
         task("t1"),
         task("t2", {
-          chips: needs("t1"),
-          text: "Draw the bars. Then the arrows.",
+          needs: needs("t1"),
+          text: "Draw the bars.",
         }),
       ],
     })
@@ -406,7 +411,7 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
 // The blocks read gives a `minutes` item as a JSON number. A string, as an older server gave the
 // size, is no estimate.
 test("plan task blocks whose size item, of kind minutes, reads 45, 120, 90, the string 45m and the string 90, and one with no size", () => {
-  const rows = planTaskRows({
+  const rows = rowsOf({
     blocks: blocks({ a: 45, b: 120, c: 90, d: "45m", e: "90" }),
     issue: theIssue(),
     steps: undefined,
@@ -446,7 +451,7 @@ test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m
     token: block.id,
     type: "plan_task",
   }));
-  const rows = planTaskRows({
+  const rows = rowsOf({
     blocks: answered,
     issue: theIssue(),
     steps: undefined,
@@ -458,7 +463,7 @@ test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m
 // The server stores sizes of 0 and above 10,000 minutes, up to the largest safe integer, which the
 // chart draws as no estimate.
 test("plan task blocks whose size item reads 0, 10001 and 9007199254740991", () => {
-  const rows = planTaskRows({
+  const rows = rowsOf({
     blocks: blocks({ a: 0, b: 10_001, c: Number.MAX_SAFE_INTEGER }),
     issue: theIssue(),
     steps: undefined,
@@ -1371,7 +1376,7 @@ test("a span shorter than one hour is drawn one hour long", () => {
 test("one task with two records, the second still running", () => {
   const chart = capturedTask(capturedSteps("INFRA-5519"), "chart");
   expect(chart.steps?.map((one) => one.ended_at === null)).toEqual([false, true]);
-  const rows = planTaskRows({
+  const rows = rowsOf({
     issue: theIssue(),
     blocks: blocks({ chart: 600 }),
     steps: steps(chart),
@@ -1402,7 +1407,7 @@ test("one with each record ended and no merge record", () => {
     ["step", false],
     ["retro", false],
   ]);
-  const [row] = planTaskRows({
+  const [row] = rowsOf({
     issue: theIssue(),
     blocks: [],
     steps: steps({ ...captured, steps: ran }),
@@ -1418,7 +1423,7 @@ test("one with each record ended and no merge record", () => {
 test("one whose last record is a merge that passed", () => {
   const captured = capturedSteps("INFRA-3863");
   expect(capturedTask(captured, "a").steps?.at(-1)?.kind).toBe("merge");
-  const [row] = planTaskRows({
+  const [row] = rowsOf({
     issue: theIssue(INFRA_3863_CLOSED),
     blocks: [],
     steps: captured,
@@ -1433,7 +1438,7 @@ test("one whose last record is a merge that passed", () => {
 
 test("an issue that has closed", () => {
   const captured = capturedTask(capturedSteps("INFRA-3863"), "a");
-  const [row] = planTaskRows({
+  const [row] = rowsOf({
     issue: theIssue(INFRA_3863_CLOSED),
     blocks: [],
     steps: steps({
@@ -1451,7 +1456,7 @@ test("one with no record", () => {
   const captured = capturedSteps("INFRA-6646");
   expect(captured.tasks).toEqual([]);
   const layout = chartOf(
-    planTaskRows({
+    rowsOf({
       issue: theIssue(),
       blocks: blocks({ t1: 30 }),
       steps: captured,
@@ -1460,7 +1465,7 @@ test("one with no record", () => {
   );
   expect(drawing(layout)).toEqual({ T1: { end: t("19:30"), planned: [t("19:00"), t("19:30")] } });
   const empty = chartOf(
-    planTaskRows({
+    rowsOf({
       issue: theIssue(),
       blocks: blocks({ t1: 30 }),
       steps: steps({ document: null, needs: null, steps: [], task: "t1" }),
@@ -1494,7 +1499,7 @@ function chartFixture(): ChartFixture {
 
 test("the task default", () => {
   const fixture = chartFixture();
-  const rows = planTaskRows({
+  const rows = rowsOf({
     issue: theIssue(),
     blocks: [],
     steps: fixture["INFRA-4063"].steps,
@@ -1514,7 +1519,7 @@ test("the task default", () => {
 // /api/v1/issues/INFRA-4116/steps`, read on 2026-11-30.
 test("a task id that names no plan task", () => {
   const captured = capturedSteps("INFRA-4116");
-  const rows = planTaskRows({
+  const rows = rowsOf({
     issue: theIssue(),
     blocks: blocks({ t1: 30 }),
     steps: captured,
@@ -1536,7 +1541,7 @@ test("a task id that names no plan task", () => {
 // task started after `default` stopped, so `default` ends where it stopped.
 test("the task default whose newest record ended with the result stopped, and a task that started after that end", () => {
   const captured = capturedSteps("INFRA-5519");
-  const rows = planTaskRows({
+  const rows = rowsOf({
     issue: theIssue(),
     blocks: blocks({ chart: 600 }),
     steps: captured,
@@ -1561,7 +1566,7 @@ test("the task default whose newest record ended with the result stopped, and a 
 // no Legion task of its own has not started: `default` no longer carries it, and it plans from now
 // and stays open, as R2 says of a row blocked by nothing with no start.
 test("a replaced default carries no plan task: a second plan task with no Legion task plans from now and is open", () => {
-  const rows = planTaskRows({
+  const rows = rowsOf({
     issue: theIssue(),
     blocks: blocks({ chart: 600, later: 60 }),
     steps: capturedSteps("INFRA-5519"),
@@ -1596,7 +1601,7 @@ test("a replaced default whose step passed before its stopped record ends at the
     "2026-11-30T08:00:00Z",
     "passed"
   );
-  const rows = planTaskRows({
+  const rows = rowsOf({
     issue: theIssue(),
     blocks: blocks({ chart: 600, later: 60 }),
     steps: steps(
@@ -1621,7 +1626,7 @@ test("a replaced default whose step passed before its stopped record ends at the
 test("a stopped last record with no task started after it: the task is open", () => {
   const stopped = capturedTask(capturedSteps("INFRA-5519"), "default");
   expect(stopped.steps?.at(-1)?.result).toBe("stopped");
-  const rows = planTaskRows({
+  const rows = rowsOf({
     issue: theIssue(),
     blocks: [],
     steps: steps(stopped),
@@ -1639,7 +1644,7 @@ test("a stopped last record with no task started after it: the task is open", ()
     ],
     task: "t9",
   };
-  const both = planTaskRows({
+  const both = rowsOf({
     issue: theIssue(),
     blocks: [],
     steps: steps(stopped, earlier),
@@ -1661,7 +1666,7 @@ test("a newest record that passed or failed is not ended by a later task's start
       ...stopped,
       steps: (stopped.steps ?? []).map((one) => ({ ...one, result })),
     };
-    const rows = planTaskRows({
+    const rows = rowsOf({
       issue: theIssue(),
       blocks: blocks({ chart: 600 }),
       steps: steps(held, capturedTask(captured, "chart")),
@@ -1713,7 +1718,7 @@ test("a task's merge records: its newest passed merge ends it, with a retro befo
     started_at: "2026-11-30T10:40:00Z",
   };
   const endOf = (records: readonly StepRecord[]) =>
-    planTaskRows({
+    rowsOf({
       issue: theIssue(),
       blocks: [],
       steps: steps({ ...captured, steps: [...records] }),
@@ -1746,7 +1751,7 @@ test("a first record with no start: the actual start is the earliest start", () 
   const captured = capturedTask(capturedSteps("INFRA-4116"), "t-several-merges");
   const [first, ...rest] = captured.steps ?? [];
   if (first === undefined) throw new Error("INFRA-4116's read holds a record");
-  const [row] = planTaskRows({
+  const [row] = rowsOf({
     issue: theIssue(),
     blocks: [],
     steps: steps({ ...captured, steps: [{ ...first, started_at: null }, ...rest] }),
@@ -1755,34 +1760,35 @@ test("a first record with no start: the actual start is the earliest start", () 
   expect(row?.start).toBe(Date.parse("2026-11-28T19:34:50.196923Z"));
 });
 
-// A Legion task gives its times to the task of its block id in the plan document alone.
-test("a block of the spec with a Legion task's id matches nothing", () => {
-  const rows = planTaskRows({
-    issue: theIssue(),
-    blocks: blocks({ t9: 45 }),
-    steps: steps({
-      document: null,
-      needs: null,
-      steps: [record("t9", "step", clock("17:00"), null, "")],
-      task: "t9",
-    }),
-    tasks: [
-      { ...task("t9", { text: "The spec's t9" }), id: blockNodeId("spec", "t9") },
-      task("t1", { text: "T1" }),
-    ],
-  });
-  expect(rows.map((row) => [row.key, row.start, row.estimate])).toEqual([
-    [blockNodeId("spec", "t9"), undefined, undefined],
-    [taskId("t1"), undefined, undefined],
-    ["t9", Date.parse(clock("17:00")), undefined],
+test("a task's needs of this plan's tasks are its dependencies, each once, and a need of any other block is none", () => {
+  const elsewhere = [
+    "dispatch://CORE-1/spec#b-t1",
+    taskRef("gone"),
+    "dispatch://CORE-2/artifact/plan-md#b-t1",
+    PLAN_REFERENCE,
+  ];
+  const plan = (needed: readonly string[]) =>
+    rowsOf({
+      issue: theIssue(),
+      blocks: blocks({ t1: 30, t2: 30 }),
+      steps: undefined,
+      tasks: [task("t1"), task("t2", { needs: needed })],
+    });
+  expect(plan([...needs("t1"), `${taskRef("t1")}@v2`, ...elsewhere]).map((row) => row.dependsOn)).toEqual([
+    [],
+    ["t1"],
   ]);
+  expect(links(chartOf(plan(needs("t1"))))).toHaveLength(1);
+  expect(plan([`${taskRef("t1")}@v2`]).map((row) => row.dependsOn)).toEqual([[], ["t1"]]);
+  expect(plan(elsewhere).map((row) => row.dependsOn)).toEqual([[], []]);
+  expect(chartOf(plan([])).arrows).toEqual([]);
 });
 
 // R6: the plan's tasks that Legion does not run on their own plan from the actual start of
 // Legion's run.
 test("the plan's tasks with no Legion task of their own plan from Legion's run's start", () => {
   const layout = chartOf(
-    planTaskRows({
+    rowsOf({
       issue: theIssue(),
       blocks: blocks({ t1: 30, t2: 30 }),
       steps: steps({
@@ -1791,7 +1797,7 @@ test("the plan's tasks with no Legion task of their own plan from Legion's run's
         steps: [record("default", "step", clock("17:00"), null, "")],
         task: "default",
       }),
-      tasks: [task("t1", { text: "T1" }), task("t2", { chips: needs("t1"), text: "T2" })],
+      tasks: [task("t1", { text: "T1" }), task("t2", { needs: needs("t1"), text: "T2" })],
     })
   );
   expect(drawing(layout)).toEqual({
@@ -1804,7 +1810,7 @@ test("the plan's tasks with no Legion task of their own plan from Legion's run's
 // The tasks Legion's run carries end when it ends; an ended task is not open, so its end is not
 // held to now and it draws no overrun.
 test("the tasks Legion's run carries are ended when it ends by a passed merge record", () => {
-  const rows = planTaskRows({
+  const rows = rowsOf({
     issue: theIssue(),
     blocks: blocks({ t1: 30, t2: 30 }),
     steps: steps({
@@ -1816,7 +1822,7 @@ test("the tasks Legion's run carries are ended when it ends by a passed merge re
       ],
       task: "default",
     }),
-    tasks: [task("t1", { text: "T1" }), task("t2", { chips: needs("t1"), text: "T2" })],
+    tasks: [task("t1", { text: "T1" }), task("t2", { needs: needs("t1"), text: "T2" })],
   });
   expect(rows.map((row) => [row.label, row.plansFrom, row.ended])).toEqual([
     ["T1", Date.parse(clock("17:00")), true],
@@ -1836,7 +1842,7 @@ test("the tasks Legion's run carries are ended when it ends by a passed merge re
 
 test("the tasks Legion's run carries are ended when the issue closes", () => {
   const layout = chartOf(
-    planTaskRows({
+    rowsOf({
       issue: theIssue(clock("18:30")),
       blocks: blocks({ t1: 30 }),
       steps: steps({
@@ -1862,7 +1868,7 @@ test("the tasks Legion's run carries are ended when the issue closes", () => {
 // and no default that carries it - carries the close instead: it draws no planned bar and says
 // it never ran.
 test("an own task of a closed issue with no Legion task carries the close and says it never ran", () => {
-  const rows = planTaskRows({
+  const rows = rowsOf({
     issue: theIssue(clock("18:00")),
     blocks: blocks({ t1: 30, t2: 30 }),
     steps: steps({
@@ -1871,7 +1877,7 @@ test("an own task of a closed issue with no Legion task carries the close and sa
       steps: [record("t1", "step", clock("17:00"), null, "")],
       task: "t1",
     }),
-    tasks: [task("t1", { text: "T1" }), task("t2", { chips: needs("t1"), text: "T2" })],
+    tasks: [task("t1", { text: "T1" }), task("t2", { needs: needs("t1"), text: "T2" })],
   });
   expect(rows.map((row) => [row.label, row.end, row.ended, row.closed])).toEqual([
     ["T1", Date.parse(clock("18:00")), undefined, undefined],
@@ -1889,14 +1895,14 @@ test("plan-chart-fixture.json's INFRA-4063: thirteen tasks with no estimate and 
   const readAt = Date.parse(fixture.read_at);
   const { plan_tasks: written, steps: read } = fixture["INFRA-4063"];
   const layout = chartOf(
-    planTaskRows({
+    rowsOf({
       issue: theIssue(),
       blocks: [],
       steps: read,
       tasks: written.map((one) =>
         task(one.id, {
           text: one.id,
-          chips: needs(...one.needs),
+          needs: needs(...one.needs),
         })
       ),
     }),
@@ -1959,14 +1965,14 @@ test("plan-chart-fixture.json's INFRA-1253: 65 tasks whose latest planned end is
  *  `records` of `s` and none of `u`, on an issue closed at `closedAt` where one is given. */
 function sThenU(records: StepRecord[], closedAt: string | null = null): GanttLayout {
   return chartOf(
-    planTaskRows({
+    rowsOf({
       blocks: blocks({ s: 60, u: 30 }),
       issue: theIssue(closedAt),
       steps: steps(
         { document: null, needs: [], steps: records, task: "s" },
         { document: null, needs: ["s"], steps: [], task: "u" }
       ),
-      tasks: [task("s"), task("u", { chips: needs("s") })],
+      tasks: [task("s"), task("u", { needs: needs("s") })],
     })
   );
 }
@@ -2018,7 +2024,7 @@ test("a task with an end is done whichever record lands first: no planned bar fr
   });
   expect(endFirst["Task u."]).toEqual(both["Task u."]);
   const carried = chartOf(
-    planTaskRows({
+    rowsOf({
       blocks: blocks({ a: 60, b: 30 }),
       issue: theIssue(),
       steps: steps({
@@ -2027,7 +2033,7 @@ test("a task with an end is done whichever record lands first: no planned bar fr
         steps: [record("default", "merge", null, clock("18:30"), "passed")],
         task: "default",
       }),
-      tasks: [task("a"), task("b", { chips: needs("a") })],
+      tasks: [task("a"), task("b", { needs: needs("a") })],
     })
   );
   expect(drawing(carried)).toEqual({
@@ -2042,7 +2048,7 @@ test("a task with an end is done whichever record lands first: no planned bar fr
 // is recorded for it.
 test("a task a finished default carries says no estimate where it has none, and no time recorded where it has one and no planned start", () => {
   const layout = chartOf(
-    planTaskRows({
+    rowsOf({
       blocks: blocks({ b: 30 }),
       issue: theIssue(clock("18:30")),
       steps: steps({
@@ -2051,7 +2057,7 @@ test("a task a finished default carries says no estimate where it has none, and 
         steps: [record("default", "step", clock("17:00"), clock("17:30"), "passed")],
         task: "default",
       }),
-      tasks: [task("a"), task("b", { chips: needs("a") }), task("c", { chips: needs("a") })],
+      tasks: [task("a"), task("b", { needs: needs("a") }), task("c", { needs: needs("a") })],
     })
   );
   expect(drawing(layout)).toEqual({
@@ -2070,11 +2076,11 @@ test("a task a finished default carries says no estimate where it has none, and 
 // of a closed issue is ended with no time, and none says it never ran.
 test("while the steps read stands refused, no task of a closed issue says it never ran", () => {
   const layout = chartOf(
-    planTaskRows({
+    rowsOf({
       blocks: blocks({ a: 60, b: 30 }),
       issue: theIssue(clock("18:00")),
       steps: undefined,
-      tasks: [task("a"), task("b", { chips: needs("a") })],
+      tasks: [task("a"), task("b", { needs: needs("a") })],
     })
   );
   expect(drawing(layout)).toEqual({
@@ -2093,11 +2099,11 @@ test("on a closed issue whose plan never ran, each task says it never ran, at th
     [steps(), false],
   ] as const) {
     const layout = chartOf(
-      planTaskRows({
+      rowsOf({
         blocks: blocks({ a: 60, b: 30 }),
         issue: theIssue(clock("18:00")),
         steps: read,
-        tasks: [task("a"), task("b", { chips: needs("a") })],
+        tasks: [task("a"), task("b", { needs: needs("a") })],
       })
     );
     expect(
@@ -2169,7 +2175,7 @@ test("on an open issue, a task whose own step record has an end and no start sta
 // last record is a merge that passed" and "a finished task with its own end and no start…".)
 test("on a closed issue, a replaced default ends at its stopped record, not at the close", () => {
   for (const started of [clock("17:00"), null]) {
-    const rows = planTaskRows({
+    const rows = rowsOf({
       blocks: blocks({ t1: 30 }),
       issue: theIssue(clock("18:00")),
       steps: steps(

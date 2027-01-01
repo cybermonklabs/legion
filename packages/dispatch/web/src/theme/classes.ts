@@ -784,7 +784,7 @@ export const pageMenu =
   "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
 export const pageMenuItem = "cursor-default! rounded-[7px]! font-medium";
 
-/** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`): a row's
+/** The Plan view's Gantt chart (`features/plan/gantt/GanttChart.tsx`): a row's
  *  planned bar, the step's tint inside a solid rule of the step's colour; its actual bar, solid in
  *  the step's colour; its overrun from its planned end to now in the page's orange; the now line
  *  in the ink. An arrow between two rows is a stroke: the quiet grey, the step's colour while one

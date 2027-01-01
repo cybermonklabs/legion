@@ -9,11 +9,12 @@ import { Button, TextButton } from "@legion/design/ui";
 import { type ReactNode, type Ref, type RefObject, useMemo } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
+import { useNow } from "../../hooks/useNow";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { StateMark, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
+import { StateMark, SUBAGENT_LOOKS } from "./ActivityLists";
 import { keepMessage } from "./AgentRuntimeThread";
 import { AgentTranscript } from "./AgentThread";
 import { ranWords } from "./activity";
@@ -72,7 +73,7 @@ export function SubagentTranscript({
   const ended = agentStreamSubagentEnded(subagent);
   const known = listed || ended;
   const look = SUBAGENT_LOOKS[state];
-  const now = useNow(listed && !ended && subagent.startedAt !== undefined);
+  const now = useNow(listed && !ended && subagent.startedAt !== undefined ? 1_000 : undefined);
   const ran = known ? ranWords(subagent, now) : undefined;
   const transcript = useSubagentTranscript(
     sessionId,

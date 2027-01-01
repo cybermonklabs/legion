@@ -10,6 +10,7 @@ import { DisclosureButton } from "@legion/design/ui";
 import { createContext, memo, type ReactNode, useContext, useId, useMemo, useState } from "react";
 
 import { ScrollingText } from "../../components/ScrollingText";
+import { useNow } from "../../hooks/useNow";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -18,7 +19,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { MODE_LABELS } from "../conversation/delivery";
-import { type StateLook, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
+import { type StateLook, SUBAGENT_LOOKS } from "./ActivityLists";
 import { spanWords } from "./activity";
 import { PlanLine, SubagentLines } from "./activity-rows";
 import { AgentImagesBlock } from "./agent-images-part";
@@ -54,7 +55,7 @@ const preClasses = `max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre
 
 function useRunningTime(tool: ToolFields): string | undefined {
   const running = tool.status === "in_progress" && tool.startedAt !== undefined;
-  const now = useNow(running);
+  const now = useNow(running ? 1_000 : undefined);
   return spanWords(tool.startedAt, tool.endedAt ?? (running ? now : undefined));
 }
 

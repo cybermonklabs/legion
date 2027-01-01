@@ -1,7 +1,6 @@
 import type { StepTask } from "@legion/contracts";
 import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 
-import { roleDocument } from "../../../api/issue-cache";
 import type {
   ArtifactBlock,
   BlockAttributeValue,
@@ -9,11 +8,11 @@ import type {
   IssueSteps,
 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { drawnLine, firstLineOf } from "../first-line";
-import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
-import { nodeWords, type TreeNode } from "../issue-tree";
-import { PLAN_WORDS } from "../page-words";
-import { type GanttRow, neededIds } from "./plan-order";
+import { PLAN_WORDS } from "../../issue-page/page-words";
+import { withBlock } from "../../refs/block-reference";
+import { buildDispatchReference, parseNodeReference } from "../../refs/routes";
+import type { PlanTask } from "../plan-tasks";
+import type { GanttRow } from "./plan-order";
 
 /**
  * Pure adapters for the chart's rows. Plan tasks get estimates from their plan blocks and
@@ -78,12 +77,11 @@ export function issueRows(
 }
 
 export interface PlanTaskReads {
-  readonly issue: IssueDetails;
-  /** The plan's blocks read (artifactBlocksQuery); undefined while out or refused. */
+  readonly issue: Pick<IssueDetails, "closed_at">;
   readonly blocks: readonly ArtifactBlock[] | undefined;
+  readonly names: ReadonlyMap<string, string>;
   readonly steps: IssueSteps | undefined;
-  /** The whole plan's tasks in writtenOrder, before the words filter. */
-  readonly tasks: readonly TreeNode[];
+  readonly tasks: readonly PlanTask[];
 }
 
 export const DEFAULT_TASK = "default";
@@ -166,10 +164,14 @@ function actualTimes(
  * has answered; while it stands refused, such a task is ended, with no time.
  * None of them gets an actual bar.
  */
-export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): readonly GanttRow[] {
+export function planTaskRows({
+  blocks,
+  issue,
+  names,
+  steps,
+  tasks,
+}: PlanTaskReads): readonly GanttRow[] {
   const read = steps?.tasks ?? [];
-  const plan = roleDocument(issue, "plan");
-  const bySlug = artifactsBySlug(issue);
   const byBlock = new Map((blocks ?? []).map((block) => [block.id, block]));
   const timesOf = (one: StepTask) => actualTimes(one, read, issue.closed_at);
   const carrier = read.find((one) => one.task === DEFAULT_TASK && replacedAt(one, read) === null);
@@ -183,18 +185,19 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
       : steps === undefined || closed === undefined
         ? {}
         : { closed };
-  const notTasks = new Set(tasks.flatMap((task) => (task.type === "plan_task" ? [] : [task.id])));
+  const taskOf = new Map(tasks.map((task) => [task.reference, task.id]));
+  const neededTask = (reference: string): string | undefined => {
+    const route = parseNodeReference(reference);
+    const block = route !== undefined && "block" in route ? route.block : undefined;
+    const bare = block === undefined ? undefined : withBlock(route, block.id);
+    return bare === undefined ? undefined : taskOf.get(buildDispatchReference(bare));
+  };
   const matched = new Set<StepTask>();
   const rows = tasks.map((task): GanttRow => {
-    const held = documentOfNode(task.id, bySlug);
-    const block = task.type === "plan_task" && held?.artifact.id === plan?.id ? held : undefined;
-    const legion = block === undefined ? undefined : read.find((one) => one.task === block.blockId);
+    const legion = read.find((one) => one.task === task.id);
     if (legion !== undefined) matched.add(legion);
     const estimate = estimateMinutes(
-      block === undefined
-        ? undefined
-        : byBlock.get(block.blockId)?.attributes?.find((attribute) => attribute.name === "size")
-            ?.value
+      byBlock.get(task.id)?.attributes?.find((attribute) => attribute.name === "size")?.value
     );
     const times =
       legion === undefined
@@ -207,10 +210,10 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
           }
         : timesOf(legion);
     return {
-      dependsOn: neededIds(task).filter((id) => !notTasks.has(id)),
+      dependsOn: [...new Set(task.needs.flatMap((reference) => neededTask(reference) ?? []))],
       ...(estimate === undefined ? {} : { estimate }),
       key: task.id,
-      label: drawnLine(firstLineOf(nodeWords(task))),
+      label: names.get(task.reference) || task.id,
       ...times,
     };
   });

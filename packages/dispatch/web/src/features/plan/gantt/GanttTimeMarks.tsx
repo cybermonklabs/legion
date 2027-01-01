@@ -8,8 +8,8 @@ import {
   pagePaperBg,
 } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
-import { authorText, pageChrome } from "../page-structure";
-import { PLAN_WORDS } from "../page-words";
+import { authorText, pageChrome } from "../../issue-page/page-structure";
+import { PLAN_WORDS } from "../../issue-page/page-words";
 import type { GanttAxis, GanttTick } from "./gantt-time";
 import type { GanttSpan } from "./plan-order";
 

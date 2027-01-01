@@ -5,12 +5,12 @@ export const LATEST_TAP_CLICK_MS = 1_000;
 
 export type HeldPress = Pick<PointerEvent, "pointerId" | "pointerType">;
 
-interface Following {
+export interface Following {
   readonly press: (press: HeldPress) => void;
   readonly stop: () => void;
 }
 
-function followPresses(letGo: () => void): Following {
+export function followPresses(letGo: () => void): Following {
   const down = new Map<number, string>();
   const awaited = new Map<number, number>();
   let release: number | undefined;

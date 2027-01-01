@@ -1,8 +1,8 @@
 import type { RefObject } from "react";
 
 import { useKeymap } from "../../shell/keymap";
-import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
 import type { GanttLine } from "./plan-order";
+import { treeEnterKey, useTreeEntry } from "./row-focus";
 
 /**
  * The Gantt chart's keys (`GanttChart.tsx`), over its rows as the browser holds them: the
@@ -60,7 +60,9 @@ export function useGanttKeys({
   const entry = useTreeEntry();
   const moveTo = (held: readonly HTMLElement[], index: number): void => {
     const target = held[index];
-    if (target !== undefined) moveToRow(target, { preventScroll: true });
+    if (target === undefined) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "nearest" });
   };
   useKeymap("issue", [
     treeEnterKey({ entry, moveTo: (index) => moveTo(items(), index), rows: items }),

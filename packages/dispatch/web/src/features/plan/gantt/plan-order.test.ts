@@ -1,12 +1,10 @@
 import { expect, test } from "bun:test";
 
-import type { Artifact, ArtifactBlock } from "../../../api/types";
-import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
-import type { NodeChip, TreeNode } from "../issue-tree";
-import { BLOCK_ATTRIBUTE_LABELS, type NodeType } from "../page-words";
-import { blockNodeId } from "../statement-rules";
+import type { ArtifactBlock } from "../../../api/types";
+import { artifact } from "../../issue-page/decisions-filter/decisions-fixtures";
+import { planTasks } from "../plan-tasks";
 import { planTaskRows } from "./gantt-rows";
-import { type GanttEntry, needsChip, planChart, planOrder, writtenOrder } from "./plan-order";
+import { type GanttEntry, planChart, planOrder } from "./plan-order";
 
 const KEY = "CORE-1";
 const PLAN = "plan-md";
@@ -14,24 +12,23 @@ const NOW = Date.parse("2026-11-24T19:00:00Z");
 const HOUR = 3_600_000;
 const OPTIONS = { now: NOW, ticks: 12, timeZone: "America/Los_Angeles" };
 
-/** Task nodes go through the same adapter as the view. Chart cases give each block 60 minutes. */
-function taskOrder(tasks: readonly TreeNode[], estimated = false): readonly GanttEntry[] {
-  const plan = artifact("artifact-plan", PLAN);
-  const blocks: ArtifactBlock[] = estimated
-    ? tasks.map((task) => ({
-        attributes: [{ kind: "minutes", name: "size", value: 60 }],
-        from: 0,
-        id: blockOf(task.id),
-        references: { asks: 0, comments: 0 },
-        to: 1,
-        token: task.id,
-        type: task.type,
+/** Plan blocks go through the same reads as the view. Chart cases give each block 60 minutes. */
+function taskOrder(given: readonly ArtifactBlock[], estimated = false): readonly GanttEntry[] {
+  const blocks = estimated
+    ? given.map((block) => ({
+        ...block,
+        attributes: [
+          ...(block.attributes ?? []),
+          { kind: "minutes" as const, name: "size", value: 60 },
+        ],
       }))
-    : [];
+    : given;
+  const tasks = planTasks(artifact("artifact-plan", PLAN), blocks);
   return planOrder(
     planTaskRows({
       blocks,
-      issue: { ...issueDetails(), artifacts: [plan], plan_artifact_id: plan.id },
+      issue: { closed_at: null },
+      names: new Map(tasks.map((one) => [one.reference, `Task ${one.id}`])),
       steps: undefined,
       tasks,
     })
@@ -42,61 +39,55 @@ function taskRef(blockId: string): string {
   return `dispatch://${KEY}/artifact/${PLAN}#b-${blockId}`;
 }
 
-function chip(ref: string, name = ""): NodeChip {
+function block(
+  id: string,
+  attributes: Readonly<Record<string, string>> = {},
+  type = "plan_task"
+): ArtifactBlock {
   return {
-    answered: name !== "",
-    gone: false,
-    ...(name === "" ? {} : { reading: { words: name } }),
-    ref,
-  };
-}
-
-function need(blockId: string): NodeChip {
-  return { ...unboundNeed(taskRef(blockId), blockId), localNeedId: blockNodeId(PLAN, blockId) };
-}
-
-function unboundNeed(reference: string, name = "build"): NodeChip {
-  return { ...chip(reference, name), label: BLOCK_ATTRIBUTE_LABELS.needs };
-}
-
-function task(
-  blockId: string,
-  needs: readonly string[] = [],
-  type: NodeType = "plan_task"
-): TreeNode {
-  return {
-    alsoUnder: [],
-    children: [],
-    chips: needs.map(need),
-    facts: [],
-    gaps: [],
-    held: 0,
-    id: blockNodeId(PLAN, blockId),
-    question: false,
-    reference: taskRef(blockId),
-    replaced: false,
-    text: `Task ${blockId}`,
-    transcluded: false,
+    attributes: Object.entries(attributes).map(([name, value]) => ({
+      kind: "block[]",
+      name,
+      value,
+    })),
+    from: 0,
+    id,
+    references: { asks: 0, comments: 0 },
+    to: 1,
+    token: id,
     type,
-    waiting: false,
   };
+}
+
+function task(id: string, needs: readonly string[] = []): ArtifactBlock {
+  return needing(id, needs.map(taskRef));
+}
+
+function needing(id: string, references: readonly string[]): ArtifactBlock {
+  return block(id, references.length === 0 ? {} : { needs: references.join(" ") });
 }
 
 function drawn(entries: readonly GanttEntry[]): string[] {
   return entries.map((entry) =>
-    entry.kind === "row"
-      ? blockOf(entry.row.key)
-      : `cycle ${entry.rows.map((one) => blockOf(one.key)).join(" ")}`
+    entry.kind === "row" ? entry.row.key : `cycle ${entry.rows.map((one) => one.key).join(" ")}`
   );
 }
 
-function blockOf(id: string): string {
-  return id.slice(id.lastIndexOf("#b-") + 3);
+function startsOf(entries: readonly GanttEntry[]) {
+  return planChart(entries, OPTIONS).rows.map((row) =>
+    row.kind === "row" ? row.planned?.from : null
+  );
 }
 
 test("a task stands after every task in its needs, wherever the plan writes it", () => {
   const entries = taskOrder([task("t3", ["t2"]), task("t4"), task("t1"), task("t2", ["t1"])]);
   expect(drawn(entries)).toEqual(["t1", "t2", "t3", "t4"]);
+  expect(drawn(taskOrder([task("t3"), task("t4"), task("t1"), task("t2")]))).toEqual([
+    "t3",
+    "t4",
+    "t1",
+    "t2",
+  ]);
 });
 
 test("a chain written in the order its needs allow is drawn in that order", () => {
@@ -168,121 +159,49 @@ test("a task whose needs names a task the plan does not hold waits on nothing", 
 });
 
 test("a foreign need does not order the task after a local task with the same block id", () => {
-  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
-  const consumer: TreeNode = { ...task("consume"), chips: [foreign] };
-  const entries = taskOrder([consumer, task("build")], true);
+  const foreign = "dispatch://CORE-2/artifact/plan-md#b-build";
+  const entries = taskOrder([needing("consume", [foreign]), task("build")], true);
   expect(drawn(entries)).toEqual(["consume", "build"]);
-  const chart = planChart(entries, OPTIONS);
-  expect(chart.rows.map((row) => (row.kind === "row" ? row.planned?.from : null))).toEqual([
-    NOW,
-    NOW,
-  ]);
-  expect(chart.arrows).toEqual([]);
+  expect(startsOf(entries)).toEqual([NOW, NOW]);
+  expect(planChart(entries, OPTIONS).arrows).toEqual([]);
+  const local = taskOrder([needing("consume", [taskRef("build")]), task("build")], true);
+  expect(drawn(local)).toEqual(["build", "consume"]);
+  expect(startsOf(local)).toEqual([NOW, NOW + HOUR]);
 });
 
 test("a task can need a foreign task with the same block id without cycling", () => {
-  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
-  expect(drawn(taskOrder([{ ...task("build"), chips: [foreign] }]))).toEqual(["build"]);
+  const foreign = "dispatch://CORE-2/artifact/plan-md#b-build";
+  expect(drawn(taskOrder([needing("build", [foreign])]))).toEqual(["build"]);
+  expect(drawn(taskOrder([needing("build", [taskRef("build")])]))).toEqual(["cycle build"]);
 });
 
 test("a need into another document of the issue does not point to a local task", () => {
-  const other = unboundNeed("dispatch://CORE-1/artifact/notes-md#b-build");
-  const consumer: TreeNode = { ...task("consume"), chips: [other] };
-  const entries = taskOrder([consumer, task("build")], true);
+  const other = "dispatch://CORE-1/artifact/notes-md#b-build";
+  const entries = taskOrder([needing("consume", [other]), task("build")], true);
   expect(drawn(entries)).toEqual(["consume", "build"]);
-  const chart = planChart(entries, OPTIONS);
-  expect(chart.rows.map((row) => (row.kind === "row" ? row.planned?.from : null))).toEqual([
-    NOW,
-    NOW,
-  ]);
-  expect(chart.arrows).toEqual([]);
-  expect(drawn(taskOrder([{ ...task("build"), chips: [other] }]))).toEqual(["build"]);
+  expect(startsOf(entries)).toEqual([NOW, NOW]);
+  expect(planChart(entries, OPTIONS).arrows).toEqual([]);
+  expect(drawn(taskOrder([needing("build", [other])]))).toEqual(["build"]);
 });
 
-test("a spec pointer names its primary document, not a plan task in another document", () => {
-  const specSlug = "primary-md";
-  const primaryTask = (id: string): TreeNode => ({
-    ...task(id),
-    id: blockNodeId(specSlug, id),
-    reference: `dispatch://CORE-1/spec#b-${id}`,
-  });
-  const specNeed = unboundNeed("dispatch://CORE-1/spec#b-build");
-  const localTarget = task("build");
-  const specTarget = primaryTask("build");
-  const localTask = { ...task("consume"), chips: [specNeed] };
-  const resolved = { ...specNeed, localNeedId: specTarget.id };
-  const specTask = { ...primaryTask("consume"), chips: [resolved] };
-  expect(drawn(taskOrder([localTask, localTarget]))).toEqual(["consume", "build"]);
-  const ordered = taskOrder([specTask, specTarget]);
-  expect(drawn(ordered)).toEqual(["build", "consume"]);
-  const last = planChart(ordered, OPTIONS).rows.at(-1);
-  expect(last?.kind === "row" ? last.row.dependsOn : []).toEqual([specTarget.id]);
-  expect(needsChip(specTask, specTarget)).toBe(resolved);
+test("a spec pointer does not name the plan task with the same block id", () => {
+  const spec = "dispatch://CORE-1/spec#b-build";
+  expect(drawn(taskOrder([needing("consume", [spec]), task("build")]))).toEqual([
+    "consume",
+    "build",
+  ]);
 });
 
-test("a need chip names only a task in its own issue and document", () => {
-  const needed = task("build");
-  const local = need("build");
-  const other = unboundNeed("dispatch://CORE-1/artifact/notes-md#b-build");
-  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
-  const consumer: TreeNode = { ...task("consume"), chips: [foreign, other] };
-  expect(needsChip(consumer, needed)).toBeUndefined();
-  expect(needsChip({ ...consumer, chips: [foreign, other, local] }, needed)).toBe(local);
+test("a pointer that is no need is no need, whatever it names", () => {
+  const cites = block("t2", { serves: `dispatch://${KEY}/spec#b-r1 ${taskRef("t1")}` });
+  expect(drawn(taskOrder([cites, task("t1")]))).toEqual(["t2", "t1"]);
+  expect(drawn(taskOrder([task("t2", ["t1"]), task("t1")]))).toEqual(["t1", "t2"]);
 });
 
-test("a chip that is no needs pointer is no need, whatever it names", () => {
-  const cited = task("t2");
-  const needing: TreeNode = {
-    ...cited,
-    chips: [
-      chip(`dispatch://${KEY}/artifact/${PLAN}`, "The plan"),
-      chip(`dispatch://${KEY}/spec#b-r1`, "A statement"),
-      chip(taskRef("t1"), "Task t1"),
-    ],
-  };
-  expect(drawn(taskOrder([needing, task("r1"), task("t1")]))).toEqual(["t2", "r1", "t1"]);
-});
-
-test("a node that is no plan task needs nothing and holds nothing up", () => {
-  const entries = taskOrder([task("r1", [], "requirement"), task("t2", ["t1"]), task("t1")]);
-  expect(drawn(entries)).toEqual(["r1", "t1", "t2"]);
-});
-
-test("tasks given grouped by statement come back in the order the plan writes them", () => {
-  const artifacts = new Map<string, Artifact>([
-    [PLAN, { id: "artifact-plan", slug: PLAN } as Artifact],
-    ["notes-md", { id: "artifact-notes", slug: "notes-md" } as Artifact],
-  ]);
-  const unread: TreeNode = { ...task("n1"), id: blockNodeId("notes-md", "n1") };
-  const given = [task("t3", ["t1"]), unread, task("t1"), task("t2"), task("t1")];
-  const written: ReadonlyMap<string, readonly string[]> = new Map([
-    ["artifact-plan", ["t1", "t2", "t3"]],
-  ]);
-  expect(writtenOrder(given, artifacts, written).map((one) => blockOf(one.id))).toEqual([
-    "t1",
-    "t1",
-    "t2",
-    "t3",
-    "n1",
-  ]);
-  const both: ReadonlyMap<string, readonly string[]> = new Map([
-    ["artifact-notes", ["n1"]],
-    ["artifact-plan", ["t1", "t2", "t3"]],
-  ]);
-  expect(writtenOrder(given, artifacts, both).map((one) => blockOf(one.id))).toEqual([
-    "n1",
-    "t1",
-    "t1",
-    "t2",
-    "t3",
-  ]);
-  expect(writtenOrder(given, artifacts, new Map()).map((one) => blockOf(one.id))).toEqual([
-    "t3",
-    "n1",
-    "t1",
-    "t2",
-    "t1",
-  ]);
+test("a block that is no plan task is no row and holds nothing up", () => {
+  const requirement = block("r1", {}, "requirement");
+  const entries = taskOrder([requirement, task("t2", ["t1", "r1"]), task("t1")]);
+  expect(drawn(entries)).toEqual(["t1", "t2"]);
 });
 
 test("a plan with no tasks draws nothing", () => {
@@ -326,32 +245,26 @@ test("a bar starts where every task it needs has ended", () => {
     taskOrder([task("t1"), task("t2", ["t1"]), task("t3", ["t1"]), task("t4", ["t2", "t3"])], true),
     OPTIONS
   );
-  expect(
-    chart.rows.map((row) =>
-      row.kind === "row" ? [blockOf(row.row.key), row.planned?.from] : ["cycle"]
-    )
-  ).toEqual([
+  expect(chart.rows.map((row) => (row.kind === "row" ? [row.row.key, row.planned?.from] : ["cycle"]))).toEqual([
     ["t1", NOW],
     ["t2", NOW + HOUR],
     ["t3", NOW + HOUR],
     ["t4", NOW + 2 * HOUR],
   ]);
   expect(chart.axis.to).toBe(NOW + 3 * HOUR);
-  expect(
-    chart.rows.map((row) =>
-      row.kind === "row" ? row.row.dependsOn.map((key) => blockOf(key)) : []
-    )
-  ).toEqual([[], ["t1"], ["t1"], ["t2", "t3"]]);
-  const twice: TreeNode = {
-    ...task("t2"),
-    chips: [{ ...need("t1"), ref: `${taskRef("t1")}@v1` }, need("t1")],
-  };
+  expect(chart.rows.map((row) => (row.kind === "row" ? row.row.dependsOn : []))).toEqual([
+    [],
+    ["t1"],
+    ["t1"],
+    ["t2", "t3"],
+  ]);
+  const pin = `${taskRef("t1")}@v1`;
+  const twice = needing("t2", [pin, taskRef("t1")]);
   const pinned = planChart(taskOrder([task("t1"), twice], true), OPTIONS);
-  expect(
-    pinned.rows.map((row) =>
-      row.kind === "row" ? row.row.dependsOn.map((key) => blockOf(key)) : []
-    )
-  ).toEqual([[], ["t1"]]);
+  expect(pinned.rows.map((row) => (row.kind === "row" ? row.row.dependsOn : []))).toEqual([
+    [],
+    ["t1"],
+  ]);
   expect(pinned.arrows).toHaveLength(1);
   for (const row of chart.rows) {
     if (row.kind === "row") expect((row.planned?.to ?? 0) - (row.planned?.from ?? 0)).toBe(HOUR);
@@ -366,13 +279,13 @@ test("a cycle is one row of the chart at its place, and what waits on it starts 
   expect(
     chart.rows.map((row) =>
       row.kind === "row"
-        ? `${blockOf(row.row.key)}@${row.planned?.from}`
-        : `cycle ${row.rows.map((one) => blockOf(one.key)).join(" ")}`
+        ? `${row.row.key}@${row.planned?.from}`
+        : `cycle ${row.rows.map((one) => one.key).join(" ")}`
     )
   ).toEqual([`t1@${NOW}`, "cycle t2 t3", `t4@${NOW + HOUR}`]);
   // Each cycle member plans from its own outside dependencies: t3 has none, so ends after 1h.
   const last = chart.rows.at(-1);
-  expect(last?.kind === "row" ? last.row.dependsOn.map((key) => blockOf(key)) : []).toEqual(["t3"]);
+  expect(last?.kind === "row" ? last.row.dependsOn : []).toEqual(["t3"]);
 });
 
 test("a plan with no tasks is a chart with no rows", () => {
