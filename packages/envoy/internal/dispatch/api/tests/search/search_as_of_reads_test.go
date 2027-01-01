@@ -147,7 +147,14 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 			t.Fatalf("the corpus holds %v versions, %v of kind %s, %v of those with one of the words and %v of those in the project: the counts cannot tell the conditions apart", all, ofKind, name, withWords, ofProject)
 		}
 		sql := searchkit.SearchAsOfWordsQueryForTest(at, parameters.Kinds)
-		if read, lookedUp, _ := planned(sql, parameters); read != ofKind || lookedUp != ofProject {
+		checked := sql
+		if kind == searchkit.SearchIssueKindForTest {
+			checked = strings.ReplaceAll(sql, core.SearchAsOfTextsOfProjectForTest, "")
+			if checked == sql {
+				t.Fatal("could not remove the planted project filter from the ranking query")
+			}
+		}
+		if read, lookedUp, _ := planned(checked, parameters); read != ofKind || lookedUp != ofProject {
 			t.Errorf("a search of one project for %s reads %v versions and looks for a newer one of %v, want the %v of that kind and the %v of them with one of the words in the project", name, read, lookedUp, ofKind, ofProject)
 		}
 		without := strings.ReplaceAll(sql, core.SearchAsOfTextsOfProjectForTest, "")
