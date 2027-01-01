@@ -483,7 +483,7 @@ func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T
 				gadgetsRepo, number).Scan(&stored); err != nil || stored != 0 {
 				t.Fatalf("response-only item left %d stored roots/items, err=%v; want zero", stored, err)
 			}
-			if written, err := StoreCommitPulls(requestCtx, rig.requests, nil, pulls); err != nil || written != 1 {
+			if written, err := StoreCommitPulls(requestCtx, rig.requests, nil, pulls, StoredCommitPulls{}); err != nil || written != 1 {
 				t.Fatalf("store the same read through its canonical owner: written=%d err=%v", written, err)
 			}
 			for _, reader := range []struct {
@@ -793,7 +793,7 @@ func TestAnAnswerReadThroughAForkHoldsTheKeysOfTheBody(t *testing.T) {
 			if !pulls.Heads[0].itemEvidence.whole {
 				t.Fatal("the read through the fork is not of every commit, which the case needs")
 			}
-			if stored, err := StoreCommitPulls(requestCtx, rig.requests, nil, pulls); err != nil || stored != 1 {
+			if stored, err := StoreCommitPulls(requestCtx, rig.requests, nil, pulls, StoredCommitPulls{}); err != nil || stored != 1 {
 				t.Fatalf("store the answer: %d heads, %v; want 1", stored, err)
 			}
 			requireHeld("once stored", HeadAnswers{})
@@ -853,7 +853,7 @@ func TestALaterBodyOfAPullRequestReadThroughAForkCounts(t *testing.T) {
 				if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
 					t.Fatalf("read the pull request of the commit: %+v, %v", pulls, err)
 				}
-				if stored, err := StoreCommitPulls(rig.ctx, rig.pool, nil, pulls); err != nil || stored != 1 {
+				if stored, err := StoreCommitPulls(rig.ctx, rig.pool, nil, pulls, StoredCommitPulls{}); err != nil || stored != 1 {
 					t.Fatalf("store the answer: %d heads, %v; want 1", stored, err)
 				}
 				rig.settle(t)
@@ -950,7 +950,7 @@ func TestAStoredReadThatIsNotWholeKeepsItsCitations(t *testing.T) {
 				}
 				var answers HeadAnswers
 				answers.Add(pulls)
-				if stored, err := StoreCommitPulls(rig.ctx, rig.pool, nil, pulls); err != nil || stored != 1 {
+				if stored, err := StoreCommitPulls(rig.ctx, rig.pool, nil, pulls, StoredCommitPulls{}); err != nil || stored != 1 {
 					t.Fatalf("store the answer: %d heads, %v; want 1", stored, err)
 				}
 				rig.settle(t)
