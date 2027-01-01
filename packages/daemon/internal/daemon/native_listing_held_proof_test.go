@@ -378,6 +378,7 @@ func TestAStopNoticeOfARootWithItsLabelEndsTheTodoBeforeIt(t *testing.T) {
 			writeChild, taken[id], got.StoppedBy, record.InWorkflow(got), slotHeld(t, r.w.pool, writeChild), listedProofSource)
 	}
 	r.listing(8, true)
+	seedFixtureRank(t, r.w.pool, "CAPTURE", nil, []string{writeChild}, []string{writeChild})
 	r.listing(8, true)
 	if got := r.child(); got.StoppedBy != "" || got.ReadmittedSeq != 8 || !slotHeld(t, r.w.pool, writeChild) {
 		t.Fatalf("after a person's later todo %s is stopped by %q, re-admitted at %d, slot %t; want it started by that todo", writeChild, got.StoppedBy, got.ReadmittedSeq, slotHeld(t, r.w.pool, writeChild))
