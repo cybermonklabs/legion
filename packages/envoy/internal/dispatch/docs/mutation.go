@@ -2889,8 +2889,11 @@ func newestVersionRow(ctx context.Context, q versions.Querier, artifactID string
 	}, nil
 }
 
-func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID string, cursor int64) (bool, error) {
-	pending := pendingRoomOf(ctx, tx, artifactID)
+func contentChangedSinceVersion(ctx context.Context, q store.Queryer, artifactID string, cursor int64) (bool, error) {
+	var pending *pendingRoom
+	if tx, inside := q.(pgx.Tx); inside {
+		pending = pendingRoomOf(ctx, tx, artifactID)
+	}
 	var ceiling *int64
 	if pending != nil {
 		if pending.changed {
@@ -2899,7 +2902,7 @@ func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID strin
 		ceiling = pending.recovered
 	}
 	var changed bool
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(
 			select 1 from doc_updates
 			where artifact_id = $1 and version > $2 and content_changed
