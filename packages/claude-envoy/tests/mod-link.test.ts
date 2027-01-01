@@ -20,6 +20,7 @@ import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait"
 import {
+  MOD_BATCH_HEADER,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_POLL_HOLD_MS,
@@ -94,6 +95,7 @@ function call(
   path: string,
   body?: unknown,
   instance?: string,
+  batch?: number,
 ): Promise<Answer> {
   const { promise, resolve, reject } = Promise.withResolvers<Answer>()
   const text = body === undefined ? undefined : JSON.stringify(body)
@@ -106,6 +108,7 @@ function call(
         host: "claude-envoy",
         ...(text === undefined ? {} : { "content-type": "application/json" }),
         ...(instance === undefined ? {} : { [MOD_INSTANCE_HEADER]: instance }),
+        ...(batch === undefined ? {} : { [MOD_BATCH_HEADER]: String(batch) }),
       },
     },
     (response) => {
@@ -1223,6 +1226,27 @@ test("a mod that comes after two looks without one is kept at its first look aft
   await looksAfter(60_000)
   await looksAfter(MOD_POLL_HOLD_MS)
   expect(named).toEqual([undefined, undefined, "s36", undefined])
+})
+
+test("a batch that the link took is not refused where its repeat comes after the link gave its mod up", async () => {
+  const { passes } = heldClock({ holdsLooks: true })
+  const link = await start(await directory(), "s37")
+  const posts = (batch: number, body: unknown) =>
+    call(link.socketPath, "POST", MOD_ROUTE_EVENTS, body, "mod-one", batch)
+  const ends = { events: [{ kind: "session-end", reason: "clear" }] }
+  await posts(1, naming("s37"))
+  expect((await posts(2, ends)).status).toBe(200)
+  for (const ms of [60_000, MOD_POLL_HOLD_MS]) {
+    passes(ms)
+    await roundTrips(link.socketPath)
+  }
+  expect(link.sessionId()).toBeUndefined()
+
+  expect((await posts(2, ends)).status).toBe(200)
+  expect((await posts(3, ends)).status).toBe(MOD_STATUS_UNNAMED)
+  expect((await posts(4, naming("s37"))).status).toBe(200)
+  const events = await readEvents(link, 3)
+  expect(events.map(({ kind }) => kind)).toEqual(["session-id", "session-end", "session-id"])
 })
 
 function dyingPoll(socketPath: string): () => void {

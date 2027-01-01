@@ -500,14 +500,6 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     response.end(text)
   }
 
-  const isNewBatch = (mod: string | undefined, named: string | string[] | undefined): boolean => {
-    const batch = Number(named)
-    if (mod === undefined || !Number.isSafeInteger(batch)) return true
-    if (batch <= (takenBatches.get(mod) ?? 0)) return false
-    takenBatches.set(mod, batch)
-    return true
-  }
-
   const readBody = (incoming: IncomingMessage): Promise<string> => {
     const { promise, resolve, reject } = Promise.withResolvers<string>()
     let body = ""
@@ -571,6 +563,11 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       return
     }
     const events = route === MOD_ROUTE_EVENTS ? readEvents(body) : undefined
+    const batch = Number(incoming.headers[MOD_BATCH_HEADER])
+    if (mod !== undefined && events !== undefined && batch <= (takenBatches.get(mod) ?? 0)) {
+      answerJson(response, 200, { ok: true } satisfies ModAckBody)
+      return
+    }
     const isFree = route === MOD_ROUTE_ROW_ATTRIBUTION && seat.holder.name === undefined
     if (mod !== undefined && route !== MOD_ROUTE_RESULTS && !isFree) {
       const namesSession = events?.some(({ kind }) => kind === "hello" || kind === "session-id")
@@ -598,8 +595,8 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         answerJson(response, 400, { error: "the body carries no events" })
         return
       }
-      const isNew = isNewBatch(mod, incoming.headers[MOD_BATCH_HEADER])
-      for (const event of isNew ? events : []) {
+      if (mod !== undefined && Number.isSafeInteger(batch)) takenBatches.set(mod, batch)
+      for (const event of events) {
         if (event.kind === "session-id" && event.sessionId === seat.holder.session) continue
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
         if (event.kind === "turn-complete") turnEnded()
