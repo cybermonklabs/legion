@@ -1043,16 +1043,25 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return currentPlanTasks(ctx, tx, "every issue of "+project, "issues.project = $1", project)
+}
+
+// PlanTasksOfIssue reads the plan tasks of one issue at its present generation.
+func (s *Postgres) PlanTasksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]PlanTask, error) {
+	return currentPlanTasks(ctx, tx, issue, "issues.key = $1", issue)
+}
+
+func currentPlanTasks(ctx context.Context, tx pgx.Tx, what, of, arg string) ([]PlanTask, error) {
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
-		where issues.project = $1
-		order by plan_tasks.issue, plan_tasks.task`, project)
+		where `+of+`
+		order by plan_tasks.issue, plan_tasks.task`, arg)
 	if err != nil {
-		return nil, fmt.Errorf("read the plan tasks of every issue of %s: %w", project, err)
+		return nil, fmt.Errorf("read the plan tasks of %s: %w", what, err)
 	}
 	tasks, err := scanPlanTasks(rows)
 	if err != nil {
-		return nil, fmt.Errorf("read the plan tasks of every issue of %s: %w", project, err)
+		return nil, fmt.Errorf("read the plan tasks of %s: %w", what, err)
 	}
 	return tasks, nil
 }
@@ -1486,17 +1495,24 @@ func (s *Postgres) IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys [
 	return waited, nil
 }
 
-func (s *Postgres) IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and exists (select 1 from plan_tasks t
-		where t.issue = i.key and t.generation = i.generation and t.state = $2 and t.step_wait = $3) order by i.key`, keys, string(TaskRunning), string(StepWaitJoin))
+// IssuesTheNativeImportOwns reads which of keys hold a task_workflow_imports row of project. The upgrade staged
+// each such issue for the native import, which owns its tasks from then on, staged or imported.
+func (s *Postgres) IssuesTheNativeImportOwns(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select m.issue from task_workflow_imports m where m.project = $1 and m.issue = any($2::text[])
+		order by m.issue`, project, keys)
 	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its join: %w", len(keys), err)
+		return nil, fmt.Errorf("read which of %d issues the native import owns: %w", len(keys), err)
 	}
-	waited, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	owned, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its join: %w", len(keys), err)
+		return nil, fmt.Errorf("read which of %d issues the native import owns: %w", len(keys), err)
 	}
-	return waited, nil
+	return owned, nil
+}
+
+func HasTaskWorkflowImport(ctx context.Context, tx pgx.Tx, store Store, project, key string) (bool, error) {
+	owned, err := store.IssuesTheNativeImportOwns(ctx, tx, project, []string{key})
+	return len(owned) != 0, err
 }
 
 var (

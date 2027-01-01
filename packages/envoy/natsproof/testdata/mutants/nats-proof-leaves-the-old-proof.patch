@@ -1,0 +1,14 @@
+# nats-proof-leaves-the-old-proof: the last proof stands while a run compares.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
+# must fail: TestLiveAccountsOfAFileThatComesBackAreProvedAnew
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -212,7 +212,6 @@
+ func takeOut(ctx context.Context, proofs Proofs, object ConfigMap) (ConfigMap, error) {
+ 	data := map[string]string{}
+ 	maps.Copy(data, object.Data)
+-	delete(data, LayoutKey)
+ 	data[LayoutRunKey] = rand.Text()
+ 	return proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data})
+ }

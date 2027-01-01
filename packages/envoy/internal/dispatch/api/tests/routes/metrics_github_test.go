@@ -20,13 +20,16 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func quotaAPI(path string) string {
@@ -47,7 +50,7 @@ func quotaAPI(path string) string {
 func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) {
 	t.Parallel()
 	registry, counter := metrics.New(), githubrate.NewCounter()
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	var queries atomic.Int64
@@ -124,7 +127,7 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 func TestGitHubCallsCountOnlyChargedCalls(t *testing.T) {
 	t.Parallel()
 	registry, counter := metrics.New(), githubrate.NewCounter()
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Resource", githubrate.Core)
 		if r.Header.Get("If-None-Match") != "" {
@@ -158,8 +161,8 @@ func TestGitHubCallsCountOnlyChargedCalls(t *testing.T) {
 		scraped := httptest.NewRecorder()
 		registry.Handler().ServeHTTP(scraped, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		for line := range strings.SplitSeq(scraped.Body.String(), "\n") {
-			labels, value, ok := strings.Cut(strings.TrimPrefix(line, dispatchapi.GitHubRequestsMetricForTest+"{"), "} ")
-			if !ok || !strings.HasPrefix(line, dispatchapi.GitHubRequestsMetricForTest+"{") || !strings.Contains(labels, `installation="202"`) {
+			labels, value, ok := strings.Cut(strings.TrimPrefix(line, apigithub.GitHubRequestsMetricForTest+"{"), "} ")
+			if !ok || !strings.HasPrefix(line, apigithub.GitHubRequestsMetricForTest+"{") || !strings.Contains(labels, `installation="202"`) {
 				continue
 			}
 			n, err := strconv.ParseInt(value, 10, 64)
@@ -204,7 +207,7 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	now := start
 	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 	counter.Register("fixture-first-token", "101")
 	counter.Register("fixture-second-token", "202")
 	counter.Register("fixture-invalid-token", "private-installation-label")
@@ -213,7 +216,7 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	send := func(status int, path, token, resource string, used, limit int, resets time.Time) {
 		t.Helper()
 		header := quotaFixtureHeaders(resource, used, limit, resets)
-		client := counter.Transport(quotaAPI(path), quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+		client := counter.Transport(quotaAPI(path), roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: status, Header: header, Body: &unreadQuotaBody{t}}, nil
 		}))
 		request := httptest.NewRequest(http.MethodGet, path, nil)
@@ -237,8 +240,8 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	send(200, "/repos/fixture/private", "fixture-first-token", "core", 0, 0, reset)
 	send(200, "/repos/fixture/private", "fixture-invalid-token", "core", 99, 100, reset)
 	send(200, "/repos/fixture/private", "fixture-first-token", "private-resource-label", 99, 100, reset)
-	if own, _ := counter.Own("101"); own[githubrate.Other] != 4 {
-		t.Errorf("legacy core count = %v, want the three in-window calls and the idle answer", own)
+	if own, _ := counter.Own("101"); len(own) != 1 || own["UNKNOWN"] != 4 {
+		t.Errorf("core counts for requests without a caller = %v, want all four under UNKNOWN and no named caller", own)
 	}
 
 	first := `{installation="101",resource="core",source="response",window_slot="0"}`
@@ -279,11 +282,11 @@ func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
 	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 	counter.Register("fixture-token", "101")
 	firstReset := now.Add(20 * time.Minute)
 	var header http.Header
-	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	transport := counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
 	}))
 	request := httptest.NewRequest(http.MethodGet, "/repos/fixture/private", nil)
@@ -316,10 +319,10 @@ func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	now := start
 	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 	counter.Register("fixture-token", "101")
 	var header http.Header
-	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	transport := counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
 	}))
 	request := httptest.NewRequest(http.MethodGet, "/repos/fixture/private", nil)
@@ -371,9 +374,9 @@ func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 		}
 		return at
 	})
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 	counter.Register("fixture-token", "101")
-	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	transport := counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK, Header: quotaFixtureHeaders("core", 82, 100, reset), Body: http.NoBody,
 		}, nil
@@ -409,7 +412,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	testcleanup.Add(t, func() { slog.SetDefault(previous) })
 	now := time.Now().Truncate(time.Second)
 	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 	counter.Register("fixture-token-first", "101")
 	counter.Register("fixture-token-second", "202")
 	const privateBody = `{"message":"Resource not accessible by integration: private-body-marker"}`
@@ -434,7 +437,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 			header = quotaFixtureHeaders("core", row.used, 100, now.Add(time.Hour))
 		}
 		header.Set("X-GitHub-Request-Id", row.requestID)
-		client := counter.Transport(quotaAPI(row.path), quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+		client := counter.Transport(quotaAPI(row.path), roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			calls++
 			if row.status == http.StatusTooManyRequests {
 				return &http.Response{StatusCode: row.status, Header: header, Body: &unreadQuotaBody{t}}, nil
@@ -457,7 +460,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 			t.Fatalf("caller got %q, %v; want its original answer", body, err)
 		}
 	}
-	failure := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	failure := counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		calls++
 		return nil, io.ErrUnexpectedEOF
 	}))
@@ -487,7 +490,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 		t.Errorf("got %d refusal series, want three:\n%s", got, text)
 	}
 	freshRegistry := metrics.New()
-	dispatchapi.RegisterGitHubCalls(freshRegistry, githubrate.NewCounter())
+	apigithub.RegisterGitHubCalls(freshRegistry, githubrate.NewCounter())
 	if text := scrapeGitHubQuota(t, freshRegistry); strings.Contains(text, "\ngithub_api_rate_limit_last_refusal_timestamp_seconds{") {
 		t.Errorf("a new process reported an invented refusal timestamp:\n%s", text)
 	}
@@ -531,14 +534,14 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
 	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 	const token = "fixture-expiring-token"
 	counter.Register(token, "101")
 
 	now = now.Add(2 * time.Hour)
 	arrived := now
 	message := strings.NewReader(`{"message":"You have exceeded a secondary rate limit"}`)
-	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+	transport := counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusForbidden,
 			Header:     quotaFixtureHeaders("core", 25, 100, arrived.Add(time.Hour)),
@@ -559,7 +562,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	if got, want := counter.SecondaryUntil("101"), arrived.Add(time.Minute); !got.Equal(want) {
 		t.Errorf("secondary hold ends at %v, want %v (based on the live registration before reading)", got, want)
 	}
-	if own, _ := counter.Own("101"); own[githubrate.Other] != 0 {
+	if own, _ := counter.Own("101"); len(own) != 0 {
 		t.Errorf("legacy counter attributed the reply to the expired registration: %v", own)
 	}
 	text := scrapeGitHubQuota(t, registry)
@@ -576,7 +579,7 @@ func TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
 	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 	const token = "fixture-expiring-token"
 	counter.Register(token, "101")
 	now = now.Add(2 * time.Hour)
@@ -584,7 +587,7 @@ func TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering(t *testing.T) {
 	message := strings.NewReader(`{"message":"You have exceeded a secondary rate limit"}`)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.fixture", PEM: apitest.FixtureAppPEM(t)}, "https://example.invalid",
 		githubapp.WithRateCounter(counter),
-		githubapp.WithHTTPClient(&http.Client{Transport: quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+		githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusForbidden,
 				Header:     quotaFixtureHeaders("core", 25, 100, arrived.Add(time.Hour)),
@@ -628,12 +631,12 @@ func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.
 			log.Reset()
 			now := time.Now().Truncate(time.Second)
 			registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
-			dispatchapi.RegisterGitHubCalls(registry, counter)
+			apigithub.RegisterGitHubCalls(registry, counter)
 			const token = "fixture-rest-token"
 			counter.Register(token, "101")
 			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.fixture", PEM: apitest.FixtureAppPEM(t)}, "https://example.invalid",
 				githubapp.WithRateCounter(counter),
-				githubapp.WithHTTPClient(&http.Client{Transport: quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+				githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 					header := quotaFixtureHeaders("core", row.used, 100, now.Add(time.Hour))
 					body := io.MultiReader(strings.NewReader(`{"message":"You have exceeded a secondary rate limit."}`), quotaReadFunc(func([]byte) (int, error) {
 						return 0, io.ErrUnexpectedEOF
@@ -677,7 +680,7 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
 	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
-	dispatchapi.RegisterGitHubCalls(registry, counter)
+	apigithub.RegisterGitHubCalls(registry, counter)
 	counter.Register("fixture-graphql-token", "101")
 	limits := &quotaTestHold{}
 	const (
@@ -689,7 +692,7 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 	var calls int
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.fixture", PEM: apitest.FixtureAppPEM(t)}, "https://example.invalid",
 		githubapp.WithRateCounter(counter), githubapp.WithLimits(limits),
-		githubapp.WithHTTPClient(&http.Client{Transport: quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+		githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			calls++
 			var body string
 			header := quotaFixtureHeaders("graphql", 100, 100, now.Add(time.Hour))
@@ -782,12 +785,12 @@ func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			now := time.Now().Truncate(time.Second)
 			registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
-			dispatchapi.RegisterGitHubCalls(registry, counter)
+			apigithub.RegisterGitHubCalls(registry, counter)
 			const token = "fixture-graphql-token"
 			counter.Register(token, "101")
 			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.fixture", PEM: apitest.FixtureAppPEM(t)}, "https://example.invalid",
 				githubapp.WithRateCounter(counter),
-				githubapp.WithHTTPClient(&http.Client{Transport: quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+				githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 					header := quotaFixtureHeaders("graphql", 25, 100, now.Add(time.Hour))
 					if row.retry {
 						header.Set("Retry-After", "30")
@@ -820,10 +823,6 @@ func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 		})
 	}
 }
-
-type quotaRoundTrip func(*http.Request) (*http.Response, error)
-
-func (f quotaRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type quotaReadFunc func([]byte) (int, error)
 
@@ -899,4 +898,23 @@ func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wai
 
 func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	panic("fixture only answers primary refusals")
+}
+
+// TestASnippetWaitOfNoKnownOperationCountsAsOther: the series of a started server names no operation
+// outside its fixed list, and a server that keeps no metrics takes a wait all the same.
+func TestASnippetWaitOfNoKnownOperationCountsAsOther(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Metrics: registry})
+	for _, each := range []*dispatchapi.ServerForTest{served, testserver.DirectServer(core.Deps{})} {
+		dispatchapi.ServerTimeGitHubSnippetWaitForTest(each, "acme/widgets/alice/ghu_private")()
+	}
+	for operation, want := range map[string]float64{"refresh_token": 0, "recheck_authority": 0, "other": 1} {
+		if count := apitest.GitHubSnippetWaitValue(t, registry, "_count", `operation="`+operation+`"`); count != want {
+			t.Errorf("operation %s holds %v waits, want %v", operation, count, want)
+		}
+	}
+	if text := apitest.Scrape(t, registry); strings.Contains(text, "ghu_private") {
+		t.Errorf("the wait series names an operation outside its list:\n%s", text)
+	}
 }

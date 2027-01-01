@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,18 +17,21 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	legionclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -47,6 +52,7 @@ type workflowRuntime struct {
 	records                                                 record.Store
 	architectStarts                                         sync.Map
 	admissionWaits                                          sync.Map
+	stopReleases                                            sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
@@ -58,42 +64,53 @@ type workflowRuntime struct {
 	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                           *startFailureQueue
 	alerts                                                  *alertline.Route
-	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
 	requestClose                                            func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
 	closeState                                              func(context.Context, string) (dispatch.CloseState, error)
 	controllerP0                                            bool
 	recordStore                                             *record.Postgres
 	stateRun                                                string
+	selectedClaims                                          *selectedClaimPublication
 	bootSchemaVersion                                       int64
 	issueLocks                                              *issuelock.Locks
 	gatedSteps                                              []record.DesignStep
 	bootRecord                                              int64
 	bootStore                                               *store.Store
-	release                                                 string
 	tokens                                                  appauth.Tokens
 	apps                                                    appauth.Source
 	forget                                                  appauth.Forgetter
 	grants                                                  *credential.Grants
 	projectID                                               string
 	dispatchProject                                         string
+	agentRuns                                               *taskwayRuns
+	agentProgramRole                                        func(claim.Role) bool
+	custodyRefusals                                         taskCustodyRefusals
+	taskEnds                                                *taskEnds
+	unprovedEnds                                            sync.Map
+	formerWaits                                             sync.Map
+	podRounds                                               sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
-	dialed                                                  func(name string)
 	consumers                                               *intake.Consumers
 	setRankProjects                                         func(context.Context, []string) error
 	outbox                                                  *outbox
 	outboxWake                                              atomic.Pointer[outbox]
 	overSupervisor                                          atomic.Pointer[supervisor]
 	gatewayClassLane                                        atomic.Pointer[outbox]
+	taskNotices                                             atomic.Pointer[taskwayNotices]
 	stopGatewayClassLane                                    func()
 	stopLaunchMarks                                         func()
 	catchUps                                                *catchUpPacing
 	totalsClock                                             supervise.Clock
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
+	modelTotalsDiscovering                                  sync.Map
+	modelTotalsStreams                                      sync.Map
+	modelTotalsJoined                                       func(claim.Token)
 	finalsWaitBegan                                         func(agents []claim.Token)
 	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
 	pauses                                                  *projectPause
 	limits                                                  supervise.Limits
 	dropConsumedEvent                                       func(intake.Fact) bool
@@ -105,6 +122,7 @@ type workflowRuntime struct {
 	controllerWake                                          time.Duration
 	controllerFirstWake                                     time.Duration
 	controllerTicks                                         <-chan time.Time
+	logCapabilities                                         func()
 	workerTicks                                             <-chan time.Time
 	owedWorkerEvents                                        func(context.Context)
 	idleStore                                               *store.Store
@@ -112,11 +130,13 @@ type workflowRuntime struct {
 	idleTick                                                time.Duration
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims
+	closedTaskReleases                                      closedTaskReleases
 	now                                                     func() time.Time
 	lingerWake                                              *lingerWake
 	rankWake                                                chan struct{}
 	rankClock                                               legionclock.Clock
 	owedPasses                                              *owedPassTimer
+	retainedRelist                                          *retainedRelist
 	owedRest                                                time.Duration
 	outboxSweep                                             time.Duration
 	holdWarnAfter, holdWarnEvery                            time.Duration
@@ -124,6 +144,7 @@ type workflowRuntime struct {
 	githubAPI                                               string
 	defaultBranches                                         *defaultBranches
 	roleFiles                                               *repositoryRoles
+	cacheNotes                                              atomic.Pointer[runtime.RepositoryCacheNotifier]
 	repositories                                            *repositories
 	installs                                                appauth.Installations
 	followMu                                                sync.Mutex
@@ -144,12 +165,13 @@ type workflowRuntime struct {
 	refreshClock                                            legionclock.Clock
 	listedWritesMu                                          sync.Mutex
 	listedWritesOwed                                        map[string]listedWriteOwed
+	recoveryReclaimMu                                       sync.Mutex
+	recoveryReclaimOwed                                     bool
 	issueReconcileWake                                      chan struct{}
 	issueReconcileMu                                        sync.Mutex
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
 	issueRepairs                                            atomic.Uint64
-	priorityReads                                           priorityReads
 	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                  sync.Mutex
 	heldReads                                               map[string]limitedRead
@@ -231,10 +253,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	if !ok {
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
-	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
+	client := daemonDispatchClient(cfg, dispatchTransport, release)
 	w = &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
-		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
+		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
@@ -298,8 +320,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.RereadIssue = w.wakeIssueReconcile
 	engineCfg.StepAgent = w.stepAgent
-	engineCfg.ReadTotals = w.readTotals
-	engineCfg.FinalWriteStarted = w.finalWriteStarted
+	engineCfg.ReadTotals = w.collectFactTotals
+	engineCfg.FinalWriteCovers = w.finalWriteCovers
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
@@ -316,8 +338,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
+	w.retainedRelist = newRetainedRelist()
+	w.admission.UseRetainedListingDrop(w.retainedRelist.dropped)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}, noticeEvents{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
@@ -434,6 +458,22 @@ func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
 }
 
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
+	return w.reconcileListingWithOptions(ctx, issues, keep, listingOptions{boot: boot, watch: watch})
+}
+
+type listingOptions struct {
+	boot, repositoryRecovery bool
+	watch                    *listingWatch
+}
+
+func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, options listingOptions) ([]string, map[string]listedWriteOwed, error) {
+	boot, watch := options.boot, options.watch
+	ctx := parent
+	if options.repositoryRecovery {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, w.callBounds().attempt)
+		defer cancel()
+	}
 	held, err := w.catchUpListedOwnWrites(ctx, issues)
 	if err != nil {
 		return nil, nil, err
@@ -495,10 +535,16 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole = change.Actor.ID, change.StatusRole
+						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
+						if change.Parks {
+							fact.StatusMoveSeq = change.Seq
+						}
 					}
 					if change.Requester != "" {
 						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
+					}
+					if change.Parks {
+						fact.ParkSeq = change.Seq
 					}
 				}
 			}
@@ -513,37 +559,37 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		}
 		listed = append(listed, fact)
 	}
+	var recoveryGeneration int64
+	if options.repositoryRecovery {
+		recoveryGeneration, err = w.stageRecoveryListing(parent, scope)
+		if err != nil {
+			return nil, nil, err
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, w.callBounds().attempt)
+		defer cancel()
+	}
 	target, position, err := w.consumers.ReconcileDispatch(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	var refused []string
-	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactKept(ctx, w.pool, "reconcile admission", func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if boot {
-			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)
-			if err != nil {
+			if err := w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject); err != nil {
 				return err
 			}
-			if refilled {
-				inListing := make(map[string]bool, len(scope))
-				for _, summary := range scope {
-					inListing[summary.Key] = true
-				}
-				unlisted := make([]string, 0, len(removed))
-				for _, key := range removed {
-					if !inListing[key] {
-						unlisted = append(unlisted, key)
-					}
-				}
-				pg.OnCommit(ctx, func() {
-					w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
-						"project", w.dispatchProject, "removed", len(removed), "written", len(scope), "removedUnlisted", unlisted)
-				})
+			if _, err := w.takeDispatchRefill(ctx, tx, scope); err != nil {
+				return err
 			}
 		}
-		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
+		if options.repositoryRecovery {
+			if err := w.records.PublishDispatchRecovery(ctx, tx, recoveryGeneration); err != nil {
+				return err
+			}
+		} else if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
 			return err
 		}
 		if boot {
@@ -582,7 +628,169 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}); err != nil {
 		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}
+	if boot {
+		w.reclaimRecoveryOrOweIt(parent)
+	}
 	return refused, leftOut, nil
+}
+
+const recoveryMirrorBatchSize = 1024
+
+func (w *workflowRuntime) stageRecoveryListing(ctx context.Context, summaries []dispatch.IssueSummary) (int64, error) {
+	if err := w.reclaimRecoveryListings(ctx); err != nil {
+		return 0, err
+	}
+	keys := make([]string, len(summaries))
+	for i, summary := range summaries {
+		keys[i] = summary.Key
+	}
+	slices.Sort(keys)
+	digest := sha256.New()
+	if err := json.NewEncoder(digest).Encode(slices.Compact(keys)); err != nil {
+		return 0, fmt.Errorf("encode the scope of repository recovery: %w", err)
+	}
+	listing := fmt.Sprintf("%x", digest.Sum(nil))
+	var generation int64
+	if err := w.recoveryMirrorTransaction(ctx, "prepare a Dispatch recovery generation", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		generation, err = w.records.BeginDispatchRecovery(ctx, tx, w.dispatchProject, listing)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	for batch := range slices.Chunk(summaries, recoveryMirrorBatchSize) {
+		if err := w.recoveryMirrorTransaction(ctx, "stage a Dispatch recovery batch", func(ctx context.Context, tx pgx.Tx) error {
+			return blockers.StageRecovery(ctx, tx, w.records, generation, w.dispatchProject, batch)
+		}); err != nil {
+			return 0, fmt.Errorf("stage the Dispatch recovery batch beginning at %s: %w", batch[0].Key, err)
+		}
+	}
+	return generation, nil
+}
+
+func (w *workflowRuntime) reclaimRecoveryListings(ctx context.Context) error {
+	for {
+		var reclaimed bool
+		if err := w.recoveryMirrorTransaction(ctx, "reclaim a Dispatch recovery batch", func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			reclaimed, err = w.records.ReclaimDispatchRecovery(ctx, tx, w.dispatchProject, recoveryMirrorBatchSize)
+			return err
+		}); err != nil {
+			return err
+		}
+		if !reclaimed {
+			return nil
+		}
+	}
+}
+
+// reclaimRecoveryOrOweIt folds what a published generation still holds into the base tables, and
+// where that fails leaves the remaining rows owed. The rows a copy left behind are in no listing
+// and in no repository's recovery, so once the last repository settles nothing would list them
+// again; the refresh loop retries the copy on its own instead (refreshRepositories).
+func (w *workflowRuntime) reclaimRecoveryOrOweIt(ctx context.Context) {
+	if err := w.reclaimRecoveryListings(ctx); err != nil {
+		w.log.Warn("workflow: the daemon could not copy what a Dispatch recovery generation still holds into its base tables; it copies them again on its own",
+			"error", err)
+		w.oweRecoveryReclaim()
+		return
+	}
+	w.clearRecoveryReclaimOwed()
+}
+
+// discardInterruptedRecovery ends a repository recovery this daemon's last run left unfinished. The
+// boot listing has recorded everything Dispatch shows, so a generation still preparing carries
+// nothing the record needs. BeginDispatchRecovery adopts the preparing generation of its project
+// when the listing is the same, so a discard after this boot has started a recovery of its own
+// could end that live staging. The discard therefore runs at boot alone, by project, before the
+// daemon attaches and its refresher starts any recovery (admitAtBoot), and never by a remembered id.
+func (w *workflowRuntime) discardInterruptedRecovery(ctx context.Context) error {
+	return w.recoveryMirrorTransaction(ctx, "discard an interrupted Dispatch recovery", func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject)
+	})
+}
+
+// admitAtBoot is the admission the daemon's start runs: the boot listing, then the discard of a
+// recovery the last run left preparing, each a boot step that tries again on a transient failure
+// and fails the start on any other. The discard is a step of its own so that a moment's failure of
+// it does not list Dispatch again, and the start does not go on while it stands: a generation left
+// preparing would stay so for the life of the daemon. The rows of every generation no longer
+// preparing then leave in bounded batches, a published one into the base tables and a discarded
+// one into nothing; a failed batch is owed to the refresher (reclaimRecoveryOrOweIt).
+func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger, bound time.Duration) error {
+	if err := bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
+		readinessAttempt(w.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable)); err != nil {
+		return err
+	}
+	if err := bootprobe.Run(probing, "discard an interrupted Dispatch recovery", readinessRetry, log,
+		readinessAttempt(w.discardInterruptedRecovery, bound, transientStoreWrite)); err != nil {
+		return err
+	}
+	w.reclaimRecoveryOrOweIt(probing)
+	return nil
+}
+
+func transientStoreWrite(err error) bool {
+	return fault.Postgres(fault.Transact, err).Class == fault.Transient
+}
+
+func (w *workflowRuntime) oweRecoveryReclaim() {
+	w.recoveryReclaimMu.Lock()
+	defer w.recoveryReclaimMu.Unlock()
+	w.recoveryReclaimOwed = true
+}
+
+func (w *workflowRuntime) clearRecoveryReclaimOwed() {
+	w.recoveryReclaimMu.Lock()
+	defer w.recoveryReclaimMu.Unlock()
+	w.recoveryReclaimOwed = false
+}
+
+func (w *workflowRuntime) owesRecoveryReclaim() bool {
+	w.recoveryReclaimMu.Lock()
+	defer w.recoveryReclaimMu.Unlock()
+	return w.recoveryReclaimOwed
+}
+
+func (w *workflowRuntime) retryRecoveryReclaimOnce(ctx context.Context) {
+	if !w.owesRecoveryReclaim() {
+		return
+	}
+	w.reclaimRecoveryOrOweIt(ctx)
+}
+
+func (w *workflowRuntime) recoveryMirrorTransaction(ctx context.Context, what string, write func(context.Context, pgx.Tx) error) error {
+	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
+	return store.TransactScoped(attempt, w.pool, what, treelock.Exclusive(), write)
+}
+
+func (w *workflowRuntime) takeDispatchRefill(ctx context.Context, tx pgx.Tx, listed []dispatch.IssueSummary) (bool, error) {
+	seqs := make(map[string]int64, len(listed))
+	for _, summary := range listed {
+		if summary.LastSeq > 0 {
+			seqs[summary.Key] = max(seqs[summary.Key], summary.LastSeq)
+		}
+	}
+	removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject, seqs)
+	if err != nil || !refilled {
+		return false, err
+	}
+	inListing := make(map[string]bool, len(listed))
+	for _, summary := range listed {
+		inListing[summary.Key] = true
+	}
+	unlisted := make([]string, 0, len(removed))
+	for _, key := range removed {
+		if !inListing[key] {
+			unlisted = append(unlisted, key)
+		}
+	}
+	pg.OnCommit(ctx, func() {
+		w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
+			"project", w.dispatchProject, "removed", len(removed), "written", len(listed), "removedUnlisted", unlisted)
+	})
+	return true, nil
 }
 
 type listingWatch struct {

@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"math/rand/v2"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,7 +22,7 @@ import (
 
 func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuffer) *lease {
 	t.Helper()
-	l := openDeliveryLease(t.Context(), urls, 1, leaseTestMachine, instance, logging.NewWithWriter(leaseTestMachine, logs), newNATSStart(listenerCredentialWait))
+	l, _ := openDeliveryLease(t.Context(), urls, 1, leaseTestMachine, instance, logging.NewWithWriter(leaseTestMachine, logs), newNATSStart(listenerCredentialWait))
 	if l == nil {
 		t.Fatalf("the delivery lease did not open:\n%s", logs.String())
 	}
@@ -56,20 +56,12 @@ func watchListenerState(t *testing.T, uri string) bus.KeyValue {
 func TestALinkBackAfterTwoSecondsEndsNoTerm(t *testing.T) {
 	t.Parallel()
 	const lost, connect = 2 * time.Second, 150 * time.Millisecond
-	draws := rand.New(rand.NewPCG(557, 15296))
-	var back time.Duration
-	for range 200_000 {
-		var at time.Duration
-		for pass := 1; at < lost; pass++ {
-			at += listenerRedialWait(pass, natsconn.PromptRedialWait(pass, draws.Int64N))
-		}
-		back = max(back, at)
-	}
-	back += connect
-	var short time.Duration
+	var short, longest time.Duration
 	for pass := 1; pass <= listenerShortRedials; pass++ {
 		short += listenerRedialWait(pass, natsconn.PromptRedialWait(pass, func(int64) int64 { return 0 }))
+		longest = max(longest, listenerRedialWait(pass, natsconn.PromptRedialWait(pass, func(n int64) int64 { return n - 1 })))
 	}
+	back := lost + longest + connect
 	if short <= lost {
 		t.Errorf("the short waits of an outage can end after %s, want them to last past a loss of %s", short, lost)
 	}
@@ -87,9 +79,11 @@ func TestALinkBackAfterTwoSecondsEndsNoTerm(t *testing.T) {
 // holder drops every message it receives, and no pod of the machine delivers. The lease's
 // connection detects a silent cut as every other connection of the listener does
 // (bus.WithSilentCutDetection): it declares the link stale two to three seconds in and reconnects,
-// and the holder renews its record again within seconds. Only the lease's own link is stalled here
-// (testnats.StallRelay), so the row measures the lease connection's detection alone. A renewal sent
-// just before the stall may still land, so the row waits for two renewals past the record it read.
+// and the holder renews its record again within seconds. The renewal that waits on the silent link
+// ends with that connection, not with the lease's validity, so a link that goes silent right after
+// a renewal ends no term. Only the lease's own link is stalled here (testnats.StallRelay), so the
+// row measures the lease connection's detection alone. A renewal sent just before the stall may
+// still land, so the row waits for two renewals past the record it read.
 func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -97,6 +91,10 @@ func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testin
 	var logs lockedBuffer
 	l := startOwnLease(t, []string{relay.URL()}, "pod-silent", &logs)
 	kv := watchListenerState(t, uri)
+	valid := l.Status().ValidUntil
+	awaitLeaseLogged(t, "pod-silent to hear of its next renewal", 5*time.Second, &logs, func() bool {
+		return l.Status().ValidUntil.After(valid)
+	})
 	_, before := readLease(t, kv)
 
 	relay.Stall()
@@ -104,18 +102,22 @@ func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testin
 		record, entry := readLease(t, kv)
 		return record.Holder == "pod-silent" && !record.Released && entry.Revision() >= before.Revision()+2
 	})
+	if strings.Contains(logs.String(), "listener lease lapsed") {
+		t.Fatalf("the lease lapsed though its link went silent right after a renewal; the lease logged:\n%s", logs.String())
+	}
 	awaitLeaseLogged(t, "pod-silent to hold the lease again", 5*time.Second, &logs, l.Holding)
 }
 
 // A connection that goes silent keeps the durable's deliver subject subscribed until the server's
 // pings end it, minutes later on a hub with default pings, and the server spends one delivery of
 // each message on it per ack wait. The row shortens the ack wait while the link is silent, so the
-// message spends more deliveries there than the handler's own limit in a moment. No unsubscribe of
+// message spends more deliveries there in a moment than the 200 that older builds set as the
+// server's limit (spent), and more than the handler's own. No unsubscribe of
 // the lost pod may reach the server: its lease clock is held, so its term does not lapse before the
 // stall, and it sends other bytes right after it, since the relay still passes on the first ones.
-func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwentyDeliveries(t *testing.T) {
+func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwoHundredDeliveries(t *testing.T) {
 	t.Parallel()
-	const machineID = "box-dead-connection"
+	const machineID, spent = "box-dead-connection", 200
 	uri := testnats.URL(t)
 	relay := testnats.StartStallRelay(t, uri)
 	lost := startReceiverRigOnHeldLeaseClock(t, relay.URL(), machineID, "pod-lost", func(_ context.Context, msg *natsgo.Msg) {
@@ -144,24 +146,24 @@ func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwentyDeliveries(t *tes
 	}
 	relay.AwaitParked(t)
 	quick := durable.Config
-	quick.AckWait = 50 * time.Millisecond
+	quick.AckWait = 20 * time.Millisecond
 	update(quick)
 	sequence := publishDurable(t, owner, "sent to the dead connection")
-	testwait.Until(t, "the server to spend more than 20 deliveries on the dead connection", func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the server to spend more than %d deliveries on the dead connection", spent), func() (string, bool) {
 		info, err := owner.JS().ConsumerInfo(bus.Stream, lost.consumer)
 		if err != nil {
 			return fmt.Sprintf("read the durable: %v", err), false
 		}
 		return fmt.Sprintf("push-bound %v, %d deliveries, %d pending ack", info.PushBound, info.Delivered.Consumer, info.NumAckPending),
-			info.PushBound && info.Delivered.Consumer > consumerMaxDeliver
+			info.PushBound && info.Delivered.Consumer > spent
 	})
 	update(durable.Config)
 
 	handle, received := recordingHandler()
 	startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "pod-next", handle, testReceiveTiming(), testLeaseTiming())
 	message := awaitReceived(t, received, 2*consumerAckWait, "the next pod")
-	if message.data != "sent to the dead connection" || message.delivered <= consumerMaxDeliver {
-		t.Fatalf("the next pod received %q at delivery %d, want the message past its 20th delivery", message.data, message.delivered)
+	if message.data != "sent to the dead connection" || message.delivered <= spent {
+		t.Fatalf("the next pod received %q at delivery %d, want the message past its delivery %d", message.data, message.delivered, spent)
 	}
 	awaitDurableState(t, owner, lost.consumer, 0, sequence)
 	if again := len(received); again != 0 {
@@ -191,6 +193,39 @@ func TestALeaseWhoseConnectionClosesHoldsTheLeaseAgainAfterItsRedial(t *testing.
 		return l.Holding() && l.bucket().Streams().Conn() != closed &&
 			record.Holder == "pod-closed" && !record.Released && entry.Revision() >= before.Revision()+2
 	})
+}
+
+// The machine's shared delivery ledger is on the lease's bucket (leaseLedger), and the durable lane
+// waits for the ledger's connection before it asks the ledger again after a failed call
+// (ledgerConnected). A lease whose connection closes for good dials it again and opens the bucket
+// on the new one (newLease's reopen), so the ledger and that wait follow the handle the lease holds
+// now (lease.bucket). A ledger kept on the handle of the closed connection would fail every
+// attempt with nats.ErrConnectionClosed, and a wait kept on that connection would read it down for
+// good, so the lane would NAK every message it took for as long as the pod ran. The row closes the
+// lease's connection as nats.go would, waits for the bucket reopened on another, and asks both.
+func TestTheLedgerOfALeaseWhoseConnectionClosesAttemptsOnTheConnectionItDialledAgain(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	var logs lockedBuffer
+	l := startOwnLease(t, []string{uri}, "pod-ledger", &logs)
+	ledger := leaseLedger(l, leaseTestMachine, time.Second)
+	reconnected := ledgerConnected(func() *lease { return l })
+	const sessionID = "ses_ledger_redial"
+	if attempt, err := ledger.Attempt("before-the-close", sessionID); err != nil || attempt.Verdict != dedupe.Proceed {
+		t.Fatalf("the ledger's attempt before the close = %+v (%v), want to proceed", attempt, err)
+	}
+	closed := l.bucket().Conn()
+
+	closed.Close()
+	awaitLeaseLogged(t, "pod-ledger's bucket opened again on a connection it dialled again", 15*time.Second, &logs, func() bool {
+		return l.bucket().Conn() != closed
+	})
+	if !reconnected(t.Context()) {
+		t.Fatalf("the ledger's reconnect wait read no connection within %s once the lease dialled its connection again", ledgerReconnectWait)
+	}
+	if attempt, err := ledger.Attempt("after-the-close", sessionID); err != nil || attempt.Verdict != dedupe.Proceed {
+		t.Fatalf("the ledger's attempt after the lease dialled its connection again = %+v (%v), want to proceed", attempt, err)
+	}
 }
 
 // A listener state bucket deleted while the pods run - an operator's delete, or a stream lost with

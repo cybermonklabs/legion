@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,10 +18,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -74,16 +78,16 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	s.holdWriters(t, holdKey)
 	s.requireOperatorWritesAndReads(t)
 	p := s.session(t, "ses_moved")
-	p.requireAdmittedOn(t, "native")
+	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
+	p.holdListForAnHour(t, login)
 	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
 	if status, answer := s.ask(t, p.name, pathAsked{Transfer: moveID(2), From: "native", To: "legacy"}); status != http.StatusConflict {
 		t.Fatalf("a move from a path that the session left = %d %v, want 409", status, answer)
 	}
 
-	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
 	for table, want := range map[string]int{
 		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "nats_login_schema_migrations": 2,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_cuts": 1, "nats_login_schema_migrations": 6,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)
@@ -94,7 +98,7 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	}
 
 	if _, err := login.Exec(t.Context(), `insert into session_paths (session, path, link, set_at, used_at) values
-		('ses_away', 'legacy', repeat('ab', 32), now() - interval '40 days', now() - interval '32 days'),
+		('ses_away', 'legacy', repeat('ab', 32), now() - interval '40 days', now() - interval '34 days'),
 		('ses not usable', 'native', repeat('cd', 32), now(), now())`); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +250,7 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 			testwait.Receive(t, "the first connection to the login's database to go silent", first.process)
 			if row.poolsOpenBeforeThem {
 				testwait.Until(t, "the paths' pool to be refused the statements on its 8 connections, since no table is made", func() (refused int, all bool) {
-					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query like '%session_paths%'`)
+					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query ~ 'session_(paths|lists)|nats_cuts'`)
 					return refused, refused == 8
 				})
 				if _, err := watch.Exec(t.Context(), `select pg_advisory_unlock($1)`, migrationsLock); err != nil {
@@ -261,8 +265,8 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 			testwait.WithinPolling(t, time.Minute, pathAskEvery, "the login's database to be ready", func() bool {
 				return strings.Contains(s.brokers[0].Output.String(), `"state":"ready"`)
 			})
-			if _, trips := s.firstSignIn(t, login); trips != 3 {
-				t.Errorf("the first sign-in took %d trips to a database whose tables were made after the start, want 3", trips)
+			if _, trips := s.firstSignIn(t, login); trips != 4 {
+				t.Errorf("the first sign-in took %d trips to a database whose tables were made after the start, want 4", trips)
 			}
 			s.requireEverybodyWithinAMinute(t, began, s.session(t, "ses_new"), "after a start whose first connection went silent")
 			said := s.brokers[0].Output.String()
@@ -312,8 +316,8 @@ func TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase(t *testi
 		readsTheHold  bool
 		first, stored int64
 	}{
-		"without-the-hold": {false, 3, 1},
-		"with-the-hold":    {true, 4, 2},
+		"without-the-hold": {false, 4, 2},
+		"with-the-hold":    {true, 5, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -412,7 +416,7 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 	type opened struct{ paths, holds, others int }
 	count := func(t *testing.T, watch *pgx.Conn) (now opened) {
 		t.Helper()
-		if err := watch.QueryRow(t.Context(), `select count(*) filter (where query like '%session_paths%'), count(*) filter (where query like '%nats_hold%'), count(*)
+		if err := watch.QueryRow(t.Context(), `select count(*) filter (where query ~ 'session_(paths|lists)|nats_cuts'), count(*) filter (where query like '%nats_hold%'), count(*)
 			from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`).Scan(&now.paths, &now.holds, &now.others); err != nil {
 			t.Fatal(err)
 		}
@@ -433,21 +437,219 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 			return now, now.paths == 3 && now.holds == 4
 		})
 	})
-	t.Run("no-hub", func(t *testing.T) {
+	t.Run("a-hub-before-its-first-sign-in", func(t *testing.T) {
 		t.Parallel()
-		s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-		withoutAHub := slices.DeleteFunc(slices.Clone(s.env), func(setting string) bool { return strings.HasPrefix(setting, "BROKER_NATS_") })
-		startBroker(t, brokerOptions{Binary: s.binary, Env: withoutAHub})
-		watch := connectTo(t, s.databaseURL)
-		testwait.Until(t, "the copy to delete old paths, which it begins after it has opened its pools", func() (opened, bool) {
-			now := count(t, watch)
-			return now, now.paths > 0
+		const opening = 2 * time.Second
+		loginURL := storetest.DatabaseURL(t)
+		slowToOpen, _ := storetest.Relay(t, loginURL, "disable", func(ctx context.Context, client, server net.Conn) {
+			if clock.Real().Sleep(ctx, opening) == nil {
+				(&databaseReads{}).pass(ctx, 0, client, server)
+			}
 		})
-		testwait.Pause(time.Second)
-		if now := count(t, watch); now.paths > 1 || now.holds > 0 {
-			t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the one that deletes old paths", now.paths, now.holds)
+		holdKey, holdPublic := holdKeyText(t)
+		s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+		cutToken := writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n"))
+		settings := func(loginURL string) []string {
+			return []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + loginURL,
+				"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic,
+				"BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover + " connection-cut/-/*=" + cutBroker,
+				"BROKER_NATS_SERVER_NAMES=example-hub-0", natscred.ServiceTokenFileEnvVar + "=" + cutToken}
+		}
+		s.start(t, settings(loginURL))
+		s.holdWriters(t, holdKey)
+		p := s.session(t, "ses_first")
+
+		s.start(t, settings(slowToOpen))
+		var readEnds int
+		if err := connectTo(t, loginURL).QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and query ~ 'nats_(ended|cuts|cut_looks)|^(select generation|update|delete from).*session_list_looks'
+			and pid <> pg_backend_pid()`).Scan(&readEnds); err != nil {
+			t.Fatal(err)
+		}
+		if readEnds < endsPoolSize {
+			t.Errorf("a copy that serves has %d open connections for the read of the ended pods and accounts, want all %d, on a database that opens a connection in %s", readEnds, endsPoolSize, opening)
+		}
+		if !s.operatorMayWrite(t) {
+			t.Errorf("the operator who signs in first after a start has no right to write at the hub during a stop, on a database that opens a connection in %s", opening)
+		}
+		if _, told, problem := p.token(t, s.brokers[0]); told != "native" || problem != "" {
+			t.Errorf("the first token after a start names the path %q and the problem %q, want native and none, on a database that opens a connection in %s", told, problem, opening)
 		}
 	})
+	for name, settings := range map[string][]string{
+		"no-hub":                         nil,
+		"no-hub-with-the-paths-settings": {offersNative, "BROKER_NATS_NATIVE_SESSIONS=ses_named", "BROKER_NATS_NEW_SESSION_PATH=legacy", namesPrograms},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			s.startWithoutAHub(t, settings...)
+			watch := connectTo(t, s.databaseURL)
+			testwait.Until(t, "the copy to delete old paths and lists, which it begins after it has opened its pools", func() (opened, bool) {
+				now := count(t, watch)
+				return now, now.paths > 0
+			})
+			testwait.Pause(time.Second)
+			if now := count(t, watch); now.paths > 2 || now.holds > 0 {
+				t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the two that delete old paths and lists", now.paths, now.holds)
+			}
+		})
+	}
+}
+
+const namesPrograms = "BROKER_NATS_NATIVE_INSTALL=" + pathInstall
+
+func (s *pathStand) envWithoutAHub(settings ...string) []string {
+	env := slices.DeleteFunc(slices.Clone(s.env), func(setting string) bool { return strings.HasPrefix(setting, "BROKER_NATS_") })
+	return append(env, settings...)
+}
+
+func (s *pathStand) startWithoutAHub(t *testing.T, settings ...string) *brokerProcess {
+	t.Helper()
+	return startBroker(t, brokerOptions{Binary: s.binary, Env: s.envWithoutAHub(settings...)})
+}
+
+func (p pathSession) requireToldAlike(t *testing.T, want, problem string, copies ...*brokerProcess) (tokens []string) {
+	t.Helper()
+	for i, broker := range copies {
+		token, told, why := p.token(t, broker)
+		if told != want || why != problem {
+			t.Errorf("%s gives %s a token with the path %q and the problem %q, want %q and %q", []string{"a copy without a hub", "a copy at the hub"}[i], p.name, told, why, want, problem)
+		}
+		tokens = append(tokens, token)
+	}
+	return tokens
+}
+
+func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testing.T) {
+	t.Parallel()
+	loginURL := storetest.DatabaseURL(t)
+	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	ownTables := config.NATSLoginDatabaseVariable + "=" + loginURL
+	namesTheHub := "BROKER_EXCHANGE_INTROSPECTORS=" + listedAccount + "=" + listenerAccount + "," + config.NATSAuthReaderWord
+	s.start(t, []string{offersNative, startsOnNative, ownTables, namesTheHub})
+	alone := s.startWithoutAHub(t, offersNative, startsOnNative, namesPrograms, ownTables, namesTheHub)
+	fresh, stored, moved := s.session(t, "ses_new"), s.session(t, "ses_with_a_stored_path"), s.session(t, "ses_moved")
+	if status, answer := s.ask(t, stored.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK {
+		t.Fatalf("the operator's step = %d %v, want 200", status, answer)
+	}
+	moved.requireAdmittedOn(t, "native")
+	s.move(t, moved.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
+
+	login, own := connectTo(t, loginURL), connectTo(t, s.databaseURL)
+	for _, row := range []struct {
+		name, want string
+		session    pathSession
+	}{
+		{"new", "native", fresh}, {"with-a-stored-path", "legacy", stored}, {"moved", "legacy", moved},
+		{"whose-entry-names-the-hub", "native", s.sessionOf(t, listedAccount, "ses_whose_entry_names_the_hub")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, token := range row.session.requireToldAlike(t, row.want, "", alone, s.brokers[0]) {
+				row.session.admitted(t, token, row.want).Close()
+			}
+			if got := rowsOf(t, own, "session_paths"); got != 0 {
+				t.Errorf("the auth service's own database holds %d paths, want none", got)
+			}
+			if got := countRows(t, login, `select count(*) from session_paths where session = $1 and path = $2`, row.session.name, row.want); got != 1 {
+				t.Errorf("the login's database holds %d rows with the path %s of %s, want 1", got, row.want, row.session.name)
+			}
+		})
+	}
+
+	t.Run("that-a-listener-serves", func(t *testing.T) {
+		p := s.session(t, "ses_that_a_listener_serves")
+		if got, want := s.storedPathOf(t, alone, p.releasedToken(t, alone), oauthwire.FormServesLegacy), (storedPathAnswer{path: "legacy"}); got != want {
+			t.Errorf("the listener that serves the session is answered %+v, want %+v", got, want)
+		}
+		stored := countRows(t, login, `select count(*) from session_paths where session = $1 and path = 'legacy'`, p.name)
+		if inOwn := rowsOf(t, own, "session_paths"); stored != 1 || inOwn != 0 {
+			t.Errorf("the login's database holds %d rows and the auth service's own %d, want 1 and none", stored, inOwn)
+		}
+	})
+	t.Run("with-a-held-list", func(t *testing.T) {
+		p := s.session(t, "ses_with_a_held_list")
+		p.holdListForAnHour(t, login)
+		p.requireToldAlike(t, "native", "", alone, s.brokers[0])
+		if _, err := login.Exec(t.Context(), `update session_lists set projects = $2 where session = $1`, p.name, []string{otherProject}); err != nil {
+			t.Fatal(err)
+		}
+		for i, broker := range []*brokerProcess{alone, s.brokers[0]} {
+			token := p.tokenWithAnotherList(t, broker, sessionlist.DiffersInProjects)
+			want := storedPathAnswer{path: "native", problem: "another_list", differs: sessionlist.DiffersInProjects}
+			if got := s.storedPathOf(t, broker, token); got != want {
+				t.Errorf("copy %d answers the listener %+v, want %+v", i, got, want)
+			}
+		}
+		if got := rowsOf(t, own, "session_lists"); got != 0 {
+			t.Errorf("the auth service's own database holds %d lists, want none", got)
+		}
+	})
+	t.Run("an-older-program", func(t *testing.T) {
+		token, told, problem := fresh.tokenFor(t, alone, with(fresh.form(t), oauthwire.FormPaths, "legacy"))
+		if told != "native" || problem != "program_too_old" {
+			t.Errorf("a program that runs legacy alone is told the path %q and the problem %q, want native and program_too_old", told, problem)
+		}
+		if got, want := s.storedPathOf(t, alone, token), (storedPathAnswer{path: "native", problem: "program_too_old", install: pathInstall}); got != want {
+			t.Errorf("the listener asks for the stored path and is answered %+v, want %+v", got, want)
+		}
+	})
+	t.Run("not-offered", func(t *testing.T) {
+		s.session(t, "ses_new_without_an_offer").requireToldAlike(t, "legacy", "", s.startWithoutAHub(t, ownTables))
+	})
+}
+
+func TestDuringARestoreACopyWithoutAHubAnswersAsACopyAtTheHub(t *testing.T) {
+	t.Parallel()
+	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	settings := []string{restores, config.NATSLoginDatabaseVariable + "=" + storetest.DatabaseURL(t)}
+	s.start(t, settings)
+	copies := []*brokerProcess{s.startWithoutAHub(t, settings...), s.brokers[0]}
+	for _, row := range []struct {
+		name  string
+		asked pathAsked
+	}{
+		{name: "new"},
+		{"with-a-stored-path", pathAsked{From: "any", To: "native"}},
+		{"moved", pathAsked{Transfer: moveID(1), From: "any", To: "native", Place: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p := s.session(t, "ses_"+row.name)
+			if row.asked.From != "" {
+				if status, answer := s.ask(t, p.name, row.asked); status != http.StatusOK || answer["path"] != row.asked.To {
+					t.Fatalf("the path that the operator sets = %d %v, want 200 with %s", status, answer, row.asked.To)
+				}
+			}
+			tokens := p.requireToldAlike(t, "", "try_again", copies...)
+			for i, broker := range copies {
+				if got, want := s.storedPathOf(t, broker, tokens[i]), (storedPathAnswer{path: "unknown", problem: "try_again"}); got != want {
+					t.Errorf("copy %d answers the listener %+v, want %+v", i, got, want)
+				}
+				p.releasedToken(t, broker)
+			}
+		})
+	}
+}
+
+func TestACopyWithoutAHubRefusesToStart(t *testing.T) {
+	t.Parallel()
+	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+	key := s.env[slices.IndexFunc(s.env, func(setting string) bool { return strings.HasPrefix(setting, "BROKER_NATS_ISSUER_SEED_FILE=") })]
+	for name, row := range map[string]struct {
+		settings []string
+		names    string
+	}{
+		"with-paths-that-do-not-go-together":          {[]string{offersNative}, "BROKER_NATS_NATIVE_INSTALL"},
+		"with-the-paths-and-a-key-of-the-hubs-logins": {[]string{offersNative, namesPrograms, key}, "BROKER_NATS_URLS is not"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			exit, out := startRefusedBroker(t, s.binary, s.envWithoutAHub(row.settings...))
+			refusals := recordsWith(out, "broker: fatal", nil)
+			if exit == 0 || len(refusals) != 1 || !strings.Contains(fmt.Sprint(refusals[0]["error"]), row.names) {
+				t.Errorf("the start exited %d with %v, want a refusal that says %q", exit, refusals, row.names)
+			}
+		})
+	}
 }
 
 func TestAStartKeepsTheRowsOfAStopFromBeforeTheLoginsOwnList(t *testing.T) {

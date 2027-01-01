@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -118,6 +119,27 @@ func (l *intentListener) storedOf(id string) []intentSend {
 	return stored
 }
 
+func (l *intentListener) awaitNothingOwed(t *testing.T, builds *twoBuilds, current *dispatchProcess, issue string) (last string) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "no delivery intent to be owed", func() (int, bool) {
+		var owed int
+		if err := builds.database.Pool.QueryRow(reading, `select count(*) from delivery_intents where state = 'pending'`).Scan(&owed); err != nil {
+			t.Fatalf("count the delivery intents still owed: %v", err)
+		}
+		return owed, owed == 0
+	})
+	resumed := logLine("dispatch duty: leased pass ran", "lease", conversations.DeliveryResumeLease)
+	last = current.mention(t, issue, "A mention after every other delivery.", "session:"+intentSessionTwo)
+	current.awaitLinesQueuedSoFar(t)
+	passes := len(current.linesMatching(resumed))
+	testwait.Until(t, "the current build to send a later mention and to end a whole pass of its delivery resume", func() ([]intentSend, bool) {
+		sends := l.sends()
+		return sends, len(l.sendsOf(last)) > 0 && len(current.linesMatching(resumed)) >= passes+2
+	})
+	return last
+}
+
 func (l *intentListener) awaitSends(t *testing.T, count int, within time.Duration, what string) []heldSend {
 	t.Helper()
 	deadline := time.After(within)
@@ -215,7 +237,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	builds := newTwoBuilds(t)
 	listener := startIntentListener(t)
 	previous := builds.startPrevious(t, listener.quickSweepEnv())
-	current := builds.startCurrent(t, listener.env())
+	current := builds.startCurrent(t, listener.quickSweepEnv())
 
 	current.call(t, http.MethodPost, "/api/v1/projects", `{"key":"TWD","name":"Two-build deliveries"}`, http.StatusCreated)
 	var issue struct {
@@ -265,7 +287,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		} `json:"recipients"`
 		Excluded []map[string]any `json:"excluded"`
 	}
-	answer = current.send(t, http.MethodPost, "/api/v1/broadcasts",
+	answer = current.send(t, http.MethodPost, "/api/v2/broadcasts",
 		jsonBody(t, map[string]any{
 			"body": "The broadcast of a release's first build.", "delivery": "aside",
 			"session_ids": []string{intentSessionOne, intentSessionTwo},
@@ -304,7 +326,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			"body": "The message of a release's first build.", "delivery": "aside",
 			"target": "session:" + intentSessionOne,
 		}), "twobuild-intents-message"},
-		{"broadcast", "/api/v1/broadcasts", jsonBody(t, map[string]any{
+		{"broadcast", "/api/v2/broadcasts", jsonBody(t, map[string]any{
 			"body": "The broadcast of a release's first build.", "delivery": "aside",
 			"session_ids": []string{intentSessionOne, intentSessionTwo},
 		}), "twobuild-intents-broadcast"},
@@ -335,10 +357,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 
 	stop(t, previous)
 	testwait.Until(t, "this build to relay every delivery it committed", allStored)
-	testwait.Span(t, 3*intentSweep, "No test state can show that this build stores no second copy: its "+
-		"relay and its sweep run in its own process, outside synctest, and a second store would show only "+
-		"at the listener. The span is three of the maintenance loop's passes (intentSweep), which give the "+
-		"relay and the sweep a second pass each.")
+	listener.awaitNothingOwed(t, builds, current, issue.Key)
 	retryKey := model.CommentMentionIdempotencyKey(comment.ID, "session:"+intentSessionOne, "steer", 2)
 	for id, what := range owed {
 		stored := listener.storedOf(id)
@@ -403,21 +422,18 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 
 	ageOwedDeliveryAttempts(t, builds)
 
-	current := builds.startCurrent(t, listener.env())
+	current := builds.startCurrent(t, listener.quickSweepEnv())
 	owed := map[string]string{commentID: "the mention", messageID: "the message"}
 	testwait.Until(t, "this build to finish the deliveries the previous release left", func() ([]intentSend, bool) {
 		sends := listener.sends()
 		return sends, len(sends) >= len(owed)
 	})
+	owed[listener.awaitNothingOwed(t, builds, current, issue.Key)] = "the mention after them"
 	for id, what := range owed {
 		if sends := listener.sendsOf(id); len(sends) != 1 {
 			t.Errorf("%s (%s) was sent %d times, want once: %+v", what, id, len(sends), sends)
 		}
 	}
-	testwait.Span(t, 5*time.Second, "No test state can show that this build sends no delivery twice: its "+
-		"relay runs in its own process, outside synctest, and a second send would show only at the "+
-		"listener. The span is the five seconds this row held for a second send before testsleep, more "+
-		"than two of the maintenance loop's passes (intentSweep).")
 	if sends := listener.sends(); len(sends) != len(owed) {
 		t.Errorf("the listener took %d sends in all, want %d (one per delivery): %+v", len(sends), len(owed), sends)
 	}

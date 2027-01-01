@@ -17,7 +17,7 @@ import (
 
 func (r *StoreWriterRig) AskAnswer() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "closeAskTx answering",
+		Name: "an ask's answer",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			{
@@ -27,7 +27,7 @@ func (r *StoreWriterRig) AskAnswer() apitest.StoreWriter {
 			},
 			r.askRowWrittenStep(),
 			r.eventAppendStep(),
-			r.tupleAppendStep(),
+			r.plainTupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			ask := apitest.DecodeBody[model.Ask](t, apitest.Created(t, "open the ask the run answers", apitest.DispatchRequest(t, r.Handler, http.MethodPost,
@@ -46,7 +46,7 @@ func (r *StoreWriterRig) AskAnswer() apitest.StoreWriter {
 
 func (r *StoreWriterRig) plainIssueWithAsk(t *testing.T) string {
 	t.Helper()
-	issue := apitest.DecodeBody[model.Issue](t, apitest.Created(t, "create the issue the run closes", apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues",
+	issue := apitest.DecodeBody[model.Issue](t, apitest.Created(t, "create the issue the run closes", apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": r.project, "title": r.fresh("The lock steps of a close, number"), "force": true}, "alice"))).Key
 	apitest.Created(t, "open the ask the close withdraws", apitest.DispatchRequest(t, r.Handler, http.MethodPost,
 		"/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Does the close withdraw this?"}, "alice"))
@@ -59,13 +59,13 @@ func (r *StoreWriterRig) plainIssueWithAsk(t *testing.T) string {
 func (r *StoreWriterRig) IssueCloseWithdrawing() apitest.StoreWriter {
 	var issue string
 	return apitest.StoreWriter{
-		Name: "recordWithdrawnAsksTx closing", ProjectKeyShare: true,
+		Name: "an issue's close withdrawing its asks", ProjectKeyShare: true,
 		Steps: r.patchIssueSteps(&issue),
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			issue = r.plainIssueWithAsk(t)
 			closing := issue
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPatch, "/api/v1/issues/"+closing,
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPatch, "/api/v2/issues/"+closing,
 					map[string]any{"status": "done"}, "alice"), http.StatusOK)
 			}}
 		},
@@ -75,16 +75,14 @@ func (r *StoreWriterRig) IssueCloseWithdrawing() apitest.StoreWriter {
 func (r *StoreWriterRig) IssueReopenRestoring() apitest.StoreWriter {
 	var issue string
 	return apitest.StoreWriter{
-		Name: "queueRestoredAskEvents reopening", ProjectKeyShare: true,
+		Name: "an issue's reopen restoring its asks", ProjectKeyShare: true,
 		Steps: r.patchIssueSteps(&issue),
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			issue = r.plainIssueWithAsk(t)
-			if closed := apitest.DispatchRequest(t, r.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
-				t.Fatalf("close %s before its reopen: status=%d body=%s", issue, closed.Code, closed.Body.String())
-			}
+			apitest.ChangeIssue(t, r.Handler, issue, map[string]any{"status": "done"}, "alice")
 			reopening := issue
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPatch, "/api/v1/issues/"+reopening,
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPatch, "/api/v2/issues/"+reopening,
 					map[string]any{"status": "todo"}, "alice"), http.StatusOK)
 			}}
 		},
@@ -120,7 +118,7 @@ func (r *StoreWriterRig) DecisionKeep(t *testing.T, ctx context.Context) apitest
 				Takes: []apitest.TableLock{{Table: "decision_keeps", Mode: apitest.RowExclusiveMode}},
 			},
 			r.eventAppendStep(),
-			r.tupleAppendStep(),
+			r.plainTupleAppendStep(),
 		},
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			login := r.fresh("lock-keeper")

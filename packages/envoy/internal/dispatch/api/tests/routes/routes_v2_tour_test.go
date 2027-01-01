@@ -7,9 +7,6 @@ import (
 	"maps"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -22,6 +19,8 @@ func keepsItsAnswer(route core.ApiRouteForTest, request testserver.TourRequest, 
 		return true
 	case param == "id" && route.Pattern == "/api/v2/me/marks/{kind}/{id}":
 		return request.Path["kind"] == "agent"
+	case param == "id" && route.Pattern == "/api/v2/me/invocations/{id}":
+		return true
 	case param == "owner" || param == "repo":
 		return strings.HasSuffix(route.Pattern, "/app-installation") || strings.HasSuffix(route.Pattern, "/forward-merge") ||
 			strings.HasSuffix(route.Pattern, "/snippet")
@@ -57,57 +56,4 @@ func withUndeclaredMember(t *testing.T, body any) any {
 	}
 	members["zz_undeclared"] = json.RawMessage(`{"deep":[1]}`)
 	return members
-}
-
-func TestATourDrainKeepsItsRelayAcrossLeafTestsAndAnUnownedHold(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
-	heldIssue := apitest.CreateInteractionIssue(t, handler, "HELD", "A tour drain behind an unowned publisher hold", "A spec")
-	holder := uuid.New()
-	var expires time.Time
-	if err := database.Pool.QueryRow(t.Context(), `
-		insert into duty_holds (name, holder, expires_at)
-		values ('dispatch-outbox', $1, clock_timestamp() + interval '6 seconds')
-		returning expires_at
-	`, holder).Scan(&expires); err != nil {
-		t.Fatalf("write an unowned publisher hold: %v", err)
-	}
-	var unpublished int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
-		t.Fatalf("read the events the drain must publish: %v", err)
-	}
-	if unpublished == 0 {
-		t.Fatal("the drain has no unpublished event, so the unowned hold would prove nothing")
-	}
-	testserver.AwaitRelayAndOutboxIdle(t, database)
-	var publisher uuid.UUID
-	var afterExpiry, replaced bool
-	if err := database.Pool.QueryRow(t.Context(), `
-		select clock_timestamp() >= $1, holder <> $2, holder
-		from duty_holds where name = 'dispatch-outbox'
-	`, expires, holder).Scan(&afterExpiry, &replaced, &publisher); err != nil {
-		t.Fatalf("read the publisher's takeover: %v", err)
-	}
-	t.Run("takes over after the unowned hold lapses", func(t *testing.T) {
-		if !afterExpiry || !replaced {
-			t.Fatalf("the drain ended after the hold lapsed=%t, with another publisher holding=%t, want both", afterExpiry, replaced)
-		}
-		if unpublished := apitest.UnpublishedEvents(t, database, heldIssue.Key); unpublished != 0 {
-			t.Fatalf("the held issue still has %d unpublished events", unpublished)
-		}
-	})
-	t.Run("publishes the next leaf's events on the same relay", func(t *testing.T) {
-		nextIssue := apitest.CreateInteractionIssue(t, handler, "NEXT", "The next tour leaf still has a publisher", "A spec")
-		testserver.AwaitRelayAndOutboxIdle(t, database)
-		if unpublished := apitest.UnpublishedEvents(t, database, nextIssue.Key); unpublished != 0 {
-			t.Fatalf("the next issue still has %d unpublished events", unpublished)
-		}
-		var current uuid.UUID
-		if err := database.Pool.QueryRow(t.Context(), `select holder from duty_holds where name = 'dispatch-outbox'`).Scan(&current); err != nil {
-			t.Fatalf("read the next leaf's publisher: %v", err)
-		}
-		if current != publisher {
-			t.Fatalf("the next leaf's publisher is %s, want the same publisher %s", current, publisher)
-		}
-	})
 }

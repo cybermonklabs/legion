@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -84,7 +85,7 @@ func TestDoneCantQuestionAnswersLikeAnyQuestion(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Human to-do", "A spec")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Confirm the release is deployed.",
 		"options":  []map[string]string{{"label": "Done"}, {"label": "Can't"}},
 		"actor":    apitest.SessionActor(),
@@ -97,7 +98,7 @@ func TestDoneCantQuestionAnswersLikeAnyQuestion(t *testing.T) {
 		t.Fatalf("ask kind = %q, want question", ask.Kind)
 	}
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+ask.ID, map[string]any{
 		"options": []map[string]string{{"label": "Done"}, {"label": "Can't"}, {"label": "Later"}},
 		"actor":   apitest.SessionActor(),
 	})
@@ -108,7 +109,8 @@ func TestDoneCantQuestionAnswersLikeAnyQuestion(t *testing.T) {
 		EditedAt *string `json:"edited_at"`
 	}](t, edited)
 
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state":              "answered",
 		"selected":           []string{"Can't"},
 		"expected_edited_at": current.EditedAt,
 	}, "alice")
@@ -125,7 +127,7 @@ func TestSingleSelectAnswerKeepsOptionalText(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Annotated answer", "A spec")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"actor":    apitest.SessionActor(),
 		"options":  []map[string]string{{"label": "Ship"}, {"label": "Hold"}},
 		"question": "Should we ship?",
@@ -135,7 +137,8 @@ func TestSingleSelectAnswerKeepsOptionalText(t *testing.T) {
 	}
 	ask := apitest.DecodeBody[model.Ask](t, created)
 
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil,
 		"selected": []string{"Ship"},
 		"text":     "After the release note is published.",
 	}, "alice")
@@ -152,7 +155,7 @@ func TestCreateAskRefusesUnsupportedKinds(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask kinds", "A spec")
-	path := "/api/v1/issues/" + issue.Key + "/asks"
+	path := "/api/v2/issues/" + issue.Key + "/asks"
 	post := func(kind string) *httptest.ResponseRecorder {
 		return apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{
 			"question": "Which option?",
@@ -164,7 +167,7 @@ func TestCreateAskRefusesUnsupportedKinds(t *testing.T) {
 
 	for _, kind := range []string{"unknown-kind", "approval", "action"} {
 		t.Run(kind, func(t *testing.T) {
-			apitest.ExpectRefusal(t, kind, post(kind), http.StatusBadRequest, "ASK_KIND_INPUT")
+			apitest.RequireRefused(t, post(kind), http.StatusBadRequest, "ASK_KIND_INPUT")
 			if rows := listIssueAskRows(t, handler, issue.Key, ""); len(rows) != 0 {
 				t.Fatalf("refused kind left %d asks, want none", len(rows))
 			}
@@ -202,14 +205,33 @@ type issueAskListRow struct {
 
 func listIssueAskRows(t *testing.T, handler http.Handler, issueKey, query string) []issueAskListRow {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/asks"+query, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/asks"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list issue asks %q: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[[]issueAskListRow](t, response)
+	return apitest.DecodeBody[core.PageForTest[issueAskListRow]](t, response).Items
 }
 
-// An issue's ask list always carries the newest reply a client orders by; `?thread=1` adds what
+func inboxAsks[T any](t *testing.T, handler http.Handler, login string) []T {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone", nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s's Inbox: status=%d body=%s", login, response.Code, response.Body.String())
+	}
+	var asks []T
+	for _, item := range apitest.DecodeBody[struct {
+		Items []struct {
+			Ask *T `json:"ask"`
+		} `json:"items"`
+	}](t, response).Items {
+		if item.Ask != nil {
+			asks = append(asks, *item.Ask)
+		}
+	}
+	return asks
+}
+
+// An issue's ask list always carries the newest reply a client orders by; `?include=thread` adds what
 // a client would otherwise fetch once per ask, the thread to render. Every state is listed,
 // each row is still the ask it was before, and each thread - its answers among them - is the
 // one the single-ask read hands back.
@@ -220,7 +242,7 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 
 	open := apitest.CreateEditableAsk(t, handler, issue.Key)
 	apitest.ReplyToAskAs(t, handler, issue.Key, open.ID, "session-open-replier", "Still deciding.")
-	if edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+open.ID, map[string]any{
+	if edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+open.ID, map[string]any{
 		"question": "Which transport should we implement?",
 		"actor":    apitest.SessionActor(),
 	}); edited.Code != http.StatusOK {
@@ -229,15 +251,15 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 
 	answeredID := testserver.OpenAskAs(t, handler, issue.Key, "session-answered", "Ship it?")
 	apitest.ReplyToAskAs(t, handler, issue.Key, answeredID, "session-answer-replier", "The release note is ready.")
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+answeredID+"/answer", map[string]any{
-		"selected": []string{"Yes"},
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+answeredID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Yes"},
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 
 	retractedID := testserver.OpenAskAs(t, handler, issue.Key, "session-retracted", "Rename the component?")
-	if retracted := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+retractedID+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "No longer needed",
+	if retracted := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+retractedID+"/state", map[string]any{
+		"state": "retracted", "reason": "No longer needed",
 		"actor": map[string]any{"kind": "session", "id": "session-retracted"},
 	}); retracted.Code != http.StatusOK {
 		t.Fatalf("retract ask: status=%d body=%s", retracted.Code, retracted.Body.String())
@@ -276,15 +298,15 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 
 	for _, row := range []issueAskListRow{openRow, answeredRow, retractedRow} {
 		if row.Thread != nil {
-			t.Fatalf("thread on %q without ?thread= = %#v, want no thread key at all", row.ID, row.Thread)
+			t.Fatalf("thread on %q without ?include= = %#v, want no thread key at all", row.ID, row.Thread)
 		}
 	}
 
-	threaded := rowsByID("?thread=1")
+	threaded := rowsByID("?include=thread")
 	openThread, answeredThread := threaded[open.ID].Thread, threaded[answeredID].Thread
 	retractedThread := threaded[retractedID].Thread
 	if openThread == nil || answeredThread == nil || retractedThread == nil {
-		t.Fatalf("?thread=1 threads = %#v, want every row to carry one", threaded)
+		t.Fatalf("?include=thread threads = %#v, want every row to carry one", threaded)
 	}
 	if len(openThread.Replies) != 1 || openThread.Replies[0].Body != "Still deciding." {
 		t.Fatalf("open ask replies = %#v, want the one reply", openThread.Replies)
@@ -305,11 +327,11 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 	}
 
 	for _, askID := range []string{open.ID, answeredID, retractedID} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID+"?include=thread", nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read ask %q: status=%d body=%s", askID, read.Code, read.Body.String())
 		}
-		if expected := apitest.DecodeBody[issueAskListThread](t, read); !reflect.DeepEqual(*threaded[askID].Thread, expected) {
+		if expected := *apitest.DecodeBody[issueAskListRow](t, read).Thread; !reflect.DeepEqual(*threaded[askID].Thread, expected) {
 			t.Fatalf("listed thread for %q = %#v, want the ask read's %#v", askID, *threaded[askID].Thread, expected)
 		}
 	}
@@ -321,9 +343,9 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 		t.Fatalf("?state=answered = %#v, want the answered ask alone", filtered)
 	}
 
-	invalid := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?thread=yes", nil, "alice")
-	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_ASK_THREAD"`) {
-		t.Fatalf("list asks with invalid thread: status=%d body=%s", invalid.Code, invalid.Body.String())
+	invalid := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/asks?include=yes", nil, "alice")
+	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_QUERY"`) {
+		t.Fatalf("list asks with invalid include: status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
 }
 
@@ -332,8 +354,8 @@ func TestIssueAskListWithoutAsksIsAnEmptyArray(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "No asks", "A spec")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
-	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "[]" {
-		t.Fatalf("list an issue with no asks: status=%d body=%s, want []", response.Code, response.Body.String())
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/asks", nil, "alice")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"items":[]`) || !strings.Contains(response.Body.String(), `"total":0`) {
+		t.Fatalf("list an issue with no asks: status=%d body=%s, want no items of a total of 0", response.Code, response.Body.String())
 	}
 }

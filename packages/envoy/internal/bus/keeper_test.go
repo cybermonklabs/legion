@@ -63,7 +63,25 @@ func readStream(t *testing.T, js nats.JetStreamContext, stream string) *nats.Str
 
 func closeClient(t testing.TB, client *Client) {
 	t.Helper()
-	testwait.Returns(t, "the NATS client to close and its stream keeper to end", client.Close)
+	const what = "the NATS client to close and its stream keeper to end"
+	if !t.Failed() {
+		testwait.Returns(t, what, client.Close)
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		client.Close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(testwait.CleanupShare()):
+		select {
+		case <-closed:
+		default:
+			t.Errorf("gave up waiting for %s within %s, once the test had failed", what, testwait.CleanupShare())
+		}
+	}
 }
 
 func keptAtSettings(id string) func(*nats.StreamInfo) bool {
@@ -123,7 +141,7 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 		}
 		setting <- started
 	}}
-	_, err := ensureStreamWithConfig(t.Context(), logs.logger, defaultStart, heldNoConsumer, &defaults, capsAnUnsetStream, atStart)
+	_, err := ensureStreamWithConfig(t.Context(), logs.logger, plainCalls{defaultStart}, heldNoConsumer, &defaults, capsAnUnsetStream, atStart)
 	var settingClient *Client
 	select {
 	case <-hookBegan:
@@ -190,7 +208,7 @@ func TestEachReleasesKeeperAddsBackItsOwnSubjectAConcurrentWriteTookAway(t *test
 		}
 		newerStart <- started
 	}}
-	restored, err := keepStream(t.Context(), slog.Default(), keeper, &limited, capsAnUnsetStream)
+	restored, err := keepStream(t.Context(), slog.Default(), plainCalls{keeper}, &limited, capsAnUnsetStream)
 	select {
 	case <-hookBegan:
 		got := testwait.Receive(t, "the newer release's start, made inside the keeper's update, to return", newerStart)
@@ -240,7 +258,7 @@ func TestTheKeeperNeverPutsBackARoleLaneAStartMovedOffTheStream(t *testing.T) {
 		t.Fatalf("the start that moves the role lanes off: %v", err)
 	}
 	keeper := &interleavedJetStream{JetStreamContext: js, firstRead: stale}
-	restored, err := keepStream(t.Context(), slog.Default(), keeper, &limited, capsAnUnsetStream)
+	restored, err := keepStream(t.Context(), slog.Default(), plainCalls{keeper}, &limited, capsAnUnsetStream)
 	if err == nil || !strings.Contains(err.Error(), roleLane) || len(restored) != 0 {
 		t.Fatalf("the keeper's pass on the stream it read with the role lanes = %v (%v), want an error naming %s", restored, err, roleLane)
 	}
@@ -299,7 +317,7 @@ func TestTwoKeepersWithDifferentSubjectListsNeverSwitchTheStream(t *testing.T) {
 	counting := &countingJetStream{JetStreamContext: js}
 	for range 3 {
 		for _, cfg := range []*nats.StreamConfig{&alpha, &beta} {
-			if restored, err := keepStream(t.Context(), slog.Default(), counting, cfg, capsAnUnsetStream); err != nil || len(restored) != 0 {
+			if restored, err := keepStream(t.Context(), slog.Default(), plainCalls{counting}, cfg, capsAnUnsetStream); err != nil || len(restored) != 0 {
 				t.Fatalf("a keeper pass with subjects %v restored %v (%v), want nothing", cfg.Subjects, restored, err)
 			}
 		}
@@ -382,7 +400,7 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 
 	counting := &countingJetStream{JetStreamContext: js}
 	cfg := parseConnectOptions(settings).streamConfig()
-	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, counting, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, plainCalls{counting}, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("start with the old limit: %v", err)
 	}
 	if writes := counting.written(); len(writes) != 0 {
@@ -403,6 +421,19 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 	awaitRestoredLog(t, logs, fmt.Sprintf("max_bytes %d -> %d", lower.MaxBytes, keeperByteLimit))
 }
 
+func watchMarkerLast(t *testing.T, cluster *testnats.Cluster, watcher *nats.Conn, marker string) <-chan *nats.Msg {
+	t.Helper()
+	markers := make(chan *nats.Msg, 1)
+	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
+		t.Fatalf("watch the marker: %v", err)
+	}
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch: %v", err)
+	}
+	cluster.AwaitInterest(t, marker)
+	return markers
+}
+
 func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -417,9 +448,8 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 			t.Fatalf("watch %s: %v", subject, err)
 		}
 	}
-	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the watch: %v", err)
-	}
+	const marker = "envoy.keeper.test.missing-bucket-marker"
+	markers := watchMarkerLast(t, cluster, watcher, marker)
 
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), WithKeepInterval(testKeepInterval), WithLogger(logs.logger), heldKeeperStepGuard(t))
 	opened := client.JS()
@@ -447,6 +477,18 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	if read := answeredRead(t, js, "KV_"+missing); !errors.Is(read.err, nats.ErrStreamNotFound) {
 		t.Fatalf("read KV_%s = %v, want it still missing", missing, read)
 	}
+	if err := client.Connection().Publish(marker, nil); err != nil {
+		t.Fatalf("send the marker: %v", err)
+	}
+	testwait.Receive(t, "the marker the keeper's connection sent after its passes", markers)
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch: %v", err)
+	}
+	done := make(chan struct{})
+	if err := watcher.Barrier(func() { close(done) }); err != nil {
+		t.Fatalf("queue the missing bucket observation barrier: %v", err)
+	}
+	testwait.Receive(t, "queued missing bucket observations to finish", done)
 	if n := missingRequests.Load(); n != 0 {
 		t.Fatalf("the keeper sent %d create or update requests for the missing bucket, want none", n)
 	}
@@ -498,13 +540,7 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("watch stream updates: %v", err)
 	}
-	markers := make(chan *nats.Msg, 1)
-	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
-		t.Fatalf("watch the marker: %v", err)
-	}
-	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the watch: %v", err)
-	}
+	markers := watchMarkerLast(t, cluster, watcher, marker)
 	sent := func() int {
 		n, _, err := updates.Pending()
 		if err != nil {
@@ -558,10 +594,10 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 			conn := client.Conn
 			closed := conn.StatusChanged(nats.CLOSED)
 			t.Cleanup(func() { conn.RemoveStatusListener(closed) })
-			client.js = &interleavedJetStream{JetStreamContext: client.js, beforeUpdate: func() {
+			client.js = plainCalls{&interleavedJetStream{JetStreamContext: client.js, beforeUpdate: func() {
 				close(entered)
 				<-closed
-			}}
+			}}}
 			client.mu.Unlock()
 			keeperPasses(t, []*Client{client}, 1)
 			lowered := info.Config

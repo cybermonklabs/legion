@@ -5,15 +5,13 @@ import type { StatusChangeEntry } from "../../../api/types";
 import { armHeldClick } from "../../../components/held-press";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
-  backdrop50,
-  borderDefault,
-  card,
   dangerText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import { statusText } from "../../project/board-model";
-import { useCloseOnNavigation, useDialog } from "../../shell/useDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../shell/AppDialog";
+import { useCloseOnNavigation } from "../../shell/useDialog";
 import type {
   ParentStatusChoice,
   ParentStatusOption,
@@ -70,6 +68,7 @@ function ChoiceRow({
         }}
         pending={checking || question.writing !== undefined}
         refused={refusal}
+        tabIndex={check.state === "ready" ? undefined : -1}
       >
         {writing ? "Saving…" : label}
       </Button>
@@ -98,81 +97,69 @@ function ChoiceRow({
 export function ParentStatusDialog({ question }: { question: ParentStatusQuestion }): ReactNode {
   const keepRef = useRef<HTMLButtonElement>(null);
   const refusalId = useId();
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: keepRef,
-    onClose: question.close,
-    open: true,
-  });
   useCloseOnNavigation(true, question.close);
   const title = `Move ${question.key} to ${statusText(question.status)}?`;
   const closing = question.writing !== undefined;
   return (
-    <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-40 ${backdrop50}`}
-        onClick={question.close}
-      />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        <div
-          aria-label={title}
-          aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
+    <AppDialog
+      backdrop={50}
+      className="space-y-3"
+      initialFocusRef={keepRef}
+      label={title}
+      onClose={question.close}
+      placement="top"
+      width="lg"
+    >
+      <AppDialogTitle>{title}</AppDialogTitle>
+      <p className={`text-sm ${textSecondaryOnSurface}`}>
+        A closed issue has no open issue below it. These issues stop this change:
+      </p>
+      <ul aria-label="Issues that stop this change" className="space-y-1 text-sm">
+        {question.issues.map((issue) => (
+          <li className={textPrimaryOnSurface} key={issue.key}>
+            <span className="font-semibold">{issue.key}</span> {issue.title}{" "}
+            <span className={textMutedOnSurface}>
+              ({issue.relation === "descendant" ? `below ${question.key}` : issue.relation},{" "}
+              {statusText(issue.status)})
+            </span>
+          </li>
+        ))}
+      </ul>
+      {question.changed.length === 0 ? null : (
+        <>
           <p className={`text-sm ${textSecondaryOnSurface}`}>
-            A closed issue has no open issue below it. These issues stop this change:
+            Dispatch already made these changes:
           </p>
-          <ul aria-label="Issues that stop this change" className="space-y-1 text-sm">
-            {question.issues.map((issue) => (
-              <li className={textPrimaryOnSurface} key={issue.key}>
-                <span className="font-semibold">{issue.key}</span> {issue.title}{" "}
-                <span className={textMutedOnSurface}>
-                  ({issue.relation === "descendant" ? `below ${question.key}` : issue.relation},{" "}
-                  {statusText(issue.status)})
-                </span>
-              </li>
+          <ul aria-label="Changes already made" className={`text-sm ${textSecondaryOnSurface}`}>
+            {question.changed.map((entry) => (
+              <li key={entry.key}>{entryText(entry)}</li>
             ))}
           </ul>
-          {question.changed.length === 0 ? null : (
-            <>
-              <p className={`text-sm ${textSecondaryOnSurface}`}>
-                Dispatch already made these changes:
-              </p>
-              <ul aria-label="Changes already made" className={`text-sm ${textSecondaryOnSurface}`}>
-                {question.changed.map((entry) => (
-                  <li key={entry.key}>{entryText(entry)}</li>
-                ))}
-              </ul>
-            </>
-          )}
-          <ul aria-label="Choices" className="space-y-3">
-            {question.choices.map((choice) => (
-              <ChoiceRow
-                choice={choice}
-                key={choice.option}
-                question={question}
-                refusalId={refusalId}
-              />
-            ))}
-          </ul>
-          {question.refusal === undefined ? null : (
-            <p className={`text-sm ${dangerText}`} id={refusalId} role="alert">
-              {question.refusal}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <Button onClick={question.close} pending={closing} ref={keepRef}>
-              Keep as it is
-            </Button>
-            <Button onClick={question.close} pending={closing}>
-              Cancel
-            </Button>
-          </div>
-        </div>
-      </div>
-    </>
+        </>
+      )}
+      <ul aria-label="Choices" className="space-y-3">
+        {question.choices.map((choice) => (
+          <ChoiceRow
+            choice={choice}
+            key={choice.option}
+            question={question}
+            refusalId={refusalId}
+          />
+        ))}
+      </ul>
+      {question.refusal === undefined ? null : (
+        <p className={`text-sm ${dangerText}`} id={refusalId} role="alert">
+          {question.refusal}
+        </p>
+      )}
+      <AppDialogActions>
+        <Button onClick={question.close} pending={closing} ref={keepRef}>
+          Keep as it is
+        </Button>
+        <Button onClick={question.close} pending={closing}>
+          Cancel
+        </Button>
+      </AppDialogActions>
+    </AppDialog>
   );
 }

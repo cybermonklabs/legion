@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,12 +24,11 @@ import (
 const coldFeedComments = 200
 
 func coldFeedDisplayCache(filler json.RawMessage, round int) {
-	pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold feed benchmark's display cache filler "+strconv.Itoa(round)),
-		pmdoc.DisplayLatest, filler)
+	pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum("a cold feed benchmark's display cache filler "+strconv.Itoa(round)), pmdoc.DisplayLatest, filler)
 }
 
 func coldFeedAnswers(s *api.ServerForTest) {
-	(*api.ServerListAnswersForTest(s)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
+	(*api.ServerListAnswersForTest(s)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest)
 }
 
 func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {
@@ -99,19 +99,13 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	if len(events) != coldFeedComments {
 		b.Fatalf("the feed of %s holds %d events, want %d", key, len(events), coldFeedComments)
 	}
-	entries := core.EventDisplayTextsForTest(nil, events...)
+	entries, _ := core.EventDisplayTextsForTest(events)
 	keys := make([]texttrees.Key, 0, len(entries))
-	seen := make(map[texttrees.Key]struct{}, len(entries))
 	for _, entry := range entries {
 		if entry.Mode != pmdoc.DisplayBody {
 			b.Fatalf("the feed of %s carries a non-body text (mode %d), which these steps do not read", key, entry.Mode)
 		}
-		textKey := texttrees.Key{Sum: pmdoc.TextSum(entry.Text), Mode: entry.Mode}
-		if _, repeated := seen[textKey]; repeated {
-			continue
-		}
-		seen[textKey] = struct{}{}
-		keys = append(keys, textKey)
+		keys = append(keys, texttrees.Key{Sum: pmdoc.TextSum(entry.Text), Mode: entry.Mode})
 	}
 	table := texttrees.New(database.Pool)
 	stored, err := table.ReadKeys(ctx, keys)
@@ -126,10 +120,10 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the texts of the page", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			reader := core.BuiltDisplayTreesForTest(true)
+			reader := texttrees.Built(true)
 			core.AttachEventTreesForTest(events, reader)
-			if len(core.DisplayTreeReaderTextsForTest(reader)) != len(keys) {
-				b.Fatalf("the page registered %d texts, want %d", len(core.DisplayTreeReaderTextsForTest(reader)), len(keys))
+			if len(reader.Texts) != len(keys) {
+				b.Fatalf("the page registered %d texts, want %d", len(reader.Texts), len(keys))
 			}
 		}
 	})
@@ -149,11 +143,10 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		for b.Loop() {
 			b.StopTimer()
 			round++
-			pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold stage benchmark's filler "+strconv.Itoa(round)),
-				pmdoc.DisplayLatest, filler)
+			pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum("a cold stage benchmark's filler "+strconv.Itoa(round)), pmdoc.DisplayLatest, filler)
 			b.StartTimer()
 			for _, held := range keys {
-				pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
+				pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), held.Sum, held.Mode, stored[held])
 			}
 		}
 	})
@@ -162,26 +155,26 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.ReportAllocs()
 		shaped := make([]model.Event, len(events))
 		for _, held := range keys {
-			pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
+			pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), held.Sum, held.Mode, stored[held])
 		}
 		for b.Loop() {
 			copy(shaped, events)
-			reader := core.BuiltDisplayTreesForTest(true)
+			reader := texttrees.Built(true)
 			core.AttachEventTreesForTest(shaped, reader)
-			core.DisplayTreeReaderResolveForTest(reader)
+			reader.Resolve()
 		}
 	})
 
 	withTrees := make([]model.Event, len(events))
 	copy(withTrees, events)
-	shaping := core.BuiltDisplayTreesForTest(true)
+	shaping := texttrees.Built(true)
 	core.AttachEventTreesForTest(withTrees, shaping)
-	core.DisplayTreeReaderResolveForTest(shaping)
-	plain, err := core.EncodeListAnswerForTest(events)
+	shaping.Resolve()
+	plain, _, err := core.EncodeListAnswerForTest(events, false)
 	if err != nil {
 		b.Fatalf("encode the feed without trees: %v", err)
 	}
-	treed, err := core.EncodeListAnswerForTest(withTrees)
+	treed, _, err := core.EncodeListAnswerForTest(withTrees, false)
 	if err != nil {
 		b.Fatalf("encode the feed with trees: %v", err)
 	}
@@ -197,21 +190,21 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.Run("the JSON encode/"+answer.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := core.EncodeListAnswerForTest(answer.events); err != nil {
+				if _, _, err := core.EncodeListAnswerForTest(answer.events, false); err != nil {
 					b.Fatalf("encode the feed: %v", err)
 				}
 			}
 			b.ReportMetric(float64(len(answer.encoded)), "B/answer")
 		})
-		b.Run("the gzip/"+answer.name, func(b *testing.B) {
+		b.Run("the compressed JSON encode/"+answer.name, func(b *testing.B) {
 			b.ReportAllocs()
-			compressed, err := core.GzipListAnswerForTest(answer.encoded)
+			compressed, _, err := core.EncodeListAnswerForTest(answer.events, true)
 			if err != nil {
-				b.Fatalf("compress the feed: %v", err)
+				b.Fatalf("encode the compressed feed: %v", err)
 			}
 			for b.Loop() {
-				if _, err := core.GzipListAnswerForTest(answer.encoded); err != nil {
-					b.Fatalf("compress the feed: %v", err)
+				if _, _, err := core.EncodeListAnswerForTest(answer.events, true); err != nil {
+					b.Fatalf("encode the compressed feed: %v", err)
 				}
 			}
 			b.ReportMetric(float64(len(compressed)), "B/answer")
@@ -227,7 +220,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 			coldFeedDisplayCache(filler, round)
 			b.StartTimer()
 			for _, entry := range entries {
-				if tree := pmdoc.DisplayTreeToStore(entry.Text, pmdoc.DisplayBody); tree == nil {
+				if tree := pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(entry.Text), entry.Text, pmdoc.DisplayBody); tree == nil {
 					b.Fatalf("no tree of %q", entry.Text)
 				}
 			}

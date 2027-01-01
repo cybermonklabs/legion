@@ -5,9 +5,7 @@
 package going_test
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"net/http"
 	"reflect"
@@ -15,102 +13,82 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-func withThrowawayToolRoutes(t *testing.T, tool string, rows ...api.GoingToolRouteForTest) {
-	t.Helper()
-	if _, held := api.GoingToolRoutesForTest[tool]; held {
-		t.Fatalf("%q already names rows; name a tool the catalogue does not hold", tool)
-	}
-	api.GoingToolRoutesForTest[tool] = rows
-	testcleanup.Add(t, func() { delete(api.GoingToolRoutesForTest, tool) })
+func servedRoutes() []core.ApiRouteForTest {
+	return api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
 }
 
-func servedRef(t *testing.T, routes []core.ApiRouteForTest, name string) core.RouteRef {
-	t.Helper()
-	for _, route := range routes {
-		if route.Method+" "+route.Pattern == name {
-			return (*core.ApiRouteRefForTest(&route))
-		}
-	}
-	t.Fatalf("the table serves no %s", name)
-	return core.RouteRef{}
+func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...goingtools.Route) error {
+	table := maps.Clone(goingtools.WritesV2())
+	table[tool] = rows
+	_, err := going.BuildGoingCatalogueWithForTest(routes, table)
+	return err
 }
 
-//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))
-	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{Path: map[string]string{"id": "widget"}})
-		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: its row 1 names no route the table serves at /api/v1") {
-			t.Fatalf("the build answered %v, want the row named as naming no route of the table", err)
-		}
-	})
-
-	t.Run("a tool naming a read row fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{
-			Route: servedRef(t, routes, "GET /api/v1/projects"), Path: map[string]string{},
+	t.Parallel()
+	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
+	for _, build := range []struct {
+		name, tool string
+		row        goingtools.Route
+		refusal    string
+	}{
+		{"a tool naming a route the table does not serve", "dispatch_whoami",
+			goingtools.Route{Method: http.MethodPost, Pattern: "/api/v2/widgets", Path: map[string]string{}},
+			"dispatch_whoami: POST /api/v2/widgets is no row of the route table"},
+		{"a tool naming a read row", "dispatch_whoami",
+			goingtools.Route{Method: http.MethodGet, Pattern: "/api/v2/projects", Path: map[string]string{}},
+			"dispatch_whoami: GET /api/v2/projects is no write of the route table"},
+		{"rows named for a tool that does not exist", "dispatch_paint_widget",
+			goingtools.Route{Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}},
+			"dispatch_paint_widget: no dispatch tool of that name"},
+		{"a placeholder no argument of the tool fills", "dispatch_whoami",
+			goingtools.Route{Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/claim", Path: map[string]string{"key": "issue"}},
+			`dispatch_whoami: {key} is bound to "issue", which is no argument of the tool`},
+	} {
+		t.Run(build.name+" fails the build", func(t *testing.T) {
+			if err := buildWithToolRows(routes, build.tool, build.row); err == nil || !strings.Contains(err.Error(), build.refusal) {
+				t.Fatalf("the build answered %v, want the refusal %q", err, build.refusal)
+			}
 		})
-		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: GET /api/v1/projects is no write of the route table") {
-			t.Fatalf("the build answered %v, want the row named as no write", err)
-		}
-	})
-
-	t.Run("rows named for a tool that does not exist fail the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_paint_widget", api.GoingToolRouteForTest{
-			Route: servedRef(t, routes, "POST /api/v1/projects"), Path: map[string]string{},
-		})
-		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_paint_widget: no dispatch tool of that name") {
-			t.Fatalf("the build answered %v, want the tool name refused", err)
-		}
-	})
-
-	t.Run("a placeholder no argument of the tool fills fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{
-			Route: servedRef(t, routes, "POST /api/v1/issues/{key}/claim"),
-			Path:  map[string]string{"key": "issue"},
-		})
-		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)
-		if err == nil || !strings.Contains(err.Error(), `dispatch_whoami: {key} is bound to "issue", which is no argument of the tool`) {
-			t.Fatalf("the build answered %v, want the binding refused", err)
-		}
-	})
+	}
 }
 
-// TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument: each entry's schema accepts
-// the call the tool spec carries, and refuses that call with any one required argument left out.
+// TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument: the schema of each tool of the
+// going table accepts the call the tool spec carries, and refuses that call with any one required
+// argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
-	if err != nil {
-		t.Fatalf("build the catalogue: %v", err)
-	}
-	for _, action := range catalogue.Actions() {
-		t.Run(action.Action, func(t *testing.T) {
-			var example map[string]any
-			if err := json.Unmarshal(action.Example, &example); err != nil {
+	table := goingtools.WritesV2()
+	for _, tool := range toolspec.DispatchTools {
+		if _, writes := table[tool.Name]; !writes {
+			continue
+		}
+		t.Run(tool.Name, func(t *testing.T) {
+			example, err := goingtools.DecodeArguments(tool.Example)
+			if err != nil {
 				t.Fatalf("decode the example call: %v", err)
 			}
-			if refusal := core.CheckGoingArgumentsForTest(action.Request, example); refusal != "" {
-				t.Fatalf("the schema refused its own example %s: %s", action.Example, refusal)
+			if refusal := core.CheckGoingArgumentsForTest(tool.Arguments, example); refusal != "" {
+				t.Fatalf("the schema refused its own example %s: %s", tool.Example, refusal)
 			}
-			for _, field := range action.Request {
+			for _, field := range tool.Arguments {
 				if !field.Required {
 					continue
 				}
 				short := maps.Clone(example)
 				delete(short, field.Name)
-				refusal := core.CheckGoingArgumentsForTest(action.Request, short)
+				refusal := core.CheckGoingArgumentsForTest(tool.Arguments, short)
 				if !strings.Contains(refusal, `argument "`+field.Name+`" is required`) {
 					t.Errorf("a call without %q was refused %q, want it named as required", field.Name, refusal)
 				}
@@ -119,331 +97,180 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 	}
 }
 
-type countingDoer struct {
-	requests []*http.Request
-}
-
-func (d *countingDoer) Do(request *http.Request) (*http.Response, error) {
-	d.requests = append(d.requests, request)
-	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: request}, nil
-}
-
-// TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade: a proposal naming an action
-// nobody serves is refused with the caller's own error, and the client is never asked to send
-// anything. The action it does hold is the control: that one is sent.
-func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testing.T) {
-	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogue()
+func goingCatalogue(t *testing.T) core.GoingCatalogue {
+	t.Helper()
+	catalogue, err := going.BuildGoingCatalogueWithForTest(servedRoutes(), goingtools.WritesV2())
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
-	doer := &countingDoer{}
-	caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+	return catalogue
+}
 
-	_, err = caller.Do(context.Background(), "dispatch_paint_widget", map[string]any{"id": "7"})
-	var unknown core.GoingUnknownActionError
-	if !errors.As(err, &unknown) || unknown.Action != "dispatch_paint_widget" {
-		t.Fatalf("the caller answered %v, want the unknown action refused by name", err)
-	}
-	if len(doer.requests) != 0 {
-		t.Fatalf("the caller sent %d request(s) for an action the catalogue does not hold", len(doer.requests))
-	}
-
-	_, err = caller.Do(context.Background(), "dispatch_search", map[string]any{"query": "astrolabe"})
-	if !errors.As(err, &unknown) || unknown.Action != "dispatch_search" {
-		t.Fatalf("the caller answered %v, want the read tool refused by name", err)
-	}
-
-	_, err = caller.Do(context.Background(), "dispatch_issue", map[string]any{"project": "INFRA"})
-	var refused core.GoingArgumentError
-	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, `argument "title" is required`) {
-		t.Fatalf("the caller answered %v, want the missing title refused", err)
-	}
-	if len(doer.requests) != 0 {
-		t.Fatalf("the caller sent %d request(s) for a call the schema refuses", len(doer.requests))
-	}
-
-	response, err := caller.Do(context.Background(), "dispatch_issue", map[string]any{"project": "INFRA", "title": "A new issue"})
-	if err != nil {
-		t.Fatalf("perform an action the catalogue holds: %v", err)
-	}
-	if response.StatusCode != http.StatusOK || len(doer.requests) != 1 {
-		t.Fatalf("the caller sent %d request(s), want the one action it holds", len(doer.requests))
-	}
-	sent := doer.requests[0]
-	if sent.Method != http.MethodPost || sent.URL.String() != "https://dispatch.invalid/api/v1/issues" {
-		t.Fatalf("the caller sent %s %s", sent.Method, sent.URL)
-	}
-
-	t.Run("a placeholder is filled from the arguments rather than sent as a body field", func(t *testing.T) {
-		doer := &countingDoer{}
-		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-		if _, err := caller.Do(context.Background(), "dispatch_claim", map[string]any{"issue": "INFRA-1042"}); err != nil {
-			t.Fatalf("claim an issue: %v", err)
-		}
-		sent := doer.requests[0]
-		if sent.Method != http.MethodPost || sent.URL.Path != "/api/v1/issues/INFRA-1042/claim" {
-			t.Fatalf("the caller sent %s %s", sent.Method, sent.URL.Path)
-		}
-	})
-
-	t.Run("the argument that tells two rows apart picks the row", func(t *testing.T) {
-		doer := &countingDoer{}
-		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-		if _, err := caller.Do(context.Background(), "dispatch_claim", map[string]any{"issue": "INFRA-1042", "release": true}); err != nil {
-			t.Fatalf("release a claim: %v", err)
-		}
-		sent := doer.requests[0]
-		if sent.Method != http.MethodDelete || sent.URL.Path != "/api/v1/issues/INFRA-1042/claim" {
-			t.Fatalf("the caller sent %s %s", sent.Method, sent.URL.Path)
-		}
-	})
-
-	t.Run("an option of the status change picks its route, and a call with none the PATCH", func(t *testing.T) {
-		for _, option := range []string{core.OptionIncludeChildrenForTest, core.OptionUnlinkChildrenForTest} {
-			doer := &countingDoer{}
-			caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-			arguments := map[string]any{"issue": "INFRA-1042", "status": "in_progress", option: true}
-			if _, err := caller.Do(context.Background(), "dispatch_issue_update", arguments); err != nil {
-				t.Fatalf("a status change with %s: %v", option, err)
+func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
+	t.Parallel()
+	catalogue := goingCatalogue(t)
+	const ask, comment, session = "01234567-0000-4000-8000-000000000001", "01234567-0000-4000-8000-000000000002", "sess-7"
+	for _, call := range []struct {
+		name, action string
+		arguments    map[string]any
+		method, path string
+		body         map[string]any
+	}{
+		{"an issue create", "dispatch_issue", map[string]any{"project": "INFRA", "title": "A new issue"},
+			http.MethodPost, "/api/v2/issues", map[string]any{"project": "INFRA", "title": "A new issue"}},
+		{"a claim", "dispatch_claim", map[string]any{"issue": "INFRA-1042"}, http.MethodPut, "/api/v2/issues/INFRA-1042/claim", map[string]any{}},
+		{"a release", "dispatch_claim", map[string]any{"issue": "INFRA-1042", "release": true},
+			http.MethodDelete, "/api/v2/issues/INFRA-1042/claim", map[string]any{}},
+		{"a status change with include_children", "dispatch_issue_update",
+			map[string]any{"issue": "INFRA-1042", "status": "in_progress", core.OptionIncludeChildrenForTest: true},
+			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"status": "in_progress", core.OptionIncludeChildrenForTest: true}},
+		{"a status change with unlink_children", "dispatch_issue_update",
+			map[string]any{"issue": "INFRA-1042", "status": "in_progress", core.OptionUnlinkChildrenForTest: true},
+			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"status": "in_progress", core.OptionUnlinkChildrenForTest: true}},
+		{"a status change with no option", "dispatch_issue_update", map[string]any{"issue": "INFRA-1042", "status": "in_progress"},
+			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"status": "in_progress"}},
+		{"a board move", "dispatch_issue_update", map[string]any{"issue": "INFRA-1042", "before": "INFRA-7", "after": "INFRA-3"},
+			http.MethodPatch, "/api/v2/issues/INFRA-1042", map[string]any{"rank": map[string]any{"before": "INFRA-7", "after": "INFRA-3"}}},
+		{"a follow of an ask", "dispatch_follow", map[string]any{"ask": ask}, http.MethodPut, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
+		{"an unfollow of an ask", "dispatch_unfollow", map[string]any{"ask": ask}, http.MethodDelete, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
+		{"a follow of a comment", "dispatch_follow", map[string]any{"comment": comment}, http.MethodPut, "/api/v2/comments/" + comment + "/followers/" + session, map[string]any{}},
+		{"an unfollow of a comment", "dispatch_unfollow", map[string]any{"comment": comment}, http.MethodDelete, "/api/v2/comments/" + comment + "/followers/" + session, map[string]any{}},
+	} {
+		t.Run(call.name, func(t *testing.T) {
+			sent, err := testserver.GoingCallOf(catalogue, call.action, call.arguments, session)
+			if err != nil {
+				t.Fatal(err)
 			}
-			sent := doer.requests[0]
-			if sent.Method != http.MethodPost || sent.URL.Path != "/api/v1/issues/INFRA-1042/status-change" {
-				t.Fatalf("a status change with %s was sent as %s %s", option, sent.Method, sent.URL.Path)
+			if sent.Route.Method != call.method || sent.Path != call.path {
+				t.Fatalf("the call is %s %s, want %s %s", sent.Route.Method, sent.Path, call.method, call.path)
 			}
-			var body map[string]any
-			if err := json.NewDecoder(sent.Body).Decode(&body); err != nil {
-				t.Fatalf("read the body of a status change with %s: %v", option, err)
+			if !reflect.DeepEqual(sent.Body, call.body) {
+				t.Fatalf("the call sends %v, want %v", sent.Body, call.body)
 			}
-			if want := map[string]any{"status": "in_progress", option: true}; !reflect.DeepEqual(body, want) {
-				t.Fatalf("a status change with %s sent %v, want %v", option, body, want)
+		})
+	}
+	for _, refused := range []struct {
+		name, action string
+		arguments    map[string]any
+		session      string
+		reason       string
+	}{
+		{"a follow by no session", "dispatch_follow", map[string]any{"ask": ask}, "", "the calling session"},
+		{"a follow of a comment by no session", "dispatch_follow", map[string]any{"comment": comment}, "",
+			"PUT /api/v2/comments/{id}/followers/{session_id} needs comment, the calling session"},
+		{"a follow of an ask and a comment", "dispatch_follow", map[string]any{"ask": ask, "comment": comment}, session, "exactly one of ask and comment"},
+		{"a follow of neither", "dispatch_follow", map[string]any{}, session, "exactly one of ask and comment"},
+		{"an unfollow of an ask and a comment", "dispatch_unfollow", map[string]any{"ask": ask, "comment": comment}, session, "exactly one of ask and comment"},
+		{"an unfollow of neither", "dispatch_unfollow", map[string]any{}, session, "exactly one of ask and comment"},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			sent, err := testserver.GoingCallOf(catalogue, refused.action, refused.arguments, refused.session)
+			if err == nil || !strings.Contains(err.Error(), refused.reason) {
+				t.Fatalf("the call is %+v with the refusal %v, want a refusal that names %q", sent, err, refused.reason)
 			}
+		})
+	}
+	for action, wanted := range map[string]string{
+		"dispatch_claim":       "DELETE /api/v2/issues/{key}/claim needs issue with release true",
+		"dispatch_resolve_ask": "PUT /api/v2/asks/{id}/state needs ask with kind resolved; PUT /api/v2/asks/{id}/state needs ask with kind retracted",
+	} {
+		entry, _ := catalogue.Lookup(action)
+		if reason := going.GoingNoRouteReason(entry); !strings.Contains(reason, wanted) {
+			t.Errorf("the reason of %s is %q, want it to name the value that picks each row, %q", action, reason, wanted)
 		}
-		doer := &countingDoer{}
-		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-		if _, err := caller.Do(context.Background(), "dispatch_issue_update", map[string]any{"issue": "INFRA-1042", "status": "in_progress"}); err != nil {
-			t.Fatalf("a status change with no option: %v", err)
-		}
-		sent := doer.requests[0]
-		if sent.Method != http.MethodPatch || sent.URL.Path != "/api/v1/issues/INFRA-1042" {
-			t.Fatalf("a status change with no option was sent as %s %s", sent.Method, sent.URL.Path)
-		}
-	})
-
-	t.Run("a board move is sent in rank", func(t *testing.T) {
-		doer := &countingDoer{}
-		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-		if _, err := caller.Do(context.Background(), "dispatch_issue_update", map[string]any{"issue": "INFRA-1042", "before": "INFRA-7", "after": "INFRA-3"}); err != nil {
-			t.Fatalf("a board move: %v", err)
-		}
-		var body map[string]any
-		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
-			t.Fatalf("read the body of a board move: %v", err)
-		}
-		if want := map[string]any{"rank": map[string]any{"before": "INFRA-7", "after": "INFRA-3"}}; !reflect.DeepEqual(body, want) {
-			t.Fatalf("a board move sent %v, want %v", body, want)
-		}
-	})
-
-	t.Run("a row addressing the calling session takes it from the caller", func(t *testing.T) {
-		doer := &countingDoer{}
-		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
-		arguments := map[string]any{"ask": "01234567-0000-4000-8000-000000000001"}
-		if _, err := caller.Do(context.Background(), "dispatch_follow", arguments); err != nil {
-			t.Fatalf("follow an ask: %v", err)
-		}
-		sent := doer.requests[0]
-		if sent.Method != http.MethodPut || sent.URL.Path != "/api/v1/asks/01234567-0000-4000-8000-000000000001/followers/sess-7" {
-			t.Fatalf("the caller sent %s %s", sent.Method, sent.URL.Path)
-		}
-
-		doer = &countingDoer{}
-		caller = core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-		_, err := caller.Do(context.Background(), "dispatch_follow", arguments)
-		var refused core.GoingArgumentError
-		if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "the calling session") {
-			t.Fatalf("the caller answered %v, want the rows' needs named", err)
-		}
-		if len(doer.requests) != 0 {
-			t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
-		}
-	})
-
-	t.Run("a follow and an unfollow name an ask or a comment, and one naming both or neither is refused with no request", func(t *testing.T) {
-		const ask, comment = "01234567-0000-4000-8000-000000000001", "01234567-0000-4000-8000-000000000002"
-		for _, row := range []struct{ action, argument, id, method, path string }{
-			{"dispatch_follow", "ask", ask, http.MethodPut, "/api/v1/asks/" + ask + "/followers/sess-7"},
-			{"dispatch_unfollow", "ask", ask, http.MethodDelete, "/api/v1/asks/" + ask + "/followers/sess-7"},
-			{"dispatch_follow", "comment", comment, http.MethodPut, "/api/v1/comments/" + comment + "/followers/sess-7"},
-			{"dispatch_unfollow", "comment", comment, http.MethodDelete, "/api/v1/comments/" + comment + "/followers/sess-7"},
-		} {
-			doer := &countingDoer{}
-			caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
-			if _, err := caller.Do(context.Background(), row.action, map[string]any{row.argument: row.id}); err != nil {
-				t.Fatalf("%s an %s: %v", row.action, row.argument, err)
-			}
-			if sent := doer.requests[0]; sent.Method != row.method || sent.URL.Path != row.path {
-				t.Fatalf("%s an %s was sent as %s %s, want %s %s", row.action, row.argument, sent.Method, sent.URL.Path, row.method, row.path)
-			}
-		}
-		for _, action := range []string{"dispatch_follow", "dispatch_unfollow"} {
-			for name, arguments := range map[string]map[string]any{
-				"both":    {"ask": ask, "comment": comment},
-				"neither": {},
-			} {
-				doer := &countingDoer{}
-				caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
-				_, err := caller.Do(context.Background(), action, arguments)
-				var refused core.GoingArgumentError
-				if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "exactly one of ask and comment") {
-					t.Fatalf("%s naming %s answered %v, want the exactly-one refusal", action, name, err)
-				}
-				if len(doer.requests) != 0 {
-					t.Fatalf("%s naming %s sent %d request(s)", action, name, len(doer.requests))
-				}
-			}
-		}
-	})
+	}
 }
 
 // TestAGoingResultCallNamingAProjectFillsNoRoute: dispatch_result's project form is a CI job's
 // write with its own results token, which no session holds, so the catalogue gives it no row: a
-// call that names project and no issue fills neither row of dispatch_result, and the caller
-// refuses it before any request, naming what the issue row needs.
+// call that names project and no issue fills no row of dispatch_result, and the reason names what
+// the issue row needs.
 func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogue()
-	if err != nil {
-		t.Fatalf("build the catalogue: %v", err)
+	entry, held := goingCatalogue(t).Lookup("dispatch_result")
+	if !held {
+		t.Fatal("the catalogue holds no dispatch_result")
 	}
-	doer := &countingDoer{}
-	caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-	_, err = caller.Do(context.Background(), "dispatch_result", map[string]any{
+	if route, _, chosen := going.ChooseGoingRouteForTest(entry, apitest.GoingArguments(t, map[string]any{
 		"project": "ACME", "check": "p-1", "verdict": "pass",
 		"commit": "1111111111111111111111111111111111111111",
-	})
-	var refused core.GoingArgumentError
-	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "POST /api/v1/issues/{key}/results needs issue") {
-		t.Fatalf("the caller answered %v, want the project form refused naming what the issue row needs", err)
+	}), ""); chosen {
+		t.Fatalf("the project form takes %s %s, want no row", route.Method, route.Pattern)
 	}
-	if strings.Contains(refused.Reason, "<nil>") || !strings.Contains(refused.Reason, "POST /api/v1/issues/{key}/result-carries needs issue with carried_from") {
-		t.Errorf("the refusal %q, want the carry row named as needing issue with carried_from", refused.Reason)
+	reason := going.GoingNoRouteReason(entry)
+	if !strings.Contains(reason, "POST /api/v2/issues/{key}/results needs issue") {
+		t.Fatalf("the reason is %q, want what the issue row needs named", reason)
 	}
-	if len(doer.requests) != 0 {
-		t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
+	if strings.Contains(reason, "<nil>") || !strings.Contains(reason, "POST /api/v2/issues/{key}/result-carries needs issue with carried_from") {
+		t.Errorf("the reason is %q, want the carry row named as needing issue with carried_from", reason)
 	}
 }
 
 func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 	t.Parallel()
-	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
-		catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), version)
+	catalogue := goingCatalogue(t)
+	for _, screenshots := range []bool{false, true} {
+		arguments := map[string]any{
+			"issue": "ACME-1", "check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "the tests still pass",
+		}
+		wantBody := map[string]any{
+			"check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "the tests still pass",
+		}
+		if screenshots {
+			arguments["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
+			wantBody["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
+		}
+		sent, err := testserver.GoingCallOf(catalogue, "dispatch_result", arguments, "")
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("carry with screenshots=%v: %v", screenshots, err)
 		}
-		for _, screenshots := range []bool{false, true} {
-			arguments := map[string]any{
-				"issue": "ACME-1", "check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "the tests still pass",
-			}
-			wantBody := map[string]any{
-				"check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "the tests still pass",
-			}
-			if screenshots {
-				arguments["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
-				wantBody["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
-			}
-			doer := &countingDoer{}
-			caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-			if _, err := caller.Do(t.Context(), "dispatch_result", arguments); err != nil {
-				t.Fatalf("carry at v%d with screenshots=%v: %v", version, screenshots, err)
-			}
-			want := core.VersionPrefixForTest(version) + "/issues/ACME-1/result-carries"
-			if len(doer.requests) != 1 || doer.requests[0].Method != http.MethodPost || doer.requests[0].URL.Path != want {
-				t.Fatalf("carry at v%d sent %v, want only POST %s", version, doer.requests, want)
-			}
-			var body map[string]any
-			if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil || !reflect.DeepEqual(body, wantBody) {
-				t.Fatalf("carry at v%d sent %v (decode error %v), want %v", version, body, err, wantBody)
-			}
+		if sent.Route.Method != http.MethodPost || sent.Path != "/api/v2/issues/ACME-1/result-carries" {
+			t.Fatalf("carry is %s %s, want POST /api/v2/issues/ACME-1/result-carries", sent.Route.Method, sent.Path)
 		}
-		doer := &countingDoer{}
-		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-		if _, err := caller.Do(t.Context(), "dispatch_result", map[string]any{
-			"retract": "01234567-0000-4000-8000-000000000001", "issue": "ACME-1", "carried_from": apitest.FormerA, "reason": "the result was wrong",
-		}); err != nil {
-			t.Fatalf("retract naming a carry source at v%d: %v", version, err)
+		if !reflect.DeepEqual(sent.Body, wantBody) {
+			t.Fatalf("carry sends %v, want %v", sent.Body, wantBody)
 		}
-		want := core.VersionPrefixForTest(version) + "/results/01234567-0000-4000-8000-000000000001"
-		method := http.MethodPut
-		if version == core.ApiV1ForTest {
-			want += "/retract"
-			method = http.MethodPost
-		} else {
-			want += "/state"
+	}
+	sent, err := testserver.GoingCallOf(catalogue, "dispatch_result", map[string]any{
+		"retract": "01234567-0000-4000-8000-000000000001", "issue": "ACME-1", "carried_from": apitest.FormerA, "reason": "the result was wrong",
+	}, "")
+	if err != nil {
+		t.Fatalf("retract naming a carry source: %v", err)
+	}
+	if want := "/api/v2/results/01234567-0000-4000-8000-000000000001/state"; sent.Route.Method != http.MethodPut || sent.Path != want {
+		t.Fatalf("retract is %s %s, want PUT %s", sent.Route.Method, sent.Path, want)
+	}
+	if !reflect.DeepEqual(sent.Body, map[string]any{"state": "retracted", "reason": "the result was wrong"}) {
+		t.Fatalf("retract sends %v, want only its state and reason", sent.Body)
+	}
+}
+
+// TestAGoingResultRecordSendsNoRole: the dispatch_result tool still takes a role argument, and a
+// record sends none of it, since Dispatch refuses a result body that names a role.
+func TestAGoingResultRecordSendsNoRole(t *testing.T) {
+	t.Parallel()
+	catalogue := goingCatalogue(t)
+	for _, role := range []bool{false, true} {
+		arguments := map[string]any{"issue": "ACME-1", "check": "k1", "verdict": "pass", "commit": apitest.FormerB}
+		if role {
+			arguments["role"] = "tester"
 		}
-		if len(doer.requests) != 1 || doer.requests[0].Method != method || doer.requests[0].URL.Path != want {
-			t.Fatalf("retract at v%d sent %v, want only %s %s", version, doer.requests, method, want)
+		sent, err := testserver.GoingCallOf(catalogue, "dispatch_result", arguments, "")
+		if err != nil {
+			t.Fatalf("record naming a role=%v: %v", role, err)
 		}
-		var body map[string]any
-		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
-			t.Fatal(err)
+		if sent.Route.Method != http.MethodPost || sent.Path != "/api/v2/issues/ACME-1/results" {
+			t.Fatalf("record naming a role=%v is %s %s, want POST /api/v2/issues/ACME-1/results", role, sent.Route.Method, sent.Path)
 		}
-		if version == core.ApiV2ForTest && !reflect.DeepEqual(body, map[string]any{"state": "retracted", "reason": "the result was wrong"}) {
-			t.Fatalf("retract at v2 sent %v, want only its state and reason", body)
+		if wantBody := map[string]any{"check": "k1", "verdict": "pass", "commit": apitest.FormerB}; !reflect.DeepEqual(sent.Body, wantBody) {
+			t.Fatalf("record naming a role=%v sends %v, want %v", role, sent.Body, wantBody)
 		}
 	}
 }
 
-// TestAGoingCallerNamesItsRunOnEveryWriteItMakes: a caller acting for a run sends the run in
-// contracts.GoingRunHeader on every request Do makes, whichever row the action takes, so the
-// server can name each node the write changes as changed by that run. A caller acting for no run
-// sends no such header.
-func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
+func TestAGoingCallSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogue()
-	if err != nil {
-		t.Fatalf("build the catalogue: %v", err)
-	}
-	const run = "01234567-89ab-4cde-8f01-23456789abcd"
-	doer := &countingDoer{}
-	caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Run: run, Doer: doer}
-	for _, call := range []struct {
-		action    string
-		arguments map[string]any
-	}{
-		{"dispatch_issue", map[string]any{"project": "ACME", "title": "A new issue"}},
-		{"dispatch_claim", map[string]any{"issue": "ACME-1042", "release": true}},
-		{"dispatch_follow", map[string]any{"ask": "01234567-0000-4000-8000-000000000001"}},
-	} {
-		if _, err := caller.Do(context.Background(), call.action, call.arguments); err != nil {
-			t.Fatalf("perform %s: %v", call.action, err)
-		}
-	}
-	if len(doer.requests) != 3 {
-		t.Fatalf("the caller sent %d request(s), want one for each of its 3 actions", len(doer.requests))
-	}
-	for _, sent := range doer.requests {
-		if named := sent.Header.Values(contracts.GoingRunHeader); len(named) != 1 || named[0] != run {
-			t.Errorf("the caller's %s %s names the run %v in %s, want %s once", sent.Method, sent.URL.Path, named, contracts.GoingRunHeader, run)
-		}
-	}
-
-	doer = &countingDoer{}
-	caller = core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-	if _, err := caller.Do(context.Background(), "dispatch_issue", map[string]any{"project": "ACME", "title": "A new issue"}); err != nil {
-		t.Fatalf("perform dispatch_issue for no run: %v", err)
-	}
-	if named := doer.requests[0].Header.Values(contracts.GoingRunHeader); len(named) != 0 {
-		t.Fatalf("a caller acting for no run sent %s %v, want none", contracts.GoingRunHeader, named)
-	}
-}
-
-func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
-	t.Parallel()
-	catalogue, err := api.BuildGoingCatalogue()
-	if err != nil {
-		t.Fatalf("build the catalogue: %v", err)
-	}
+	catalogue := goingCatalogue(t)
 	edit := func(precondition map[string]any, count any) map[string]any {
 		arguments := map[string]any{"issue": "DSP-1", "artifact": "spec",
 			"ops": []any{map[string]any{"op": "delete_column", "block": "table-123", "index": 1}}, "precondition": precondition}
@@ -455,49 +282,34 @@ func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	guard := func() map[string]any {
 		return map[string]any{"blocks": []any{map[string]any{"id": "table-123", "token": "sha256:current-table-token"}}}
 	}
-	doer := &countingDoer{}
-	caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-	if _, err := caller.Do(context.Background(), "dispatch_doc_edit", edit(guard(), 2)); err != nil {
+	sent, err := testserver.GoingCallOf(catalogue, "dispatch_doc_edit", edit(guard(), 2), "")
+	if err != nil {
 		t.Fatalf("a call naming the count in the body: %v", err)
 	}
-	if len(doer.requests) != 1 {
-		t.Fatalf("the caller sent %d request(s), want 1", len(doer.requests))
-	}
-	var body struct {
-		DeleteCount  *float64       `json:"delete_count"`
-		Precondition map[string]any `json:"precondition"`
-	}
-	if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
-		t.Fatalf("read the sent body: %v", err)
-	}
-	if body.DeleteCount == nil || *body.DeleteCount != 2 {
-		t.Errorf("the write's delete_count is %v, want 2", body.DeleteCount)
+	if count := sent.Body["delete_count"]; count != float64(2) {
+		t.Errorf("the write's delete_count is %v, want 2", count)
 	}
 	for _, args := range []map[string]any{
 		edit(func() map[string]any { g := guard(); g["delete_count"] = 2; return g }(), nil),
 		edit(func() map[string]any { g := guard(); g["delete_count"] = 2; return g }(), 2),
 	} {
-		doer := &countingDoer{}
-		caller := core.GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
-		var refused core.GoingArgumentError
-		if _, err := caller.Do(context.Background(), "dispatch_doc_edit", args); !errors.As(err, &refused) || len(doer.requests) != 0 {
-			t.Fatalf("a call naming a count inside its precondition = %v with %d request(s), want a GoingArgumentError and none sent", err, len(doer.requests))
+		if _, err := testserver.GoingCallOf(catalogue, "dispatch_doc_edit", args, ""); err == nil || !strings.Contains(err.Error(), `takes no argument "delete_count"`) {
+			t.Fatalf("a call naming a count inside its precondition is refused %v, want its delete_count named as no argument", err)
 		}
 	}
 }
 
-//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
-	families := api.EdgeFamiliesForTest()
+	t.Parallel()
+	families := going.EdgeFamiliesForTest()
 	if slices.Contains(families, "reminds_of") {
 		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
 	}
 
-	withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{
-		Route: servedRef(t, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), "POST /api/v1/projects"), Path: map[string]string{},
+	err := buildWithToolRows(servedRoutes(), "dispatch_whoami", goingtools.Route{
+		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
-	_, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV1ForTest)
 	if err == nil || !strings.Contains(err.Error(), `relation "reminds_of" is neither a structural edge kind`) {
 		t.Fatalf("the build answered %v, want the relation in neither family named", err)
 	}
@@ -506,67 +318,108 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	}
 }
 
-// TestTheGoingCatalogueIsMountedOnTheServedTable: the server builds each catalogue from the table
-// it mounts, so each route serves what the tests above check rather than a copy built elsewhere:
-// GET /api/v1/going/catalogue the /api/v1 rows, and GET /api/v2/going-actions, read whole by
-// default, the /api/v2 rows with each state route's fixed body.
+// TestTheGoingCatalogueIsMountedOnTheServedTable: the server builds the catalogue from the table it
+// mounts, so GET /api/v2/going-actions, read whole by default, serves what the tests above check
+// rather than a copy built elsewhere: the /api/v2 rows with each state route's fixed body.
 func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	t.Run("v1", func(t *testing.T) {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/going/catalogue", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/going-actions", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
+	}
+	testserver.NewTourContract(t).Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodGet, Pattern: "/api/v2/going-actions"}}, response)
+	body := apitest.DecodeBody[core.PageForTest[core.GoingActionV2ForTest]](t, response)
+	actions := map[string]core.GoingActionV2ForTest{}
+	for _, action := range body.Items {
+		actions[action.Action] = action
+		example, err := goingtools.DecodeArguments(action.Example)
+		if err != nil {
+			t.Fatalf("decode the served example of %s: %v", action.Action, err)
 		}
-		body := apitest.DecodeBody[api.GoingCatalogueBodyForTest](t, response)
-		if body.Total != len(body.Actions) {
-			t.Fatalf("the catalogue served %d of %d actions", len(body.Actions), body.Total)
+		if refusal := core.CheckGoingArgumentsForTest(action.Request, example); refusal != "" {
+			t.Errorf("the served arguments of %s refuse its served example %s: %s", action.Action, action.Example, refusal)
 		}
-		for _, action := range body.Actions {
-			if action.Action != "dispatch_issue" {
-				continue
+	}
+	performed := 0
+	for _, rows := range goingtools.WritesV2() {
+		if len(rows) > 0 {
+			performed++
+		}
+	}
+	if body.Total != len(body.Items) || body.Total != performed || body.Limit != body.Total || body.Offset != 0 {
+		t.Fatalf("the catalogue served %d of %d actions at limit %d, want every one of the %d tool specs that write and name a /api/v2 row, on one page",
+			len(body.Items), body.Total, body.Limit, performed)
+	}
+	if routes := actions["dispatch_issue"].Routes; len(routes) != 1 || routes[0].Method != http.MethodPost ||
+		routes[0].Pattern != "/api/v2/issues" || routes[0].Body != nil {
+		t.Fatalf("the issue create names the routes %+v, want POST /api/v2/issues with no fixed body", routes)
+	}
+	resolve := actions["dispatch_resolve_ask"].Routes
+	if len(resolve) != 2 || resolve[0].Method != http.MethodPut || resolve[0].Pattern != "/api/v2/asks/{id}/state" ||
+		resolve[1].Method != http.MethodPut || resolve[1].Pattern != "/api/v2/asks/{id}/state" ||
+		!reflect.DeepEqual(resolve[0].Body, map[string]json.RawMessage{"state": json.RawMessage(`"resolved"`)}) ||
+		!reflect.DeepEqual(resolve[1].Body, map[string]json.RawMessage{"state": json.RawMessage(`"retracted"`)}) {
+		t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
+	}
+}
+
+// TestGoingIssueUpdateKeepsTheCloseRefusal: a going close of an issue is one PATCH of its status
+// to done, and the write a command run makes of that call (ServeGoingWrite) answers each close
+// refusal with the route's own status, code and words, and returns that code, which the command
+// run decides by.
+func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
+	t.Parallel()
+	sent, err := testserver.GoingCallOf(goingCatalogue(t), "dispatch_issue_update", map[string]any{"issue": "TEST-1", "status": "done"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "/api/v2/issues/TEST-1"
+	if sent.Route.Method != http.MethodPatch || sent.Path != want || !reflect.DeepEqual(sent.Body, map[string]any{"status": "done"}) {
+		t.Fatalf("the close is %s %s %v, want PATCH %s with only status done", sent.Route.Method, sent.Path, sent.Body, want)
+	}
+	body, err := json.Marshal(sent.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, refusal := range []struct {
+		code apicode.Code
+		text string
+	}{
+		{apicode.IssueChecksNotPassing, "The release check failed."},
+		{apicode.IssueCloseBasisChanged, "Save the links first."},
+		{apicode.IssueChecksUnreadable, "Dispatch could not read the release check."},
+		{apicode.IssueChecksChanged, "The release check changed; retry the close."},
+	} {
+		t.Run(refusal.code.Name(), func(t *testing.T) {
+			refused := core.ErrorBodyForTest{Code: refusal.code.Name(), Error: refusal.text}
+			var writes []map[string]any
+			refusing := http.NewServeMux()
+			refusing.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				written := map[string]any{}
+				if err := json.NewDecoder(r.Body).Decode(&written); err != nil {
+					t.Errorf("read the close's body: %v", err)
+				}
+				if r.Method != http.MethodPatch || r.URL.Path != want {
+					t.Errorf("the close sent %s %s, want PATCH %s", r.Method, r.URL.Path, want)
+				}
+				writes = append(writes, written)
+				core.WriteErrorForTest(w, r, refusal.code, refusal.text)
+			})
+			server := &core.Server{}
+			server.GoingWrites = refusing
+			answer, code, busy := going.Of(server).ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
+			if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
+				t.Fatalf("the close wrote %v, want one write of only status done", writes)
 			}
-			if len(action.Routes) != 1 || action.Routes[0].Method != http.MethodPost || action.Routes[0].Pattern != "/api/v1/issues" {
-				t.Fatalf("the issue create names the routes %v", action.Routes)
+			var got core.ErrorBodyForTest
+			if err := json.Unmarshal(answer.Body, &got); err != nil {
+				t.Fatalf("the answer %d %s: %v", answer.Status, answer.Body, err)
 			}
-			return
-		}
-		t.Fatalf("the served catalogue holds no issue create: %d actions", len(body.Actions))
-	})
-	t.Run("v2", func(t *testing.T) {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, core.GoingActionsPathForTest, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
-		}
-		body := apitest.DecodeBody[core.PageForTest[core.GoingActionV2ForTest]](t, response)
-		actions := map[string]core.GoingActionV2ForTest{}
-		for _, action := range body.Items {
-			actions[action.Action] = action
-		}
-		performed := 0
-		for tool, rows := range goingtools.WritesV2() {
-			_, served := actions[tool]
-			switch {
-			case len(rows) > 0:
-				performed++
-			case served:
-				t.Errorf("the catalogue serves %s, whose /api/v2 rows await their routes, so nothing can perform it", tool)
+			if busy != 0 || answer.Cut || answer.Status != refusal.code.Status() || got != refused || code != refusal.code {
+				t.Fatalf("the answer is %d %+v with code %s (cut %v, wait %v), want %d %+v with code %s, whole with no wait",
+					answer.Status, got, code.Name(), answer.Cut, busy, refusal.code.Status(), refused, refusal.code.Name())
 			}
-		}
-		if body.Total != len(body.Items) || body.Total != performed || body.Limit != body.Total || body.Offset != 0 {
-			t.Fatalf("the catalogue served %d of %d actions at limit %d, want every one of the %d tool specs that write and name a /api/v2 row, on one page",
-				len(body.Items), body.Total, body.Limit, performed)
-		}
-		if routes := actions["dispatch_issue"].Routes; len(routes) != 1 || routes[0].Method != http.MethodPost ||
-			routes[0].Pattern != "/api/v2/issues" || routes[0].Body != nil {
-			t.Fatalf("the issue create names the routes %+v, want POST /api/v2/issues with no fixed body", routes)
-		}
-		resolve := actions["dispatch_resolve_ask"].Routes
-		if len(resolve) != 2 || resolve[0].Method != http.MethodPut || resolve[0].Pattern != "/api/v2/asks/{id}/state" ||
-			resolve[1].Method != http.MethodPut || resolve[1].Pattern != "/api/v2/asks/{id}/state" ||
-			!reflect.DeepEqual(resolve[0].Body, map[string]any{"state": "resolved"}) ||
-			!reflect.DeepEqual(resolve[1].Body, map[string]any{"state": "retracted"}) {
-			t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
-		}
-	})
+		})
+	}
 }

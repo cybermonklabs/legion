@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,19 +27,19 @@ import (
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	provisionNATS(t, url)
+	return server, url
+}
+
+func provisionNATS(t *testing.T, url string) {
+	t.Helper()
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
-	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatalf("provision private-projects bucket: %v", err)
-	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatalf("provision CI evidence streams: %v", err)
-	}
-	durable := bus.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+	provisionStreamsBesideNotifications(t, js)
+	durable := envoybustest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
-	return server, url
 }
 
 const multiprocessSigningKey = "multiprocess-signing-key"
@@ -75,7 +75,25 @@ func newRollingPair(t *testing.T, binary string) *dispatchPair {
 func newPairOn(t *testing.T, database *store.Store) *dispatchPair {
 	t.Helper()
 	server, url := multiprocessNATS(t)
+	return pairOver(database, server, url)
+}
+
+func pairOver(database *store.Store, server *testnats.Server, url string) *dispatchPair {
 	return &dispatchPair{database: database, natsServer: server, nats: url, proxies: map[*dispatchProcess]*testnats.Proxy{}}
+}
+
+func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
+	t.Helper()
+	return p.startProcessSettling(t, env, 0)
+}
+
+func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
+	t.Helper()
+	proxy := testnats.StartProxy(t, p.nats)
+	process := startDispatchProcessWith(t, p.databaseURL(t),
+		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
+	p.proxies[process] = proxy
+	return process
 }
 
 func (p *dispatchPair) databaseURL(t *testing.T) string {
@@ -90,8 +108,12 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 	if config.Password != "" {
 		credential = url.UserPassword(config.User, config.Password).String()
 	}
-	return testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
+	dsn := testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
 		credential, config.Host, config.Port, config.Database))
+	if path := config.RuntimeParams["search_path"]; path != "" {
+		dsn += "&search_path=" + url.QueryEscape(path)
+	}
+	return dsn
 }
 
 func (p *dispatchPair) other(one *dispatchProcess) *dispatchProcess {
@@ -171,7 +193,7 @@ func (p *dispatchProcess) tryCreateIssueIn(project, title, spec string) (key, ar
 
 func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 	t.Helper()
-	text, err := p.tryDocumentText(context.Background(), artifactID)
+	text, err := p.tryDocumentText(p.requestContext(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +232,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (string, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(reading, `
-			select count(*) from events
+			select count(*) from event_delivery
 			where `+unpublishedEventPredicate+`
 		`).Scan(&unpublished); err != nil {
 			return fmt.Sprintf("count unpublished events: %v", err), false
@@ -221,7 +243,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 
 func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		if errors.Is(err, natsgo.ErrStreamNotFound) {
 			return 0
@@ -235,7 +257,7 @@ func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStr
 	t.Helper()
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("%s to have nothing pending and nothing awaiting acknowledgement %s", durable, when), func() (withOutput[string], bool) {
-		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
+		info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(reading))
 		if err != nil {
 			err = fmt.Errorf("read %s: %w", durable, err)
 			failOnAnswer(t, err)

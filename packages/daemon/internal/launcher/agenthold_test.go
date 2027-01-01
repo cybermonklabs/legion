@@ -63,7 +63,7 @@ func TestAgentHoldHelper(t *testing.T) {
 		return os.Open(os.DevNull)
 	}
 	active := &child{generation: 3, unproven: make(chan struct{}), done: make(chan struct{}),
-		agentStarted: make(chan struct{}), agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
+		agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 	host := &agentHost{m: m, generation: 3, active: active}
 	ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 	defer cancel()
@@ -101,7 +101,7 @@ func TestAgentHoldHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.mu.Lock()
-	user, child := active.user, m.child
+	user, child := active.space.user, m.child
 	m.mu.Unlock()
 	switch {
 	case user == nil:
@@ -152,7 +152,7 @@ func TestTheGuardKnowsTheAdapterBeforeTheFirstConversationOpens(t *testing.T) {
 func startSleepBeside(t *testing.T) int {
 	t.Helper()
 	m := agentManager(t)
-	process, err := m.command(shimwire.LauncherStart{Generation: 99, Argv: []string{"/bin/sh", "-c", "exec sleep 60"}}, os.Environ())
+	process, err := m.command(shimwire.LauncherStart{Generation: 99, Argv: []string{"/bin/sh", "-c", "exec sleep 60"}}, os.Environ(), false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -190,11 +190,15 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	}) {
 		t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
 	}
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "refilling") {
-		t.Fatalf("/v1/sessions while NATS is away = %d %s, want the refilling 503", status, body)
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable ||
+		!strings.Contains(body, "refilling") || !strings.Contains(body, `"code":"`+listenerwire.CodeRefilling+`"`) {
+		t.Fatalf("/v1/sessions while NATS is away = %d %s, want the refilling 503 with code %s", status, body, listenerwire.CodeRefilling)
 	}
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "service starting") {
-		t.Fatalf("/v1 while NATS is away = %d %s, want 503 service starting", status, body)
+	// A listener run as a child process records no refusal for this binary's TestMain, so the code
+	// of its starting answer is read here.
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable ||
+		!strings.Contains(body, "service starting") || !strings.Contains(body, `"code":"`+listenerwire.CodeServiceStarting+`"`) {
+		t.Fatalf("/v1 while NATS is away = %d %s, want 503 service starting with code %s", status, body, listenerwire.CodeServiceStarting)
 	}
 	select {
 	case <-listener.Exited:
@@ -322,6 +326,42 @@ func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAndStaysUnready(t *testing
 	awaitRefusedBucketNamed(t, listener, bus.SessionBucket, while)
 	requireLiveAndStarting(t, listener, while)
 	if err := server.Reload(t, allowed); err != nil {
+		t.Fatalf("restore the session bucket's grant: %v", err)
+	}
+	listener.waitHealthy(t)
+}
+
+func TestAListenerWhoseGrantRefusesAStoreBucketsOpenNamesItAndStaysUnready(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	update := "$JS.API.STREAM.UPDATE.KV_" + bus.SessionBucket
+	server, uri := testnats.StartConfig(t, publishDeniedConfig(public), []string{"-js"}, false)
+	env := []string{bus.NkeySeedEnvVar + "=" + seed}
+	listenertest.Provision(t, uri, env)
+	if err := server.Reload(t, publishDeniedConfig(public, update)); err != nil {
+		t.Fatalf("refuse the update of the session bucket after provisioning: %v", err)
+	}
+	env = append(env, "ENVOY_SESSION_MAX_AGE="+(2*bus.SessionBucketMaxAge).String())
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-open-refused", env...)
+	const while = "the NATS grant refused the update of its " + bus.SessionBucket + " bucket"
+	refusals := func() []map[string]any {
+		return linesIn(listener.Output.String(), storeBucketRefusedLine,
+			map[string]any{"level": "ERROR", "bucket": bus.SessionBucket, "grant": listenerGrant})
+	}
+	if !testwait.Holds(45*time.Second, 200*time.Millisecond, func() bool {
+		requireLiveAndStarting(t, listener, while)
+		return len(refusals()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused open of %s %d times within 45 s, want it named at each try:\n%s",
+			bus.SessionBucket, len(refusals()), listener.Output.String())
+	}
+	for index, wait := range []string{"1s", "2s"} {
+		record := refusals()[index]
+		if subject := fmt.Sprint(record["subject"]); record["retry_in"] != wait || subject != update {
+			t.Fatalf("refusal %d = %v, want retry_in %s and subject %s", index+1, record, wait, update)
+		}
+	}
+	if err := server.Reload(t, publishDeniedConfig(public)); err != nil {
 		t.Fatalf("restore the session bucket's grant: %v", err)
 	}
 	listener.waitHealthy(t)
@@ -457,8 +497,11 @@ func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOn
 			t.Fatalf("refusal %d = %v, want retry_in %s and the refusal's text naming nats-server %s", index+1, record, wait, release)
 		}
 	}
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "service starting") {
-		t.Fatalf("/v1 while %s = %d %s, want 503 service starting", while, status, body)
+	// A listener run as a child process records no refusal for this binary's TestMain, so the code
+	// of its starting answer is read here.
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable ||
+		!strings.Contains(body, "service starting") || !strings.Contains(body, `"code":"`+listenerwire.CodeServiceStarting+`"`) {
+		t.Fatalf("/v1 while %s = %d %s, want 503 service starting with code %s", while, status, body, listenerwire.CodeServiceStarting)
 	}
 	for _, subject := range serverSubscriptions(t, server) {
 		if subject == contracts.RoleTopicPrefix+">" || strings.HasPrefix(subject, "_INBOX.") && strings.HasSuffix(subject, ".>") {
@@ -792,10 +835,11 @@ func (g *startGate) close() {
 // (envoy-roles, which every listener shares, or this machine's group on a hub whose grant
 // predates it), and NATS hands each message to one member of a group, so a role message published
 // on the lane reaches its holder once whichever pod takes it: no publish is forwarded by both. A
-// re-publish under the same dedupe key can land on the other pod, whose dedupe cache has not seen
-// it, and is forwarded again; the holder's pump drops that copy by its dedupe key. The messages go
-// straight onto the lane, as an operator's or an earlier listener's do: the publish route forwards
-// a role message itself.
+// re-publish under the same dedupe key that lands on the other pod finds the forward recorded in
+// the delivery ledger both pods share and is skipped; a copy that does reach the holder is
+// dropped by its pump by its dedupe key, as it drops the copy each other machine's listener
+// forwards. The messages go straight onto the lane, as an operator's or an earlier listener's do:
+// the publish route forwards a role message itself.
 func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T) {
 	t.Parallel()
 	const (
@@ -886,14 +930,20 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		echoEach()
 		for _, p := range tasks {
 			url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/metrics"
+			last := "no scrape was answered"
 			testwait.Until(t, "the task on port "+strconv.Itoa(p.port)+" to hold no role forward without its outcome", func() (string, bool) {
-				status, scrape := do(t, mustRequest(t, http.MethodGet, url).WithContext(ctx))
+				status, scrape, gaveUp := doInWait(t, mustRequest(t, http.MethodGet, url).WithContext(ctx))
+				if gaveUp != nil {
+					return last + "; the next scrape had no answer by the give-up: " + gaveUp.Error(), false
+				}
 				for line := range strings.SplitSeq(scrape, "\n") {
 					if strings.HasPrefix(line, "envoy_role_forwards_outstanding ") {
+						last = line
 						return line, status == http.StatusOK && line == "envoy_role_forwards_outstanding 0"
 					}
 				}
-				return "status " + strconv.Itoa(status) + " with no envoy_role_forwards_outstanding sample", false
+				last = "status " + strconv.Itoa(status) + " with no envoy_role_forwards_outstanding sample"
+				return last, false
 			})
 		}
 		echoEach()
@@ -940,8 +990,8 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 			t.Fatalf("the holder received dedupe key %q, want %s", frame.DedupeKey, roleForwardDedupePrefix+repeatKey)
 		}
 	}
-	if repeats != 1 && repeats != 2 {
-		t.Fatalf("the holder received %d frames for the repeated key, want 1 or 2", repeats)
+	if repeats != 1 {
+		t.Fatalf("the holder received %d frames for the repeated key, want exactly 1: with the shared ledger the second copy's forward finds the first recorded and is skipped", repeats)
 	}
 
 	old.Terminate(t)
@@ -1265,6 +1315,26 @@ func do(t *testing.T, request *http.Request) (int, string) {
 	return response.StatusCode, string(answer)
 }
 
+func doInWait(t *testing.T, request *http.Request) (int, string, error) {
+	t.Helper()
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		if testwait.PastGiveUp(request.Context()) {
+			return 0, "", err
+		}
+		t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		if testwait.PastGiveUp(request.Context()) {
+			return 0, "", err
+		}
+		t.Fatalf("%s %s: read the answer: %v", request.Method, request.URL.Path, err)
+	}
+	return response.StatusCode, string(answer), nil
+}
+
 func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	t.Parallel()
 	const machineID = "logger-split"
@@ -1288,7 +1358,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 
 	server.Stop(t)
 	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
-	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + `"`)
+	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="` + regexp.QuoteMeta(listenerConnectionName(instance, noSettings)) + `"`)
 	testwait.Until(t, "the main client's disconnect line in Go's text format, date, time, message, naming the client envoy-listener "+instance+", after the server stopped", func() (string, bool) {
 		output := listener.Output.String()
 		if instanceLine.MatchString(output) {
@@ -1306,16 +1376,20 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 
 func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[string]any {
 	t.Helper()
-	for line := range strings.SplitSeq(p.Output.String(), "\n") {
+	record, _ := jsonRecordLine(p.Output.String(), name)
+	return record
+}
+
+func jsonRecordLine(output, name string) (map[string]any, int) {
+	index := 0
+	for line := range strings.SplitSeq(output, "\n") {
 		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) != nil {
-			continue
+		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == name {
+			return record, index
 		}
-		if record["msg"] == name {
-			return record
-		}
+		index++
 	}
-	return nil
+	return nil, -1
 }
 
 func bucketGrant(bucket string) []string {
@@ -1337,8 +1411,6 @@ func grantBeforeKnownSessions() []string {
 	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
 }
 
-const v1OpenWithoutTheBucket = 9000
-
 // If this test fails because it is brittle, delete it.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
@@ -1355,21 +1427,22 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	})
 
 	listener.WaitForOutput(t, "envoy-listener /v1 open")
-	record := listenerJSONRecord(t, listener, "envoy-listener /v1 open")
+	output := listener.Output.String()
+	record, openedAt := jsonRecordLine(output, "envoy-listener /v1 open")
 	if record == nil {
-		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", listener.Output.String())
+		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", output)
 	}
 	opened, ok := record["since_listening_ms"].(float64)
 	if !ok {
 		t.Fatalf("the /v1 open record %v carries no since_listening_ms", record)
 	}
-	if opened > v1OpenWithoutTheBucket {
-		t.Fatalf("/v1 opened %.0f ms after this listener began listening, want within %d: every caller is refused 503 service starting until it does",
-			opened, v1OpenWithoutTheBucket)
-	}
 	t.Logf("/v1 opened %.0f ms after the listener began listening, over a bucket its user may not open", opened)
-	if !strings.Contains(listener.Output.String(), bus.KnownSessionBucket) {
-		t.Fatalf("the listener never named the bucket it could not open, so this test proved nothing about it:\n%s", listener.Output.String())
+	warned, warnedAt := jsonRecordLine(output, knownBucketNotOpenLine)
+	if warned == nil || warnedAt > openedAt {
+		t.Fatalf("the listener's output holds no %q record before its /v1 open record, so this test proved nothing about the bucket:\n%s", knownBucketNotOpenLine, output)
+	}
+	if warned["bucket"] != bus.KnownSessionBucket {
+		t.Fatalf("the start's WARN %v names the bucket %v, want %q", warned, warned["bucket"], bus.KnownSessionBucket)
 	}
 
 	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)

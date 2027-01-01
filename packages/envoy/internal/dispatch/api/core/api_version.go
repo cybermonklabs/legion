@@ -3,22 +3,18 @@ package core
 import (
 	"context"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
-
-type ApiVersion int
-
-const (
-	ApiV1 ApiVersion = 1
-	ApiV2 ApiVersion = 2
-)
-
-type MountKey struct{}
 
 type Mount struct {
-	Version ApiVersion   `json:"-" dispatch:"private"`
-	Route   *ApiRoute    `json:"-" dispatch:"private"`
-	Name    string       `json:"-" dispatch:"private"`
-	LoneCRs LoneCRWarner `json:"-" dispatch:"private"`
+	Version   ApiVersion              `json:"-" dispatch:"private"`
+	Route     *ApiRoute               `json:"-" dispatch:"private"`
+	Name      string                  `json:"-" dispatch:"private"`
+	LoneCRs   LoneCRWarner            `json:"-" dispatch:"private"`
+	Policy    *apirefusal.RoutePolicy `json:"-" dispatch:"private"`
+	PlanWrite *apirefusal.RoutePolicy `json:"-" dispatch:"private"`
 }
 
 func RequestAPIVersion(r *http.Request) ApiVersion {
@@ -35,7 +31,28 @@ func ContextAPIVersion(ctx context.Context) ApiVersion {
 	return ApiV1
 }
 
-func mountedRoute(ctx context.Context) (*ApiRoute, bool) {
+func (route ApiRoute) RefusalFormForAPI() refusalform.Form {
+	if route.V2Bound() {
+		return refusalform.V2Problem
+	}
+	return route.Version.RefusalForm()
+}
+
+func RequestRefusalForm(r *http.Request) refusalform.Form {
+	if r == nil {
+		return refusalform.V1
+	}
+	served, ok := r.Context().Value(MountKey{}).(*Mount)
+	switch {
+	case !ok:
+		return refusalform.V1
+	case served.Route != nil:
+		return served.Route.RefusalFormForAPI()
+	}
+	return served.Version.RefusalForm()
+}
+
+func MountedRoute(ctx context.Context) (*ApiRoute, bool) {
 	served, ok := ctx.Value(MountKey{}).(*Mount)
 	if !ok || served.Route == nil {
 		return nil, false

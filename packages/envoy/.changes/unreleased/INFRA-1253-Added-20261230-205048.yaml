@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A move of an ask or a comment through `POST /api/v2/issues/{key}/node-operations` now appends the write's
+  `node.changed`, with one entry for the post: its address (`dispatch://KEY/ask/<id>` or
+  `dispatch://KEY/comment/<id>`), kind `ask` or `comment`, act `moved`, the node it now stands under (the issue itself
+  at the top of the tree), its author, its words, cut as the other entries' words are, and the state its node holds
+  before and after. One write that moves a post and changes a requirement gives one event with both entries. A move
+  that leaves a node where it stands, also one that names its place with `after`, writes nothing and gives no entry,
+  so an agent's move of an accepted requirement to its own place leaves it accepted. A page with the conversation tree
+  open reads it again, and Activity says who moved the question or the post. A move wakes nobody: an event that only
+  moves posts is quiet, and a write that also changes a requirement or a check wakes whom that change wakes: the move
+  is no reason to notify the author of the post. A move takes only a post that every reader of the issue sees, so the
+  event carries no private words.
+time: 2026-12-30T20:50:48Z
+custom:
+  Issue: INFRA-1253

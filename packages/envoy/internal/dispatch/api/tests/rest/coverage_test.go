@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -92,8 +93,8 @@ func TestCoverageSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Unmarked", "A spec with prose and no requirement block.\n")
 
 	coverage := apitest.ReadCoverage(t, handler, issue.Key)
-	if len(coverage.Requirements) != 0 || !slices.Equal(coverage.Gaps, []string{core.NoRequirementsGapForTest}) {
-		t.Fatalf("coverage of an unmarked spec = %+v, want no requirements and %q", coverage, core.NoRequirementsGapForTest)
+	if len(coverage.Requirements) != 0 || !slices.Equal(coverage.Gaps, []string{documentkit.NoRequirementsGapForTest}) {
+		t.Fatalf("coverage of an unmarked spec = %+v, want no requirements and %q", coverage, documentkit.NoRequirementsGapForTest)
 	}
 
 	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/NOPE-1/coverage", nil, "alice"); response.Code != http.StatusNotFound {
@@ -164,8 +165,8 @@ func TestApprovalRequestSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 	if answer.Ask == nil {
 		t.Fatalf("the request opened no ask: %+v", answer)
 	}
-	if !slices.Equal(answer.Coverage, []string{core.NoRequirementsGapForTest}) {
-		t.Fatalf("coverage = %q, want %q", answer.Coverage, core.NoRequirementsGapForTest)
+	if !slices.Equal(answer.Coverage, []string{documentkit.NoRequirementsGapForTest}) {
+		t.Fatalf("coverage = %q, want %q", answer.Coverage, documentkit.NoRequirementsGapForTest)
 	}
 }
 
@@ -211,6 +212,7 @@ func TestApprovalRequestGoesThroughWhenTheCoverageReadFails(t *testing.T) {
 
 	broken.failReads(issue.PrimaryArtifactID)
 	answer := apitest.RequestSpecApproval(t, handler, issue.PrimaryArtifactID)
+	onV2 := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if failed := broken.restoreReads(); failed == 0 {
 		t.Fatalf("the request never read the spec's rendering, so no coverage read failed: %+v", answer)
 	}
@@ -219,6 +221,9 @@ func TestApprovalRequestGoesThroughWhenTheCoverageReadFails(t *testing.T) {
 	}
 	if !answer.CoverageUnread || len(answer.Coverage) != 0 {
 		t.Fatalf("answer = %+v, want coverage_unread with no gap lines", answer)
+	}
+	if read := apitest.DecodeBody[apitest.OutsideApprovalAnswer](t, onV2); onV2.Code != http.StatusOK || !read.CoverageUnread || len(read.Coverage) != 0 {
+		t.Errorf("the v2 request answers %d %s, want coverage_unread with no gap lines", onV2.Code, onV2.Body.String())
 	}
 	if read := apitest.ReadApproval(t, handler, issue.PrimaryArtifactID); read.Approval == nil || read.Approval.State != "awaiting" {
 		t.Fatalf("spec approval after the request = %#v, want awaiting", read.Approval)

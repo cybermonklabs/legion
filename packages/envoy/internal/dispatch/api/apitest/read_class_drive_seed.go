@@ -10,8 +10,14 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -67,11 +73,15 @@ func NewDriveKeys(t *testing.T) DriveKeys {
 	}
 }
 
-const DriveSourceMap = "index-drive.js.map"
-
 type DriveMachineTokens struct {
 	ReadOnly, Writer             string
 	ReadOnlyAnswer, WriterAnswer ciphertoken.Introspection
+}
+
+func LinkGitHubAccount(t *testing.T, database *store.Store, person string, principal auth.Principal, access, refresh string) {
+	t.Helper()
+	githubtest.Link(t, github.NewConnections(database.Pool, TestSigningKey), principal, githuboauth.User{ID: 7001, Login: person + "-on-github"},
+		githuboauth.Tokens{AccessToken: access, RefreshToken: refresh, AccessExpiresIn: time.Hour, RefreshExpiresIn: PastTheRun})
 }
 
 const ReadProbeTask = "read-probe"

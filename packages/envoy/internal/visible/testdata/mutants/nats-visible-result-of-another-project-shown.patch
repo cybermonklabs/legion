@@ -1,0 +1,16 @@
+# nats-visible-result-of-another-project-shown: the result of a check stays in the event, although the rights do not name the project that recorded it.
+# package: ./internal/visible/
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/check-decided-by-a-hidden-project
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/check-decided-by-another-project-limited
+# must fail: TestRecordedAsksOfAnEvent/uncuttable-result-of-a-private-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -331,7 +331,7 @@
+ 	case !r.RightsKnown:
+ 		return unread
+ 	}
+-	return r.seesUnplaced(private)
++	return seen
+ }
+ 
+ func (r Reader) seesUnplaced(private PrivateList) sight {

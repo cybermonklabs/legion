@@ -44,6 +44,9 @@ type TaskGitHubReadinessWake struct {
 
 const CheckoutMismatch = "checkout_mismatch"
 
+// RepositoryCorrected records the end of a launch's authority when its issue changes repository.
+const RepositoryCorrected = "repository_corrected"
+
 type Facts struct {
 	Summary      string             `json:"summary" required:"true"`
 	Verdict      string             `json:"verdict,omitempty"`
@@ -103,6 +106,9 @@ type TaskText struct {
 	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty" description:"The review_comparison of the confirmation that the text was written from."`
 }
 
+// TaskTextStale is Dispatch's refusal of a text that the launch's plan or review inputs have outgrown. Nothing was bound.
+const TaskTextStale = "the task text was written from a plan or from review inputs that this launch does not have now"
+
 // SavedTaskText is what Dispatch holds of a launch's task text. It is empty for a launch that has none.
 type SavedTaskText struct {
 	Text    string     `json:"text,omitempty"`
@@ -110,10 +116,17 @@ type SavedTaskText struct {
 	ReadAt  *time.Time `json:"read_at,omitempty" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
 }
 
-// TaskTextRead is the answer to the worker that a launch is bound to.
-type TaskTextRead struct {
-	Text   string    `json:"text"`
-	ReadAt time.Time `json:"read_at" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
+// AgentTask is the task that a session's worker is to do now, with the identity that its report and its
+// wait name. ReadAt is the time of the first read.
+type AgentTask struct {
+	Issue     string    `json:"issue"`
+	TaskKey   string    `json:"task_key"`
+	Attempt   string    `json:"attempt" description:"The run of the task, a UUID. It is the run in the path of the report."`
+	Launch    uint64    `json:"launch" minimum:"1" description:"The number of this start of the worker in the attempt."`
+	BindingID string    `json:"binding_id"`
+	TeamRun   string    `json:"team_run" description:"The run of the team that took the task, a UUID. The team can be one of another project."`
+	Text      string    `json:"text"`
+	ReadAt    time.Time `json:"read_at" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
 }
 
 type Placement struct {
@@ -230,6 +243,10 @@ type Receipt struct {
 	HandoffVersion int    `json:"handoff_version,omitempty"`
 	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
 	Reason         string `json:"reason,omitempty"`
+	Notice         string `json:"notice,omitempty" description:"What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task."`
+	// ReceivedAt is nil where Dispatch sends no time: json decodes a missing key to nil, and
+	// omitempty encodes nil as no key, so a reader never takes a zero time for a receipt time.
+	ReceivedAt *time.Time `json:"received_at,omitempty" description:"When Dispatch received the report (workflow_run_reports.received_at), the time from which its tester wait notice counts. Dispatch sets it when it stores the report and ignores a value that a write, such as an import, sends. The workflow snapshot sends it with each attempt's report. An older Dispatch and the other answers that carry a receipt send none: a reader takes its absence as no known time, never as a zero time."`
 	Facts
 }
 
@@ -239,7 +256,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
-	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	Retired bool     `json:"retired,omitempty"`
 }
 
@@ -253,11 +270,34 @@ type TaskChanged struct {
 }
 
 // TaskDependencyWake identifies a source receipt and the issue that must read its current facts.
+// Seq is 1 in every wake: a daemon that runs issues by steps reports a broken delivery for an event
+// without a Seq above 0, a Notify or an object as Payload, and the source event's own Seq would tell
+// a reader of IssueKey about an issue that it may not see. A session that follows IssueKey is shown
+// an unreadable event unless Actor is there, and nothing where the event is quiet.
 type TaskDependencyWake struct {
-	ID       int64  `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Project  string `json:"project"`
-	Type     string `json:"type"`
+	ID       int64     `json:"id"`
+	IssueKey string    `json:"issue_key"`
+	Project  string    `json:"project"`
+	Seq      int64     `json:"seq"`
+	Type     string    `json:"type"`
+	Actor    WakeActor `json:"actor"`
+	Notify   bool      `json:"notify"`
+	Quiet    bool      `json:"quiet"`
+	Payload  struct{}  `json:"payload"`
+}
+
+// WakeActor names the writer of a wake.
+type WakeActor struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// NewTaskDependencyWake answers the quiet wake of issue, in project, by the event source. A system
+// actor writes it: whoever wrote the source event did not act on issue, and a reader of issue may
+// not see that writer.
+func NewTaskDependencyWake(source int64, issue, project string) TaskDependencyWake {
+	return TaskDependencyWake{ID: source, IssueKey: issue, Project: project, Seq: 1,
+		Type: TaskDependencyChangedEvent, Actor: WakeActor{Kind: "system", ID: "dispatch-task-dependency"}, Quiet: true}
 }
 
 type Refusal struct {
@@ -375,4 +415,14 @@ func IsReviewTaskRole(role, roleType string) bool {
 	default:
 		return role == "reviewer" || roleType == "review" || roleType == "reviewing"
 	}
+}
+
+// IsProducerTask reports whether a task is assigned to produce work.
+func IsProducerTask(role, roleType string, attests []string) bool {
+	return len(attests) == 0 && (role == "implementer" || role == "joiner" || roleType == "implementation" || roleType == "joining")
+}
+
+// IsLegacyProducerLaunch reports whether an older daemon launched a built-in producer without a role type.
+func IsLegacyProducerLaunch(role, roleType string) bool {
+	return roleType == "" && IsProducerTask(role, "", nil)
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -59,7 +60,6 @@ type Options struct {
 	Controller           ControllerStore
 	Steps                []record.DesignStep
 	Deployment           plan.Deployment
-	ProductionCheckRole  *string
 	RepositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	ControllerRepository func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills     func() []RepositorySkillFile
@@ -68,6 +68,8 @@ type Options struct {
 	PluginRelaunchable   bool
 	NoPluginInstall      func(c supervise.Claim) bool
 	Backend              func(role claim.Role) runtime.Backend
+	AgentRun             func(claim.Token, uint64) bool
+	AgentOrders          AgentOrders
 	Ready                func() bool
 	Stopping             context.Context
 	ProjectReleaseHolds  func() bool
@@ -77,9 +79,9 @@ type Options struct {
 	Log                  *slog.Logger
 	Tokens               appauth.Source
 	Served               func(ghrepo.Repository) bool
-	RepositoryVisibility RepositoryVisibilityReader
 	RepositoryRenames    ghrepo.Renames
 	Serving              func(recorded ghrepo.Repository) ghrepo.Repository
+	LeakCheck            leakguard.Setting
 	Releaser             store.TreeReleaser
 	Trees                TreeLifecycles
 	Experiments          []config.Experiment
@@ -103,10 +105,14 @@ type Options struct {
 	CapabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	ClaimActivity        ClaimActivityStore
-	GateRegistrationRead func(ctx context.Context, issue string)
+	WakeTaskIssue        func(ctx context.Context, issue string) error
+	TaskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
+	ReconcilesTaskIssue  func(issue string) bool
+	EndStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
+	TaskDeliveryCheck    func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	Completions          workflowcore.CompletionRunner
 	IssueLocks           *issuelock.Locks
 	Pause                PauseService
@@ -130,81 +136,86 @@ type AcceptanceJudge interface {
 }
 
 type server struct {
-	state                    StateSource
-	stateTransactions        store.TxPool
-	stateBound               time.Duration
-	consumerLag              func(ctx context.Context) []intake.ConsumerLag
-	giveUps                  GiveUps
-	supervisor               Supervisor
-	awaitStream              func(ctx context.Context, token claim.Token)
-	podUpdateRounds          func() PodUpdateRounds
-	requestPodUpdate         func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	bootTokens               *BootTokens
-	project                  string
-	dispatchProject          string
-	operatorSet              bool
-	operatorHash             [sha256.Size]byte
-	stateTokenSet            bool
-	stateTokenHash           [sha256.Size]byte
-	controller               ControllerStore
-	steps                    []record.DesignStep
-	deployment               plan.Deployment
-	productionCheckRole      *string
-	repositoryRoles          func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
-	controllerRepository     func(ctx context.Context) (ControllerRepository, error)
-	controllerSkills         func() []RepositorySkillFile
-	controllerLaunched       bool
-	controllerRegistered     func(ctx context.Context, c supervise.Claim)
-	pluginRelaunchable       bool
-	noPluginInstall          func(c supervise.Claim) bool
-	backend                  func(role claim.Role) runtime.Backend
-	controllerMu             sync.Mutex
-	tokens                   appauth.Source
-	served                   func(ghrepo.Repository) bool
-	renames                  ghrepo.Renames
-	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
-	repositoryVisibilityRead RepositoryVisibilityReader
-	githubAPI                string
-	grants                   *credential.Grants
-	releaser                 store.TreeReleaser
-	trees                    TreeLifecycles
-	experiments              []config.Experiment
-	source                   func(uint64) (uint64, error)
-	now                      func() time.Time
-	pool                     *store.Pool
-	handlers                 []intake.Handler
-	prepare                  func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread                   func(resolved string) bool
-	await                    func(repo, tree, child, parent string) bool
-	records                  record.Store
-	dispatch                 dispatch.Client
-	taskTaker                TaskTaker
-	claimReady               func(c supervise.Claim)
-	claimRegistered          func(c supervise.Claim)
-	handoffCompleted         func(issue, task string)
-	workingCopyArg           func(issue record.Issue, branch string) string
-	promptAgents             []string
-	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
-	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
-	claimActivity            ClaimActivityStore
-	gateRead                 func(ctx context.Context, issue string)
-	acceptance               AcceptanceJudge
-	claimTasks               ClaimTaskReader
-	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
-	completions              workflowcore.CompletionRunner
-	reportCompletion         completionWork
-	issueLocks               *issuelock.Locks
-	reviewSubmissions        issuelock.Locks
-	pause                    PauseService
-	p0BoundConfigured        *int
-	readiness                func() bool
-	stopping                 context.Context
-	drained                  context.Context
-	decisions                *RouteDecisions
-	releaseHolds             func() bool
-	projectRelease           ProjectRelease
-	log                      *slog.Logger
-	otherViews               otherViewWarnings
+	state                StateSource
+	stateTransactions    store.TxPool
+	stateBound           time.Duration
+	consumerLag          func(ctx context.Context) []intake.ConsumerLag
+	giveUps              GiveUps
+	supervisor           Supervisor
+	awaitStream          func(ctx context.Context, token claim.Token)
+	podUpdateRounds      func() PodUpdateRounds
+	requestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	bootTokens           *BootTokens
+	project              string
+	dispatchProject      string
+	operatorSet          bool
+	operatorHash         [sha256.Size]byte
+	stateTokenSet        bool
+	stateTokenHash       [sha256.Size]byte
+	controller           ControllerStore
+	steps                []record.DesignStep
+	deployment           plan.Deployment
+	repositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
+	controllerRepository func(ctx context.Context) (ControllerRepository, error)
+	controllerSkills     func() []RepositorySkillFile
+	controllerLaunched   bool
+	controllerRegistered func(ctx context.Context, c supervise.Claim)
+	pluginRelaunchable   bool
+	noPluginInstall      func(c supervise.Claim) bool
+	backend              func(role claim.Role) runtime.Backend
+	agentRun             func(claim.Token, uint64) bool
+	agentOrders          AgentOrders
+	controllerMu         sync.Mutex
+	tokens               appauth.Source
+	served               func(ghrepo.Repository) bool
+	renames              ghrepo.Renames
+	serving              func(recorded ghrepo.Repository) ghrepo.Repository
+	githubAPI            string
+	leakCheck            leakguard.Setting
+	grants               *credential.Grants
+	releaser             store.TreeReleaser
+	trees                TreeLifecycles
+	experiments          []config.Experiment
+	source               func(uint64) (uint64, error)
+	now                  func() time.Time
+	pool                 *store.Pool
+	handlers             []intake.Handler
+	prepare              func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
+	unread               func(resolved string) bool
+	await                func(repo, tree, child, parent string) bool
+	records              record.Store
+	dispatch             dispatch.Client
+	taskTaker            TaskTaker
+	claimReady           func(c supervise.Claim)
+	claimRegistered      func(c supervise.Claim)
+	handoffCompleted     func(issue, task string)
+	workingCopyArg       func(issue record.Issue, branch string) string
+	promptAgents         []string
+	capabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
+	roleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
+	claimActivity        ClaimActivityStore
+	wakeTaskIssue        func(ctx context.Context, issue string) error
+	taskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
+	reconcilesTaskIssue  func(issue string) bool
+	endStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
+	acceptance           AcceptanceJudge
+	claimTasks           ClaimTaskReader
+	claimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
+	taskDeliveryCheck    func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
+	completions          workflowcore.CompletionRunner
+	reportCompletion     completionWork
+	issueLocks           *issuelock.Locks
+	reviewSubmissions    issuelock.Locks
+	pause                PauseService
+	p0BoundConfigured    *int
+	readiness            func() bool
+	stopping             context.Context
+	drained              context.Context
+	decisions            *RouteDecisions
+	releaseHolds         func() bool
+	projectRelease       ProjectRelease
+	log                  *slog.Logger
+	otherViews           otherViewWarnings
 }
 
 func NewServer(bind string, port int, opts Options) *http.Server {
@@ -234,73 +245,78 @@ func newServer(opts Options) *server {
 		served = func(ghrepo.Repository) bool { return false }
 	}
 	s := &server{
-		state:                    opts.State,
-		stateTransactions:        opts.StateTransactions,
-		stateBound:               opts.StateReadBound,
-		consumerLag:              opts.ConsumerLag,
-		giveUps:                  opts.Intake,
-		supervisor:               opts.Supervisor,
-		awaitStream:              opts.AwaitStream,
-		podUpdateRounds:          opts.PodUpdateRounds,
-		requestPodUpdate:         opts.RequestPodUpdate,
-		bootTokens:               opts.BootTokens,
-		project:                  opts.Project,
-		dispatchProject:          opts.DispatchProject,
-		controller:               opts.Controller,
-		steps:                    opts.Steps,
-		deployment:               opts.Deployment,
-		productionCheckRole:      opts.ProductionCheckRole,
-		repositoryRoles:          opts.RepositoryRoles,
-		controllerRepository:     opts.ControllerRepository,
-		controllerSkills:         opts.ControllerSkills,
-		controllerLaunched:       opts.ControllerLaunched,
-		controllerRegistered:     opts.ControllerRegistered,
-		pluginRelaunchable:       opts.PluginRelaunchable,
-		noPluginInstall:          opts.NoPluginInstall,
-		backend:                  opts.Backend,
-		tokens:                   opts.Tokens,
-		served:                   served,
-		renames:                  opts.RepositoryRenames,
-		serving:                  completion.serving,
-		repositoryVisibilityRead: opts.RepositoryVisibility,
-		githubAPI:                opts.GitHubAPI,
-		releaser:                 opts.Releaser,
-		trees:                    opts.Trees,
-		experiments:              opts.Experiments,
-		source:                   opts.ExperimentSource,
-		now:                      completion.now,
-		grants:                   opts.Grants,
-		pool:                     opts.Pool,
-		handlers:                 opts.Handlers,
-		prepare:                  opts.PrepareRepository,
-		unread:                   opts.RepositoryUnread,
-		await:                    opts.AwaitRecovery,
-		records:                  completion.records,
-		dispatch:                 opts.Dispatch,
-		taskTaker:                opts.TakeTask,
-		claimReady:               opts.ClaimReady,
-		claimRegistered:          opts.ClaimRegistered,
-		handoffCompleted:         opts.HandoffCompleted,
-		workingCopyArg:           completion.workingCopyArg,
-		promptAgents:             opts.PromptAgents,
-		capabilityReported:       opts.CapabilityReported,
-		roleHoldersChanged:       opts.RoleHoldersChanged,
-		claimActivity:            opts.ClaimActivity,
-		gateRead:                 opts.GateRegistrationRead,
-		acceptance:               opts.Acceptance,
-		claimTasks:               opts.ClaimTasks,
-		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
-		completions:              opts.Completions,
-		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
-		pause:                    opts.Pause,
-		p0BoundConfigured:        opts.P0BoundConfigured,
-		readiness:                opts.Ready,
-		log:                      completion.log,
-		stopping:                 completion.stopping,
-		drained:                  opts.Drained,
-		decisions:                opts.Decisions,
-		releaseHolds:             opts.ProjectReleaseHolds,
-		projectRelease:           opts.ProjectRelease,
+		state:                opts.State,
+		stateTransactions:    opts.StateTransactions,
+		stateBound:           opts.StateReadBound,
+		consumerLag:          opts.ConsumerLag,
+		giveUps:              opts.Intake,
+		supervisor:           opts.Supervisor,
+		awaitStream:          opts.AwaitStream,
+		podUpdateRounds:      opts.PodUpdateRounds,
+		requestPodUpdate:     opts.RequestPodUpdate,
+		bootTokens:           opts.BootTokens,
+		project:              opts.Project,
+		dispatchProject:      opts.DispatchProject,
+		controller:           opts.Controller,
+		steps:                opts.Steps,
+		deployment:           opts.Deployment,
+		repositoryRoles:      opts.RepositoryRoles,
+		controllerRepository: opts.ControllerRepository,
+		controllerSkills:     opts.ControllerSkills,
+		controllerLaunched:   opts.ControllerLaunched,
+		controllerRegistered: opts.ControllerRegistered,
+		pluginRelaunchable:   opts.PluginRelaunchable,
+		noPluginInstall:      opts.NoPluginInstall,
+		backend:              opts.Backend,
+		agentRun:             opts.AgentRun,
+		agentOrders:          opts.AgentOrders,
+		tokens:               opts.Tokens,
+		served:               served,
+		renames:              opts.RepositoryRenames,
+		serving:              completion.serving,
+		githubAPI:            opts.GitHubAPI,
+		leakCheck:            opts.LeakCheck,
+		releaser:             opts.Releaser,
+		trees:                opts.Trees,
+		experiments:          opts.Experiments,
+		source:               opts.ExperimentSource,
+		now:                  completion.now,
+		grants:               opts.Grants,
+		pool:                 opts.Pool,
+		handlers:             opts.Handlers,
+		prepare:              opts.PrepareRepository,
+		unread:               opts.RepositoryUnread,
+		await:                opts.AwaitRecovery,
+		records:              completion.records,
+		dispatch:             opts.Dispatch,
+		taskTaker:            opts.TakeTask,
+		claimReady:           opts.ClaimReady,
+		claimRegistered:      opts.ClaimRegistered,
+		handoffCompleted:     opts.HandoffCompleted,
+		workingCopyArg:       completion.workingCopyArg,
+		promptAgents:         opts.PromptAgents,
+		capabilityReported:   opts.CapabilityReported,
+		roleHoldersChanged:   opts.RoleHoldersChanged,
+		claimActivity:        opts.ClaimActivity,
+		wakeTaskIssue:        opts.WakeTaskIssue,
+		taskRetryIssues:      opts.TaskRetryIssues,
+		reconcilesTaskIssue:  opts.ReconcilesTaskIssue,
+		endStoppedTaskLaunch: opts.EndStoppedTaskLaunch,
+		acceptance:           opts.Acceptance,
+		claimTasks:           opts.ClaimTasks,
+		claimTaskWorkingCopy: opts.ClaimTaskWorkingCopy,
+		taskDeliveryCheck:    opts.TaskDeliveryCheck,
+		completions:          opts.Completions,
+		issueLocks:           cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
+		pause:                opts.Pause,
+		p0BoundConfigured:    opts.P0BoundConfigured,
+		readiness:            opts.Ready,
+		log:                  completion.log,
+		stopping:             completion.stopping,
+		drained:              opts.Drained,
+		decisions:            opts.Decisions,
+		releaseHolds:         opts.ProjectReleaseHolds,
+		projectRelease:       opts.ProjectRelease,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
@@ -363,7 +379,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
 		{"POST /legion/v1/claims/release-records", s.removedReleaseRecordsRoute},
-		{"POST /legion/v1/repositories/visibility", s.repositoryVisibility},
+		{"POST /legion/v1/repositories/visibility", s.removedVisibilityRoute},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
@@ -371,16 +387,18 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
 		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
+		{"POST " + issueRetryPath, s.retryIssues},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
+		{"POST " + cancelTurnPath, s.claimCancelTurn},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
 		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
-		{"POST /legion/v1/gates/register", s.gateRegister},
+		{"POST /legion/v1/gates/register", s.removedGateRoute},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST " + taskTakePath, s.takeTask},
-		{"POST /legion/v1/tasks/stop", s.stopTask},
+		{"POST /legion/v1/tasks/stop", s.removedTaskStopRoute},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
@@ -422,6 +440,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 		{"POST " + OperatorCheckRescheduleRoute, s.operator(s.operatorCheckReschedule)},
+		{"POST " + OperatorActorDeleteRoute, s.operator(s.operatorActorDelete)},
 
 		{"/", s.noRoute},
 	}

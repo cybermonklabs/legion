@@ -13,6 +13,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -34,7 +35,7 @@ func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, events.NewBroker(), artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -73,7 +74,7 @@ func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, events.NewBroker(), artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -83,7 +84,7 @@ func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 		t.Fatal("the retired document's room closed with no recheck, so this test would prove nothing")
 	}
 
-	service.recheckRemovedRooms(ctx)
+	rereadRooms(t, service)
 	if roomResident(service, artifactID) {
 		t.Fatalf("after the recheck the service still holds the rooms %v, want the retired document %s's room closed", service.ResidentRooms(), artifactID)
 	}
@@ -105,7 +106,7 @@ func TestASocketWhoseDocumentIsRetiredAsItTakesItsRoomIsRefused(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(ctx)
-		if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+		if _, err := RetireDocument(ctx, tx, events.NewBroker(), artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 			t.Errorf("retire the document: %v", err)
 			return
 		}

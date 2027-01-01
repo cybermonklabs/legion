@@ -141,6 +141,7 @@ export function running(
   options?: Partial<
     Pick<
       AgentStreamOptions,
+      | "appendedRow"
       | "followChild"
       | "followsSessionId"
       | "isPane"
@@ -148,6 +149,7 @@ export function running(
       | "now"
       | "observe"
       | "paneCards"
+      | "startedAt"
       | "tagFor"
       | "transcript"
       | "transcriptSources"

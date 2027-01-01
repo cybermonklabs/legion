@@ -11,10 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -51,7 +51,7 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 	contributor, contributingTeam := testserver.ActiveTaskTeam(t, source.RouteTour)
 	planRevision := func() int64 {
 		t.Helper()
-		workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
+		workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
 			source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 		if workflow.PlanCustody == nil || workflow.PlanCustody.ReadinessRevision < 1 {
 			t.Fatalf("no plan task in the source workflow: %+v", workflow)
@@ -117,10 +117,10 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 	})
 }
 
-// TestAWriteOfAHeldPlanIsJudgedAsItsCall: once a team holds an issue's plan, the check of a write
-// to its plan documents answers each writer as the call does, for the plan of the team's own issue
-// and for the plan of another issue that it took.
-func TestAWriteOfAHeldPlanIsJudgedAsItsCall(t *testing.T) {
+// TestAHeldPlanTakesTheWritesOfItsHolderAlone: once a team holds an issue's plan, its plan documents
+// take the writes of that team's architect alone, for the plan of the team's own issue and for the
+// plan of another issue that it took.
+func TestAHeldPlanTakesTheWritesOfItsHolderAlone(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
@@ -147,7 +147,7 @@ func TestAWriteOfAHeldPlanIsJudgedAsItsCall(t *testing.T) {
 		map[string]any{"source": "owner", "artifact_id": selected.ID, "version": 1, "generation": 1,
 			"tasks": []map[string]any{apitest.GraphTask("work")}}), http.StatusOK)
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.PlanCustody == nil {
 		t.Fatalf("no plan task in the source workflow: %+v", workflow)
@@ -156,47 +156,38 @@ func TestAWriteOfAHeldPlanIsJudgedAsItsCall(t *testing.T) {
 		apitest.OutsideTaskTakeBody(holder.Issue.Key, team, workflow.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK)
 
 	person, architect := source.Class("a person", testserver.TourPerson("alice")), source.Class("the holder's architect", holder.Worker(t, "session-architect"))
-	judged := func(name string, as apitest.CredentialClass, route, target string, body map[string]any, want apitest.MatrixWant, taken bool) {
+	send := func(name string, as apitest.CredentialClass, route, target string, body map[string]any, want apitest.CallWant) {
 		t.Helper()
-		step, call := source.JudgedStep(t, as, route, target, body)
-		if step.Verdict != want.Verdict || step.Reason != want.Reason || step.Code != want.Code {
-			t.Errorf("%s by %s: the step is %+v, want %s; its call answered %d %s", name, as.Name, step, want, call.Status, call.Body)
-			return
-		}
-		if took := call.Status >= http.StatusOK && call.Status < http.StatusMultipleChoices; took != taken {
-			t.Errorf("%s by %s: the call answered %d %s, want it taken: %t", name, as.Name, call.Status, call.Body, taken)
-		}
-		apitest.RequireStepAsCall(t, name+" by "+as.Name, step, call, want)
+		apitest.RequireCall(t, name+" by "+as.Name, source.SendTo(t, as, route, target, body), want)
 	}
 	const (
 		editRoute, uploadRoute  = "POST /api/v2/artifacts/{id}/edits", "POST /api/v2/issues/{key}/artifacts"
 		deleteRoute, stateRoute = "DELETE /api/v2/comments/{id}", "PUT /api/v2/comments/{id}/state"
 	)
 	addition := map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One more paragraph."}}}
-	forbidden := apitest.WantDenied("RUN_REPORT_FORBIDDEN")
-	forbiddenAtCall := apitest.WantRuleAtCallAnswering("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	forbidden := apitest.CallRefused("RUN_REPORT_FORBIDDEN")
 
-	judged("a deleted insertion in the plan", person, deleteRoute, suggestions[official.Slug+" "+inserted[0]], nil, forbiddenAtCall, false)
-	judged("a deleted insertion in the notes", person, deleteRoute, suggestions[notes.Slug+" "+inserted[0]], nil, apitest.WantRuleAtCall("INVALID_OP"), true)
+	send("a deleted insertion in the plan", person, deleteRoute, suggestions[official.Slug+" "+inserted[0]], nil, forbidden)
+	send("a deleted insertion in the notes", person, deleteRoute, suggestions[notes.Slug+" "+inserted[0]], nil, apitest.CallTaken())
 	rejected, accepted := map[string]any{"state": "rejected"}, map[string]any{"state": "accepted"}
-	judged("a rejected insertion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[1]], rejected, forbiddenAtCall, false)
-	judged("a rejected insertion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[1]], rejected, apitest.WantRuleAtCall("ANCHOR_ORPHANED"), true)
-	judged("an accepted suggestion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[2]], accepted, forbidden, false)
-	judged("an accepted suggestion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[2]], accepted, apitest.WantRuleAtCall("ANCHOR_ORPHANED"), true)
-	judged("an accepted suggestion in the plan", architect, stateRoute, suggestions[official.Slug+" "+inserted[3]], accepted, apitest.WantRuleAtCall("ANCHOR_ORPHANED"), true)
+	send("a rejected insertion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[1]], rejected, forbidden)
+	send("a rejected insertion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[1]], rejected, apitest.CallTaken())
+	send("an accepted suggestion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[2]], accepted, forbidden)
+	send("an accepted suggestion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[2]], accepted, apitest.CallTaken())
+	send("an accepted suggestion in the plan", architect, stateRoute, suggestions[official.Slug+" "+inserted[3]], accepted, apitest.CallTaken())
 
-	judged("an edit of the plan", person, editRoute, official.ID, addition, forbidden, false)
-	judged("an edit of the selected document", person, editRoute, selected.ID, addition, forbidden, false)
-	judged("an edit of the notes", person, editRoute, notes.ID, addition, apitest.WantRuleAtCall("TARGET_NOT_FOUND"), true)
-	judged("an edit of the plan", architect, editRoute, official.ID, addition, apitest.WantRuleAtCall("TARGET_NOT_FOUND"), true)
+	send("an edit of the plan", person, editRoute, official.ID, addition, forbidden)
+	send("an edit of the selected document", person, editRoute, selected.ID, addition, forbidden)
+	send("an edit of the notes", person, editRoute, notes.ID, addition, apitest.CallTaken())
+	send("an edit of the plan", architect, editRoute, official.ID, addition, apitest.CallTaken())
 
 	replacement := map[string]any{"name": "plan.md", "content": "A replaced plan.\n", "precondition": apitest.UploadBase(t, source.Handler, official.ID)}
-	judged("a replaced plan", person, uploadRoute, source.Issue.Key, replacement, forbidden, false)
-	judged("a replaced plan", architect, uploadRoute, source.Issue.Key, replacement, apitest.WantRuleAtCall("PRECONDITION_FAILED"), true)
+	send("a replaced plan", person, uploadRoute, source.Issue.Key, replacement, forbidden)
+	send("a replaced plan", architect, uploadRoute, source.Issue.Key, replacement, apitest.CallTaken())
 
 	empty, written := map[string]any{"name": "plan.md", "content": ""}, map[string]any{"name": "plan.md", "content": "The holder's own plan.\n"}
-	judged("a new empty plan", person, uploadRoute, holder.Issue.Key, empty, apitest.WantDenied("ARTIFACT_ROLE_NAME"), false)
-	judged("a new plan", person, uploadRoute, holder.Issue.Key, written, forbidden, false)
-	judged("a new empty document", person, uploadRoute, holder.Issue.Key, map[string]any{"name": "notes.md", "content": ""}, apitest.WantAllowed(), true)
-	judged("a new plan", architect, uploadRoute, holder.Issue.Key, written, apitest.WantRuleAtCall("INVALID_MARKDOWN"), true)
+	send("a new empty plan", person, uploadRoute, holder.Issue.Key, empty, apitest.CallRefused("ARTIFACT_ROLE_NAME"))
+	send("a new plan", person, uploadRoute, holder.Issue.Key, written, forbidden)
+	send("a new empty document", person, uploadRoute, holder.Issue.Key, map[string]any{"name": "notes.md", "content": ""}, apitest.CallTaken())
+	send("a new plan", architect, uploadRoute, holder.Issue.Key, written, apitest.CallTaken())
 }

@@ -36,20 +36,19 @@ type OwnDismissRow struct {
 }
 
 const (
-	AnswerSite         = "api/ask_transitions.go#answerTransition asks.Answered"
+	AnswerSite         = "usecases/asking/endings.go#Answer asks.NowAnswered"
 	SettleSite         = "asks/settle.go#Queue set asks.answer"
-	CloseSite          = "api/ask_transitions.go#closeAsk closeAskTx"
-	ReviewSite         = "api/reviews.go#recordReview closeAskTx"
-	CommentSite        = "api/comment_create.go#writeComment queueCommentRow"
-	QueueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
-	SystemCommentSite  = "api/comment_create.go#queueIssueComment queueCommentRow"
-	SessionCommentSite = "api/comment_delivery.go#answerCommentDelivery insert comments"
-	MessageSite        = "api/messages.go#createStoredMessage insert messages"
-	IssueMessageSite   = "api/messages.go#postIssueMessage createStoredMessage"
-	AgentMessageSite   = "api/messages.go#sendAgentMessage createStoredMessage"
-	SystemMessageSite  = "api/system_message.go#postSystemMessage createStoredMessage"
-	SessionMessageSite = "api/message_delivery.go#insertSessionReply insert messages"
-	BroadcastSite      = "api/broadcasts.go#writeBroadcast insert messages"
+	ReviewSite         = "usecases/asking/endings.go#AnswerRequest asks.NowAnswered"
+	CommentSite        = "api/core/conversationkit/comment_create.go#WriteComment QueueCommentRow"
+	QueueCommentSite   = "api/core/conversationkit/comment_row.go#QueueCommentRow insert comments"
+	SystemCommentSite  = "api/core/conversationkit/issue_comment.go#QueuePreparedIssueComment QueueCommentRow"
+	SessionCommentSite = "api/conversations/comment_delivery_reply.go#answerCommentDelivery insert comments"
+	MessageSite        = "api/core/conversationkit/messages.go#PrepareStoredMessage insert messages"
+	IssueMessageSite   = "api/conversations/messages.go#postIssueMessage CreateStoredMessage"
+	AgentMessageSite   = "api/conversations/messages.go#sendAgentMessage CreateStoredMessage"
+	SystemMessageSite  = "api/conversations/system_message.go#PostSystemMessage CreateStoredMessage"
+	SessionMessageSite = "api/conversations/message_delivery.go#insertSessionReply insert messages"
+	BroadcastSite      = "api/conversations/broadcasts.go#WriteBroadcast insert messages"
 )
 
 type ReplySeed int

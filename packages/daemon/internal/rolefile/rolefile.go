@@ -1,12 +1,14 @@
 package rolefile
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -103,7 +105,7 @@ func OpenDirectory(dirfd int, name, path string) (int, error) {
 	return -1, &fs.PathError{Op: op, Path: path, Err: err}
 }
 
-func OpenParent(path string, ancestorFlag int) (int, string, error) {
+func OpenParent(path string) (int, string, error) {
 	cleaned := filepath.Clean(path)
 	dir, name := filepath.Split(cleaned)
 	if name == "" {
@@ -147,6 +149,154 @@ func CloseWalked(fd int) {
 	if fd != unix.AT_FDCWD {
 		_ = unix.Close(fd)
 	}
+}
+
+// Walk opens the directory that holds path, and follows no symlink on the way there: a symlink is an
+// error that names it. It returns that directory, which the *at calls take, and the last name of path.
+// The caller closes the directory with CloseWalked.
+func Walk(path string) (int, string, error) {
+	dirfd, name, err := OpenParent(path)
+	var at *fs.PathError
+	if errors.As(err, &at) && errors.Is(at.Err, unix.ELOOP) {
+		return -1, "", fmt.Errorf("%s is a symlink", at.Path)
+	}
+	return dirfd, name, err
+}
+
+// OpenFile opens the regular file path as OpenRegular does, and follows no symlink anywhere in path.
+func OpenFile(path string, flag int, perm uint32) (*os.File, error) {
+	dirfd, name, err := Walk(path)
+	if err != nil {
+		return nil, err
+	}
+	defer CloseWalked(dirfd)
+	return OpenRegular(dirfd, name, path, flag, perm)
+}
+
+// StatFile describes the regular file path, and follows no symlink anywhere in path.
+func StatFile(path string) (fs.FileInfo, error) {
+	file, err := OpenFile(path, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return file.Stat()
+}
+
+// Remove removes the file path, which is no directory, and follows no symlink anywhere in path: a
+// symlink at path itself is removed.
+func Remove(path string) error {
+	dirfd, name, err := Walk(path)
+	if err != nil {
+		return err
+	}
+	defer CloseWalked(dirfd)
+	if err := Unlinkat(dirfd, name, 0); err != nil {
+		return &fs.PathError{Op: "remove", Path: path, Err: err}
+	}
+	return nil
+}
+
+// ReadNames gives the names in the directory path, sorted, and follows no symlink anywhere in path.
+func ReadNames(path string) ([]string, error) {
+	dirfd, name, err := Walk(path)
+	if err != nil {
+		return nil, err
+	}
+	defer CloseWalked(dirfd)
+	return ReadNamesAt(dirfd, name, path)
+}
+
+// ReadNamesAt gives the names in the directory name in dirfd, sorted, and follows no symlink at
+// name. path is the path of that directory, which each error carries.
+func ReadNamesAt(dirfd int, name, path string) ([]string, error) {
+	fd, err := OpenDirectory(dirfd, name, path)
+	if err != nil {
+		return nil, err
+	}
+	directory := os.NewFile(uintptr(fd), path)
+	defer directory.Close()
+	names, err := directory.Readdirnames(-1)
+	slices.Sort(names)
+	return names, err
+}
+
+// FindBelow looks for name in each directory below dir, in the order of their names, and follows no
+// symlink anywhere. It gives the path of the first regular file that it finds. When no directory
+// holds one, it gives the first error other than that the file is not there or that an entry below
+// dir is no directory. A dir that does not exist is no error.
+func FindBelow(dir, name string) (string, error) {
+	entries, err := ReadNames(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var first error
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry, name)
+		_, err := StatFile(path)
+		switch {
+		case err == nil:
+			return path, nil
+		case first == nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR):
+			first = err
+		}
+	}
+	return "", first
+}
+
+// OpenDir opens the directory path to read, and follows no symlink anywhere in path. The name of the
+// directory that it gives is path.
+func OpenDir(path string) (*os.File, error) {
+	dirfd, name, err := Walk(path)
+	if err != nil {
+		return nil, err
+	}
+	defer CloseWalked(dirfd)
+	fd, err := OpenDirectory(dirfd, name, path)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// MakeDirectories makes the directory path and each missing directory above it with perm, as
+// os.MkdirAll does, and follows no symlink anywhere in path.
+func MakeDirectories(path string, perm uint32) error {
+	dirfd, name, err := Walk(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = MakeDirectories(filepath.Dir(filepath.Clean(path)), perm); err == nil {
+			dirfd, name, err = Walk(path)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	defer CloseWalked(dirfd)
+	if err := Mkdirat(dirfd, name, perm); err != nil && !errors.Is(err, unix.EEXIST) {
+		return &fs.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	switch mode, err := ModeAt(dirfd, name); {
+	case err != nil:
+		return &fs.PathError{Op: "stat", Path: path, Err: err}
+	case !mode.IsDir():
+		return fmt.Errorf("%s is a %s", path, Kind(mode))
+	}
+	return nil
+}
+
+// CreateTemp makes a new file in the directory dirfd, named prefix and a random part, with the mode
+// 0600, and opens it to read and write. dirPath is the path of the directory, which the name of the
+// file and each error carry.
+func CreateTemp(dirfd int, dirPath, prefix string) (*os.File, error) {
+	name := prefix + rand.Text()
+	fd, err := Openat(dirfd, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: filepath.Join(dirPath, name), Err: err}
+	}
+	return os.NewFile(uintptr(fd), filepath.Join(dirPath, name)), nil
 }
 
 func openDirectory(dirfd int, name string, flag int) (int, string, error) {

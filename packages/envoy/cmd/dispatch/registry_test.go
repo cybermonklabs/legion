@@ -10,15 +10,16 @@ import (
 	"net/url"
 	"os"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -30,6 +31,10 @@ var bootProbeDeadline = logLine("dispatch: register this server process", "error
 var registryRefusalLine = logLineStarting("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse")
 
 var registrationRetryLine = logLine("dispatch: database connection failed during registration; retrying")
+
+const heldBootProbe = 2 * time.Second
+
+const heldBootProbeLimit = heldBootProbe + 2*time.Second
 
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
 	t.Parallel()
@@ -76,6 +81,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 			"%s dial inside store.HealthProbeTimeout's two seconds:\n%s",
 			status, health.DB, bootProbeDialDelay, process.Output.String())
 	}
+	process.awaitLinesQueuedSoFar(t)
 	if failed := process.linesMatching(logLine("dispatch: health probe failed")); len(failed) > 0 {
 		t.Fatalf("a probe of the health pool failed, so the 200 above came after a cold read rather than from a "+
 			"warm pool:\n%s", rawLines(failed))
@@ -101,7 +107,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	if err != nil {
 		t.Fatal("the test database URL does not parse")
 	}
-	address, holding, resume := holdFirstPostgresHealthStartup(t, dsn.Host)
+	address, holding, resume := holdPostgresHealthStartups(t, dsn.Host)
 	defer resume()
 	dsn.Host = address
 	query := dsn.Query()
@@ -109,13 +115,15 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	query.Del("connect_timeout")
 	dsn.RawQuery = query.Encode()
 	env["DATABASE_URL"] = dsn.String()
+	env["DISPATCH_TEST_BOOT_PROBE_TIMEOUT"] = heldBootProbe.String()
 	p := stepProcess(t, db, env)
+	heldAt := testwait.Receive(t, "the proxy to hold the boot probe's dispatch-health startup", holding)
 	waitReadyz(t, p, "registry")
 	p.awaitLoggedLine(t, registrationRetryLine.with("error", "probe the database: context deadline exceeded"))
-	select {
-	case <-holding:
-	default:
-		t.Fatal("the probe timed out without the proxy holding a dispatch-health startup")
+	if waited := time.Since(heldAt); waited >= heldBootProbeLimit {
+		t.Fatalf("the boot probe timed out %s after the proxy held its startup, want under %s: the probe waited past "+
+			"DISPATCH_TEST_BOOT_PROBE_TIMEOUT=%s, toward a deployment's %s:\n%s",
+			waited.Round(time.Millisecond), heldBootProbeLimit, heldBootProbe, bootProbeTimeout, p.Output.String())
 	}
 	select {
 	case <-p.Exited:
@@ -147,31 +155,29 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	}
 }
 
-func holdFirstPostgresHealthStartup(t *testing.T, upstream string) (string, <-chan struct{}, func()) {
+func holdPostgresHealthStartups(t *testing.T, upstream string) (string, <-chan time.Time, func()) {
 	t.Helper()
-	holding, release := make(chan struct{}), make(chan struct{})
-	var held atomic.Bool
+	holding, release := make(chan time.Time, 1), make(chan struct{})
+	var first sync.Once
 	var once sync.Once
 	resume := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(resume)
 	address := listenPostgresProxy(t, func(client net.Conn) {
 		defer func() { _ = client.Close() }()
-		first := readPostgresFirstMessage(client)
-		switch slowPostgresFirstMessage(first) {
+		message := readPostgresFirstMessage(client)
+		switch slowPostgresFirstMessage(message) {
 		case postgresDelay:
-			if held.CompareAndSwap(false, true) {
-				close(holding)
-				select {
-				case <-release:
-				case <-t.Context().Done():
-					return
-				}
+			first.Do(func() { holding <- time.Now() })
+			select {
+			case <-release:
+			case <-t.Context().Done():
+				return
 			}
 		case postgresForward:
 		default:
 			return
 		}
-		forwardPostgresStartup(client, upstream, first)
+		forwardPostgresStartup(client, upstream, message)
 	})
 	return address, holding, resume
 }
@@ -224,35 +230,35 @@ func TestIsConnectionError(t *testing.T) {
 		{"connection refused", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, true},
 		{"connection reset", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, true},
 		{"network timeout", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, true},
-		{"connection exception", &pgconn.PgError{Code: "08006"}, true},
-		{"admin shutdown", &pgconn.PgError{Code: "57P01"}, true},
-		{"crash shutdown", &pgconn.PgError{Code: "57P02"}, true},
-		{"cannot connect now", &pgconn.PgError{Code: "57P03"}, true},
-		{"too many connections", &pgconn.PgError{Code: "53300"}, true},
-		{"invalid password", &pgconn.PgError{Code: "28P01"}, false},
-		{"missing database", &pgconn.PgError{Code: "3D000"}, false},
-		{"missing connect privilege", &pgconn.PgError{Code: "42501"}, false},
-		{"invalid authorization", &pgconn.PgError{Code: "28000"}, false},
-		{"out of memory", &pgconn.PgError{Code: "53200"}, false},
-		{"connection-wrapped invalid password", registrationRefusal(t, "28P01"), false},
-		{"connection-wrapped missing database", registrationRefusal(t, "3D000"), false},
-		{"connection-wrapped missing connect privilege", registrationRefusal(t, "42501"), false},
-		{"connection-wrapped invalid authorization", registrationRefusal(t, "28000"), false},
-		{"connection-wrapped out of memory", registrationRefusal(t, "53200"), false},
-		{"connection-wrapped connection exception", registrationRefusal(t, "08006"), true},
-		{"connection-wrapped admin shutdown", registrationRefusal(t, "57P01"), true},
-		{"connection-wrapped crash shutdown", registrationRefusal(t, "57P02"), true},
-		{"connection-wrapped cannot connect now", registrationRefusal(t, "57P03"), true},
-		{"connection-wrapped too many connections", registrationRefusal(t, "53300"), true},
+		{"connection exception", &pgconn.PgError{Code: pgerrcode.ConnectionFailure}, true},
+		{"admin shutdown", &pgconn.PgError{Code: pgerrcode.AdminShutdown}, true},
+		{"crash shutdown", &pgconn.PgError{Code: pgerrcode.CrashShutdown}, true},
+		{"cannot connect now", &pgconn.PgError{Code: pgerrcode.CannotConnectNow}, true},
+		{"too many connections", &pgconn.PgError{Code: pgerrcode.TooManyConnections}, true},
+		{"invalid password", &pgconn.PgError{Code: pgerrcode.InvalidPassword}, false},
+		{"missing database", &pgconn.PgError{Code: pgerrcode.InvalidCatalogName}, false},
+		{"missing connect privilege", &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}, false},
+		{"invalid authorization", &pgconn.PgError{Code: pgerrcode.InvalidAuthorizationSpecification}, false},
+		{"out of memory", &pgconn.PgError{Code: pgerrcode.OutOfMemory}, false},
+		{"connection-wrapped invalid password", registrationRefusal(t, pgerrcode.InvalidPassword), false},
+		{"connection-wrapped missing database", registrationRefusal(t, pgerrcode.InvalidCatalogName), false},
+		{"connection-wrapped missing connect privilege", registrationRefusal(t, pgerrcode.InsufficientPrivilege), false},
+		{"connection-wrapped invalid authorization", registrationRefusal(t, pgerrcode.InvalidAuthorizationSpecification), false},
+		{"connection-wrapped out of memory", registrationRefusal(t, pgerrcode.OutOfMemory), false},
+		{"connection-wrapped connection exception", registrationRefusal(t, pgerrcode.ConnectionFailure), true},
+		{"connection-wrapped admin shutdown", registrationRefusal(t, pgerrcode.AdminShutdown), true},
+		{"connection-wrapped crash shutdown", registrationRefusal(t, pgerrcode.CrashShutdown), true},
+		{"connection-wrapped cannot connect now", registrationRefusal(t, pgerrcode.CannotConnectNow), true},
+		{"connection-wrapped too many connections", registrationRefusal(t, pgerrcode.TooManyConnections), true},
 		{"nil", nil, false},
 		{"context canceled", context.Canceled, false},
 		{"context deadline", context.DeadlineExceeded, false},
 		{"key set mismatch", processes.ErrKeySetMismatch, false},
 		{"missing signing key", errors.New("register this server process: it names no signing key"), false},
 		{"missing assets", processes.ErrNotYet, false},
-		{"undefined table", &pgconn.PgError{Code: "42P01"}, false},
-		{"serialization failure", &pgconn.PgError{Code: "40001"}, false},
-		{"query canceled", &pgconn.PgError{Code: "57014"}, false},
+		{"undefined table", &pgconn.PgError{Code: pgerrcode.UndefinedTable}, false},
+		{"serialization failure", &pgconn.PgError{Code: pgerrcode.SerializationFailure}, false},
+		{"query canceled", &pgconn.PgError{Code: pgerrcode.QueryCanceled}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := isConnectionError(tc.err); got != tc.want {
@@ -297,8 +303,7 @@ func registrationRefusal(t *testing.T, code string) error {
 		_ = conn.Close(t.Context())
 	}
 	_, isConnectError := errors.AsType[*pgconn.ConnectError](err)
-	carried, isServerError := errors.AsType[*pgconn.PgError](err)
-	if !isConnectError || !isServerError || carried.Code != code {
+	if !isConnectError || !store.ReadSQLState(err).Is(code) {
 		t.Fatalf("startup refusal = %T (%v), want a *pgconn.ConnectError carrying a *pgconn.PgError with SQLSTATE %s",
 			err, err, code)
 	}

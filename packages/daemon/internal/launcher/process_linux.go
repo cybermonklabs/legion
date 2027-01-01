@@ -19,6 +19,7 @@ import (
 
 type descendant struct {
 	pid, parent, depth int
+	start              uint64
 	live               bool
 }
 
@@ -30,14 +31,14 @@ func roleDescendants(self int) ([]descendant, error) {
 	read := make(map[int]descendant, len(pids))
 	var unread error
 	for _, pid := range pids {
-		state, ppid, _, ok, err := readStat("/proc", pid)
+		state, ppid, _, start, ok, err := readStat("/proc", pid)
 		unread = cmp.Or(unread, err)
 		if !ok {
 			continue
 		}
 		task, err := readLiveTask("/proc", pid, state)
 		unread = cmp.Or(unread, err)
-		read[pid] = descendant{pid: pid, parent: ppid, live: task != 0}
+		read[pid] = descendant{pid: pid, parent: ppid, start: start, live: task != 0}
 	}
 	return descendantsIn(read, self), unread
 }
@@ -154,6 +155,162 @@ func killDescendants(self int) error {
 	}
 }
 
+func adoptOrphans() error {
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("make this process the child subreaper of what it starts: %w", err)
+	}
+	return nil
+}
+
+// below lists the processes below this one, but for those the launcher has started for itself and what
+// these started. A dead child counts too: it can have left a process that this look did not see.
+func (g *pidGuard) below() ([]descendant, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	listed, err := roleDescendants(os.Getpid())
+	var left []descendant
+	spared := map[int]bool{}
+	for _, process := range listed {
+		began := g.began[process.pid]
+		if g.pids[process.pid] && !g.run[process.pid] && (began == 0 || began == process.start) || spared[process.parent] {
+			spared[process.pid] = true
+		} else if process.live || process.parent == os.Getpid() {
+			left = append(left, process)
+		}
+	}
+	return left, err
+}
+
+// killListed kills the process that was listed, and no other one that has got its number since. One
+// that was listed by its place below this process has to be there still.
+func killListed(process descendant) error {
+	return signalThroughPidfd(process.pid, syscall.SIGKILL, "signal", func() (bool, error) {
+		_, _, _, start, ok, err := readStat("/proc", process.pid)
+		return ok && start == process.start && (process.depth == 0 || descends(process.pid, os.Getpid(), process.depth)), err
+	})
+}
+
+// endBelow ends what below lists. Before each look it calls take to take the dead orphans away, so no
+// look depends on a signal.
+func (g *pidGuard) endBelow(take func() error) error {
+	return endEvery(func() ([]descendant, error) {
+		untaken := take()
+		left, err := g.below()
+		return left, errors.Join(untaken, err)
+	})
+}
+
+// endEvery kills what look lists, and returns nil once two looks in a row found nothing. Nobody takes
+// an orphan away during a look, so none can come and go unseen: one that dies meanwhile counts, and the
+// next look sees what it left. The program of the run and its commands are waited for elsewhere, so the
+// first look can miss what one of them leaves. The second look sees it, because no other one starts by
+// then.
+func endEvery(look func() ([]descendant, error)) error {
+	bound := time.Now().Add(roleEndRetry)
+	for empty := 0; ; time.Sleep(namespaceReapPoll) {
+		left, err := look()
+		for _, process := range left {
+			err = errors.Join(err, killListed(process))
+		}
+		switch {
+		case err != nil || len(left) != 0:
+			empty = 0
+			if !time.Now().Before(bound) {
+				return errors.Join(fmt.Errorf("%w: it counts %d processes", errRoleMayRun, len(left)), err)
+			}
+		case empty == 1:
+			return nil
+		default:
+			empty++
+		}
+	}
+}
+
+// within lists the processes in the user namespaces of spaces and below these. A dead one counts too,
+// as in below: it keeps its namespace until it is taken away. This look takes the dead orphans away
+// itself, so it depends on no signal.
+func (g *pidGuard) within(spaces []*roleSpace) ([]descendant, error) {
+	var failed error
+	var roles []unix.Stat_t
+	for _, space := range spaces {
+		var role unix.Stat_t
+		if err := unix.Fstat(int(space.user.Fd()), &role); err != nil {
+			failed = fmt.Errorf("read the role's user namespace: %w", err)
+			continue
+		}
+		roles = append(roles, role)
+	}
+	if len(roles) == 0 {
+		return nil, failed
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pids, err := procPIDs("/proc")
+	if err != nil {
+		return nil, fmt.Errorf("list the role's processes: %w", err)
+	}
+	var left []descendant
+	for _, pid := range pids {
+		if pid == os.Getpid() {
+			continue
+		}
+		process, in, err := inUserNamespaces(pid, roles)
+		failed = cmp.Or(failed, err)
+		switch {
+		case !in:
+			continue
+		case process.live:
+		case slices.ContainsFunc(spaces, func(space *roleSpace) bool { return space.init == pid }):
+			continue // It is waited for elsewhere, and the next look sees what it left.
+		case process.parent == os.Getpid():
+			_, _ = syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+		}
+		left = append(left, process)
+	}
+	return left, failed
+}
+
+// endNamespace ends what a program of the launcher's own left in its user namespace.
+func (g *pidGuard) endNamespace(user *os.File) error {
+	return endEvery(func() ([]descendant, error) { return g.within([]*roleSpace{{user: user}}) })
+}
+
+// endSpaces ends every process in spaces, and lets go of them only once it has seen that none is left.
+// It takes the hold that holdLocked did not get.
+func (m *manager) endSpaces(spaces ...*roleSpace) error {
+	err := endEvery(func() ([]descendant, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		var held []*roleSpace
+		var unheld error
+		for _, space := range spaces {
+			if !m.spaces[space] {
+				continue
+			}
+			if space.user == nil {
+				user, err := holdRoleNamespace(space.init)
+				if err != nil {
+					unheld = err
+					continue
+				}
+				space.user = user
+			}
+			held = append(held, space)
+		}
+		left, err := m.guard.within(held)
+		return left, errors.Join(unheld, err)
+	})
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, space := range spaces {
+		m.letGoLocked(space)
+	}
+	return nil
+}
+
 func endUnheldRoleInit(roleInit int) error {
 	var ended, unread error
 	if err := syscall.Kill(roleInit, syscall.SIGSTOP); err != nil {
@@ -225,30 +382,32 @@ func walkUserNamespaces(file *os.File, what string, each func(unix.Stat_t) bool)
 	return false, nil
 }
 
-func inUserNamespace(pid int, role unix.Stat_t) (bool, error) {
-	state, _, _, ok, err := readStat("/proc", pid)
+func inUserNamespaces(pid int, roles []unix.Stat_t) (descendant, bool, error) {
+	state, parent, _, start, ok, err := readStat("/proc", pid)
 	if err != nil || !ok {
-		return false, err
+		return descendant{}, false, err
 	}
 	task, err := readLiveTask("/proc", pid, state)
-	if err != nil || task == 0 {
-		return false, err
+	if err != nil {
+		return descendant{}, false, err
 	}
-	link := "/proc/" + strconv.Itoa(pid) + "/ns/user"
-	if task != pid {
-		link = "/proc/" + strconv.Itoa(pid) + "/task/" + strconv.Itoa(task) + "/ns/user"
-	}
-	file, err := os.Open(link)
+	process := descendant{pid: pid, parent: parent, start: start, live: task != 0}
+	// All threads of a process are in one user namespace, and a main thread that is dead still names it.
+	file, err := os.Open("/proc/" + strconv.Itoa(pid) + "/ns/user")
 	if err != nil {
 		if f := fault.ProcNamespaceLinkError(err); f != nil && f.Class != fault.Gone {
-			return false, fmt.Errorf("open the user namespace of process %d: %w", pid, f.Err)
+			return process, false, fmt.Errorf("open the user namespace of process %d: %w", pid, f.Err)
 		}
-		return false, nil
+		return process, false, nil
 	}
 	defer func() { _ = file.Close() }()
-	return walkUserNamespaces(file, "the user namespace of process "+strconv.Itoa(pid), func(each unix.Stat_t) bool { return sameStat(each, role) })
+	in, err := walkUserNamespaces(file, "the user namespace of process "+strconv.Itoa(pid), func(each unix.Stat_t) bool {
+		return slices.ContainsFunc(roles, func(role unix.Stat_t) bool { return sameStat(each, role) })
+	})
+	return process, in, err
 }
 
+// waitForGroup waits for the first process of a group, ends the others and waits until none is left.
 func waitForGroup(cmd *exec.Cmd) error {
 	group := cmd.Process.Pid
 	for {
@@ -258,45 +417,18 @@ func waitForGroup(cmd *exec.Cmd) error {
 		}
 	}
 	_ = syscall.Kill(-group, syscall.SIGKILL)
-	return cmd.Wait()
+	err := cmd.Wait()
+	for groupLeft(group) {
+		// At the launcher's own end nothing else takes its orphans.
+		if taken, _ := syscall.Wait4(-group, nil, syscall.WNOHANG, nil); taken <= 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	return err
 }
 
-func sweepUserNamespace(user *os.File) error {
-	var role unix.Stat_t
-	if err := unix.Fstat(int(user.Fd()), &role); err != nil {
-		return fmt.Errorf("read the role's user namespace: %w", err)
-	}
-	self := os.Getpid()
-	for {
-		pids, err := procPIDs("/proc")
-		if err != nil {
-			return fmt.Errorf("list the role's processes: %w", err)
-		}
-		found := false
-		var unplaced error
-		for _, pid := range pids {
-			if pid == self {
-				continue
-			}
-			in, err := inUserNamespace(pid, role)
-			if err != nil {
-				unplaced = cmp.Or(unplaced, err)
-				continue
-			}
-			if !in {
-				continue
-			}
-			found = true
-			if err := signalThroughPidfd(pid, syscall.SIGKILL, "kill", func() (bool, error) { return inUserNamespace(pid, role) }); err != nil {
-				return err
-			}
-		}
-		if unplaced != nil {
-			return unplaced
-		}
-		if !found {
-			return nil
-		}
-		time.Sleep(namespaceReapPoll)
-	}
+// groupLeft tells whether a group whose first process was taken still has a process. No process can have the
+// number of the group until the group is gone, so one that has it shows that the number was given again.
+func groupLeft(group int) bool {
+	return !errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) && errors.Is(syscall.Kill(group, 0), syscall.ESRCH)
 }

@@ -10,7 +10,9 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -41,7 +43,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			started := make(chan *contextBoundSubscription, 1)
 			release := make(chan struct{})
-			bound := *core.NewLiveKindForTest(core.LiveKindFieldsForTest{Resumes: true, Start: func(ctx context.Context, _ core.LiveStreamerForTest, _ string, _ core.LiveView, _ *core.EventsLiveResume) (core.LiveSubscriptionForTest, *core.LiveError) {
+			bound := *core.NewLiveKindForTest(core.LiveKindFieldsForTest{Resumes: true, Start: func(ctx context.Context, _ core.LiveStreamerForTest, _ string, _ core.LiveView, _ *core.EventsLiveResume) (core.LiveSubscriptionForTest, *dispatchwire.LiveError) {
 				running := &contextBoundSubscription{done: make(chan struct{})}
 				go func() {
 					defer close(running.done)
@@ -53,19 +55,17 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 				started <- running
 				return running, nil
 			}})
-			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{TestHooks: true, LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: bound}}, nil)
+			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{TestHooks: true, LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: bound}}, nil)
 			testcleanup.Add(t, func() { close(release) })
 			client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 			client.Send(t, testserver.LiveSubscribe("e", testserver.EventsView(), ""))
 			testwait.Receive(t, "the events subscription's start", started)
 
 			end(t, rig, client)
-			returned := make(chan struct{})
-			go func() {
-				core.LiveSocketSetWaitForTest(api.ServerLiveSocketsForTest(rig.Served))
-				close(returned)
-			}()
-			testwait.Receive(t, "the socket's handler to return once the socket ended: its subscription's context ends, so its stop returns", returned)
+			testwait.Until(t, "the socket's handler to return once the socket ended: its subscription's context ends, so its stop returns", func() (map[string]int, bool) {
+				running := api.ServerBackgroundForTest(rig.Served).Running()
+				return running, running["sockets"] == 0 && running["socket_handlers"] == 0
+			})
 		})
 	}
 }

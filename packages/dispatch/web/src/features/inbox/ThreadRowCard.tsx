@@ -1,41 +1,28 @@
+import type { MyReplyRow, UserAgentState } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
-
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
-import type { MyReplyRow, UserAgentState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { PriorityTag } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
 import { storeAgentState } from "../agents/unread";
-import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { ThreadOwnerLine } from "./AskOwnerLink";
-import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, rowPriority, rowType } from "./list-row";
-import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+import type { ThreadHeadProps } from "../threads/ThreadHead";
+import { writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { ASK_CARD_FRAME } from "./AskCard";
+import { rowApprovalGate } from "./list-row";
+import { ApprovalLines } from "./ReadingPaneHead";
 import { RowsLeftContext } from "./rows-left";
-import { ThreadBody } from "./ThreadBody";
+import { FramedThread, ThreadBody } from "./ThreadBody";
+import { ThreadPaneHead } from "./ThreadPaneHead";
 import { ThreadTitle } from "./ThreadTitle";
 import { dismissThreadRow } from "./useInboxDismiss";
 
-export function CardOpenLink({ to }: { to: string }): ReactNode {
-  return (
-    <WorkspaceLink
-      className={`font-medium ${linkText} ${linkHoverText}`}
-      data-inbox-owner=""
-      to={to}
-    >
-      Open
-    </WorkspaceLink>
-  );
-}
-
-export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
+function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
   const left = useContext(RowsLeftContext).has(dismissThreadRow(thread).id);
   const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
@@ -57,55 +44,64 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
       return queryClient.invalidateQueries({ queryKey: myRepliesKey });
     },
   });
+  const failure =
+    markRead.error === null
+      ? undefined
+      : writeFailure(markRead, "this thread's read mark", "saved", markRead.error.message);
   return (
     <>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
-        {}
-        <CardOpenLink to={thread.ref} />
         {left ? null : (
-          <button
-            className={`min-h-11 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
-            {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
-            type="button"
-          >
-            {markRead.isPending ? "Marking read…" : "Mark read"}
-          </button>
+          <span className="inline-flex xl:any-pointer-coarse:my-3">
+            <Button
+              onClick={heldPress(markRead.isPending, () => markRead.mutate(thread)).onClick}
+              pending={markRead.isPending}
+              variant="link"
+            >
+              {markRead.isPending ? "Marking read…" : "Mark read"}
+            </Button>
+          </span>
         )}
-        <DismissControl shown thread={thread} />
       </div>
-      {markRead.isError ? (
+      {failure === undefined ? null : (
         <div className="mt-2">
           {}
           <QueryError
-            message={
-              stoppedNote(markRead, "this thread's read mark", "saved") ?? markRead.error.message
-            }
-            onRetry={markRead.retry}
+            message={failure.message}
+            onRetry={failure.retryable ? markRead.retry : undefined}
           />
         </div>
-      ) : null}
+      )}
     </>
   );
 }
 
-export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
-  const row = { kind: "thread", thread } as const;
+export function ThreadRowCard({
+  children,
+  mark,
+  thread,
+}: {
+  children?: ReactNode;
+  mark?: ThreadHeadProps["mark"];
+  thread: MyReplyRow;
+}): ReactNode {
   return (
-    <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
-      <div className="flex min-w-0 items-baseline gap-2">
-        <RowKindIcon type={rowType(row)} />
-        <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
-        <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
-          <Timestamp at={thread.reply.created_at} />
-        </span>
+    <article className={ASK_CARD_FRAME} data-inbox-thread-card="">
+      <ThreadPaneHead mark={mark} thread={thread} />
+      <div className="px-4 pt-3 pb-4 max-md:px-3">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
+          <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
+            <Timestamp at={thread.reply.created_at} />
+          </span>
+        </div>
+        <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+        <FramedThread value={true}>
+          <ThreadBody askFrame="inset" quote thread={thread} />
+        </FramedThread>
+        {children}
+        <ThreadCardControls thread={thread} />
       </div>
-      <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
-        <RowApprovalMark gate={rowApprovalGate(row)} />
-        <PriorityTag priority={rowPriority(row)} />
-        <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
-      </div>
-      <ThreadBody quote thread={thread} />
-      <ThreadCardControls thread={thread} />
-    </div>
+    </article>
   );
 }

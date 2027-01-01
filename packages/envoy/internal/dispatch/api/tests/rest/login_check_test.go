@@ -16,12 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
-// on every write method. The person who pressed it runs it, however their login is cased; the
-// shared token naming a login, which is no person's own token, is refused the same way; a caller
-// that resolves to nobody gets the 401 the keyed layer writes for its keyed write; a write without
-// the header, and every read, is not checked.
 func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -45,7 +42,7 @@ func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 			map[string]any{"title": "Renamed under bob"}, "alice", &bob, "patch-by-bob"),
 		"a PUT pressed by bob": apitest.PressedAs(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue+"/state",
 			map[string]any{}, "alice", &bob, ""),
-		"a DELETE pressed by bob": apitest.PressedAs(t, handler, http.MethodDelete, "/api/v1/issues/"+issue+"/subscribers/s1",
+		"a DELETE pressed by bob": apitest.PressedAs(t, handler, http.MethodDelete, "/api/v2/issues/"+issue+"/subscribers/s1",
 			nil, "alice", &bob, ""),
 		"a bearer naming alice": apitest.PressedAs(t, handler, http.MethodPost, comments,
 			map[string]any{"body": "From a token.", "actor": map[string]string{"kind": "session", "id": "s1"}}, "agent-token", &alice, "token-press"),
@@ -135,7 +132,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			path = append(path, segment)
 		}
 		callers := []string{"alice"}
-		if len(api.CallerRuleScopesForTest(route.Caller)) == 0 {
+		if len(requestkit.CallerRuleScopesForTest(route.Caller)) == 0 {
 			callers = append(callers, "agent-token")
 		}
 		for _, caller := range callers {

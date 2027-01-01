@@ -1,0 +1,5 @@
+kind: Fixed
+body: A limited member is held to the projects that they see also while every project is public. They don't get the text of an old message that has no recorded parties, as nobody can tell whose it is.
+time: 2027-01-01T13:45:00.000000Z
+custom:
+  Issue: INFRA-10019

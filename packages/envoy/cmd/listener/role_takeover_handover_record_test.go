@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -72,7 +72,7 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 			relayCopy: copiesRelayCopyHeld(handoverRole),
 			handoverRecordWrite: func(role, previous, successor string) error {
 				if refusing.Load() && role == handoverRole && previous == handoverOld && successor == handoverNew {
-					return errors.New("the row refuses the handover record's write")
+					return fmt.Errorf("the row refuses the write of %s", bus.HandoverSubject(role, previous, successor))
 				}
 				return nil
 			},
@@ -91,6 +91,10 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 				t.Errorf("role %s's claim names %q (%v); want %s", handoverRole, claim.HolderSessionID, err, handoverNew)
 			}
 		})
+		t.Run("case: that answer carries no epoch, so it names the role alone, and the log line names both sessions and the failure", func(t *testing.T) {
+			requireClaimFaultAnswered(t, refused, rig.harness.logs.String(), listenerwire.CodeHandoverUnrecorded,
+				errHandoverUnrecorded.Error()+" (role "+handoverRole+")", handoverRole, handoverOld, handoverNew, bus.HandoverSubject(handoverRole, handoverOld, handoverNew))
+		})
 
 		refusing.Store(false)
 		rig.claimReplacing(t, handoverNew, handoverRole, handoverOld, "")
@@ -99,6 +103,25 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 			copiesRequireEach(t, received, handoverNew, direct...)
 		})
 	})
+}
+
+func TestAClaimWhoseHandoverCouldNotBeJudgedNamesNoSession(t *testing.T) {
+	t.Parallel()
+	rig := newCopiesRig(t)
+	rig.startTaker(t, handoverNew)
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket: %v", err)
+	}
+	if _, err := kv.Put(handoverOld, []byte("{")); err != nil {
+		t.Fatalf("write a record of %s that does not decode: %v", handoverOld, err)
+	}
+	refused := rig.postClaimReplacing(handoverNew, handoverRole, handoverOld, "")
+	requireClaimFaultAnswered(t, refused, rig.harness.logs.String(), listenerwire.CodeHandoverUnrecorded,
+		errHandoverUnjudged.Error()+" (role "+handoverRole+")", handoverRole, handoverOld, handoverNew, "read the principal "+handoverOld+" last registered as")
+	if claim, err := rig.harness.registry.RoleClaim(testwait.Context(t), handoverRole); err != nil || claim.HolderSessionID != handoverNew {
+		t.Errorf("role %s's claim names %q (%v); want %s, as the answer says", handoverRole, claim.HolderSessionID, err, handoverNew)
+	}
 }
 
 func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
@@ -160,10 +183,11 @@ func TestAHandoverPassTellsAMessageToTheReplacedSessionByEitherFormOfItsTopic(t 
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			data := []byte(`{"event_id":"evt-handover","topic":"` + c.topic + `","message":"m"}`)
-			if _, kind := takenFrame(contracts.LegacyAgentSubject("ses_gone"), data, "some-role", "ses_gone", true); kind != c.want {
+			frame := checkedStoredFrame(t, contracts.LegacyAgentSubject("ses_gone"), data)
+			if _, kind := takeCheckedFrame(frame, "some-role", "ses_gone", true); kind != c.want {
 				t.Errorf("a handover pass takes a message on %s as %v; want %v", c.topic, kind, c.want)
 			}
-			if _, kind := takenFrame(contracts.LegacyAgentSubject("ses_gone"), data, "some-role", "ses_gone", false); kind != takenNone {
+			if _, kind := takeCheckedFrame(frame, "some-role", "ses_gone", false); kind != takenNone {
 				t.Errorf("a takeover pass of a record that names no successor takes a message on %s as %v; want it copied nowhere", c.topic, kind)
 			}
 		})
@@ -178,7 +202,7 @@ func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 	}
 	hop := func(t *testing.T, data []byte, previous, successor string, seq uint64) published {
 		t.Helper()
-		frame, kind := takenFrame(contracts.LegacyAgentSubject(previous), data, "some-role", previous, true)
+		frame, kind := takeCheckedFrame(checkedStoredFrame(t, contracts.LegacyAgentSubject(previous), data), "some-role", previous, true)
 		if kind != takenDirectCopy {
 			t.Fatalf("a handover pass of %s takes %s as %v; want a direct copy", previous, data, kind)
 		}

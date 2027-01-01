@@ -65,10 +65,10 @@ type gitHubAppAnswer struct {
 // 400 TARGET_REFUSED is a target the profile cannot serve (requests.ErrTargetRefused): outside
 // the profile, on a name with no github block, or missing on a value-token profile of several
 // accounts. Its message names the profile's accounts and repositories, so the caller names a
-// target inside them. 400 TARGET_REPOSITORIES_REFUSED is the one such target that has a code of
-// its own (requests.ErrTargetRepositoriesRefused): a target naming repositories of a profile
-// served from a github-installations secret, whose tokens were minted ahead of the request and
-// cannot be cut to repositories; its message names the account to name instead.
+// target inside them. 400 TARGET_REPOSITORIES_REFUSED (requests.ErrTargetRepositoriesRefused)
+// reports a repository target for a profile served from a github-installations secret when
+// the profile lists no repositories or the target names only a subset for the account.
+// The message names the account and any repositories the profile lists for that account.
 //
 // 422 PROFILE_MINT_REFUSED is a scope the minter refused (secrets.ErrMintNarrowingRefused): its
 // permissions cut to what an installation holds leave none but metadata, a bare token of more
@@ -96,7 +96,7 @@ func writeProfileRefusal(w http.ResponseWriter, err error) bool {
 
 // projectAccessUnavailable is the one sentence a session reads for a 503
 // PROJECT_ACCESS_UNAVAILABLE. It names no project: what the K3 client answered names the tag's
-// project key ("dispatch answered /api/v1/projects/PRIV/membership 503"), and the broker names no
+// project key ("dispatch answered /api/v2/projects/PRIV/membership 503"), and the broker names no
 // project to a session, so that text goes to the broker's log alone
 // (writeProjectAccessUnavailable).
 const projectAccessUnavailable = "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers"
@@ -127,15 +127,17 @@ func writePolicyStale(w http.ResponseWriter, op string, err error) bool {
 }
 
 // createRequestBody is POST /v1/requests's exact shape: a signed request object plus optional,
-// unsigned fields: session_id, github_app and replaces. The v8 "secrets"/"reason"/"issue"
+// unsigned fields: session_id, github_app, replaces and fresh_grant. The v8 "secrets"/"reason"/"issue"
 // top-level fields are gone — they now live inside the signed request object itself.
 type createRequestBody struct {
 	// The session's signed request: a compact ES256 JWS, signed with the session's key and
 	// addressed to the broker's public URL, naming the secrets (authorization_details) and the
 	// reason.
 	Request string `json:"request"`
-	// Optional: the agent session to notify if the request expires. The broker uses it to
-	// identify the requester if the enrollment does not record a session id.
+	// Optional: the agent session to notify if the request expires, and the requester's session,
+	// both only where the enrollment does not record a session id, as a person's sign-in on a
+	// machine does not. Where the enrollment records one, that session is notified and identifies
+	// the requester, whatever this names.
 	SessionID *string `json:"session_id"`
 	// Optional: the narrowing of a stored github-app secret an agent-secrets of a release before
 	// --target sends. The request is served as a profile of that secret the profiles file grants
@@ -157,6 +159,9 @@ type createRequestBody struct {
 	// replaced_expires_at, with no request, grant or audit row written.
 	// A broker from before this field refuses it 400 INVALID_REQUEST and requests nothing.
 	Replaces *string `json:"replaces"`
+	// True to create a new request without reusing a live grant or joining a pending request.
+	// The broker refuses this option with replaces or github_app.
+	FreshGrant bool `json:"fresh_grant"`
 }
 
 // lifetimeRefusal is the body of POST /v1/requests's 400 GRANT_REQUIRES_LIFETIME, beside the code
@@ -232,7 +237,8 @@ func reportedSession(sessionID *string) string {
 }
 
 // createRequestResponse is POST /v1/requests's exact wire shape: request_id, state, secrets,
-// grant_id, record_id, approver, lifetime_seconds, coalesced, detail, approve_url — nothing else.
+// grant_id, record_id, approver, lifetime_seconds, coalesced, fresh_grant, detail, approve_url,
+// judge_deciding.
 // requests.Request itself carries additional fields (decided_at, decided_by) this route's contract
 // does not define, so the handler below builds this dedicated response rather than marshaling the
 // Request it gets back from Machine.Create directly.
@@ -263,6 +269,8 @@ type createRequestResponse struct {
 	LifetimeSeconds *int `json:"lifetime_seconds"`
 	// True when the request joined an identical pending request of the same session.
 	Coalesced bool `json:"coalesced,omitempty"`
+	// True when the broker committed a new request in response to fresh_grant.
+	FreshGrant bool `json:"fresh_grant,omitempty"`
 	// The broker's one sentence about why it denied the request: the secret that refused it and
 	// the rule that did, as "GCLOUD_DEMO: requester-not-listed", several joined with "; ". Null
 	// when the broker recorded none — every request it did not deny, and a denial whose rule it
@@ -282,9 +290,19 @@ type createRequestResponse struct {
 // createRequest requests secrets for the proof-verified caller, never for an enrollment named in
 // the body: a session may only ever request secrets for itself. The request object itself (not
 // this handler) names the secrets, the reason, and — implicitly, via the policy — the approver.
+//
+// A google-session secret is checked before any row is written. One this deployment cannot sign for
+// is 502 MINT_FAILED, as at a release: its one line is requests.MintFailedMessage, which the check
+// wrote, and the answer names the secret and never its stored value or a key version. A request
+// whose caller went away first (context.Canceled) is 503 REQUEST_ENDED, writes no line and is
+// counted cancelled, as a release is.
 func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	var body createRequestBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
+		return
+	}
+	if body.FreshGrant && (body.Replaces != nil || body.GitHubApp != nil) {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "fresh_grant cannot be combined with replaces or github_app")
 		return
 	}
 	var req requests.Request
@@ -305,6 +323,8 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		req, err = s.deps.Machine.CreateNarrowed(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
 	case body.Replaces != nil:
 		req, err = s.deps.Machine.CreateReplacing(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), replaces)
+	case body.FreshGrant:
+		req, err = s.deps.Machine.CreateFresh(r.Context(), principal, body.Request, derefOr(body.SessionID, ""))
 	default:
 		req, err = s.deps.Machine.Create(r.Context(), principal, body.Request, derefOr(body.SessionID, ""))
 	}
@@ -322,6 +342,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		return
 	case errors.Is(err, requests.ErrMixedApprovers):
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())
+		return
+	case errors.Is(err, requests.ErrDuplicateGoogleAccount):
+		writeError(w, http.StatusBadRequest, "DUPLICATE_GOOGLE_ACCOUNT", err.Error())
 		return
 	case errors.As(err, &bounded):
 		writeLifetimeRefusal(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error(), bounded.MaxSeconds)
@@ -368,6 +391,15 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		return
 	case writeMemberKindUncheckable(w, "the secret request", err):
 		return
+	// The next two take only what would otherwise be the broker's own failure below, so every
+	// refusal above keeps its answer.
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
+		answer.FromWriter(w).NoteCallerEnded()
+		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before it was decided; send it again")
+		return
+	case errors.Is(err, requests.ErrMintFailed):
+		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())
+		return
 	case err != nil:
 		writeInternal(w, "create request", err)
 		return
@@ -381,6 +413,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		Approver:        req.Approver,
 		LifetimeSeconds: req.LifetimeSeconds,
 		Coalesced:       req.Coalesced,
+		FreshGrant:      req.FreshGrant,
 		Detail:          req.Detail,
 		ApproveURL:      s.pendingApproveURL(req),
 		JudgeDeciding:   req.JudgeDeciding,
@@ -392,7 +425,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 type requestDecision struct {
 	// Who decided it: the approver's login, "session:<enrollment id>" (the session cancelled it),
 	// "launcher:<credential id>" (its launcher ended the session, or its operator ended its machine
-	// login from one of their machines) or "broker" (the session's lease lapsed).
+	// login from one of their machines), "operator:<account>" (the operator of the NATS auth service
+	// ended the sign-in or the machine login that the session came from) or "broker" (the session's
+	// lease lapsed).
 	By string `json:"by"`
 	// When it was decided.
 	At time.Time `json:"at"`
@@ -485,6 +520,12 @@ type grantValuesResponse struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 	// Each granted name's value, read fresh from the secret store.
 	Values map[string]string `json:"values"`
+	// For each name in "values" whose value the broker minted, when that value stops working,
+	// where the broker knows it. For a github-installations secret it is when the broker stops
+	// serving the stored token, 20 minutes before that token ends. It is not the grant's
+	// "expires_at": a value read before the grant ends works until its own time here. Absent when
+	// no value has one.
+	ValueExpiresAt map[string]time.Time `json:"value_expires_at,omitempty"`
 	// For each GitHub profile whose permissions this release cut to what an installation holds,
 	// by profile name and then account, every entry the cut left out: "<permission>" for a
 	// permission the installation holds none of, "<permission>:<level>" for one it holds at a
@@ -517,7 +558,7 @@ const requestWaitStep = 500 * time.Millisecond
 // exactly as for an id no request has when the request touches a private project the session
 // cannot see, whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE when Dispatch could not say
 // (requests.Machine.HideRequestFromSession), so NOT_YOURS says only that a request exists in a
-// project the caller sees.
+// project the caller sees. A read that waited is checked so again when its wait ends.
 // With ?wait=N, N a whole number of seconds from 1 to record.MaxRequestWaitSeconds, it holds the
 // read while the request is pending (readHeld) and answers the first state that is not pending, or
 // pending once N seconds have passed since the request reached the broker
@@ -566,12 +607,12 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, principal r
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
-	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		writeProjectAccessUnavailable(w, "read request", err)
-		return
 	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && s.clock.Now().Before(deadline.Add(requestWaitStep)):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the read finished; send it again")
+		return
+	case errors.Is(err, requests.ErrProjectAccessUnavailable):
+		writeProjectAccessUnavailable(w, "read request", err)
 		return
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read request", err)
@@ -624,8 +665,9 @@ func requestWait(w http.ResponseWriter, raw string) (time.Duration, bool) {
 // pending: that ends the hold too, so the caller learns at once who decides it now and where. A
 // deadline already passed is the one read. The owner is checked at every step, so a request that
 // moves to an enrollment of another owner while the read is held is refused at the next step, as a
-// new read of it is. Any other error is the store's, or ctx's when ctx ended first, which stops the
-// step it waited on.
+// new read of it is. A read that waited reads the session rule once more before it answers or
+// refuses, since its session can have lost the request's project while it waited. Any other error is
+// the store's, or ctx's when ctx ended first, which stops the step it waited on.
 func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline time.Time) (requests.Request, error) {
 	if err := s.deps.Machine.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
 		return requests.Request{}, err
@@ -634,20 +676,25 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 	if err != nil {
 		return requests.Request{}, fmt.Errorf("read the caller's owner: %v", err)
 	}
-	first, heldByJudge := true, false
+	waited, heldByJudge := false, false
 	for {
 		owner, state, judging, err := s.deps.Machine.OwnerAndState(ctx, id)
 		if err != nil {
 			return requests.Request{}, err
 		}
-		if owner != caller {
-			return requests.Request{}, requests.ErrNotOwner
-		}
-		if first {
-			first, heldByJudge = false, judging
+		if !waited {
+			heldByJudge = judging
 		}
 		left := deadline.Sub(s.clock.Now())
-		if state != "pending" || left <= 0 || (heldByJudge && !judging) {
+		if owner != caller || state != "pending" || left <= 0 || (heldByJudge && !judging) {
+			if waited {
+				if err := s.deps.Machine.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
+					return requests.Request{}, err
+				}
+			}
+			if owner != caller {
+				return requests.Request{}, requests.ErrNotOwner
+			}
 			return s.deps.Machine.Get(ctx, id)
 		}
 		step := s.clock.NewTimer(min(requestWaitStep, left))
@@ -656,6 +703,7 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 			step.Stop()
 			return requests.Request{}, ctx.Err()
 		case <-step.C():
+			waited = true
 		}
 	}
 }
@@ -718,17 +766,20 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	writeJSON(w, http.StatusOK, stateResponse{State: "cancelled"})
 }
 
-// grantValues releases a live grant's values to the session that holds it (requests.Machine.Values):
-// every other session is 403 NOT_YOURS, but before that owner check a session other than the
-// holder is answered 403 GRANT_NOT_LIVE exactly as for an id no grant has when the grant touches a
-// private project the session cannot see, and 503 PROJECT_ACCESS_UNAVAILABLE, releasing nothing,
-// when Dispatch could not say. A stored secret under a proxy block of kind dpop is answered 403
-// MINTED_ONLY, releasing nothing: the refusal is the policy's, never a fault of the broker's. A
-// release whose caller went away before it finished (context.Canceled), so that a mint or a read
-// of the store failed on that end, is 503 REQUEST_ENDED, writes no line and is counted
-// cancelled, as a reread and a held read are: it says nothing of the broker, the store or the
-// upstream. One that passed the request bound (context.DeadlineExceeded) waited on a store or an
-// upstream too slow to answer, which is a failure: it keeps its line and is counted failed.
+// grantValues releases a live grant's values to the session that holds it
+// (requests.Machine.Values): every other session is 403 NOT_YOURS, but before that owner check a
+// session other than the holder is answered 403 GRANT_NOT_LIVE exactly as for an id no grant has
+// when the grant touches a private project the session cannot see, and 503
+// PROJECT_ACCESS_UNAVAILABLE, releasing nothing, when Dispatch could not say. A stored secret under
+// a proxy block of kind dpop is answered 403 MINTED_ONLY, releasing nothing: the refusal is the
+// policy's, never a fault of the broker's. A release that took longer than requests.CheckLife is
+// checked again before it answers, its hold step included (recheckHold), and refused as that step
+// refuses, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. A release whose caller went away before it
+// finished (context.Canceled), so that a mint or a read of the store failed on that end, is 503
+// REQUEST_ENDED, writes no line and is counted cancelled, as a reread and a held read are: it says
+// nothing of the broker, the store or the upstream. One that passed the request bound
+// (context.DeadlineExceeded) waited on a store or an upstream too slow to answer, which is a
+// failure: it keeps its line and is counted failed.
 func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	enrollmentID := principal.Enrollment
 	id, ok := pathUUID(w, r, "id", "GRANT_ID_INPUT", "grant")
@@ -739,9 +790,11 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_RELEASE") {
 		return
 	}
-	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason}
+	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason,
+		CheckedAt: answer.FromContext(r.Context()).Arrived(s.clock), Recheck: s.recheckHold}
 	var release requests.Release
 	var err error
+	var held heldAgain
 	var narrowing *requests.GitHubAppNarrowing
 	if body.GitHubApp != nil {
 		asked, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
@@ -778,6 +831,15 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
 		return
+	case errors.As(err, &held):
+		writeVerdictRefusal(w, held.Verdict)
+		return
+	case errors.Is(err, requests.ErrAccountTokenLive):
+		writeError(w, http.StatusConflict, "ACCOUNT_TOKEN_LIVE", err.Error())
+		return
+	case errors.Is(err, requests.ErrAccountTokenPending):
+		writeError(w, http.StatusConflict, "ACCOUNT_TOKEN_PENDING", err.Error())
+		return
 	case errors.Is(err, requests.ErrMintFailed):
 		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())
 		return
@@ -794,14 +856,20 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if values == nil {
 		values = map[string]string{}
 	}
+	response := grantValuesResponse{ExpiresAt: release.Expires, Values: values, ValueExpiresAt: release.ValueExpires}
 	if narrowing != nil {
-		writeJSON(w, http.StatusOK, grantValuesResponse{ExpiresAt: release.Expires, Values: values,
-			GitHubApp: &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}})
-		return
+		response.GitHubApp = &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}
+	} else {
+		response.GitHubLeftOut = release.GitHubLeftOut
+		response.Locations = release.Locations
+		response.Airlock = airlockReleaseOf(release.Airlock)
 	}
-	answer := grantValuesResponse{ExpiresAt: release.Expires, Values: values, GitHubLeftOut: release.GitHubLeftOut, Locations: release.Locations}
-	answer.Airlock = airlockReleaseOf(release.Airlock)
-	writeJSON(w, http.StatusOK, answer)
+	if err := writeJSON(w, http.StatusOK, response); err != nil {
+		for account, expiry := range release.GoogleAccountHolds {
+			slog.Warn("broker: grant values response write failed, and the Google account is held until the token expires",
+				"grant", id, "account", account, "expires_at", expiry.UTC().Format(time.RFC3339Nano))
+		}
+	}
 }
 
 // revokeGrant ends a grant for the session that holds it — session proof only, per the shared

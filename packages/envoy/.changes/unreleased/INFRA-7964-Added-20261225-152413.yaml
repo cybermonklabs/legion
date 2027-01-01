@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v2/merge-bot/target-reports` reads the test results and selection of an accepted build-service staging run.
+  Each report carries the member heads, the test cases, the tags' `external` flag and whether Bazel reused the result from its cache.
+  A build-blocked test names its failure, and a test whose output is missing has no result.
+  The merge bot can use only a complete batch from the exact accepted run to prove a member's check.
+time: 2026-12-25T15:24:13Z
+custom:
+  Issue: INFRA-7964

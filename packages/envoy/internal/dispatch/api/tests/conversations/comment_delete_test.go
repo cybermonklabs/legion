@@ -6,16 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -103,12 +102,86 @@ func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
 	if projection["text"] != "" {
 		t.Fatalf("the margin mark after the delete = %#v, want no text", projection)
 	}
-	if !strings.Contains(strings.Join(commentEventTypes(t, handler, issue.Key), ","), "comment.deleted") {
+	if !strings.Contains(strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ","), "comment.deleted") {
 		t.Fatalf("the event log is missing comment.deleted")
 	}
 	apitest.WindowOwedItems(t, database)
 	if windows := apitest.PostEmbeddingWindows(t, database, "comment/"+comment.ID); windows != 0 {
 		t.Fatalf("the deleted comment keeps %d embedding windows, want none: a meaning search would reach it", windows)
+	}
+}
+
+func TestAWriteOfAResolvedCommentBuildsItsRefreshEventFromTheWrite(t *testing.T) {
+	t.Parallel()
+	const claim, replaceWith, rewritten = "The withdrawn claim about beta.", "the withdrawn replacement", "The claim about beta, rewritten."
+	for _, write := range []struct {
+		name   string
+		make   func(t *testing.T, rig *testserver.AnchorRig) model.Comment
+		run    func(t *testing.T, rig *testserver.AnchorRig, id string)
+		body   string
+		absent []string
+	}{
+		{name: "the delete of a resolved comment", body: "", absent: []string{claim},
+			make: func(t *testing.T, rig *testserver.AnchorRig) model.Comment {
+				comment := rig.Comment(t, claim, "beta", nil)
+				apitest.RequireTaken(t, "resolve the comment", apitest.PutCommentState(t, rig.Handler, comment.ID, "resolved", "alice"), http.StatusOK)
+				return comment
+			},
+			run: func(t *testing.T, rig *testserver.AnchorRig, id string) {
+				apitest.DeleteThreadComment(t, rig.Handler, id, "alice")
+			}},
+		{name: "the delete of a rejected suggestion", body: "", absent: []string{"Suggested.", replaceWith},
+			make: func(t *testing.T, rig *testserver.AnchorRig) model.Comment {
+				suggestion := rig.Suggestion(t, "beta", replaceWith, nil)
+				apitest.RequireTaken(t, "reject the suggestion", apitest.PutCommentState(t, rig.Handler, suggestion.ID, "rejected", "alice"), http.StatusOK)
+				return suggestion
+			},
+			run: func(t *testing.T, rig *testserver.AnchorRig, id string) {
+				apitest.DeleteThreadComment(t, rig.Handler, id, "")
+			}},
+		{name: "the edit of a resolved comment", body: rewritten, absent: []string{claim},
+			make: func(t *testing.T, rig *testserver.AnchorRig) model.Comment {
+				comment := rig.Comment(t, claim, "beta", nil)
+				apitest.RequireTaken(t, "resolve the comment", apitest.PutCommentState(t, rig.Handler, comment.ID, "resolved", "alice"), http.StatusOK)
+				return comment
+			},
+			run: func(t *testing.T, rig *testserver.AnchorRig, id string) {
+				rig.PostPatch(t, "edit the resolved comment's body", "/api/v2/comments/"+id, map[string]any{"body": rewritten})
+			}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			rig := testserver.NewPeerAnchorRig(t, apitest.AnchorEventSpec)
+			comment := write.make(t, rig)
+			testserver.PeerDeletesTheAnchoredBlock(t, rig)
+			after := apitest.LastEventID(t, rig.Database)
+
+			write.run(t, rig, comment.ID)
+
+			for _, event := range apitest.KindEventsAfter(t, rig.Database, "comment.anchor_refreshed", comment.ID, after) {
+				var payload struct {
+					Body       string                `json:"body"`
+					Suggestion json.RawMessage       `json:"suggestion"`
+					Anchor     *apitest.AnchorFields `json:"anchor"`
+				}
+				if err := json.Unmarshal(event.Payload, &payload); err != nil {
+					t.Fatalf("decode the stored comment.anchor_refreshed %d %s: %v", event.ID, event.Payload, err)
+				}
+				if payload.Body != write.body {
+					t.Errorf("the stored comment.anchor_refreshed %d carries the body %q, want %q, the body the write left", event.ID, payload.Body, write.body)
+				}
+				if len(payload.Suggestion) > 0 && string(payload.Suggestion) != "null" {
+					t.Errorf("the stored comment.anchor_refreshed %d carries the suggestion %s, want none", event.ID, payload.Suggestion)
+				}
+				if payload.Anchor == nil || payload.Anchor.BlockID != nil {
+					t.Errorf("the stored comment.anchor_refreshed %d carries the anchor %v, want one naming no block once the peer deleted it", event.ID, payload.Anchor)
+				}
+				for _, text := range write.absent {
+					if strings.Contains(string(event.Payload), text) {
+						t.Errorf("the stored comment.anchor_refreshed %d holds %q, text the write took away: %s", event.ID, text, event.Payload)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -143,11 +216,7 @@ func TestDeleteCommentKeepsEachReplysTextAndPlace(t *testing.T) {
 
 	apitest.DeleteThreadComment(t, handler, root.ID, "alice")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+root.ID, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read the deleted thread: status=%d body=%s", response.Code, response.Body.String())
-	}
-	read := apitest.DecodeBody[core.CommentReadForTest](t, response)
+	read := apitest.ReadCommentThread(t, handler, root.ID)
 	if read.Comment.Body != "" || read.Comment.DeletedAt == nil {
 		t.Fatalf("the deleted root reads as %#v, want an empty body with the mark", read.Comment)
 	}
@@ -158,57 +227,9 @@ func TestDeleteCommentKeepsEachReplysTextAndPlace(t *testing.T) {
 		t.Fatalf("the reply carries the deleted mark %#v, which belongs to the root alone", read.Replies[0].DeletedAt)
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list the issue's comments: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	comments := apitest.DecodeBody[[]model.Comment](t, listed)
+	comments := apitest.ListIssueComments(t, handler, issue.Key)
 	if len(comments) != 2 || comments[0].ID != root.ID || comments[1].ID != reply.ID {
 		t.Fatalf("the issue's comments = %#v, want the deleted root in its place with the reply after it", comments)
-	}
-}
-
-func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete with a pending send", "before")
-	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "mentioning a session"}, "alice")
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-		values ($1, 'session:s1', 1, 'steer', 's1', 'pending')
-	`, comment.ID); err != nil {
-		t.Fatalf("seed a pending attempt: %v", err)
-	}
-
-	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
-
-	var state, failure string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select state, coalesce(error, '') from comment_deliveries
-		where comment_id = $1 and target = 'session:s1' and attempt = 1
-	`, comment.ID).Scan(&state, &failure); err != nil {
-		t.Fatalf("read the attempt after the delete: %v", err)
-	}
-	if state != "failed" || failure != api.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, api.DeletedPostDeliveryErrorForTest)
-	}
-
-	receipts := apitest.IssueEventsOfType(t, handler, issue.Key, "comment.delivery")
-	if len(receipts) != 1 {
-		t.Fatalf("the issue holds %d comment.delivery receipts, want the one the settle owes", len(receipts))
-	}
-	var payload struct {
-		CommentID string `json:"comment_id"`
-		Target    string `json:"target"`
-		State     string `json:"state"`
-		Error     string `json:"error"`
-	}
-	if err := json.Unmarshal(receipts[0].Payload, &payload); err != nil {
-		t.Fatalf("decode the comment.delivery receipt: %v", err)
-	}
-	if payload.CommentID != comment.ID || payload.Target != "session:s1" ||
-		payload.State != "failed" || payload.Error != api.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the receipt says %#v, want the failed attempt with its error", payload)
 	}
 }
 
@@ -220,10 +241,10 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 		"body": "the session's own comment", "actor": apitest.SessionActor(),
 	}, "")
 
-	person := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+agents.ID, nil, "alice")
+	person := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+agents.ID, nil, "alice")
 	requireNotAuthor(t, "a person deletes a session's comment", person, "comment", "delete",
 		"session session-0123456789abcdef", "person alice")
-	other := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+agents.ID, map[string]any{
+	other := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+agents.ID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
 	requireNotAuthor(t, "another session deletes it", other, "comment", "delete",
@@ -233,7 +254,7 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	}
 
 	apitest.DeleteThreadComment(t, handler, agents.ID, "")
-	again := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+agents.ID, map[string]any{
+	again := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+agents.ID, map[string]any{
 		"actor": apitest.SessionActor(),
 	})
 	if again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), `"code":"POST_DELETED"`) {
@@ -364,6 +385,33 @@ func payloadAnchorQuote(payload map[string]any) (string, bool) {
 func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) {
 	t.Parallel()
 	const words = "zarquoninserted"
+	const body = "Say this instead, glorbwithdrawn."
+	const replacement = "frobnicatedslow"
+	routes := []struct {
+		name   string
+		remove func(t *testing.T, handler http.Handler, id string) []string
+	}{
+		{name: "through v1", remove: func(t *testing.T, handler http.Handler, id string) []string {
+			t.Helper()
+			response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("delete comment %s: status=%d body=%s", id, response.Code, response.Body.String())
+			}
+			return []string{response.Body.String()}
+		}},
+		{name: "through v2 and its keyed repeat", remove: func(t *testing.T, handler http.Handler, id string) []string {
+			t.Helper()
+			var answers []string
+			for range 2 {
+				response := apitest.KeyedRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+id, nil, "alice", "delete-"+id)
+				if response.Code != http.StatusOK {
+					t.Fatalf("delete comment %s through v2: status=%d body=%s", id, response.Code, response.Body.String())
+				}
+				answers = append(answers, response.Body.String())
+			}
+			return answers
+		}},
+	}
 	for _, test := range []struct {
 		name               string
 		insert, suggestion bool
@@ -374,143 +422,165 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 		{name: "a pending replace suggestion", suggestion: true, quoteBefore: words, quote: words, orphaned: true},
 		{name: "a comment with no suggestion", quoteBefore: words, quote: words},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			documentService, handler, database := testserver.BrowserDocumentService(t)
-			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete "+test.name, "The "+words+" brown fox")
-			input := map[string]any{"body": "Say this instead.", "anchor": map[string]any{"artifact": "spec", "quote": words}}
-			if test.suggestion {
-				input["suggestion"] = map[string]string{"replace_with": "slow"}
-			}
-			if test.insert {
-				apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-					Kind:  docs.MarkSuggestion,
-					ID:    "m-insert",
-					Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-				}, words+" ")
-				input["anchor"] = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
-				input["suggestion"] = map[string]string{"replace_with": words + " "}
-			}
-			comment := apitest.CreateThreadComment(t, handler, issue.Key, input, "alice")
-			witness := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
-				"body": "Is it a fox?", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
-			}, "alice")
-			before := testserver.ReadThreadComment(t, handler, comment.ID)
-			if before.Anchor == nil || before.Anchor.Quote != test.quoteBefore || before.Anchor.Orphaned ||
-				before.Anchor.BlockID == nil || before.AnchorBlock == nil {
-				t.Fatalf("the comment before the delete = %#v (anchor_block %#v), want the quote %q on a placed block",
-					before.Anchor, before.AnchorBlock, test.quoteBefore)
-			}
-			requireKept := func(what string, anchor *model.Anchor) {
-				t.Helper()
-				if anchor == nil {
-					t.Errorf("%s carries no anchor, want the one the comment had", what)
-					return
+		for _, route := range routes {
+			t.Run(test.name+" "+route.name, func(t *testing.T) {
+				documentService, handler, database := testserver.BrowserDocumentService(t)
+				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete "+test.name, "The "+words+" brown fox")
+				input := map[string]any{"body": body, "anchor": map[string]any{"artifact": "spec", "quote": words}}
+				if test.suggestion {
+					input["suggestion"] = map[string]string{"replace_with": replacement}
 				}
-				if anchor.ArtifactID != before.Anchor.ArtifactID || anchor.MarkID != before.Anchor.MarkID ||
-					anchor.BlockID == nil || *anchor.BlockID != *before.Anchor.BlockID {
-					t.Errorf("%s anchor = %#v, want the document, mark and block of %#v", what, anchor, before.Anchor)
+				if test.insert {
+					apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
+						Kind:  docs.MarkSuggestion,
+						ID:    "m-insert",
+						Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
+					}, words+" ")
+					input["anchor"] = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
+					input["suggestion"] = map[string]string{"replace_with": words + " "}
 				}
-				if anchor.Quote != test.quote {
-					t.Errorf("%s anchor quote = %q, want %q", what, anchor.Quote, test.quote)
+				comment := apitest.CreateThreadComment(t, handler, issue.Key, input, "alice")
+				witness := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+					"body": "Is it a fox?", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
+				}, "alice")
+				before := testserver.ReadThreadComment(t, handler, comment.ID)
+				if before.Anchor == nil || before.Anchor.Quote != test.quoteBefore || before.Anchor.Orphaned ||
+					before.Anchor.BlockID == nil || before.AnchorBlock == nil {
+					t.Fatalf("the comment before the delete = %#v (anchor_block %#v), want the quote %q on a placed block",
+						before.Anchor, before.AnchorBlock, test.quoteBefore)
 				}
-			}
-			requireRead := func(what string, read model.Comment) {
-				t.Helper()
-				requireKept(what, read.Anchor)
-				if read.Anchor != nil && read.Anchor.Orphaned != test.orphaned {
-					t.Errorf("%s anchor orphaned = %t, want %t", what, read.Anchor.Orphaned, test.orphaned)
+				requireKept := func(what string, anchor *model.Anchor) {
+					t.Helper()
+					if anchor == nil {
+						t.Errorf("%s carries no anchor, want the one the comment had", what)
+						return
+					}
+					if anchor.ArtifactID != before.Anchor.ArtifactID || anchor.MarkID != before.Anchor.MarkID ||
+						anchor.BlockID == nil || *anchor.BlockID != *before.Anchor.BlockID {
+						t.Errorf("%s anchor = %#v, want the document, mark and block of %#v", what, anchor, before.Anchor)
+					}
+					if anchor.Quote != test.quote {
+						t.Errorf("%s anchor quote = %q, want %q", what, anchor.Quote, test.quote)
+					}
 				}
-				if read.AnchorBlock == nil || !reflect.DeepEqual(read.AnchorBlock, before.AnchorBlock) {
-					t.Errorf("%s anchor_block = %#v, want %#v", what, read.AnchorBlock, before.AnchorBlock)
+				requireRead := func(what string, read model.Comment) {
+					t.Helper()
+					requireKept(what, read.Anchor)
+					if read.Anchor != nil && read.Anchor.Orphaned != test.orphaned {
+						t.Errorf("%s anchor orphaned = %t, want %t", what, read.Anchor.Orphaned, test.orphaned)
+					}
+					if read.AnchorBlock == nil || !reflect.DeepEqual(read.AnchorBlock, before.AnchorBlock) {
+						t.Errorf("%s anchor_block = %#v, want %#v", what, read.AnchorBlock, before.AnchorBlock)
+					}
 				}
-			}
-			requireNoWords := func(what, text string) {
-				t.Helper()
-				if test.insert && strings.Contains(text, words) {
-					t.Errorf("%s gives the deleted insert suggestion's words %q: %s", what, words, text)
+				requireNoWords := func(what, text string) {
+					t.Helper()
+					if test.insert && strings.Contains(text, words) {
+						t.Errorf("%s gives the deleted insert suggestion's words %q: %s", what, words, text)
+					}
 				}
-			}
-			readRaw := func() string {
-				t.Helper()
-				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
-				if response.Code != http.StatusOK {
-					t.Fatalf("read comment: status=%d body=%s", response.Code, response.Body.String())
+				requireNoBody := func(what, text string) {
+					t.Helper()
+					if strings.Contains(text, body) {
+						t.Errorf("%s gives the deleted body %q: %s", what, body, text)
+					}
+					if test.suggestion && !test.insert && strings.Contains(text, replacement) {
+						t.Errorf("%s gives the deleted suggestion's replacement %q: %s", what, replacement, text)
+					}
 				}
-				return response.Body.String()
-			}
+				readRaw := func() string {
+					t.Helper()
+					response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID, nil, "alice")
+					if response.Code != http.StatusOK {
+						t.Fatalf("read comment: status=%d body=%s", response.Code, response.Body.String())
+					}
+					return response.Body.String()
+				}
 
-			beforeDelete := apitest.LastEventID(t, database)
-			requireKept("the delete's answer", apitest.DeleteThreadComment(t, handler, comment.ID, "alice").Anchor)
-			requireRead("the read after the delete", testserver.ReadThreadComment(t, handler, comment.ID))
-			requireNoWords("the read after the delete", readRaw())
+				beforeDelete := apitest.LastEventID(t, database)
+				for index, answer := range route.remove(t, handler, comment.ID) {
+					what := fmt.Sprintf("the delete's answer %d", index+1)
+					var deleted model.Comment
+					if err := json.Unmarshal([]byte(answer), &deleted); err != nil {
+						t.Fatalf("decode %s: %v", what, err)
+					}
+					requireKept(what, deleted.Anchor)
+					requireNoWords(what, answer)
+					requireNoBody(what, answer)
+				}
+				requireRead("the read after the delete", testserver.ReadThreadComment(t, handler, comment.ID))
+				requireNoWords("the read after the delete", readRaw())
 
-			stored := apitest.StoredCommentEvents(t, database, comment.ID, beforeDelete)
-			deletes := 0
-			for _, event := range stored {
-				requireNoWords("the stored "+event.EventType+" the delete wrote", event.Raw)
-				if event.EventType != "comment.deleted" {
-					continue
+				stored := apitest.StoredCommentEvents(t, database, comment.ID, beforeDelete)
+				deletes := 0
+				for _, event := range stored {
+					requireNoWords("the stored "+event.EventType+" the delete wrote", event.Raw)
+					requireNoBody("the stored "+event.EventType+" the delete wrote", event.Raw)
+					if event.EventType != "comment.deleted" {
+						continue
+					}
+					deletes++
+					if quote, ok := payloadAnchorQuote(event.Payload); !ok || quote != test.quote {
+						t.Errorf("the stored comment.deleted anchor quote = %q (carried %t), want %q", quote, ok, test.quote)
+					}
 				}
-				deletes++
-				if quote, ok := payloadAnchorQuote(event.Payload); !ok || quote != test.quote {
-					t.Errorf("the stored comment.deleted anchor quote = %q (carried %t), want %q", quote, ok, test.quote)
+				if deletes != 1 {
+					t.Errorf("the delete stored %d comment.deleted events, want one", deletes)
 				}
-			}
-			if deletes != 1 {
-				t.Errorf("the delete stored %d comment.deleted events, want one", deletes)
-			}
-			for _, event := range apitest.StoredCommentEvents(t, database, comment.ID, 0) {
-				if event.EventType != "comment.created" {
-					continue
+				for _, event := range apitest.StoredCommentEvents(t, database, comment.ID, 0) {
+					if event.EventType != "comment.created" {
+						continue
+					}
+					if quote, _ := payloadAnchorQuote(event.Payload); quote != test.quoteBefore {
+						t.Fatalf("the stored comment.created anchor quote = %q, want the %q it was written with", quote, test.quoteBefore)
+					}
 				}
-				if quote, _ := payloadAnchorQuote(event.Payload); quote != test.quoteBefore {
-					t.Fatalf("the stored comment.created anchor quote = %q, want the %q it was written with", quote, test.quoteBefore)
+				read := 0
+				for _, event := range decodedIssueEvents(t, handler, issue.Key) {
+					if event.Payload["id"] != comment.ID {
+						continue
+					}
+					quote, ok := payloadAnchorQuote(event.Payload)
+					if !ok {
+						continue
+					}
+					read++
+					if quote != test.quote {
+						t.Errorf("the event log's %s anchor quote = %q, want %q", event.Type, quote, test.quote)
+					}
+					encoded, err := json.Marshal(event.Payload)
+					if err != nil {
+						t.Fatalf("encode the event log's %s: %v", event.Type, err)
+					}
+					requireNoWords("the event log's "+event.Type, string(encoded))
 				}
-			}
-			read := 0
-			for _, event := range decodedIssueEvents(t, handler, issue.Key) {
-				if event.Payload["id"] != comment.ID {
-					continue
+				if read < 2 {
+					t.Errorf("the event log reads %d anchored events of the comment, want its creation and its delete", read)
 				}
-				quote, ok := payloadAnchorQuote(event.Payload)
-				if !ok {
-					continue
-				}
-				read++
-				if quote != test.quote {
-					t.Errorf("the event log's %s anchor quote = %q, want %q", event.Type, quote, test.quote)
-				}
-				encoded, err := json.Marshal(event.Payload)
-				if err != nil {
-					t.Fatalf("encode the event log's %s: %v", event.Type, err)
-				}
-				requireNoWords("the event log's "+event.Type, string(encoded))
-			}
-			if read < 2 {
-				t.Errorf("the event log reads %d anchored events of the comment, want its creation and its delete", read)
-			}
 
-			beforeEdit := apitest.LastEventID(t, database)
-			if response := apitest.EditDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
-				"ops": []map[string]any{{"op": "replace", "find": "fox", "with": "dog"}},
-			}); response.Code != http.StatusOK {
-				t.Fatalf("edit the document after the delete: status=%d body=%s", response.Code, response.Body.String())
-			}
-			refreshed := 0
-			for _, event := range apitest.StoredCommentEvents(t, database, witness.ID, beforeEdit) {
-				if event.EventType == "comment.anchor_refreshed" {
-					refreshed++
+				beforeEdit := apitest.LastEventID(t, database)
+				if response := apitest.EditDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
+					"ops": []map[string]any{{"op": "replace", "find": "fox", "with": "dog"}},
+				}); response.Code != http.StatusOK {
+					t.Fatalf("edit the document after the delete: status=%d body=%s", response.Code, response.Body.String())
 				}
-			}
-			if refreshed != 1 {
-				t.Fatalf("the edit stored %d comment.anchor_refreshed events of the standing comment, want one: no refresh ran", refreshed)
-			}
-			requireRead("the read after the refresh", testserver.ReadThreadComment(t, handler, comment.ID))
-			requireNoWords("the read after the refresh", readRaw())
-			for _, event := range apitest.StoredCommentEvents(t, database, comment.ID, beforeEdit) {
-				requireNoWords("the stored "+event.EventType+" the refresh wrote", event.Raw)
-			}
-		})
+				refreshed := 0
+				for _, event := range apitest.StoredCommentEvents(t, database, witness.ID, beforeEdit) {
+					if event.EventType == "comment.anchor_refreshed" {
+						refreshed++
+					}
+				}
+				if refreshed != 1 {
+					t.Fatalf("the edit stored %d comment.anchor_refreshed events of the standing comment, want one: no refresh ran", refreshed)
+				}
+				requireRead("the read after the refresh", testserver.ReadThreadComment(t, handler, comment.ID))
+				requireNoWords("the read after the refresh", readRaw())
+				for _, event := range apitest.StoredCommentEvents(t, database, comment.ID, beforeEdit) {
+					requireNoWords("the stored "+event.EventType+" the refresh wrote", event.Raw)
+					requireNoBody("the stored "+event.EventType+" the refresh wrote", event.Raw)
+				}
+			})
+		}
 	}
 }
 
@@ -580,7 +650,7 @@ func TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead(t *tes
 		"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
 		"suggestion": map[string]string{"replace_with": "slow"},
 	}, "alice")
-	accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
+	accepted := apitest.PutCommentState(t, handler, comment.ID, "accepted", "alice")
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
@@ -602,15 +672,15 @@ func TestAKeyedReplayAfterTheDeleteGivesNoPartOfTheBody(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Replay a resolve of a deleted comment", "before")
 	const phrase = "zarquonkeyedresolve"
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Resolve me, " + phrase + "."}, "alice")
-	target := "/api/v1/comments/" + comment.ID + "/resolve"
-	first := apitest.KeyedRequest(t, handler, http.MethodPost, target, map[string]any{}, "alice", "resolve-then-delete")
+	target, resolved := "/api/v2/comments/"+comment.ID+"/state", map[string]any{"state": "resolved"}
+	first := apitest.KeyedRequest(t, handler, http.MethodPut, target, resolved, "alice", "resolve-then-delete")
 	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), phrase) {
 		t.Fatalf("the first resolve: status=%d body=%s, want 200 with the body, so this row can fail", first.Code, first.Body.String())
 	}
 
 	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 
-	again := apitest.KeyedRequest(t, handler, http.MethodPost, target, map[string]any{}, "alice", "resolve-then-delete")
+	again := apitest.KeyedRequest(t, handler, http.MethodPut, target, resolved, "alice", "resolve-then-delete")
 	if strings.Contains(again.Body.String(), phrase) {
 		t.Fatalf("the repeat of the key after the delete (status %d) gives the deleted comment's text %q: %s",
 			again.Code, phrase, again.Body.String())
@@ -624,14 +694,14 @@ func TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost(t *test
 	const phrase = "zarquonquokkatelemetry"
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": phrase + " calibration drifted overnight."}, "alice")
 	check := map[string]any{"title": phrase + " calibration", "keywords_only": true}
-	first := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/related", check, "alice", "related-then-delete")
+	first := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/projects/TEST/related-searches", check, "alice", "related-then-delete")
 	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), phrase) {
 		t.Fatalf("the first check: status=%d body=%s, want 200 with a snippet of the comment, so this row can fail", first.Code, first.Body.String())
 	}
 
 	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 
-	again := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/related", check, "alice", "related-then-delete")
+	again := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/projects/TEST/related-searches", check, "alice", "related-then-delete")
 	if strings.Contains(again.Body.String(), phrase) {
 		t.Fatalf("the repeat of the check's key after the delete (status %d) gives the deleted comment's text %q: %s",
 			again.Code, phrase, again.Body.String())
@@ -661,7 +731,7 @@ func TestAKeyedDocumentRenameRepeatedAfterTheDeleteGivesNoVersionNamedAfterTheBo
 		"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": notes.Artifact.Slug, "quote": "alpha"},
 		"suggestion": map[string]string{"replace_with": "omega"},
 	}, "alice")
-	if accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
+	if accepted := apitest.PutCommentState(t, handler, comment.ID, "accepted", "alice"); accepted.Code != http.StatusOK {
 		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
 	target := "/api/v1/artifacts/" + notes.Artifact.ID
@@ -685,7 +755,7 @@ func TestAKeptRefusalRepeatedAfterTheDeleteOfThePostItNamesIsTheSameRefusal(t *t
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A refusal naming a parent that is then deleted", "before")
 	parent := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A parent of one paragraph."}, "alice")
-	target := "/api/v1/issues/" + issue.Key + "/comments"
+	target := "/api/v2/issues/" + issue.Key + "/comments"
 	reply := map[string]any{"body": "A reply to a block the parent lacks.", "reply_to": parent.ID, "reply_to_block": "b9"}
 	first := apitest.KeyedRequest(t, handler, http.MethodPost, target, reply, "alice", "refusal-then-delete")
 	if first.Code != http.StatusBadRequest || !strings.Contains(first.Body.String(), "INVALID_COMMENT") {

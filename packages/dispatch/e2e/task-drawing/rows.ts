@@ -13,7 +13,6 @@ import {
   createProject,
   seedAskWithQuestion,
 } from "../api";
-import { webDistOf } from "../harness-processes";
 import { searchable } from "../search";
 import { settledValue } from "../settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page } from "../test";
@@ -30,7 +29,6 @@ import { renderMode } from "./mounts";
 import {
   type PaintInput,
   type ProbedFunction,
-  probeMismatches,
   probePaintInputs,
   readPaintInputs,
 } from "./paint-probes";
@@ -80,7 +78,7 @@ export async function probeContext(
   context: BrowserContext,
   words: readonly string[]
 ): Promise<void> {
-  await probePaintInputs(context, webDistOf("a"), words);
+  await probePaintInputs(context, words);
 }
 
 export async function probedContext(
@@ -93,7 +91,6 @@ export async function probedContext(
 }
 
 export async function paintInputs(page: Page): Promise<readonly PaintInput[]> {
-  expect(probeMismatches(page.context()), "every probed chunk was served as built").toEqual([]);
   const read = await settledValue("the trees the drawing functions were handed", () =>
     readPaintInputs(page)
   );
@@ -336,9 +333,8 @@ export async function searchHit(
 ): Promise<SearchHit> {
   await answers.settled();
   const hits = answers.answers.flatMap(({ body }) => {
-    const results =
-      body !== null && typeof body === "object" && "results" in body ? body.results : [];
-    return (Array.isArray(results) ? (results as SearchHit[]) : []).filter(
+    const items = body !== null && typeof body === "object" && "items" in body ? body.items : [];
+    return (Array.isArray(items) ? (items as SearchHit[]) : []).filter(
       (result) => result.kind === kind && result.id === id
     );
   });

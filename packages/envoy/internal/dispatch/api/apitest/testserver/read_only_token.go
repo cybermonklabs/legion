@@ -46,8 +46,27 @@ func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, route c
 	return request
 }
 
-func ReadOnlyTable() []core.ApiRouteForTest {
-	return api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))
+// ServedRoutes is the routes the server mounts, composed or package api's alone. It takes a row of
+// package api from the server itself, since the composition binds it to a server with no state.
+func ServedRoutes(served *api.ServerForTest) []core.ApiRouteForTest {
+	table := api.ServerRoutesForTest(served)
+	composed := api.ServerDepsForTest(served).Routes
+	if composed == nil {
+		return table
+	}
+	own := make(map[string]core.ApiRouteForTest, len(table))
+	for _, route := range table {
+		own[route.Method+" "+route.Pattern] = route
+	}
+	routes := make([]core.ApiRouteForTest, len(composed))
+	for index, module := range composed {
+		route, held := own[module.Method()+" "+module.Pattern()]
+		if !held {
+			route = module.Route
+		}
+		routes[index] = route
+	}
+	return routes
 }
 
 type ReadOnlyWalkToken struct {
@@ -83,7 +102,7 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 
 func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
 	if core.ApiRouteColumnsForTest(&route) {
-		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))]
+		return declaredRowReads()[route.RowAddress().Method+" "+route.RowAddress().Pattern]
 	}
 	name := route.Method + " " + route.Pattern
 	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
@@ -98,7 +117,9 @@ func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
 var declaredRowReads = sync.OnceValue(func() map[string]core.ReadEntryForTest {
 	reads := map[string]core.ReadEntryForTest{}
 	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		reads[row.Method+" "+row.Pattern] = row.Read
+		for _, stated := range append(row.EntriesOfCases(), row) {
+			reads[stated.Method+" "+stated.Pattern] = stated.Read
+		}
 	}
 	return reads
 })

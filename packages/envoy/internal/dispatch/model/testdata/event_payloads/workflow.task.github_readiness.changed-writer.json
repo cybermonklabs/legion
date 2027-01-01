@@ -1,0 +1,8 @@
+{
+  "type": "workflow.task.github_readiness.changed",
+  "payload": {
+    "repository": "acme/widgets",
+    "number": 42,
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

@@ -11,7 +11,7 @@ import {
 } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { Pill } from "../Pill";
-import type { PageWords } from "../tooltips";
+import { type PageWords, useTooltips } from "../tooltips";
 import {
   GLYPH_BOX,
   GLYPH_VIEW_BOX,
@@ -74,29 +74,6 @@ export function StatusPill({
   );
 }
 
-export function StatusOutline({
-  children,
-  status,
-}: {
-  children: ReactNode;
-  status: string;
-}): ReactNode {
-  return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: the caller supplies the status select as this label's child.
-    <label
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
-      data-list-part="status"
-      data-list-form="outline"
-    >
-      <span className="self-center">
-        <StatusGlyph decorative status={status} />
-      </span>
-      {children}
-    </label>
-  );
-}
-
 export function StatusSelectPill({
   children,
   status,
@@ -106,8 +83,7 @@ export function StatusSelectPill({
 }): ReactNode {
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
+      className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
       data-list-part="status"
       data-list-form="select-pill"
     >
@@ -130,8 +106,7 @@ export function StatusDetails({
 }): ReactNode {
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`inline-flex items-center gap-1 rounded-full border border-current px-2 text-xs leading-[18px] font-semibold ${statusTone(status)}`}
+      className={`inline-flex min-h-5 items-center gap-1 rounded-full border border-current px-2 text-xs font-semibold ${statusTone(status)}`}
       data-list-part="status"
       data-list-form="details"
       {...words.pageChrome}
@@ -182,8 +157,7 @@ export function StatusRail({
 export function StatusBadge({ status }: { status: string }): ReactNode {
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+      className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
       data-list-part="status"
       data-list-form="badge"
     >
@@ -192,8 +166,17 @@ export function StatusBadge({ status }: { status: string }): ReactNode {
   );
 }
 
-export function StatusMark({ status, testId }: { status: string; testId?: string }): ReactNode {
+export function StatusMark({
+  labelled = false,
+  status,
+  testId,
+}: {
+  labelled?: boolean;
+  status: string;
+  testId?: string;
+}): ReactNode {
   const words = statusText(status);
+  const tooltips = useTooltips();
   return (
     <>
       <span
@@ -201,11 +184,11 @@ export function StatusMark({ status, testId }: { status: string; testId?: string
         className={`inline-flex shrink-0 ${statusTone(status)}`}
         data-status={status}
         data-testid={testId}
-        title={words}
+        title={tooltips ? words : undefined}
       >
         <StatusGlyph decorative status={status} testId={false} />
       </span>
-      <span className="sr-only">{words}</span>
+      <span className="sr-only">{labelled ? `Status: ${words}` : words}</span>
     </>
   );
 }

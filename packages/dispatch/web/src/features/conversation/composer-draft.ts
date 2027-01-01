@@ -1,6 +1,7 @@
-import type { AskOption } from "../../api/types";
-import { partyMention } from "../refs/party-mention";
-import { draftParties, partyMentionSpan } from "../refs/party-references";
+import type { Actor, AskOption } from "../../api/types";
+import { type DraftPartyReader, readDraftParties } from "../refs/draft-party-reader";
+import { partyMention, sessionOfAddress } from "../refs/party-mention";
+import { partyReferenceCandidates } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
 
 export interface Draft {
@@ -37,28 +38,69 @@ function ownTarget(owner: ComposerOwner): string | null {
   return owner.kind === "session" ? `session:${owner.sessionId}` : null;
 }
 
+type SeedMention = { readonly target: string; readonly title: string };
+
 function writtenInFront(mentions: readonly string[], body: string): string {
-  return mentions.map((mention) => `${mention} `).join("") + body;
+  if (mentions.length === 0) return body;
+  const separator = /^\uFEFF? {0,3}>/.test(body) ? "\n\n" : " ";
+  return `${mentions.join(" ")}${separator}${body}`;
+}
+
+function writeSeeds(
+  seedMentions: readonly SeedMention[],
+  body: string,
+  targets: readonly string[]
+) {
+  const named = new Set(targets);
+  const owed = seedMentions.flatMap((mention) =>
+    named.has(mention.target) ? [] : (partyMention(mention.target, mention.title) ?? [])
+  );
+  return writtenInFront(owed, body);
+}
+
+export function freshSeededDraft(seedMentions: readonly SeedMention[]): string {
+  return writeSeeds(seedMentions, "", []);
 }
 
 export function seededDraft(
-  seedMentions: readonly { readonly target: string; readonly title: string }[],
+  seedMentions: readonly SeedMention[],
   draft: string,
-  owner: ComposerOwner
-): string {
-  let body = draft;
+  owner: ComposerOwner,
+  reader: DraftPartyReader | undefined
+): string | undefined {
   const own = ownTarget(owner);
-  const addressed = own === null ? undefined : partyMentionSpan(body, own);
+  if (own === null && seedMentions.length === 0) return draft;
+  if (partyReferenceCandidates(draft).length === 0) return writeSeeds(seedMentions, draft, []);
+  if (reader === undefined) return undefined;
+  let body = draft;
+  const addressed = own === null ? undefined : reader.partyMentionSpan(body, own);
   if (addressed !== undefined) {
     const cut =
       body.slice(addressed.end, addressed.end + 1) === " " ? addressed.end + 1 : addressed.end;
     body = body.slice(0, addressed.start) + body.slice(cut);
   }
-  const named = new Set(draftParties(body).targets);
-  const owed = seedMentions.flatMap((mention) =>
-    named.has(mention.target) ? [] : (partyMention(mention.target, mention.title) ?? [])
-  );
-  return writtenInFront(owed, body);
+  if (seedMentions.length === 0) return body;
+  return writeSeeds(seedMentions, body, reader.draftParties(body).targets);
+}
+
+export function commentReplyMentions(
+  author: Actor,
+  stored: readonly { readonly target: string }[],
+  authorLabel: (actor: Actor) => string
+): NonNullable<ReplyTarget["mentions"]> {
+  const targets =
+    author.kind === "session" ? [`session:${author.id}`] : stored.map((mention) => mention.target);
+  return [...new Set(targets)].map((target) => {
+    const sessionId = sessionOfAddress(target);
+    const session: Actor =
+      author.kind === "session" && author.id === sessionId
+        ? author
+        : { id: sessionId ?? "", kind: "session" };
+    return {
+      target,
+      title: sessionId === undefined ? target.slice("role:".length) : authorLabel(session),
+    };
+  });
 }
 
 export function replyPrefill(replyTo: ReplyTarget): Draft {
@@ -111,13 +153,27 @@ export function withoutOpeningSeeds(draft: string, seeds: readonly SeededMention
 
 export function seedHostedDraft(
   body: string,
-  mention: { readonly target: string; readonly title: string } | undefined
-): { body: string; seeds: readonly SeededMention[] } {
-  if (mention !== undefined && !draftParties(body).targets.includes(mention.target)) {
-    const text = partyMention(mention.target, mention.title);
-    if (text !== undefined) {
-      return { body: `${text} ${body}`, seeds: [{ target: mention.target, text }] };
-    }
+  mention: SeedMention | undefined,
+  reader?: DraftPartyReader
+): { body: string; seeds: readonly SeededMention[] } | undefined {
+  if (mention !== undefined) {
+    const parties = readDraftParties(body, reader);
+    if (parties === undefined) return undefined;
+    if (parties.targets.includes(mention.target)) return { body, seeds: [] };
   }
-  return { body, seeds: [] };
+  return freshHostedDraft(mention, body);
+}
+
+export function freshHostedDraft(
+  mention: SeedMention | undefined,
+  body = ""
+): {
+  body: string;
+  seeds: readonly SeededMention[];
+} {
+  if (mention === undefined) return { body, seeds: [] };
+  const text = partyMention(mention.target, mention.title);
+  return text === undefined
+    ? { body, seeds: [] }
+    : { body: `${text} ${body}`, seeds: [{ target: mention.target, text }] };
 }

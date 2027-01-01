@@ -1,44 +1,21 @@
-import { Button, ListboxAction } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
-import { type ReactNode, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import type { IssueSummary } from "../../api/types";
+import type { ReactNode } from "react";
 import { ListGroupRow } from "../../components/list/ListFrame";
-import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
-import { useNestedPanels } from "../../components/useNestedPanels";
-import { issueStatusScale, textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  linkHoverText,
-  linkText,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
-import { buildIssuePath } from "../refs/page-routes";
+import { issueStatusScale } from "../../theme/classes";
+import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { columnFilterSpec, type Item } from "./issues-table-model";
 
-const NO_MERGE_TARGET = "Choose an epic first.";
-
 export function GroupRow({
-  busy,
   row,
   grouping,
   columns,
-  epics,
-  onRename,
-  onMerge,
-  onStartAll,
   continued,
   index,
   measure,
   shown,
   viewportWidth,
 }: {
-  busy: boolean;
   continued?: boolean;
   shown?: number;
   index: number;
@@ -47,10 +24,6 @@ export function GroupRow({
   grouping: string;
   columns: number;
   viewportWidth: number;
-  epics: readonly IssueSummary[];
-  onRename: (key: string) => void;
-  onMerge?: (from: string, into: string, actions: Element | null) => void;
-  onStartAll: (epic: string) => void;
 }): ReactNode {
   const leaves = row.getLeafRows().filter((leaf) => !leaf.getIsGrouped());
   const value = String(row.groupingValue ?? "");
@@ -61,7 +34,6 @@ export function GroupRow({
     here === leaves.length
       ? `${leaves.length} ${leaves.length === 1 ? "issue" : "issues"}`
       : `${here} of ${leaves.length} issues`;
-  const epicKey = grouping === "epic" ? leaves[0]?.original.epicKey : undefined;
   const leafCounts = new Map<string, number>();
   let next = Number.POSITIVE_INFINITY;
   for (const leaf of leaves) {
@@ -83,17 +55,9 @@ export function GroupRow({
       label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${continued ? ", continued" : ""}`}
       measure={measure}
       onToggle={row.getToggleExpandedHandler()}
-      title={epicKey === undefined ? heading : null}
+      title={heading}
       width={Math.max(180, viewportWidth - 20)}
     >
-      {epicKey === undefined ? null : (
-        <Link
-          className={`font-semibold ${linkText} ${linkHoverText}`}
-          to={buildIssuePath({ key: epicKey, kind: "issue" })}
-        >
-          {heading}
-        </Link>
-      )}
       <span className="flex items-center gap-2">
         <span
           aria-hidden
@@ -109,119 +73,6 @@ export function GroupRow({
             .join(" · ")}
         </span>
       </span>
-      {epicKey === undefined ? null : (
-        <EpicActions
-          busy={busy}
-          epicKey={epicKey}
-          epics={epics}
-          onMerge={
-            onMerge === undefined ? undefined : (into, actions) => onMerge(epicKey, into, actions)
-          }
-          onRename={() => onRename(epicKey)}
-          onStartAll={() => onStartAll(epicKey)}
-        />
-      )}
     </ListGroupRow>
-  );
-}
-
-function EpicActions({
-  busy,
-  epicKey,
-  epics,
-  onRename,
-  onMerge,
-  onStartAll,
-}: {
-  busy: boolean;
-  epicKey: string;
-  epics: readonly IssueSummary[];
-  onRename: () => void;
-  onMerge?: (into: string, actions: Element | null) => void;
-  onStartAll: () => void;
-}): ReactNode {
-  const [target, setTarget] = useState("");
-  const [open, setOpen] = useState(false);
-  const innerPanel = useNestedPanels<"merge">(open);
-  const actionsRef = useRef<HTMLSpanElement>(null);
-  return (
-    <span className="ml-auto" ref={actionsRef}>
-      <PanelTrigger
-        align="right"
-        ariaDisabled={busy}
-        label="Epic actions ▾"
-        onOpenChange={setOpen}
-        open={open}
-        size="compact"
-      >
-        {(close) => {
-          const others = epics.filter((epic) => epic.key !== epicKey);
-          const titles = new Map(others.map((epic) => [epic.key, epic.title]));
-          return (
-            <>
-              <div className="any-pointer-coarse:grid any-pointer-coarse:gap-2 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:py-1">
-                <ListboxAction
-                  onClick={() => {
-                    close();
-                    onRename();
-                  }}
-                >
-                  Rename
-                </ListboxAction>
-                <ListboxAction
-                  onClick={() => {
-                    close();
-                    onStartAll();
-                  }}
-                >
-                  Start all its queued issues next
-                </ListboxAction>
-              </div>
-              {onMerge === undefined ? null : (
-                <>
-                  {}
-                  <div className={`px-2 py-1 text-xs ${textMutedOnCanvas}`}>
-                    <span aria-hidden="true">Merge into another epic</span>
-                    <MultiSelect
-                      {...innerPanel("merge")}
-                      emptyMessage={
-                        others.length === 0
-                          ? "No other epic to merge into."
-                          : "No epic matches that."
-                      }
-                      label="Merge into another epic"
-                      mode="single"
-                      onPick={setTarget}
-                      optionLabel={(key) => titles.get(key)}
-                      options={others.map((epic) => epic.key)}
-                      searchLabel="Search epics"
-                      triggerClassName={`mt-1 block w-full rounded-md border px-1 py-1 text-left text-sm ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
-                      value={target === "" ? undefined : target}
-                    >
-                      {target === "" ? "Choose an epic…" : undefined}
-                    </MultiSelect>
-                  </div>
-                  <div className="mx-2 my-1 grid">
-                    <Button
-                      onClick={() => {
-                        close();
-                        onMerge(target, actionsRef.current);
-                      }}
-                      refused={target === "" ? NO_MERGE_TARGET : undefined}
-                      title={target === "" ? NO_MERGE_TARGET : undefined}
-                    >
-                      Merge…
-                    </Button>
-                  </div>
-                  <span className={`px-2 py-1 text-xs ${textMutedOnCanvas}`}>
-                    To split it, tick some of its issues and choose “New epic from these”.
-                  </span>
-                </>
-              )}
-            </>
-          );
-        }}
-      </PanelTrigger>
-    </span>
   );
 }

@@ -6,15 +6,58 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
-	exceptionPrefix = "notifications.envoy.exceptions."
-	keptPrefix      = "notifications.envoy.kept."
+	exceptionPrefix  = "notifications.envoy.exceptions."
+	keptPrefix       = "notifications.envoy.kept."
+	slackTopicPrefix = "notifications.slack."
 )
 
+// EventFamily is the kind of event that a subject names, as far as it decides who may see the message.
+type EventFamily uint8
+
+const (
+	// OtherEvents are those of every subject without a rule of its own.
+	OtherEvents EventFamily = iota
+	// GithubEvents can show what GitHub does not show to a member who sees only some projects.
+	GithubEvents
+	// ChannelEvents are those of a team or a meeting, which several projects can name.
+	ChannelEvents
+	// SlackEvents are those of a Slack channel, which several projects can name too.
+	SlackEvents
+)
+
+// VisibilityEventFamily returns the family of subject, or that of the subject behind the prefix
+// private.<project>. It reads no message, whose source can show a family too.
+func VisibilityEventFamily(subject string) EventFamily {
+	if private, ok := strings.CutPrefix(subject, PrivatePrefix); ok {
+		_, subject, _ = strings.Cut(private, ".")
+	}
+	switch {
+	case strings.HasPrefix(subject, GithubTopicPrefix):
+		return GithubEvents
+	case strings.HasPrefix(subject, slackTopicPrefix) && subject != slackTopicPrefix:
+		return SlackEvents
+	case strings.HasPrefix(subject, slackTopicPrefix), strings.HasPrefix(subject, "notifications.team."),
+		strings.HasPrefix(subject, GhostWisprTopicPrefix):
+		return ChannelEvents
+	}
+	return OtherEvents
+}
+
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
+var projectNumber = regexp.MustCompile("^" + keyshape.ProjectNumberShape + "$")
+
+func cutExceptions(topic string) (lead, wrapped string) {
+	wrapped = topic
+	for len(wrapped) > len(exceptionPrefix) && strings.HasPrefix(wrapped, exceptionPrefix) {
+		wrapped = wrapped[len(exceptionPrefix):]
+	}
+	return topic[:len(topic)-len(wrapped)], wrapped
+}
 
 func isLiteral(token string) bool {
 	return token != "" && token != "*" && token != ">"
@@ -28,10 +71,10 @@ func projectOfToken(token string) string {
 }
 
 func IssueProject(key string) (string, bool) {
-	project, number, found := strings.Cut(key, "-")
-	if !found || number == "" || strings.Trim(number, "0123456789") != "" || !projectKey.MatchString(project) {
+	if !projectNumber.MatchString(key) {
 		return "", false
 	}
+	project, _, _ := strings.Cut(key, "-")
 	return project, true
 }
 
@@ -109,13 +152,7 @@ func init() {
 		{family: "notifications.ghostwispr.>", read: noProject},
 		{family: "notifications.whatsapp.>", read: noProject},
 		{family: "notifications.team.>", read: noProject},
-		{family: "notifications.envoy.exceptions.>", read: func(rest []string) (string, string) {
-			project, repo, ok := SubjectProject(strings.Join(rest, "."))
-			if !ok {
-				return NoProject, ""
-			}
-			return project, repo
-		}},
+		{family: "notifications.envoy.exceptions.>", read: noProject},
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
 			if rest[0] == "daemon" && len(rest) >= 3 {
 				return projectOfToken(rest[1]), ""
@@ -179,7 +216,113 @@ func familyRest(family, subject string) (string, bool) {
 	return "", false
 }
 
+func PrivateSubject(project, subject string) string {
+	return PrivatePrefix + project + "." + subject
+}
+
+func SplitPrivate(name string) (project, subject string, ok bool) {
+	rest, found := strings.CutPrefix(name, PrivatePrefix)
+	if !found {
+		return "", "", false
+	}
+	project, subject, found = strings.Cut(rest, ".")
+	if !found || !projectKey.MatchString(project) || !strings.HasPrefix(subject, "notifications.") || len(subject) == len("notifications.") {
+		return "", "", false
+	}
+	return project, subject, true
+}
+
+func PublicForm(name string) string {
+	if _, subject, private := SplitPrivate(name); private {
+		return subject
+	}
+	return name
+}
+
+// PublicSpellings is the public subjects that a follow is matched with for the event stored on name.
+// A private event is stored on one subject, so its follows are matched with each form of its public
+// name. A public name is matched alone: the other form of a public event is a message of its own.
+func PublicSpellings(name string) []string {
+	if _, subject, private := SplitPrivate(name); private {
+		return TopicForms(subject)
+	}
+	return []string{name}
+}
+
+func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType string, ok bool) {
+	wrapper, canonical, private := SplitPrivate(subject)
+	if strings.HasPrefix(subject, PrivatePrefix) && !private {
+		return "", "", "", false
+	}
+	if !private {
+		canonical = subject
+	}
+	rest, found := strings.CutPrefix(canonical, DispatchRecordTopicPrefix)
+	if !found {
+		return "", "", "", false
+	}
+	tokens := strings.Split(rest, ".")
+	if len(tokens) != 4 || !projectKey.MatchString(tokens[0]) || !issueEventKeyPattern.MatchString(tokens[1]) ||
+		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step") || tokens[3] != "recorded" {
+		return "", "", "", false
+	}
+	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true
+}
+
+func PrivateRecordFilter(topic string) (string, bool) {
+	rest, more := topic, true
+	for _, literal := range [...]string{"notifications", "dispatch", "record"} {
+		if !more {
+			return "", false
+		}
+		var token string
+		token, rest, more = strings.Cut(rest, ".")
+		if token == ">" && !more {
+			return PrivatePrefix + "*." + DispatchRecordTopicPrefix + ">", true
+		}
+		if token != "*" && token != literal {
+			return "", false
+		}
+	}
+	if !more {
+		return "", false
+	}
+	project, _, _ := strings.Cut(rest, ".")
+	for remaining := rest; more; {
+		var token string
+		token, remaining, more = strings.Cut(remaining, ".")
+		if token == "" || strings.ContainsAny(token, " \t\r\n") ||
+			(strings.Contains(token, "*") && token != "*") ||
+			(strings.Contains(token, ">") && (token != ">" || more)) {
+			return "", false
+		}
+	}
+	if project != "*" && project != ">" && !projectKey.MatchString(project) {
+		return "", false
+	}
+	if project == ">" {
+		project = "*"
+	}
+	return PrivatePrefix + project + "." + DispatchRecordTopicPrefix + rest, true
+}
+
 func SubjectProject(subject string) (project, repo string, ok bool) {
+	if private, wrapped, isPrivate := SplitPrivate(subject); isPrivate {
+		if strings.HasPrefix(wrapped, DispatchRecordTopicPrefix) {
+			if _, _, _, valid := DispatchRecordSubjectParts(subject); !valid {
+				return "", "", false
+			}
+		}
+		_, repo, _ := SubjectProject(wrapped)
+		return private, repo, true
+	}
+	if lead, wrapped := cutExceptions(subject); lead != "" {
+		project, repo, ok = SubjectProject(wrapped)
+		if !ok {
+			return NoProject, "", true
+		}
+		return project, repo, true
+	}
 	for _, row := range subjectProjectRows {
 		if rest, named := familyRest(row.family, subject); named {
 			project, repo = row.read(strings.Split(rest, "."))
@@ -252,9 +395,9 @@ func CanonicalTopic(topic string) (canonical string, legacy bool) {
 		}
 		return topic, false
 	}
-	if wrapped, found := strings.CutPrefix(topic, exceptionPrefix); found {
+	if lead, wrapped := cutExceptions(topic); lead != "" {
 		if canonical, legacy := CanonicalTopic(wrapped); legacy {
-			return exceptionPrefix + canonical, true
+			return lead + canonical, true
 		}
 		return topic, false
 	}
@@ -265,9 +408,9 @@ func CanonicalTopic(topic string) (canonical string, legacy bool) {
 }
 
 func LegacyIssueFilter(topic string) (canonical string, legacy bool) {
-	if wrapped, found := strings.CutPrefix(topic, exceptionPrefix); found {
+	if lead, wrapped := cutExceptions(topic); lead != "" {
 		if canonical, legacy := LegacyIssueFilter(wrapped); legacy {
-			return exceptionPrefix + canonical, true
+			return lead + canonical, true
 		}
 		return "", false
 	}
@@ -330,9 +473,9 @@ func LegacyTwin(canonical string) (string, bool) {
 			return "", false
 		}
 	}
-	if wrapped, found := strings.CutPrefix(canonical, exceptionPrefix); found {
+	if lead, wrapped := cutExceptions(canonical); lead != "" {
 		if twin, ok := LegacyTwin(wrapped); ok {
-			return exceptionPrefix + twin, true
+			return lead + twin, true
 		}
 		return "", false
 	}
@@ -421,6 +564,21 @@ func RoleClaimOf(role string) (RoleClaimName, error) {
 		return RoleClaimName{Project: own, Role: name, Key: RoleClaimKey(own, name), Legacy: legacy}, err
 	}
 	return RoleClaimName{Project: project, Role: name, Key: RoleClaimKey(project, name), Legacy: legacy}, nil
+}
+
+// RoleNamePattern is the form of a role's name, without its project.
+const RoleNamePattern = `^[a-z0-9][a-z0-9_-]*$`
+
+var roleName = regexp.MustCompile(RoleNamePattern)
+
+// ValidRoleName reports whether role has the form of a role's name, without a project.
+func ValidRoleName(role string) bool { return roleName.MatchString(role) }
+
+// ValidRoleClaimKey reports whether key is the key of a claim: a role's name, after its project and a
+// dot where the name does not name the project itself.
+func ValidRoleClaimKey(key string) bool {
+	project, role := ParseRoleClaimKey(key)
+	return ValidRoleName(role) && RoleClaimKey(project, role) == key
 }
 
 func ParseRoleClaimKey(key string) (project, role string) {

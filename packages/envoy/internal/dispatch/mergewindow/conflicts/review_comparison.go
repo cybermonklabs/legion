@@ -73,11 +73,12 @@ func (h *handler) reviewComparison(w http.ResponseWriter, r *http.Request) {
 	}
 	done := make(chan ReviewAnswer, 1)
 	h.deadlineWork.Go(func() {
-		defer func() { <-h.reviewSlots }()
 		// Finish a cold fetch even if launch confirmation stops waiting for it.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
 		defer cancel()
-		done <- h.compareReview(ctx, req)
+		answer := h.compareReview(ctx, req)
+		<-h.reviewSlots
+		done <- answer
 	})
 	select {
 	case answer := <-done:
@@ -128,7 +129,7 @@ func (h *handler) compareReview(ctx context.Context, req ReviewRequest) ReviewAn
 		switch {
 		case err == nil:
 			answer.PreviousAncestor = new(true)
-		case exitOne(err):
+		case ExitedOne(err):
 			answer.PreviousAncestor = new(false)
 		}
 	}

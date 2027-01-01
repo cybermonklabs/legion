@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,6 +31,7 @@ type fakeGitHub struct {
 	suspended     bool
 	reads         []string
 	lookups       int
+	mints         int
 	mint          http.HandlerFunc
 	read          http.HandlerFunc
 	expiresIn     time.Duration
@@ -80,6 +83,9 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 		_ = json.NewEncoder(w).Encode(installation)
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.mints++
+		f.mu.Unlock()
 		if f.mint != nil {
 			f.mint(w, r)
 			return
@@ -121,6 +127,12 @@ func (f *fakeGitHub) lookedUp() int {
 	return f.lookups
 }
 
+func (f *fakeGitHub) minted() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mints
+}
+
 func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, *fakeGitHub) {
 	t.Helper()
 	fake := &fakeGitHub{installations: map[string]int64{"acme/web": 11}, expiresIn: time.Hour,
@@ -136,7 +148,7 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 
 func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil)
+	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil, nil)
 	return response
 }
 
@@ -365,7 +377,7 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60", "60s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, fake := newProxyRig(t, githubapp.WithRateLimitClock(clocktest.New(now)))
+			client, fake := newProxyRig(t, githubapptest.WithRateLimitClock(clocktest.New(now)))
 			if tc.mint != nil {
 				fake.mint = tc.mint.handle
 			}
@@ -400,7 +412,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
-		proxyREST(w, r, client, nil, cache)
+		proxyREST(w, r, client, nil, nil, cache)
 	}, nil)
 }
 
@@ -455,8 +467,8 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 			if left := logged.Lines(closedByClientLine); strings.Count(left, "\n") != 1 {
 				t.Errorf("debug lines for the reader that left: %q, want one %s", left, closedByClientLine)
 			}
-			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
-				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != apicode.GitHubUpstream.ServerName() {
+				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), apicode.GitHubUpstream.ServerName())
 			}
 		})
 	}
@@ -466,18 +478,29 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	for _, tc := range []struct {
 		stage, path, warning string
-		cause, answered      string
+		fields               []string
+		text, answered       string
 	}{
-		{stage: "token mint", path: "repos/acme/web/pulls/711", warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`},
+		{
+			stage: "token mint", path: "repos/acme/web/pulls/711",
+			warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`,
+			fields: []string{
+				"repository=acme/web", `error_types="[*fmt.wrapError *githubapp.mintRefusedError]"`, "upstream_status=500",
+			},
+			text:     "Server Error",
+			answered: "GitHub installation token could not be minted",
+		},
 		{
 			stage: "workflow runs read", path: "repos/acme/web/actions/runs?head_sha=" + headSHA,
 			warning: `level=WARN msg="dispatch: GitHub proxy read failed"`,
-			cause:   "unexpected end of JSON input", answered: "GitHub answered the workflow runs with a body that does not decode",
+			fields:  []string{`error_types="[*githubapi.undecodable *json.SyntaxError]"`},
+			text:    "unexpected end of JSON input", answered: "GitHub answered the workflow runs with a body that does not decode",
 		},
 		{
 			stage: "check runs read", path: "repos/acme/web/commits/" + headSHA + "/check-runs?per_page=100&page=1",
 			warning: `level=WARN msg="dispatch: GitHub proxy read failed"`,
-			cause:   "unexpected end of JSON input", answered: "GitHub answered the check runs with a body that does not decode",
+			fields:  []string{`error_types="[*githubapi.undecodable *json.SyntaxError]"`},
+			text:    "unexpected end of JSON input", answered: "GitHub answered the check runs with a body that does not decode",
 		},
 	} {
 		t.Run(tc.stage, func(t *testing.T) {
@@ -493,16 +516,26 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 			response := httptest.NewRecorder()
 			behindTheAccessLog(client).ServeHTTP(response, httptest.NewRequest(http.MethodGet, Prefix+tc.path, nil))
 
-			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
-				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != apicode.GitHubUpstream.ServerName() {
+				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), apicode.GitHubUpstream.ServerName())
 			}
-			if line := accessLine(t, logged); accesslogtest.Field(line, "status") != "502" {
-				t.Errorf("access-log line %s, want status 502", line)
+			if line := accessLine(t, logged); accesslogtest.Field(line, "status") != "502" ||
+				accesslogtest.Field(line, "code") != apicode.GitHubUpstream.ServerName() {
+				t.Errorf("access-log line %s, want status 502 and code %s", line, apicode.GitHubUpstream.ServerName())
 			}
-			if warned := logged.Lines(tc.warning); strings.Count(warned, "\n") != 1 || !strings.Contains(warned, tc.cause) {
-				t.Errorf("WARN lines %q, want one %s saying %q", warned, tc.warning, tc.cause)
+			warned := logged.Lines(tc.warning)
+			if strings.Count(warned, "\n") != 1 {
+				t.Errorf("WARN lines %q, want one %s", warned, tc.warning)
 			}
-			if _, message := errorBody(t, response); tc.answered != "" && message != tc.answered {
+			for _, field := range append(tc.fields, "site=") {
+				if !strings.Contains(warned, field) {
+					t.Errorf("WARN lines %q, want the field %s", warned, field)
+				}
+			}
+			if strings.Contains(logged.String(), tc.text) {
+				t.Errorf("the log holds the error's text %q:\n%s", tc.text, logged.String())
+			}
+			if _, message := errorBody(t, response); message != tc.answered {
 				t.Errorf("answered %q, want %q", message, tc.answered)
 			}
 			if left := logged.Lines(closedByClientLine); left != "" {
@@ -518,8 +551,8 @@ func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	cache := clockedCache(&now)
 	absent := func(read string) {
 		t.Helper()
-		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusNotFound || errorCode(t, got) != codeAppNotInstalled {
-			t.Fatalf("%s: status %d body %s, want 404 %s", read, got.Code, got.Body.String(), codeAppNotInstalled)
+		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusNotFound || errorCode(t, got) != apicode.GitHubAppNotInstalled.ServerName() {
+			t.Fatalf("%s: status %d body %s, want 404 %s", read, got.Code, got.Body.String(), apicode.GitHubAppNotInstalled.ServerName())
 		}
 	}
 	absent("first read")

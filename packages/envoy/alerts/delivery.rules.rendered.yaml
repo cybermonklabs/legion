@@ -16,6 +16,21 @@ groups:
         for: 0s
         annotations:
           summary: Listeners recreated more lost or repaired session consumers in 10 minutes than the threshold allows.
+      - alert: envoy_session_move_unfinished
+        expr: time() - min(last_over_time(envoy_session_moves_oldest_unfinished_timestamp_seconds[5m]) > 0) > 1800
+        for: 0s
+        annotations:
+          summary: For more than 30 minutes, a session's move between the two paths has stood open, has owed the end of the session's list on the new path, or has had an unreadable record.
+      - alert: envoy_session_move_went_back
+        expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > 0) < 3600
+        for: 0s
+        annotations:
+          summary: A session went back from the new path to the old one within the last hour.
+      - alert: envoy_session_move_scan_stopped
+        expr: time() - min((envoy_session_moves_last_complete_scan_timestamp_seconds > 0 or envoy_session_moves_listener_start_timestamp_seconds) unless (envoy_session_moves_bucket_missing > 0 unless on() max(max_over_time(envoy_session_moves_last_complete_scan_timestamp_seconds[7d])) > 0)) > 600
+        for: 0s
+        annotations:
+          summary: A listener has not read the records of sessions' moves completely for more than 10 minutes.
       - alert: envoy_probe_delivery_overdue
         expr: sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > 0
         for: 0s
@@ -26,3 +41,258 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - alert: envoy_probe_native_heartbeat_unanswered
+        expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > 0) > 80
+        for: 0s
+        annotations:
+          summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
+      - alert: envoy_role_group_listeners_differ
+        expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > 0
+        for: 1m
+        annotations:
+          summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
+      - alert: envoy_role_group_stopped
+        expr: max by (group) (envoy_listener_role_group_stopped) > 0
+        for: 1m
+        annotations:
+          summary: A listener has had no record that counts for one group of roles for a minute, so it answers each call for such a role with "try again".
+      - alert: envoy_catchup_away
+        expr: time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0)) > 90
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: The read service has not written its own record for 90 seconds, so a missing presence of a session of the native path says nothing.
+      - alert: envoy_catchup_lists_uncompared
+        expr: max(envoy_catchup_lists_uncompared) > 0
+        for: 10m
+        annotations:
+          owner: catchup
+          summary: For 10 minutes the read service has not been able to compare the lists of some sessions with the log, so the service can refuse these sessions a sign-in or a change of what they follow.
+      - alert: envoy_catchup_renewal_late
+        expr: time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0)) > 3600
+        for: 10m
+        annotations:
+          owner: catchup
+          summary: The last pass in which the read service renews the lists of the sessions ended more than an hour ago, or no replica reports one, and a list ends 72 hours after its last write.
+      - alert: envoy_catchup_replaced_unread
+        expr: sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m])) > 5
+        for: 10m
+        annotations:
+          owner: catchup
+          summary: For 10 minutes the read service has not been able to read a session that another one replaced, so the heartbeats of the newer session do not learn whether mail waits for it.
+      - alert: envoy_catchup_mail_waits
+        expr: max(envoy_catchup_oldest_owed_seconds) > 900
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A message has waited for more than 15 minutes for a session whose host could take it.
+      - alert: envoy_catchup_heartbeats_refused
+        expr: (sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19) > 0.05
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
+      - alert: envoy_catchup_lists_failed
+        expr: (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19) > 0.05
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: More than 5 percent of the list calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - alert: envoy_catchup_mail_failed
+        expr: (sum(last_over_time(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19) > 0.05
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: More than 5 percent of the mail calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - alert: envoy_catchup_receipts_failed
+        expr: (sum(last_over_time(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19) > 0.05
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: More than 5 percent of the receipts of 5 minutes were answered unavailable, or no answer reached the session.
+      - alert: envoy_catchup_refusals_failed
+        expr: (sum(last_over_time(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19) > 0.05
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: More than 5 percent of the refuse calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - alert: envoy_catchup_reads_failed
+        expr: (sum(last_over_time(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19) > 0.05
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: More than 5 percent of the read calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - alert: envoy_catchup_list_foreign
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="list_foreign"}[10m]) unless envoy_catchup_cases_total{case="list_foreign"} offset 10m or increase(envoy_catchup_cases_total{case="list_foreign"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: The log holds a newer list of a session that the read service's copy of the list does not know.
+      - alert: envoy_catchup_list_passed_over
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="list_passed_over"}[10m]) unless envoy_catchup_cases_total{case="list_passed_over"} offset 10m or increase(envoy_catchup_cases_total{case="list_passed_over"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: Fan-out has passed over a session's list that stands in the log.
+      - alert: envoy_catchup_list_number_too_high
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="list_number_too_high"}[10m]) unless envoy_catchup_cases_total{case="list_number_too_high"} offset 10m or increase(envoy_catchup_cases_total{case="list_number_too_high"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A program named a list number more than a million above every number that Envoy knows.
+      - alert: envoy_catchup_number_went_back
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="number_went_back"}[10m]) unless envoy_catchup_cases_total{case="number_went_back"} offset 10m or increase(envoy_catchup_cases_total{case="number_went_back"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A store of the session mail shows a lower number than one that was already seen in it.
+      - alert: envoy_catchup_build_refused
+        expr: sum(increase(envoy_catchup_cases_total{case="build_refused"}[90s])) > 0
+        for: 1m
+        annotations:
+          owner: catchup
+          summary: For a minute the read service has refused the build of the NATS server, or could not read it, so it takes no list and answers for no mail.
+      - alert: envoy_catchup_store_settings
+        expr: sum(increase(envoy_catchup_cases_total{case="store_settings"}[90s])) > 0
+        for: 1m
+        annotations:
+          owner: catchup
+          summary: For a minute the bucket envoy_session_records has had other settings than the declared ones, so the read service takes no list and answers for no mail.
+      - alert: envoy_catchup_move_unknown
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="move_unknown"}[10m]) unless envoy_catchup_cases_total{case="move_unknown"} offset 10m or increase(envoy_catchup_cases_total{case="move_unknown"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: The record of a session's move between the mail paths says unknown, or is missing, so the session cannot sign in.
+      - alert: envoy_catchup_handover_old
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="handover_old"}[10m]) unless envoy_catchup_cases_total{case="handover_old"} offset 10m or increase(envoy_catchup_cases_total{case="handover_old"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
+      - alert: envoy_catchup_value_too_large
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="value_too_large"}[10m]) unless envoy_catchup_cases_total{case="value_too_large"} offset 10m or increase(envoy_catchup_cases_total{case="value_too_large"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A record of a session, or the names of the sessions that it replaced, no longer fits into one value, so it was not written.
+      - alert: envoy_catchup_list_old
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m])) > 0
+        for: 10m
+        annotations:
+          owner: catchup
+          summary: In two passes one after the other the read service could not renew a list that the log last took more than 48 hours ago, and a list ends after 72 hours.
+      - alert: envoy_catchup_copy_beside_chain
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="copy_beside_chain"}[10m]) unless envoy_catchup_cases_total{case="copy_beside_chain"} offset 10m or increase(envoy_catchup_cases_total{case="copy_beside_chain"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A copy of a session's mail stands beside the chain of its mailbox, so the session is told that mail is missing.
+      - alert: envoy_catchup_copy_damaged
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="copy_damaged"}[10m]) unless envoy_catchup_cases_total{case="copy_damaged"} offset 10m or increase(envoy_catchup_cases_total{case="copy_damaged"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: No server could give a copy of a session's mail, so the session is told that mail is missing.
+      - alert: envoy_catchup_copy_too_young
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="copy_too_young"}[10m]) unless envoy_catchup_cases_total{case="copy_too_young"} offset 10m or increase(envoy_catchup_cases_total{case="copy_too_young"}[10m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A copy of a session's mail has left the store, and nothing shows that it is old enough to have ended.
+      - alert: envoy_catchup_place_wrong
+        expr: sum(last_over_time(envoy_catchup_cases_total{case="place_wrong"}[10m]) unless envoy_catchup_cases_total{case="place_wrong"} offset 10m or increase(envoy_catchup_cases_total{case="place_wrong"}[10m])) > 0
+        for: 1m
+        annotations:
+          owner: catchup
+          summary: The place in a session's record lies above every copy of its mail, so new mail would count as handled.
+      - alert: envoy_catchup_newest_not_there
+        expr: sum(increase(envoy_catchup_cases_total{case="newest_not_there"}[90s])) > 0
+        for: 1m
+        annotations:
+          owner: catchup
+          summary: For a minute fan-out's row has named a newest copy that the mailboxes do not hold for that session, so its mail waits.
+      - alert: envoy_catchup_server_not_asked
+        expr: sum(increase(envoy_catchup_cases_total{case="server_not_asked"}[90s])) > 0
+        for: 2m
+        annotations:
+          owner: catchup
+          summary: For 2 minutes a session's mail has waited for a copy that a server could not be asked for.
+      - alert: envoy_catchup_reader_silent
+        expr: sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s])) > 0
+        for: 2m
+        annotations:
+          owner: catchup
+          summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+      - alert: envoy_fanout_away
+        expr: sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) < 1 and sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) > 0
+        for: 2m
+        annotations:
+          owner: fanout
+          summary: For 2 minutes no replica of fan-out has been ready, so no message of the log reaches a mailbox.
+      - alert: envoy_fanout_replicas_short
+        expr: sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) > 0
+        for: 10m
+        annotations:
+          owner: fanout
+          summary: For 10 minutes fan-out has had fewer ready replicas than its Deployment asks for.
+      - alert: envoy_fanout_hub_refused
+        expr: max by (login) (envoy_fanout_hub_refused) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute fan-out has refused the build of a NATS server, or could not read it, so it opens no new connection there.
+      - alert: envoy_fanout_slice_untaken
+        expr: max by (partition) (envoy_fanout_slice_untaken) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.
+      - alert: envoy_fanout_ownership_lost
+        expr: sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > 3
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
+      - alert: envoy_fanout_stopped
+        expr: max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"}) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+      - alert: envoy_fanout_late
+        expr: max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])) > 2
+        for: 2m
+        annotations:
+          owner: fanout
+          summary: For 2 minutes a slice of fan-out has missed a copy by more than 2 seconds, so mail of its sessions waits.
+      - alert: envoy_fanout_unreported
+        expr: (count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < 8 or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
+      - alert: envoy_fanout_lag
+        expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > 172800
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: A slice of fan-out owes mail that is 48 hours old, and mail ends after 72 hours.
+      - alert: envoy_fanout_lag_unreported
+        expr: (count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d]))) < 8 or absent_over_time(envoy_fanout_partition_lag_seconds[1d])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > 0
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: For 24 hours one of fan-out's 8 slices has not reported how old its owed mail is.
+      - alert: envoy_fanout_fault
+        expr: sum by (partition, fault) (last_over_time(envoy_fanout_partition_faults_total[10m]) unless envoy_fanout_partition_faults_total offset 10m or increase(envoy_fanout_partition_faults_total[10m])) > 0
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: A slice of fan-out met something that never happens in good order, and the label fault names it.
+      - alert: envoy_fanout_quiet_copies_held_down
+        expr: max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit) > 0
+        for: 10m
+        annotations:
+          owner: fanout
+          summary: For 10 minutes fan-out has opened fewer copies at once for quiet sessions than its setting allows.

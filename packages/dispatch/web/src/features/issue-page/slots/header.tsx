@@ -11,7 +11,7 @@ import { IssueHeader } from "../IssueHeader";
 import { NoTooltips } from "../NoTooltips";
 import type { SlotProps } from "../slot-props";
 import { useHeaderKeys } from "../useHeaderKeys";
-import { useIssueHeaderWrites } from "../useIssueHeaderWrites";
+import { useIssueWrites } from "../useIssueHeaderWrites";
 
 export function HeaderSlot({ issue }: SlotProps): ReactNode {
   return <HeaderContents issue={issue} />;
@@ -22,9 +22,9 @@ const HeaderContents = memo(function HeaderContents({
 }: Pick<SlotProps, "issue">): ReactNode {
   const state = useQuery(userStateQuery());
   const issueState = stateForIssue(state.data, issue.key);
-  const writes = useIssueHeaderWrites(issue, issueState);
+  const writes = useIssueWrites();
   const priorityWrite = useIssuePriority(issue.key, issuePriority(issue));
-  useHeaderKeys(priorityWrite);
+  useHeaderKeys(priorityWrite, writes);
   const openDetailsAt = useOpenDetailsAt();
   return (
     <NoTooltips>

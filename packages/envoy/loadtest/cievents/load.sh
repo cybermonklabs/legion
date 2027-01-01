@@ -4,16 +4,28 @@ set -euo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$HERE/../../../.." && pwd)
 ENVOY=$ROOT/packages/envoy
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$ROOT/scripts/e2e/lib/nats-server.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/pg-url.sh
 . "$ENVOY/scripts/lib/pg-url.sh"
 SMOKE=0
+ANSWERS=
+PASSES=10
+RECEIPTS=1065528
+LONGEST_WAIT_SECONDS=10
+SETTLE_SECONDS=60
 LISTENER_BIN=
 RETENTION=interest
 RATES=$HERE/rates-e1-intake.json
-USAGE="usage: load.sh [--smoke] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
+USAGE="usage: load.sh [--smoke | --answers N [--passes N]] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --smoke) SMOKE=1 ;;
+    --answers | --passes)
+      [ "$#" -ge 2 ] && [[ $2 =~ ^[1-9][0-9]*$ ]] || { echo "$USAGE" >&2; exit 2; }
+      if [ "$1" = --answers ]; then ANSWERS=$2; else PASSES=$2; fi
+      shift
+      ;;
     --listener-bin)
       [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
       LISTENER_BIN=$2
@@ -29,8 +41,8 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-OUT=${OUT:-/work/out/ci-events}
-DATA=${DATA:-/work/data/ci-events}
+OUT=${OUT:-${TMPDIR:-/tmp}/ci-events-out}
+DATA=${DATA:-${TMPDIR:-/tmp}/ci-events-data}
 NATS_URL=nats://127.0.0.1:14222
 NATS_URLS=nats://127.0.0.1:14222,nats://127.0.0.1:14223,nats://127.0.0.1:14224
 LISTENER_URL=http://127.0.0.1:19020
@@ -90,17 +102,17 @@ chmod +x "$NATSCLI"
 nats() { "$NATSCLI" --server "$NATS_URL" "$@"; }
 
 (cd "$ENVOY" && go build -o "$DATA/bin/replay" ./loadtest/cmd/ci-webhook-replay && go build -o "$DATA/bin/corpus" ./loadtest/cmd/webhook-corpus &&
-  go build -o "$DATA/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets && go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
+  go build $(scripts/nats-server-stamp.sh) -o "$DATA/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets && go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
 git -C "$ROOT" rev-parse HEAD > "$OUT/dispatch-revision.txt"
 if [ -n "$LISTENER_BIN" ]; then
   [ -f "$LISTENER_BIN" ] || unknown "--listener-bin $LISTENER_BIN is not a file"
   cp "$LISTENER_BIN" "$DATA/bin/listener"
   chmod +x "$DATA/bin/listener"
-  (cd "$ENVOY/infra" && go build -o "$DATA/bin/infra" ./cmd/envoy-infra)
+  (cd "$ENVOY/infra" && go build $(nats_server_stamp ..) -o "$DATA/bin/infra" ./cmd/envoy-infra)
   echo "given: $LISTENER_BIN" > "$OUT/listener-revision.txt"
 else
   (cd "$LISTENER_ROOT/packages/envoy" && go build -o "$DATA/bin/listener" ./cmd/listener)
-  (cd "$LISTENER_ROOT/packages/envoy/infra" && go build -o "$DATA/bin/infra" ./cmd/envoy-infra)
+  (cd "$LISTENER_ROOT/packages/envoy/infra" && go build $(nats_server_stamp ..) -o "$DATA/bin/infra" ./cmd/envoy-infra)
   git -C "$LISTENER_ROOT" rev-parse HEAD > "$OUT/listener-revision.txt"
 fi
 go version -m "$DATA/bin/listener" > "$OUT/listener-build.txt" || unknown "go version -m cannot read the listener binary"
@@ -181,9 +193,11 @@ done
 echo "retention: $RETENTION" > "$OUT/retention.txt"
 
 DBNAME=ci_events_$$
-DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, sys, urllib.parse as u; p = u.urlsplit(os.environ["URL"]); print(u.urlunsplit((p.scheme, p.netloc, "/" + sys.argv[1], p.query, p.fragment)))' \
+DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, re, sys; print(re.sub(r"^(\w+://(?:[^/@]*@)?[^/?]*)(?:/[^?]*)?", lambda m: m[1] + "/" + sys.argv[1], os.environ["URL"], count=1))' \
   "$DBNAME")
 pg_url_run "$DISPATCH_TEST_DATABASE_URL" psql -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
+[ "$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 -c 'SELECT current_database()')" = "$DBNAME" ] ||
+  unknown "DISPATCH_TEST_DATABASE_URL leads to another database than the run's own, $DBNAME; a dbname in its query does that"
 start_dispatch() {
   env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
     XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
@@ -224,9 +238,9 @@ done
 
 : > "$OUT/samples.jsonl"
 sample() {
-  local phase=$1 ts metrics consumer stream live=null
+  local phase=$1 ts consumer stream live=null
   ts=$(date -u +%FT%T.%NZ)
-  metrics=$(curl -fsS --max-time 10 "$DISPATCH_URL/metrics") || return 1
+  curl -fsS --max-time 10 -o "$DATA/metrics.txt" "$DISPATCH_URL/metrics" || return 1
   consumer=$(nats consumer info ENVOY_CI_COPIES dispatch-ci --json) || return 1
   stream=$(nats stream info ENVOY_CI_COPIES --json | jq -c '.state | {messages, bytes, first_seq, last_seq, consumer_count}') || return 1
   if [ "$phase" = live ] && [ -s "$OUT/live-sent.jsonl" ]; then
@@ -261,7 +275,7 @@ SQL
       live=$(printf '%s\n' "$live" | jq -sc 'map(select(type == "object")) | if length == 1 then .[0] else error("no live snapshot") end') || return 1
     fi
   fi
-  jq -cn --arg time "$ts" --arg phase "$phase" --arg metrics "$metrics" --argjson consumer "$consumer" --argjson stream "$stream" --argjson live "$live" \
+  jq -cn --arg time "$ts" --arg phase "$phase" --rawfile metrics "$DATA/metrics.txt" --argjson consumer "$consumer" --argjson stream "$stream" --argjson live "$live" \
     '{time: $time, phase: $phase, metrics: $metrics, consumer: $consumer, stream: $stream, live: $live}' >> "$OUT/samples.jsonl"
 }
 PHASE_FILE=$DATA/phase
@@ -349,6 +363,74 @@ if [ "$SMOKE" = 1 ]; then
   wait "$OBSERVER" || :
   forget_pid "$OBSERVER"
   printf 'PASS: 60 CI deliveries sent, answered 2xx, one copy each on the stream and each applied or parked once; the control'"'"'s one wrongly signed delivery was answered 401 and verify named it; evidence: %s\n' "$OUT"
+  exit 0
+fi
+
+if [ -n "$ANSWERS" ]; then
+  epoch=$(nats stream info ENVOY_CI_COPIES --json | python3 -c 'import calendar, json, re, sys, time
+stamp = re.fullmatch(r"(.*?)(?:\.(\d+))?Z", json.load(sys.stdin)["created"])
+print(calendar.timegm(time.strptime(stamp[1], "%Y-%m-%dT%H:%M:%S")) * 1000000 + int(((stamp[2] or "") + "000000")[:6]))') ||
+    unknown "the copy stream names no creation time"
+  pg_url_run "$DATABASE" psql -X -v epoch="$epoch" -v receipts="$RECEIPTS" -f "$HERE/fill.sql" > "$OUT/fill.log" 2>&1 ||
+    unknown "the tables were not filled; see $OUT/fill.log"
+  seconds=$((PASSES * 270))
+  jq --arg quiet 5m --arg busy "${seconds}s" '{concurrency, heads_every, phases: [[.phases[] | select(.name == "1x")][0] |
+    (.name = "quiet" | .duration = $quiet), (.name = "answers" | .duration = $busy)]}' "$RATES" > "$DATA/answers-rates.json"
+  answers_with() {
+    "$DATA/bin/replay" answers -nats "$NATS_URL" -database "$1" -receipts "$RECEIPTS" -answers "$ANSWERS" -passes "$PASSES" \
+      -out "$OUT/passes.jsonl" -samples "$OUT/answer-samples.jsonl"
+  }
+  phase quiet start
+  run_phase quiet "$DATA/answers-rates.json" "$OUT/quiet-sent.jsonl" > "$OUT/quiet-replay.log" 2>&1 || failed "the phase without answers fell short; see $OUT/quiet-replay.log"
+  phase quiet end
+  phase answers start
+  run_phase answers "$DATA/answers-rates.json" "$OUT/answers-sent.jsonl" > "$OUT/answers-replay.log" 2>&1 &
+  REPLAY=$!
+  PIDS+=("$REPLAY")
+  taken=1
+  pg_url_run "$DATABASE" answers_with > "$OUT/answers.log" 2>&1 || taken=0
+  wait "$REPLAY" || failed "the ordinary events beside the answers fell short; see $OUT/answers-replay.log"
+  forget_pid "$REPLAY"
+  phase answers end
+  read_waits() {
+    local name=$1
+    jq -r 'select(.event | IN("workflow_job", "check_run", "workflow_run", "check_suite")) | select(.status >= 200 and .status < 300) | [.guid, .time] | @tsv' \
+      "$OUT/$name-sent.jsonl" > "$DATA/$name-sent.tsv"
+    pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 > "$OUT/$name-waits.json" << SQL || unknown "the waits of phase $name were not read"
+CREATE TEMP TABLE sends (delivery text, sent_at timestamptz);
+\copy sends FROM '$DATA/$name-sent.tsv'
+SELECT json_build_object('phase', '$name', 'events', count(*), 'not_applied', count(*) FILTER (WHERE a.applied_at IS NULL),
+  'median_seconds', percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM a.applied_at - s.sent_at)),
+  'p99_seconds', percentile_cont(0.99) WITHIN GROUP (ORDER BY extract(epoch FROM a.applied_at - s.sent_at)),
+  'most_seconds', max(extract(epoch FROM a.applied_at - s.sent_at)))
+FROM sends s LEFT JOIN applied_deliveries a ON a.delivery_id = s.delivery AND a.effect LIKE 'ci\_%';
+SQL
+  }
+  settled_by=$((SECONDS + SETTLE_SECONDS))
+  while :; do
+    read_waits quiet
+    read_waits answers
+    waits=$(jq -sr --argjson longest "$LONGEST_WAIT_SECONDS" 'if any(.most_seconds == null) then error("no event") else
+      [(map(.not_applied) | add), .[0].most_seconds, .[1].most_seconds, .[0].most_seconds > $longest, .[1].most_seconds > $longest] | @tsv end' "$OUT/quiet-waits.json" "$OUT/answers-waits.json") ||
+      unknown "the ordinary events of a phase have no longest wait"
+    IFS=$'\t' read -r left alone beside alone_late beside_late <<< "$waits"
+    [ "$left" != 0 ] && [ "$SECONDS" -lt "$settled_by" ] || break
+    sleep 5
+  done
+  cat "$OUT/passes.jsonl" "$OUT/quiet-waits.json" "$OUT/answers-waits.json"
+  tail -n 1 "$OUT/answer-samples.jsonl"
+  stop_sampler
+  kill "$OBSERVER"
+  wait "$OBSERVER" || :
+  forget_pid "$OBSERVER"
+  bad=0
+  fell() { printf 'FAIL: %s\n' "$*" >&2; bad=1; }
+  [ "$taken" = 1 ] || fell "a pass was not taken before the next was due; see $OUT/answers.log"
+  [ "$left" = 0 ] || fell "$left ordinary events were not applied $SETTLE_SECONDS s after the last send; see $OUT/answers-waits.json"
+  [ "$alone_late" = false ] || fell "without answers an ordinary event waited $alone s, over $LONGEST_WAIT_SECONDS s: the intake does not keep up by itself"
+  [ "$beside_late" = false ] || fell "beside the answers an ordinary event waited $beside s, over $LONGEST_WAIT_SECONDS s; the longest wait without them was $alone s"
+  [ "$bad" = 0 ] || exit 1
+  printf 'PASS: Dispatch and the listener took each of %s passes of %s answers before the next was due, and no ordinary event waited over %s s; evidence: %s\n' "$PASSES" "$ANSWERS" "$LONGEST_WAIT_SECONDS" "$OUT"
   exit 0
 fi
 

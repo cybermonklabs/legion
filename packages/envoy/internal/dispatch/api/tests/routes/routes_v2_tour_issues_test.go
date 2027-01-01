@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -56,7 +56,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range decodeAnswer[core.IssueListPageV2ForTest](t, ofProject).Items {
+			for _, issue := range apitest.DecodeAnswer[lists.IssueListPageV2ForTest](t, ofProject).Items {
 				if issue.LastEventID == nil {
 					t.Errorf("the project's list item %s has null last_event_id, want its newest event id", issue.Key)
 				}
@@ -119,14 +119,14 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 	type text struct {
 		Text string `json:"text"`
 	}
-	if checks := decodeAnswer[core.PageForTest[text]](t, get("/api/v2/issues/"+issue.Key+"/checks")).Items; len(checks) != 1 || checks[0].Text != check {
+	if checks := apitest.DecodeAnswer[core.PageForTest[text]](t, get("/api/v2/issues/"+issue.Key+"/checks")).Items; len(checks) != 1 || checks[0].Text != check {
 		t.Errorf("the /api/v2 checks read answers %+v, want the one check reading %q", checks, check)
 	}
-	if checks := decodeAnswer[apitest.IssueResults](t, get("/api/v1/issues/"+issue.Key+"/results")).Checks; len(checks) != 1 || checks[0].Text != check {
+	if checks := apitest.DecodeAnswer[apitest.IssueResults](t, get("/api/v1/issues/"+issue.Key+"/results")).Checks; len(checks) != 1 || checks[0].Text != check {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		coverage := apitest.DecodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
 		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
 			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
 		}
@@ -168,14 +168,14 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	type text struct {
 		Text string `json:"text"`
 	}
-	if checks := decodeAnswer[core.PageForTest[text]](t, get("/api/v2/issues/"+issue.Key+"/checks")).Items; len(checks) != 1 || checks[0].Text != check {
+	if checks := apitest.DecodeAnswer[core.PageForTest[text]](t, get("/api/v2/issues/"+issue.Key+"/checks")).Items; len(checks) != 1 || checks[0].Text != check {
 		t.Errorf("the /api/v2 checks read answers %+v, want the one check reading %q", checks, check)
 	}
-	if checks := decodeAnswer[apitest.IssueResults](t, get("/api/v1/issues/"+issue.Key+"/results")).Checks; len(checks) != 1 || checks[0].Text != check {
+	if checks := apitest.DecodeAnswer[apitest.IssueResults](t, get("/api/v1/issues/"+issue.Key+"/results")).Checks; len(checks) != 1 || checks[0].Text != check {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		coverage := apitest.DecodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
 		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
 			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
 		}
@@ -264,13 +264,4 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 			t.Fatalf("the refused retractions appended %d events, want none", after-events)
 		}
 	})
-}
-
-func decodeAnswer[T any](t *testing.T, body []byte) T {
-	t.Helper()
-	var decoded T
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decode %s: %v", body, err)
-	}
-	return decoded
 }

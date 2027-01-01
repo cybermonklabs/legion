@@ -2,7 +2,9 @@ package githubreceipts
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,13 +14,17 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func nativeFixture(t *testing.T) (NativeManifest, NativeMembership, []githubrate.Receipt) {
@@ -128,10 +134,6 @@ func TestNativeCostSharedFixtures(t *testing.T) {
 	}
 }
 
-type nativeTransport func(*http.Request) (*http.Response, error)
-
-func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
-
 func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrate.Receipt, build func(io.Writer) slog.Handler) ([]byte, map[string]int) {
 	t.Helper()
 	now := manifest.Start.Add(-time.Minute)
@@ -160,7 +162,7 @@ func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrat
 		if i > 1 {
 			reset = reset.Add(time.Hour)
 		}
-		base := nativeTransport(func(*http.Request) (*http.Response, error) {
+		base := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			now = now.Add(time.Second)
 			resource, body := githubrate.Core, `{}`
 			if row.api == "graphql" {
@@ -202,7 +204,7 @@ func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrat
 
 // If this test fails because it is brittle, delete it.
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
-	manifest, membership, want := nativeFixture(t)
+	manifest, _, want := nativeFixture(t)
 	lines, own := emitFixtureReceipts(t, manifest, want, func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) })
 	if !maps.Equal(own, map[string]int{"merge_window": 1}) {
 		t.Fatalf("legacy drift filter: Own counted %v, want merge_window 1", own)
@@ -211,84 +213,59 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("emitter differs from shared fixture:\ngot %+v\nwant %+v", got, want)
 	}
-	path := writeNativeCase(t, manifest, membership, nil)
-	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "receipts.jsonl"), lines, 0600); err != nil {
-		t.Fatal(err)
-	}
-	result := ReadNativeCost(path)
-	if result.Verdict != "PASS" {
-		t.Fatalf("real emitted receipts: %+v", result)
-	}
 }
 
-func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
+func TestNativeReceiptCloseIsLastWhenAttemptsEndAfterIt(t *testing.T) {
 	for _, row := range []struct {
-		name, method, path, api string
+		name, path string
+		answered   bool
+		err        error
 	}{
-		{"rest_get_repository_named_graphql", http.MethodGet, "/repos/acme/graphql", "rest"},
-		{"rest_put_content_named_graphql", http.MethodPut, "/repos/acme/widgets/contents/graphql", "rest"},
-		{"graphql_post_canonical", http.MethodPost, "/graphql", "graphql"},
-		{"graphql_post_proxy_base", http.MethodPost, "/github/api/graphql", "graphql"},
+		{name: "rest_answer", path: "/repos/acme/widgets"},
+		{name: "unanswered", path: "/repos/acme/widgets", err: context.Canceled},
+		{name: "graphql_answer_and_price", path: "/graphql"},
+		{name: "graphql_price", path: "/graphql", answered: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			m, membership, fixture := nativeFixture(t)
-			want := []githubrate.Receipt{fixture[0], fixture[1], fixture[2], fixture[12]}
-			amount := int64(1)
-			if row.api == "graphql" {
-				want = []githubrate.Receipt{fixture[0], fixture[3], fixture[4], fixture[5], fixture[12]}
-				amount = 7
-			}
-			want = resequenceNative(want)
-			now := want[0].At
+			now := fixture[0].At
 			var out logtest.Buffer
-			stream := githubrate.NewReceiptStream(want[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
+			stream := githubrate.NewReceiptStream(fixture[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
 			counter := githubrate.NewCounterWithClock(func() time.Time { return now })
 			counter.SetReceiptStream(stream)
 			counter.Register("invented-token", "101")
-			now = want[1].At
-			ctx := githubrate.WithCaller(t.Context(), m.Caller)
-			finish := func([]byte) {}
-			if row.api == "graphql" {
-				ctx, finish = counter.GraphQLReceipt(ctx)
-			}
-			base := nativeTransport(func(*http.Request) (*http.Response, error) {
-				now = now.Add(time.Second)
-				resource := githubrate.Core
-				if row.api == "graphql" {
-					resource = githubrate.GraphQL
-				}
-				header := http.Header{}
-				header.Set("X-RateLimit-Resource", resource)
-				return &http.Response{StatusCode: 200, Header: header,
-					Body: io.NopCloser(strings.NewReader(`{"data":{"rateLimit":{"cost":7}}}`))}, nil
-			})
-			request, err := http.NewRequestWithContext(ctx, row.method, "https://example.invalid"+row.path, nil)
+			now = m.End.Add(time.Minute)
+			stream.Checkpoint()
+			ctx, price := counter.GraphQLReceipt(githubrate.WithCaller(t.Context(), m.Caller))
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.invalid"+row.path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			request.Header.Set("Authorization", "Bearer invented-token")
-			response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
-			if err != nil {
-				t.Fatal(err)
+			_, err = counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
+				now = now.Add(time.Second)
+				if !row.answered {
+					stream.Close()
+				}
+				if row.err != nil {
+					return nil, row.err
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+			})).RoundTrip(request)
+			if !errors.Is(err, row.err) {
+				t.Fatalf("round trip = %v, want %v", err, row.err)
 			}
-			body, err := io.ReadAll(response.Body)
-			response.Body.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
+			stream.Close()
 			now = now.Add(time.Second)
-			finish(body)
-			now = m.End.Add(time.Minute)
-			stream.Checkpoint()
-			got := decodeNativeReceipts(t, []byte(out.String()))
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("method/path classification differs from shared receipts:\ngot %+v\nwant %+v", got, want)
+			price([]byte(`{"data":{"rateLimit":{"cost":7}}}`))
+
+			receipts := decodeNativeReceipts(t, []byte(out.String()))
+			if last := receipts[len(receipts)-1]; last.Kind != "close" || last.Open == nil || *last.Open != 1 {
+				t.Errorf("last receipt = %+v, want the close that counts its one open attempt", last)
 			}
-			result := ReadNativeCost(writeNativeCase(t, m, membership, append(got, fixture[13:]...)))
-			total := nativeTotal(t, result, m.Caller, row.api)
-			if result.Verdict != "PASS" || !result.Complete || len(result.Totals) != 1 ||
-				total.Lower != amount || total.Upper == nil || *total.Upper != amount || total.Attempts != 1 || total.Answered != 1 {
-				t.Fatalf("emitted method/path native total = %+v, result %+v", total, result)
+			result := ReadNativeCost(writeNativeCase(t, m, membership, append(receipts, fixture[13:]...)))
+			if result.Verdict != "PASS" || !result.Complete {
+				t.Errorf("an attempt that ended after the close spoiled the hour the checkpoint covered: %+v", result)
 			}
 		})
 	}
@@ -655,16 +632,21 @@ func TestNativeCostReadsReceiptsInEitherLogForm(t *testing.T) {
 				t.Fatal(err)
 			}
 			refused := ReadNativeCost(path)
-			if refused.Complete || refused.Verdict != "UNKNOWN" || !slices.ContainsFunc(refused.Problems, func(problem string) bool {
-				return strings.Contains(problem, "malformed receipt")
-			}) {
+			if refused.Complete || refused.Verdict != "UNKNOWN" || !malformedFor(refused, "names each member once") {
 				t.Errorf("a receipt with a duplicate time member was not refused: %+v", refused)
 			}
 		})
 	}
 }
 
-func readNativeEnvelope(t *testing.T, envelope string) NativeCostResult {
+func malformedFor(result NativeCostResult, reason string) bool {
+	return slices.ContainsFunc(result.Problems, func(problem string) bool {
+		_, why, found := strings.Cut(problem, "malformed receipt: ")
+		return found && strings.Contains(why, reason)
+	})
+}
+
+func readNativeEnvelope(t *testing.T, envelope string) (NativeCostResult, []byte) {
 	t.Helper()
 	m, membership, events := nativeFixture(t)
 	path := writeNativeCase(t, m, membership, events)
@@ -680,47 +662,123 @@ func readNativeEnvelope(t *testing.T, envelope string) NativeCostResult {
 	if err := os.WriteFile(file, enveloped, 0600); err != nil {
 		t.Fatal(err)
 	}
-	return ReadNativeCost(path)
+	return ReadNativeCost(path), enveloped
 }
 
+func takenByTheSchema(t *testing.T, receipts []byte) (taken, refused int) {
+	t.Helper()
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	schema, err := compiler.Compile("../githubrate/native-cost.receipt.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range bytes.Lines(receipts) {
+		receipt, err := jsonschema.UnmarshalJSON(bytes.NewReader(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if schema.Validate(receipt) == nil {
+			taken++
+		} else {
+			refused++
+		}
+	}
+	return taken, refused
+}
+
+const (
+	stampMember = `"time":"2030-01-01T00:59:00Z"`
+	msgMember   = `"msg":"` + githubrate.ReceiptMsg + `"`
+	cloudMember = `"severity":"INFO","message":"` + githubrate.ReceiptMsg + `"`
+)
+
 func TestNativeCostReceiptEnvelopeMembersAreEachOptional(t *testing.T) {
-	const stamp, level, msg = `"time":"2030-01-01T00:59:00Z"`, `"level":"INFO"`, `"msg":"` + githubrate.ReceiptMsg + `"`
+	const level = `"level":"INFO"`
 	want := ReadNativeCost("testdata/native/pass.json")
 	for _, row := range []struct{ name, envelope string }{
-		{"only_time", stamp},
+		{"only_time", stampMember},
 		{"only_level", level},
-		{"only_msg", msg},
-		{"time_and_level", stamp + "," + level},
-		{"time_and_msg", stamp + "," + msg},
-		{"level_and_msg", level + "," + msg},
+		{"only_msg", msgMember},
+		{"time_and_level", stampMember + "," + level},
+		{"time_and_msg", stampMember + "," + msgMember},
+		{"level_and_msg", level + "," + msgMember},
+		{"whole_slog_envelope", stampMember + "," + level + "," + msgMember},
+		{"whole_cloud_envelope", stampMember + "," + cloudMember},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			result := readNativeEnvelope(t, row.envelope)
+			result, receipts := readNativeEnvelope(t, row.envelope)
 			if result.Verdict != want.Verdict || !result.Complete || len(result.Problems) != 0 ||
 				!reflect.DeepEqual(result.Totals, want.Totals) || !reflect.DeepEqual(result.Budgets, want.Budgets) {
 				t.Fatalf("receipts with the envelope %s read %+v, want %+v", row.envelope, result, want)
+			}
+			if taken, refused := takenByTheSchema(t, receipts); taken == 0 || refused != 0 {
+				t.Errorf("the receipt schema refuses %d receipts with the envelope %s and takes %d, want it to take each", refused, row.envelope, taken)
 			}
 		})
 	}
 }
 
 func TestNativeCostRefusesReceiptsWithAWrongEnvelope(t *testing.T) {
-	for _, row := range []struct{ name, envelope string }{
-		{"only_another_msg", `"msg":"github_rate_reading"`},
-		{"another_msg_in_a_whole_slog_envelope", `"time":"2030-01-01T00:59:00Z","level":"INFO","msg":"github_rate_reading"`},
-		{"another_message_in_a_whole_cloud_envelope", `"time":"2030-01-01T00:59:00Z","severity":"INFO","message":"github_rate_reading"`},
-		{"msg_not_a_string", `"msg":1`},
-		{"time_not_a_string", `"time":1893459540`},
-		{"time_not_rfc3339", `"time":"2030-01-01 00:59:00"`},
-		{"level_not_a_string", `"level":4`},
-		{"unknown_member_beside_level", `"level":"INFO","unexpected":true`},
+	const anotherMsg = `msg "github_rate_reading" is not "github_native_cost_receipt"`
+	const anotherMessage = `message "github_rate_reading" is not "github_native_cost_receipt"`
+	for _, row := range []struct{ name, envelope, reason string }{
+		{"only_another_msg", `"msg":"github_rate_reading"`, anotherMsg},
+		{"another_msg_in_a_whole_slog_envelope", stampMember + `,"level":"INFO","msg":"github_rate_reading"`, anotherMessage},
+		{"another_message_in_a_whole_cloud_envelope", stampMember + `,"severity":"INFO","message":"github_rate_reading"`, anotherMessage},
+		{"msg_not_a_string", `"msg":1`, "no string msg"},
+		{"time_not_a_string", `"time":1893459540`, "no string time"},
+		{"time_not_rfc3339", `"time":"2030-01-01 00:59:00"`, `time "2030-01-01 00:59:00" is not RFC 3339`},
+		{"level_not_a_string", `"level":4`, "no string level"},
+		{"unknown_member_beside_level", `"level":"INFO","unexpected":true`, `"unexpected"`},
+		{"cloud_time_not_in_utc", `"time":"2030-01-01T01:59:00+01:00",` + cloudMember, `time "2030-01-01T01:59:00+01:00" is not RFC 3339 in UTC`},
+		{"cloud_envelope_without_time", cloudMember, "no string time"},
+		{"cloud_envelope_with_slogs_level_name", stampMember + `,"severity":"WARN","message":"` + githubrate.ReceiptMsg + `"`, `severity "WARN" is none of`},
+		{"message_without_severity", stampMember + `,"message":"` + githubrate.ReceiptMsg + `"`, "no string severity"},
+		{"severity_without_message", stampMember + `,"severity":"INFO"`, `"severity"`},
+		{"msg_beside_message", stampMember + "," + cloudMember + "," + msgMember, "it has msg beside severity and message"},
+		{"level_beside_severity", stampMember + "," + cloudMember + `,"level":"INFO"`, "it has level beside severity and message"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			result := readNativeEnvelope(t, row.envelope)
-			if result.Verdict != "UNKNOWN" || result.Complete || !slices.ContainsFunc(result.Problems, func(problem string) bool {
-				return strings.Contains(problem, "malformed receipt")
-			}) {
-				t.Fatalf("receipts with the envelope %s were not refused: %+v", row.envelope, result)
+			result, receipts := readNativeEnvelope(t, row.envelope)
+			if result.Verdict != "UNKNOWN" || result.Complete || !malformedFor(result, row.reason) {
+				t.Errorf("receipts with the envelope %s were not refused for %s: %+v", row.envelope, row.reason, result)
+			}
+			if taken, refused := takenByTheSchema(t, receipts); taken != 0 || refused == 0 {
+				t.Errorf("the receipt schema takes %d receipts with the envelope %s and refuses %d, want it to refuse each", taken, row.envelope, refused)
+			}
+		})
+	}
+}
+
+func TestNativeCostTakesNoReceiptFromALineThatQuotesOne(t *testing.T) {
+	want := ReadNativeCost("testdata/native/pass.json")
+	_, _, events := nativeFixture(t)
+	receipt, err := json.Marshal(events[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted := strconv.Quote(string(receipt))
+	const another = `message "dispatch: request" is not "github_native_cost_receipt"`
+	for _, row := range []struct{ name, line, reason string }{
+		{"slog_json", `{` + stampMember + `,"level":"INFO","msg":"dispatch: request","user_agent":` + quoted + `}`, another},
+		{"cloud_json", `{` + stampMember + `,"severity":"INFO","message":"dispatch: request","user_agent":` + quoted + `}`, another},
+		{"slog_text", `time=2030-01-01T00:59:00.000Z level=INFO msg="dispatch: request" user_agent=` + quoted, "no JSON object"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m, membership, events := nativeFixture(t)
+			path := writeNativeCase(t, m, membership, events)
+			file, err := os.OpenFile(filepath.Join(filepath.Dir(path), "receipts.jsonl"), os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, writeErr := fmt.Fprintln(file, row.line)
+			if err := errors.Join(writeErr, file.Close()); err != nil {
+				t.Fatal(err)
+			}
+			result := ReadNativeCost(path)
+			if result.Verdict != "UNKNOWN" || len(result.Problems) != 1 || !malformedFor(result, row.reason) || !reflect.DeepEqual(result.Totals, want.Totals) {
+				t.Fatalf("a log with the line %s read %+v, want the one problem %q and the totals %+v", row.line, result, row.reason, want.Totals)
 			}
 		})
 	}
@@ -758,6 +816,7 @@ func TestNativeCostAggregatesEverySendingProcess(t *testing.T) {
 }
 
 func TestNativeCostMalformedReceiptsStayUnknown(t *testing.T) {
+	reasons := map[string]string{"invalid_json": "not one JSON object", "fractional_price": "amount", "unknown_field": `"unexpected"`}
 	for _, name := range []string{"invalid_json", "negative_price", "fractional_price", "answer_before_start", "price_before_headers", "unknown_field"} {
 		t.Run(name, func(t *testing.T) {
 			m, membership, events := nativeFixture(t)
@@ -788,8 +847,12 @@ func TestNativeCostMalformedReceiptsStayUnknown(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if result := ReadNativeCost(path); result.Verdict != "UNKNOWN" || result.Complete {
+			result := ReadNativeCost(path)
+			if result.Verdict != "UNKNOWN" || result.Complete {
 				t.Fatalf("malformed evidence passed: %+v", result)
+			}
+			if reason, given := reasons[name]; given && !malformedFor(result, reason) {
+				t.Fatalf("the problems do not say %s: %q", reason, result.Problems)
 			}
 		})
 	}

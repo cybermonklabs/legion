@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -8,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -37,11 +40,11 @@ func newKeyedCensusContext(t *testing.T, devSignIn bool) *AppContext {
 	t.Helper()
 	people := newMemoryPeople()
 	options := AppContextOptions{
-		SigningKey:       testSigningKey,
-		People:           people,
-		Identity:         identity.HeaderIdentity{People: people},
-		Lifetime:         t.Context(),
-		TestHooksEnabled: true,
+		SigningKey: testSigningKey,
+		People:     people,
+		Identity:   identity.HeaderIdentity{People: people},
+		Lifetime:   t.Context(),
+		TestHooks:  everyRouteHooks(),
 	}
 	if devSignIn {
 		options.Sessions = &memorySessionStore{}
@@ -92,5 +95,29 @@ func servedRoutePatterns(t *testing.T, mux *routing.RecordingMux) map[string]boo
 			table[route.Method+" "+route.Path] = true
 		}
 	}
+	for call := range internalRows(t, mux) {
+		table[call] = true
+	}
 	return table
+}
+
+func internalRows(t *testing.T, mux http.Handler) map[string]string {
+	t.Helper()
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test"+requestkit.OpenAPIInternalPath, nil))
+	var document struct {
+		Paths map[string]map[string]struct {
+			Auth string `json:"x-auth"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &document); err != nil || len(document.Paths) == 0 {
+		t.Fatalf("GET %s answered %d %.512s (%v), want the document of the internal calls", requestkit.OpenAPIInternalPath, response.Code, response.Body.String(), err)
+	}
+	calls := map[string]string{}
+	for path, operations := range document.Paths {
+		for method, operation := range operations {
+			calls[strings.ToUpper(method)+" "+path] = operation.Auth
+		}
+	}
+	return calls
 }

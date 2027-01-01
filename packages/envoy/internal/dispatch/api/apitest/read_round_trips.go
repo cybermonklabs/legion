@@ -17,7 +17,6 @@ import (
 
 const (
 	SingleAskRoute   = "/api/v1/asks/{id}"
-	V2AskRoute       = "/api/v2/asks/{id}"
 	IssueAsksRoute   = "/api/v1/issues/{key}/asks"
 	V2IssueAsksRoute = "/api/v2/issues/{key}/asks"
 	MyRepliesRoute   = "/api/v1/me/replies"
@@ -37,19 +36,20 @@ type ReadStage []string
 
 var (
 	SightGateStages = []ReadStage{{"access.VisibleProjectsSQL"}}
+	SeenAgentsStage = ReadStage{"access.RosterSessionsSQL"}
 )
 
 var (
-	AskCountsStage       = ReadStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
-	AskDetailsStage      = slices.Concat(ReadStage{"openedEventIDsStatement"}, AskCountsStage)
-	AskListDetailsStage  = slices.Concat(AskDetailsStage, ReadStage{"inboxsql.AskRewrites"})
-	ListedAskThreadStage = ReadStage{"inboxsql.AskReplyChains", "inboxsql.AskEdits", "inboxsql.AskFollowers", "inboxsql.AskReaches"}
-	ReadReplySides       = ReadStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
+	askCountsStage      = ReadStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
+	AskDetailsStage     = slices.Concat(ReadStage{"openedEventIDsStatement", "asks.Rewordings"}, askCountsStage)
+	AskThreadStage      = ReadStage{"inboxsql.AskReplyChains", "asks.Edits", "asks.Followers", "asks.Reaches"}
+	AnsweredThreadStage = slices.Concat(AskThreadStage, ReadStage{"asks.Answers"})
+	ReadReplySides      = ReadStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
 )
 
 func V2InboxStages(filter string) []ReadStage {
-	return []ReadStage{{BeginSnapshot}, {"askSnapshotV2Query", "askV2Read.countsQuery(" + filter + ")", "askV2RowsQuery(" + filter + ")"},
-		slices.Concat(AskListDetailsStage, ListedAskThreadStage, ReadStage{"askAnswersStatement"}), ReadReplySides, {CommitRead}}
+	return []ReadStage{{BeginSnapshot}, {"asks.SnapshotTime", "asks.Across(" + filter + ") count", "asks.Across(" + filter + ") page"},
+		slices.Concat(AskDetailsStage, AnsweredThreadStage), ReadReplySides, {CommitRead}}
 }
 
 type StatementProbe struct {
@@ -76,7 +76,27 @@ func (*StatementProbe) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	panic("round-trip test: a probed loader sent a batch")
 }
 
-const DocumentStorePool = "dispatch-rooms"
+type PoolUse int
+
+const (
+	UnknownPool PoolUse = iota
+	DocumentPool
+	BackgroundPool
+)
+
+// PoolUseOf says what a server uses the pool for whose connections carry applicationName. A new pool
+// is unknown until this list says whether a read waits for it.
+func PoolUseOf(applicationName string) PoolUse {
+	name := applicationName[strings.LastIndex(applicationName, "/")+1:]
+	switch name {
+	case "dispatch-rooms", "dispatch-document-checks":
+		return DocumentPool
+	case "dispatch-health", "dispatch-registry", "dispatch-horizon", "dispatch-room-appends", "dispatch-compaction", "dispatch-leases",
+		"dispatch-outbox", "dispatch-relay", "dispatch-text-trees", "dispatch-github-graphql-bulk", "dispatch-github-graphql-targeted", "dispatch-hnsw-freeze":
+		return BackgroundPool
+	}
+	return UnknownPool
+}
 
 type PreparedTexts struct {
 	Read         int
@@ -104,9 +124,8 @@ func (p *PreparedTexts) Add(trip storetest.RoundTrip) (unprepared []string) {
 }
 
 type SentRead struct {
-	Trips, Documents     []storetest.RoundTrip
-	Unprepared           []string
-	LargestArgumentBytes int
+	Trips, Documents []storetest.RoundTrip
+	Unprepared       []string
 }
 
 func SameReadStage(got, want ReadStage) bool {

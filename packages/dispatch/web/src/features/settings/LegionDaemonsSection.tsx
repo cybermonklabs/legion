@@ -26,7 +26,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";
@@ -94,12 +94,11 @@ export function LegionDaemonsSection(): ReactNode {
       setFailedAction({
         kind: "save",
         message:
-          error instanceof SendStoppedError
-            ? stoppedWriteNote(`the Legion daemon of ${variables.project}`, "saved", {
-                method: "PUT",
-                stopped: error,
-              })
-            : apiErrorMessage(error, `Couldn't save ${variables.project}'s Legion daemon.`),
+          stoppedNote(
+            { error, method: "PUT" },
+            `the Legion daemon of ${variables.project}`,
+            "saved"
+          ) ?? apiErrorMessage(error, `Couldn't save ${variables.project}'s Legion daemon.`),
       });
     },
     onMutate: (variables) => {
@@ -136,12 +135,11 @@ export function LegionDaemonsSection(): ReactNode {
       setFailedAction({
         kind: "remove",
         message:
-          error instanceof SendStoppedError
-            ? stoppedWriteNote(`the removal of ${named}'s Legion daemon`, "made", {
-                method: "DELETE",
-                stopped: error,
-              })
-            : apiErrorMessage(error, `Couldn't remove ${named}'s Legion daemon.`),
+          stoppedNote(
+            { error, method: "DELETE" },
+            `the removal of ${named}'s Legion daemon`,
+            "made"
+          ) ?? apiErrorMessage(error, `Couldn't remove ${named}'s Legion daemon.`),
       });
     },
     onMutate: (named) => {
@@ -202,6 +200,7 @@ export function LegionDaemonsSection(): ReactNode {
       {legion.isError ? (
         <div className="mt-6">
           <QueryError
+            error={legion.error}
             message="Couldn't load the Legion daemons."
             onRetry={legion.retry}
             retrying={legion.isFetching}
@@ -233,11 +232,11 @@ export function LegionDaemonsSection(): ReactNode {
               ) : (
                 legion.daemons.map((setting) => (
                   <TableRow data-legion-daemon={setting.project} key={setting.project}>
-                    <TableCell mono tone="primary">
-                      {setting.project}
+                    <TableCell tone="primary">
+                      <code className="font-mono">{setting.project}</code>
                     </TableCell>
-                    <TableCell data-legion-daemon-url mono tone="secondary">
-                      {setting.state_url}
+                    <TableCell data-legion-daemon-url tone="secondary">
+                      <code className="font-mono">{setting.state_url}</code>
                     </TableCell>
                     <TableCell tone="secondary">
                       <Timestamp at={setting.updated_at} className={textMutedOnSurface} />
@@ -264,7 +263,7 @@ export function LegionDaemonsSection(): ReactNode {
 
           {human ? (
             <form
-              className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end ${borderDefault}`}
+              className={`mt-6 grid gap-4 rounded-lg border p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end ${borderDefault}`}
               onSubmit={submit}
             >
               <ProjectSelect

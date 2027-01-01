@@ -15,16 +15,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,7 +89,7 @@ func (r *StoreWriterRig) MentionReply() apitest.StoreWriter {
 			}))
 			r.SettleIntents(t, answered.ID)
 			SettledCommentDeliveries(t, r.Database, answered.ID)
-			session := r.fresh("lock-steps-session")
+			session := r.usedSession(t, ctx, "lock-steps-session")
 			if _, err := r.Database.Pool.Exec(ctx, `
 				update comment_deliveries
 				set state = 'failed', error = 'the send did not land', envelope_id = null, session_id = $2
@@ -152,8 +154,8 @@ func (r *StoreWriterRig) RelayIntentSettle() apitest.StoreWriter {
 					}
 					outcome, err := api.ServerSettleRelayIntentForTest(r.Direct, ctx, intent,
 						api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: r.Direct, Intent: intent, Comment: comment, Actor: actor}),
-						*api.NewRelaySettleForTest(api.RelaySettleFieldsForTest{
-							Claim:         *api.NewAttemptClaimForTest(api.AttemptClaimFieldsForTest{Attempt: 1, ClaimedAt: claimed}),
+						*conversations.NewRelaySettleForTest(conversations.RelaySettleFieldsForTest{
+							Claim:         *conversations.NewAttemptClaimForTest(conversations.AttemptClaimFieldsForTest{Attempt: 1, ClaimedAt: claimed}),
 							IntentState:   model.IntentSent,
 							AttemptState:  model.DeliveryStateSent,
 							EnvelopeID:    &envelope,
@@ -174,7 +176,7 @@ func (r *StoreWriterRig) RelayIntentSettle() apitest.StoreWriter {
 
 func (r *StoreWriterRig) GoingRecord() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "recordGoingRequest",
+		Name: "RecordGoingRequest",
 		Steps: []apitest.StoreStep{
 			{
 				Name: "the run's interaction node", Order: apitest.NodeStep,
@@ -223,7 +225,7 @@ func (r *StoreWriterRig) GoingFrame() apitest.StoreWriter {
 				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
 					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
 				},
-				At:    api.GoingNextFrameForTest,
+				At:    apigoing.GoingNextFrameForTest,
 				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowShareMode}},
 			},
 			{
@@ -243,9 +245,9 @@ func (r *StoreWriterRig) GoingFrame() apitest.StoreWriter {
 				t.Fatalf("record the run the frame is written of: %v", err)
 			}
 			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				Made: graphstore.Node{Type: graphstore.TypeInteraction, ID: run.ID},
 				Write: func() error {
-					_, err := api.AppendGoingEventForTest(ctx, r.CallStore.Pool, run.ID, going.Text("A frame the lock steps hold."))
+					_, err := apigoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, run.ID, going.Text("A frame the lock steps hold."))
 					return err
 				},
 			}
@@ -293,23 +295,21 @@ func (r *StoreWriterRig) GoingFrameOfARunWithNoNode() apitest.StoreWriter {
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			var id string
-			if err := r.Database.Pool.QueryRow(ctx, `
+			facts.RowWithoutFacts(t, r.Database.Pool, &id, `
 				insert into going_requests (author, project, words, ends_at)
 				values (jsonb_build_object('kind', 'user', 'id', $1::text), 'LOCK', 'Which node does the older pod''s run hold?',
 				        now() + interval '1 hour')
 				returning id::text
-			`, r.fresh("lock-steps-older-pod-asker")).Scan(&id); err != nil {
-				t.Fatalf("record a run as a pod of the release before: %v", err)
-			}
+			`, r.fresh("lock-steps-older-pod-asker"))
 			if _, err := r.Database.Pool.Exec(ctx, `
 				insert into going_events (request_id, sequence, name, data) values ($1::uuid, 1, 'text', '{"text":"First "}'::jsonb)
 			`, id); err != nil {
 				t.Fatalf("store the older pod's frame of run %s: %v", id, err)
 			}
 			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: id},
+				Made: graphstore.Node{Type: graphstore.TypeInteraction, ID: id},
 				Write: func() error {
-					sequence, err := api.AppendGoingEventForTest(ctx, r.CallStore.Pool, id, going.Text("A frame of the older pod's run."))
+					sequence, err := apigoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, id, going.Text("A frame of the older pod's run."))
 					if err == nil && sequence != 2 {
 						return fmt.Errorf("the frame took sequence %d, want 2, after the older pod's", sequence)
 					}
@@ -365,21 +365,19 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the sweep states gone: %v", err)
 			}
-			if _, err := api.AppendGoingEventForTest(ctx, r.Database.Pool, run.ID, going.Text("A frame the sweep's cascade takes.")); err != nil {
+			if _, err := apigoing.AppendGoingEventForTest(ctx, r.Database.Pool, run.ID, going.Text("A frame the sweep's cascade takes.")); err != nil {
 				t.Fatalf("append the frame of run %s: %v", run.ID, err)
 			}
-			if _, err := r.Database.Pool.Exec(ctx, `
+			facts.Exec(t, r.Database.Pool, `
 				update going_requests set created_at = now() - interval '61 minutes', ends_at = now() - interval '60 minutes'
 				where id = $1::uuid
-			`, run.ID); err != nil {
-				t.Fatalf("date run %s an hour and a minute back: %v", run.ID, err)
-			}
+			`, run.ID)
 			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				Made: graphstore.Node{Type: graphstore.TypeInteraction, ID: run.ID},
 				Write: func() error {
-					done, err := api.GoRunGoneForTest(ctx, r.CallStore.Pool, run.ID)
-					if err == nil && (!api.GoingRunGoneStatedForTest(&done) || !api.GoingRunGoneRemovedForTest(&done)) {
-						return fmt.Errorf("the sweep stated run %s gone %t and removed its rows %t, want both", run.ID, api.GoingRunGoneStatedForTest(&done), api.GoingRunGoneRemovedForTest(&done))
+					done, err := apigoing.GoRunGoneForTest(ctx, r.CallStore.Pool, run.ID)
+					if err == nil && (!apigoing.GoingRunGoneStatedForTest(&done) || !apigoing.GoingRunGoneRemovedForTest(&done)) {
+						return fmt.Errorf("the sweep stated run %s gone %t and removed its rows %t, want both", run.ID, apigoing.GoingRunGoneStatedForTest(&done), apigoing.GoingRunGoneRemovedForTest(&done))
 					}
 					return err
 				},
@@ -418,9 +416,9 @@ func (r *StoreWriterRig) IssuePatchForRun() apitest.StoreWriter {
 			apitest.RunWindowAhead(t, r.Database, run.ID)
 			labels := []string{r.fresh("lock-label")}
 			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Kind: graphstore.KindIssue, ID: r.Issue},
+				Made: graphstore.Node{Type: graphstore.TypeIssue, ID: r.Issue},
 				Write: func() error {
-					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v1/issues/"+r.Issue,
+					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v2/issues/"+r.Issue,
 						map[string]any{"labels": labels}, login, run.ID), http.StatusOK)
 				},
 			}
@@ -456,7 +454,7 @@ func (r *StoreWriterRig) AskEditForRun() apitest.StoreWriter {
 			apitest.RunWindowAhead(t, r.Database, run.ID)
 			question := r.fresh("Which words does the edit hold")
 			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Kind: graphstore.KindAsk, ID: ask},
+				Made: graphstore.Node{Type: graphstore.TypeAsk, ID: ask},
 				Write: func() error {
 					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v1/asks/"+ask,
 						map[string]any{"question": question}, login, run.ID), http.StatusOK)
@@ -499,7 +497,7 @@ func (r *StoreWriterRig) CommentEditForRun() apitest.StoreWriter {
 			apitest.RunWindowAhead(t, r.Database, run.ID)
 			body := r.fresh("The words the edit holds")
 			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				Made: graphstore.Node{Type: graphstore.TypeComment, ID: comment},
 				Write: func() error {
 					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v1/comments/"+comment,
 						map[string]any{"body": body}, login, run.ID), http.StatusOK)
@@ -537,7 +535,7 @@ func (r *StoreWriterRig) MessageEditForRun() apitest.StoreWriter {
 			apitest.RunWindowAhead(t, r.Database, run.ID)
 			body := r.fresh("The words the message's edit holds")
 			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				Made: graphstore.Node{Type: graphstore.TypeMessage, ID: message.ID},
 				Write: func() error {
 					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v1/messages/"+message.ID,
 						map[string]any{"body": body}, login, run.ID), http.StatusOK)
@@ -579,7 +577,7 @@ func (r *StoreWriterRig) CommentDeleteForRun() apitest.StoreWriter {
 			}
 			apitest.RunWindowAhead(t, r.Database, run.ID)
 			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				Made: graphstore.Node{Type: graphstore.TypeComment, ID: comment},
 				Write: func() error {
 					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodDelete, "/api/v1/comments/"+comment, nil, login, run.ID), http.StatusOK)
 				},
@@ -615,7 +613,7 @@ func (r *StoreWriterRig) MessageDeleteForRun() apitest.StoreWriter {
 			}
 			apitest.RunWindowAhead(t, r.Database, run.ID)
 			return apitest.StoreWriterRun{
-				Made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				Made: graphstore.Node{Type: graphstore.TypeMessage, ID: message.ID},
 				Write: func() error {
 					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, login, run.ID), http.StatusOK)
 				},
@@ -626,7 +624,7 @@ func (r *StoreWriterRig) MessageDeleteForRun() apitest.StoreWriter {
 
 func (r *StoreWriterRig) AskFollow() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "changeAskFollower",
+		Name: "the ask follow route",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			apitest.FollowNodeStep("the follower's node"),
@@ -634,7 +632,7 @@ func (r *StoreWriterRig) AskFollow() apitest.StoreWriter {
 			r.tupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			session := r.fresh("lock-steps-follower")
+			session := r.usedSession(t, ctx, "lock-steps-follower")
 			actor := model.Actor{Kind: "session", ID: session}
 			return apitest.StoreWriterRun{
 				Made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -649,7 +647,7 @@ func (r *StoreWriterRig) AskFollow() apitest.StoreWriter {
 
 func (r *StoreWriterRig) AskCreate() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "createAskFor",
+		Name: "the ask create",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			{
@@ -661,7 +659,7 @@ func (r *StoreWriterRig) AskCreate() apitest.StoreWriter {
 			r.tupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			session := r.fresh("lock-steps-asker")
+			session := r.usedSession(t, ctx, "lock-steps-asker")
 			actor := model.Actor{Kind: "session", ID: session}
 			return apitest.StoreWriterRun{
 				Made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -677,7 +675,7 @@ func (r *StoreWriterRig) AskCreate() apitest.StoreWriter {
 
 func (r *StoreWriterRig) ApprovalRetry() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "renewApprovalAsk on a retry",
+		Name: "an approval request on a retry",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			apitest.FollowNodeStep("the requester's node"),
@@ -685,7 +683,7 @@ func (r *StoreWriterRig) ApprovalRetry() apitest.StoreWriter {
 			r.tupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			session := r.fresh("lock-steps-requester")
+			session := r.usedSession(t, ctx, "lock-steps-requester")
 			actor := model.Actor{Kind: "session", ID: session}
 			return apitest.StoreWriterRun{
 				Made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -700,7 +698,7 @@ func (r *StoreWriterRig) ApprovalRetry() apitest.StoreWriter {
 
 func (r *StoreWriterRig) ApprovalFollowerRetry() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "renewApprovalAsk on a retry by a follower",
+		Name: "an approval request on a retry by a follower",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			{
@@ -729,18 +727,19 @@ func (r *StoreWriterRig) ApprovalFollowerRetry() apitest.StoreWriter {
 
 func (r *StoreWriterRig) ApprovalHandBack() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "renewApprovalAsk handing the request back",
+		Name: "an approval request handed back",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			r.eventAppendStep(),
 			{
 				Name: "the requester's node", Order: apitest.NodeStep, Caused: true,
-				Hold: apitest.HoldNewNode, At: apitest.FollowStatement,
-				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}, {Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},
+				Hold: apitest.HoldNewNode, At: apitest.ArmsStatement,
+				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
+			r.tupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			session := r.fresh("lock-steps-requester")
+			session := r.usedSession(t, ctx, "lock-steps-requester")
 			apitest.Created(t, "write the version that moves the approval request to its agent", apitest.DispatchRequest(t, r.Handler, http.MethodPost,
 				"/api/v1/issues/"+r.Issue+"/artifacts", map[string]any{
 					"name": "spec.md", "content": "# Spec\n\nWhat the writers write, as " + session + " reads it.\n",
@@ -849,7 +848,7 @@ func (r *StoreWriterRig) IssueCreate() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: r.heldBlockNode(graphstore.ArtifactRefKey(key, r.project, "", "spec")),
 				Write: func() error {
-					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
+					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/issues", map[string]any{
 						"project": r.project, "title": title, "spec": "# Spec\n\n" + apitest.HeldBlockMarkdown("What "+title+" holds."), "force": true,
 					}, "alice"), http.StatusCreated)
 				},
@@ -910,7 +909,7 @@ func (r *StoreWriterRig) heldBlockNodesStep() apitest.StoreStep {
 
 func (r *StoreWriterRig) heldBlockNode(refKey string) graphstore.Node {
 	return graphstore.Node{
-		Kind: refs.BlockNodeKind, ID: refKey + "#" + apitest.HeldBlockID, Supertag: refs.BlockSupertag,
+		Type: graphstore.TypeBlock, ID: refKey + "#" + apitest.HeldBlockID,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: r.project,
 		MadeAt: time.Now().UTC(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}
@@ -955,7 +954,7 @@ func RequireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *Sto
 		run := writer.Ready(t, ctx)
 		holder, release := rig.beginHolder(t, ctx)
 		step.Hold(t, ctx, holder, run)
-		backend := rig.callBackend(t, ctx)
+		backend := apitest.SingleConnectionBackend(t, ctx, rig.CallStore)
 		done := make(chan error, 1)
 		go func() { done <- run.Write() }()
 		rig.waitQueued(t, holder, backend, done, writer.Name+" held at "+step.Name)
@@ -1041,6 +1040,11 @@ type StoreWriterRig struct {
 
 func NewStoreWriterRig(t *testing.T) *StoreWriterRig {
 	t.Helper()
+	return NewStoreWriterRigServing(t, nil)
+}
+
+func NewStoreWriterRigServing(t *testing.T, register RegisterServer) *StoreWriterRig {
+	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -1058,6 +1062,7 @@ func NewStoreWriterRig(t *testing.T) *StoreWriterRig {
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
 		EnvoyURL: listener.URL, DocumentClock: clocktest.New(time.Now()), BrokerTokens: apitest.StubBrokerTokens(t, broker),
+		Register: register,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := CreateProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
@@ -1100,14 +1105,13 @@ func (r *StoreWriterRig) fresh(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, r.named)
 }
 
-func (r *StoreWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {
+func (r *StoreWriterRig) usedSession(t *testing.T, ctx context.Context, prefix string) string {
 	t.Helper()
-	conn, err := r.CallStore.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the write's connection: %v", err)
+	session := r.fresh(prefix)
+	if _, err := store.RecordSessionUse(ctx, r.Database.Pool, store.SessionUse{Session: session}); err != nil {
+		t.Fatalf("record the first use of %s: %v", session, err)
 	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
+	return session
 }
 
 func (r *StoreWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, func()) {

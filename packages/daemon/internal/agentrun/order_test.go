@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,12 +36,26 @@ func (p *slowEnd) Ending(response acp.PromptResponse, failure error) journal.End
 	return p.Program.Ending(response, failure)
 }
 
-func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) (bool, error) {
-	if p.over.Load() && p.held.CompareAndSwap(false, true) {
+func savesTheEnd() bool {
+	callers := make([]uintptr, 32)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".(*runner).saveNext") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+func (p *slowEnd) Shows(conversation string, sent []string) (agentrun.Shown, error) {
+	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save
 	}
-	return p.Program.Shows(conversation, sought)
+	return p.Program.Shows(conversation, sent)
 }
 
 func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
@@ -61,7 +76,7 @@ func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
 						turn.Show()
 						return agentruntest.Outcome{CostUSD: 4}
 					}
-					return agentruntest.Outcome{CostUSD: 1}
+					return agentruntest.Outcome{CostUSD: 1}.WithoutRow()
 				}
 				r.launch()
 				r.turn("m1", "Do it.")
@@ -113,8 +128,8 @@ type worksAtOnce struct {
 	work func()
 }
 
-func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string, owed bool) (*acpclient.Session, error) {
-	session, err := p.Program.Open(ctx, conn, conversation, owed)
+func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error) {
+	session, err := p.Program.Open(ctx, conn, conversation)
 	go p.work()
 	time.Sleep(time.Millisecond)
 	return session, err
@@ -169,7 +184,7 @@ func TestTooManyUnsavedTurnsEndTheProgramAndAreSavedLate(t *testing.T) {
 			program = newSlowEnd(inner)
 			return program
 		}
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{}.WithoutRow() }
 		r.launch()
 		r.turn("m1", "Do it.")
 		<-program.reached
@@ -220,6 +235,7 @@ func TestRunnerSaysHowManyTurnsTheJournalLacks(t *testing.T) {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
 				}
 				if tc.again {
+					synctest.Wait()
 					back()
 				}
 				tooMany := tc.turns > agentrun.UnsavedTurns

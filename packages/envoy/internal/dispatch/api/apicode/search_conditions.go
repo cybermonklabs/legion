@@ -2,9 +2,10 @@ package apicode
 
 var (
 	// SearchRecordMissing is the {id} of a search record (POST
-	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
-	// search's record is not stored yet, which a hit opened before that store ends meets.
-	SearchRecordMissing = Condition{"search record missing"}
+	// /api/v2/search-records/{id}/opened-hits) that names no record the caller may list: no search
+	// made it, the caller may not list it (GET /api/v2/search-records), or the search's record is not
+	// stored yet, which a hit opened before that store ends meets.
+	SearchRecordMissing = shared("search record missing", SearchRecordNotFound)
 )
 
 var (
@@ -14,8 +15,11 @@ var (
 	NumberProjectMalformed = Condition{"number project malformed"}
 	// SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
 	SearchCoverageTimedOut = Condition{"search coverage timed out"}
-	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
-	// into the counts it reads than the read reads.
+	// SearchCoverageCountsUnfilled is a search coverage asked while the search upkeep is not active
+	// and the older count triggers no longer work, so no counts are ready.
+	SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"}
+	// SearchCoverageCountsBehind is a search coverage asked while more marked writes wait to be
+	// applied, or more deltas wait to be folded, than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
 	// SearchCoverageOutOfReach is a search coverage asked by a caller that may not read every
 	// project: the report counts the items of every project, so it is answered only to a caller
@@ -30,7 +34,8 @@ var (
 
 var (
 	// OpenedHitNotAtItsRank is an opened hit whose search's record holds no result of the hit's
-	// kind and id at the hit's rank, its place in the answer's results plus the answer's offset.
+	// kind and id that the caller may see now at the hit's rank, its place in the answer's results
+	// plus the answer's offset.
 	OpenedHitNotAtItsRank = Condition{"opened hit not at its rank"}
 	// SearchRecordsWindowOverADay is a read of the search records (GET /api/v2/search-records)
 	// whose window is no window of at most 24 hours: from or to left out, or to more than 24 hours
@@ -40,8 +45,9 @@ var (
 
 var (
 	// SearchRecordOfAnotherCaller is an opened hit of a search another caller made (POST
-	// /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's
-	// access-log line named them, are not those of the caller that reports the hit.
+	// /api/v2/search-records/{id}/opened-hits), in a record the caller may list: the record's caller
+	// kind and id, as the search's access-log line named them, are not those of the caller that
+	// reports the hit.
 	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
 )
 

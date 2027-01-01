@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
+import { pressEachControlAtItsOwnPlace, waitOutTheSecondOfANewVersion } from "./press-places";
+
+pressEachControlAtItsOwnPlace();
+
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -619,11 +623,9 @@ test("two AskCard instances for the same ask keep independently labeled answer f
   );
 
   try {
-    const fields = view.getAllByLabelText("Your answer");
+    const fields = [...view.container.querySelectorAll("[data-ask-answer]")];
     expect(fields).toHaveLength(2);
-    expect(fields[0]).not.toBe(fields[1]);
-    expect(fields[0]?.closest("label")).not.toBe(fields[1]?.closest("label"));
-    expect(fields.every((field) => field.closest("label") !== null)).toBe(true);
+    for (const field of fields) expect(field).toHaveAccessibleName("Your answer");
   } finally {
     view.unmount();
   }
@@ -1329,6 +1331,84 @@ test("an answer that failed for another reason offers a Retry that sends it agai
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(submitted).toHaveLength(2));
     expect(submitted[1]).toEqual(submitted[0]);
+  } finally {
+    view.unmount();
+  }
+});
+
+const PROJECT_CLOSED =
+  "This account may not change this item, because an owner of the project closed it to edits.";
+
+test("a refused answer says Dispatch's own reason, with Retry, and keeps the pick and the note", async () => {
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: PROJECT_CLOSED })
+  );
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    await user.click(view.getByLabelText("Your answer"));
+    await user.paste("After the audit.");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+
+    const alert = await view.findByRole("alert");
+    expect(alert).toHaveTextContent(PROJECT_CLOSED);
+    expect(alert).not.toHaveTextContent("Could not save your answer.");
+    expect(view.getByRole("radio", { name: "Ship" })).toBeChecked();
+    expect(view.getByLabelText("Your answer")).toHaveValue("After the audit.");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.slice(0, 2)).toEqual(answerAsk.mock.calls[0]?.slice(0, 2));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused question back says Dispatch's own reason, with Retry, and keeps its words", async () => {
+  const user = userEvent.setup();
+  const createComment = answerIssueComments().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: PROJECT_CLOSED })
+  );
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await user.click(await view.findByLabelText("Ask a question back"));
+    await user.paste("Which region?");
+    await user.click(view.getByRole("button", { name: "Ask back" }));
+
+    const alert = await view.findByRole("alert");
+    expect(alert).toHaveTextContent(PROJECT_CLOSED);
+    expect(alert).not.toHaveTextContent("Could not send your clarification.");
+    expect(view.getByLabelText("Ask a question back")).toHaveValue("Which region?");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused reply to a settled question says Dispatch's own reason, with Retry, and keeps its words", async () => {
+  const user = userEvent.setup();
+  const createComment = answerIssueComments().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: PROJECT_CLOSED })
+  );
+  const input = answered(ask({ options: [{ label: "Ship" }] }), ["Ship"]);
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await user.click(await view.findByRole("textbox", { name: "Reply" }));
+    await user.paste("Raise it");
+    await user.click(view.getByRole("button", { name: "Reply" }));
+
+    const alert = await view.findByRole("alert");
+    expect(alert).toHaveTextContent(PROJECT_CLOSED);
+    expect(alert).not.toHaveTextContent("Could not post your reply.");
+    expect(view.getByRole("textbox", { name: "Reply" })).toHaveValue("Raise it");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
   } finally {
     view.unmount();
   }
@@ -2241,7 +2321,7 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     <AskCard
       ask={input}
       getAskThread={async () => ({
-        ask: current,
+        ask: submitted.length === 0 ? input : current,
         answers: [],
         edits: [],
         claimant: null,
@@ -2268,6 +2348,7 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     ).not.toBeInTheDocument();
 
     await user.click(view.getByRole("radio", { name: "Hold" }));
+    await waitOutTheSecondOfANewVersion();
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(submitted).toHaveLength(2));
     expect(submitted[1]).toMatchObject({
@@ -3146,7 +3227,9 @@ test("a document ask links its project and document page", async () => {
     kind: "user",
     login: "alice",
   });
-  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+    rows: [],
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?assignee=unassigned"]}>
@@ -3388,7 +3471,7 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     expect(await within(options).findByRole("radio", { name: /^no UI/ })).toBeTruthy();
     expect(within(options).queryAllByRole("button")).toHaveLength(0);
     expect(
-      options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]')
+      options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]:not(input)')
     ).toHaveLength(0);
     const refused = within(card).getByRole("button", { name: "Ask back" });
     expect(refused).toHaveAttribute("aria-disabled", "true");

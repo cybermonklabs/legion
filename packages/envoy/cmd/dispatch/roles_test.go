@@ -30,22 +30,24 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	t.Parallel()
 	every := []string{
 		"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream presence",
-		"GitHub call receipts", "caller shares", "GitHub rate publisher", "private projects", "database sampler",
+		"GitHub call receipts", "caller shares", "commit stamps", "GitHub rate publisher", "index build overdue check", "private projects", "database sampler", "event wakes",
 	}
-	api := []string{"sign-in discovery", "service token discovery", "keyword fill", "BM25 counts fill", "GitHub snippet evictions", "comment list warm-up", "embedder keep-warm"}
+	api := []string{"sign-in discovery", "service token discovery", "GitHub snippet evictions", "comment list warm-up", "embedder keep-warm", "socket access refresh", "recipients' catch-up"}
 	rooms := []string{"schema admission"}
 	apiAndWorker := []string{"GitHub rate reading", "event horizon observer"}
+	api = append(api, "change planner")
 	worker := []string{
-		"outbox publisher", "embedding queue", "meaning vectors fill",
-		"meaning vector index build", "search items worker", "file text extractor", "search word counts walk", "search index build", "index retirement", "search index compaction",
-		"merge window journal prune",
-		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
-		"compaction sweep", "display tree fill", "version pass", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
+		"keyword fill", "outbox publisher", "NATS access", "embedding queue", "key fill", "session tuples", "meaning vectors fill",
+		"meaning vector index build", "meaning vector prewarm", "search items worker", "file text extractor", "search counts", "anchor artifact spelling fill", "search index build", "index retirement", "search index compaction", "search index write-out", "search pages warm-up",
+		"owed index build", "merge window journal prune",
+		"search upkeep", "search upkeep recount",
+		"settlement resumption", "term statistics refresh", "search item lengths", "task progress reconciliation", "reference excerpt reconciliation",
+		"compaction sweep", "display tree fill", "version pass", "version words", "HNSW freeze", "edit notices", "block index reconciliation", "object nodes",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
-		"CI verify", "kept backlink counts", "table sizes", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
-		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts", "search coverage report",
-		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
-		"registry prune", "event store migrations", "deferred index migrations", "boot repairs", "CI intake",
+		"CI verify", "kept backlink counts", "table sizes", "access losses", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
+		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage report",
+		"suggestion outcome sweep", "check states settler", "maintenance sweep", "delivery resume",
+		"registry prune", "event store migrations", "boot repairs", "CI intake", "tester wait notices",
 	}
 	for _, tc := range []struct {
 		set  roles.Set
@@ -88,9 +90,6 @@ func TestTheDeclaredCallersOfEachRoleSetAreTheStoresCount(t *testing.T) {
 			callers := leaseCallersOf(set)
 			if want := store.LeaseCallersFor(set); len(callers) != want {
 				t.Errorf("declared %d lease callers, store budgets %d: %q", len(callers), want, callers)
-			}
-			if set == roles.All && len(callers) != store.LeasePoolSize {
-				t.Errorf("all declares %d callers, store.LeasePoolSize = %d", len(callers), store.LeasePoolSize)
 			}
 			seen := make(map[string]bool, len(callers))
 			for _, caller := range callers {

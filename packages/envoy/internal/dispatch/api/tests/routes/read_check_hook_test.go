@@ -12,12 +12,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 const readCheckHook = "/api/v1/_test/read-check/{kind}/{id}"
@@ -61,8 +61,8 @@ func TestTheReadCheckHookAnswersWhetherTheWriteRoutesReadCheckAdmitsTheCaller(t 
 	rig.Broker.Says(approveToken, approve)
 	delegated := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
 	delegated.Person, delegated.Subject, delegated.Scope = apitest.UnlistedPerson, apitest.BrokerTestSession, ""
-	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{apitest.PrivateTestProject}
-	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + apitest.PrivateTestProject}
+	delegated.ProjectScope, delegated.Projects = cipheroauth.ProjectScopeDelegated, []string{apitest.PrivateTestProject}
+	delegated.Act = &cipheroauth.Actor{Subject: cipheroauth.LegionDaemonSessionPrefix + apitest.PrivateTestProject}
 	rig.Broker.Says(delegatedToken, delegated)
 	presenting := func(token string) func(*testing.T, string) *http.Request {
 		return func(t *testing.T, path string) *http.Request {
@@ -133,7 +133,7 @@ func TestTheReadCheckHookIsMountedOnlyUnderTestHooksAndNamedInNoRefusal(t *testi
 		}
 	}
 	hooked := []string{http.MethodGet + " " + readCheckHook, http.MethodGet + " " + core.TestHookV2PatternForTest(readCheckHook)}
-	without, with := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))
+	without, with := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
 	for _, name := range hooked {
 		if slices.ContainsFunc(without, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name }) {
 			t.Errorf("the table without the test hooks mounts %s", name)
@@ -144,8 +144,8 @@ func TestTheReadCheckHookIsMountedOnlyUnderTestHooksAndNamedInNoRefusal(t *testi
 			t.Errorf("the table with the test hooks does not mount %s on the approve list", name)
 		}
 	}
-	refusal := api.ApproveOnlyRefusalForForTest(without)
-	if hooks := api.ApproveOnlyRefusalForForTest(with); hooks != refusal || strings.Contains(refusal, "/_test") {
+	refusal := requestkit.ApproveOnlyRefusalForForTest(without)
+	if hooks := requestkit.ApproveOnlyRefusalForForTest(with); hooks != refusal || strings.Contains(refusal, "/_test") {
 		t.Errorf("the approve-only refusal with the test hooks is %q and without them %q, want one text naming no test hook", hooks, refusal)
 	}
 }

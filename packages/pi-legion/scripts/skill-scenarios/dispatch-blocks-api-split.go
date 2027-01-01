@@ -1,12 +1,10 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const SkillScenariosGlue = "WriteHandlerError(w, r, err)"
@@ -34,7 +32,6 @@ var (
 	documentTextRefusal             = core.SkillScenariosDocumentText
 	errUploadTooLarge               = core.ErrUploadTooLarge
 	fileUnderRoleNameRefusal        = core.SkillScenariosRoleNameRefusal
-	parseAskListState               = core.ParseAskListState
 	parseEventListOptions           = core.ParseEventListOptions
 	replaceFieldsRefusal            = core.SkillScenariosReplaceFields
 	unstorableText                  = core.UnstorableText
@@ -52,10 +49,6 @@ func skillScenariosRequest(r *http.Request, human bool) *http.Request {
 	return core.AdmitCaller(r, core.ResolvedCaller{Human: human})
 }
 
-func skillScenariosUploadArtifactFor(w http.ResponseWriter, r *http.Request) {
-	skillScenariosServer().UploadArtifactFor(w, r, core.ArtifactTarget{})
-}
-
 func skillScenariosReadUpload(w http.ResponseWriter, r *http.Request, _ bool) (*SkillScenariosUpload, string) {
 	input, ok := core.SkillScenariosReadUploadInput(w, r)
 	if !ok {
@@ -65,8 +58,4 @@ func skillScenariosReadUpload(w http.ResponseWriter, r *http.Request, _ bool) (*
 		Name: input.Name, Content: input.Content, Summary: input.Summary, Actor: input.Actor,
 		Precondition: input.Precondition, Blank: input.Blank,
 	}, input.ContentType
-}
-
-func skillScenariosAnchorBlock(ctx context.Context, held skillScenariosHeldDocument, anchor *model.Anchor) (model.AnchorPosition, error) {
-	return (&core.Server{Deps: core.Deps{Docs: held}}).AnchorBlock(ctx, anchor)
 }

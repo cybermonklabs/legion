@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoTheRow(t *testing.T) {
@@ -26,13 +28,13 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 			if _, err := service.store.Pool.Exec(ctx, `update asks set node_kind = null, node_address = null where id = $1`, askID); err != nil {
 				t.Fatalf("leave the ask's row naming no node: %v", err)
 			}
-			if _, err := service.store.Pool.Exec(ctx, `delete from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = any($2)`, askID, asks.AnswerKinds()); err != nil {
+			if _, err := service.store.Pool.Exec(ctx, `delete from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = any($2)`, askID, askrows.AnswerKinds()); err != nil {
 				t.Fatalf("take the answer's tuples off the ask's node: %v", err)
 			}
 		}},
 		"this build opened it: its node holds no answer state": {behind: func(*testing.T, *Service, string) {}},
 		"the backfill stated it open on its node": {behind: func(t *testing.T, service *Service, askID string) {
-			change := asks.Recorded(asks.StateOpen, nil, nil)
+			change := asks.Change{State: asks.StateOpen}
 			change.Who, change.At = model.Actor{Kind: "user", ID: "seed"}, time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
 			settleAskOnItsNode(t, service, askID, change)
 		}},
@@ -47,6 +49,7 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 			seedServiceText(t, service, artifactID, "Context\n\n"+shipBlock)
 			settleCurrentGeneration(t, service, artifactID)
 			ask := blockAskOn(t, service, artifactID, "ship")
+			facts.LetRowsDiffer(t, service.store.Pool)
 			test.behind(t, service, ask.ID)
 
 			stored, err := json.Marshal(answer)

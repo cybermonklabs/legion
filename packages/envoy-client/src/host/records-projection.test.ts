@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
+import type { LedgerState } from "../delivery-ledger";
 import {
   attemptKey,
   decideDelivery,
@@ -8,8 +10,12 @@ import {
 } from "./identity";
 import {
   createRecordProjection,
+  type Debt,
   decodeHostRecord,
   encodeRecords,
+  type HostRecord,
+  hostRecord,
+  InvalidRecordError,
   type PersonRowAttribution,
   projectRecords,
   receiptCoversRow,
@@ -27,7 +33,69 @@ import {
   ROW,
   T0,
 } from "./records-test-fixtures";
-import { savedFollows } from "./saved-follows";
+import { followChange, savedFollows } from "./saved-follows";
+
+describe("a new record", () => {
+  const outcome = { kind: "passed-over", shown: false, reason: "late" } as const;
+  const passedOver = { identity: PERSON, confirmation: "confirmed", outcome } as const;
+
+  test("names its session and its journal, and has an id of its own where none is given", () => {
+    const made = (id?: string) => hostRecord(BINDING, "completion", passedOver, T0, id);
+    expect(made("done")).toEqual(completion(PERSON, outcome, "done"));
+    expect(made().id).not.toBe(made().id);
+  });
+
+  test("is not made where its schema refuses it", () => {
+    const follows = (topic: string) => () =>
+      hostRecord(BINDING, "follow-change", { operation: "replace", topics: [topic] }, T0);
+    expect(follows("notifications.team.alpha")).not.toThrow();
+    expect(follows("")).toThrow(InvalidRecordError);
+  });
+
+  test("lets a build that does not know its kind pass over it only where nothing is lost by that", () => {
+    const debt: Debt = { kind: "answer", key: "key-1", reply: { body: "Done." } };
+    const process = { pid: 1 };
+    const queued = { identity: PERSON, thread: "thread-a", digest: "digest-a", process };
+    const word = { noticeId: "word", effect: EFFECT };
+    const replay = { messageId: "message-a", givenAt: T0, effect: EFFECT };
+    expect(hostRecord(BINDING, "completion", passedOver, T0).required).toBe(true);
+    expect(hostRecord(BINDING, "owed", { identity: PERSON, debt }, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "queued-input", queued, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "hand-over", { identity: PERSON }, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "session-thread", { thread: "a" }, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "native-session", {}, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "notice-shown", word, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "operator-replay", replay, T0).required).toBe(false);
+  });
+});
+
+describe("the process that started a command", () => {
+  const process = { pid: 7, started: "then" };
+  const command = { identity: PERSON, command: "!once" };
+
+  test("leaves the command when a Stop takes back its start", () => {
+    const started = { ...command, state: "started", process } as const;
+    const start = hostRecord(BINDING, "command-state", started, T0);
+    const commandsOf = (...records: readonly HostRecord[]) => [
+      ...found(projectRecords(BINDING, records)).commands.values(),
+    ];
+    expect(commandsOf(start)).toEqual([started]);
+    const withdrawn = { kind: "withdrawn", shown: false, reason: "a Stop" } as const;
+    const takenBack = commandsOf(start, completion(PERSON, withdrawn));
+    expect(takenBack).toEqual([{ ...command, state: "queued" }]);
+  });
+
+  test.each(["queued", "result-not-known"] as const)(
+    "is passed over where an older record names it on a command that is %s",
+    (state) => {
+      const record = hostRecord(BINDING, "command-state", { ...command, state }, T0);
+      const older = JSON.stringify({ ...record, payload: { ...record.payload, process } });
+      expect(found(decodeHostRecord(older)).record?.payload).toMatchObject({ ...command, state });
+      const read = found(createRecordProjection(BINDING).append([older]));
+      expect([...read.commands.values()]).toMatchObject([{ ...command, state }]);
+    }
+  );
+});
 
 describe("append only record projection", () => {
   test("retains 20001 completions and identities older than 72 hours without count eviction", () => {
@@ -56,6 +124,108 @@ describe("append only record projection", () => {
     }
   });
 
+  describe("what a host owes", () => {
+    const card = (eventId: string): HandledIdentity => ({
+      sessionId: BINDING.sessionId,
+      source: "github",
+      eventId,
+    });
+    const owes = (identity: HandledIdentity, debt: Debt, id: string): HostRecord => ({
+      format: 1,
+      required: false,
+      ...BINDING,
+      id,
+      recordedAt: T0,
+      kind: "owed",
+      payload: { identity, debt },
+    });
+    const text = (raw: string): Debt => ({ kind: "card", subject: "notifications.team.a", raw });
+    const passedOver = { kind: "passed-over", shown: false, reason: "late" } as const;
+    const owedOf = (...records: readonly HostRecord[]) =>
+      found(projectRecords(BINDING, records)).owed.map(({ identity, debt }) => [
+        identity.eventId,
+        debt,
+      ]);
+
+    test("stands in the order of its first save, each message once with what was saved last", () => {
+      expect(
+        owedOf(
+          owes(card("one"), text("first"), "1"),
+          owes(card("two"), text("second"), "2"),
+          owes(card("one"), text("first, saved again"), "3")
+        )
+      ).toEqual([
+        ["one", text("first, saved again")],
+        ["two", text("second")],
+      ]);
+    });
+
+    test("ends with a completion of the message, also where the save lands after it", () => {
+      const done = completion(card("one"), passedOver, "done");
+      expect(owedOf(owes(card("one"), text("first"), "1"), done)).toEqual([]);
+      expect(owedOf(done, owes(card("one"), text("first"), "1"))).toEqual([]);
+      expect(owedOf(owes(card("two"), text("second"), "2"), done)).toHaveLength(1);
+    });
+
+    test("ends with a completion of its attempt in another mode, but not where that copy was only passed over", () => {
+      const sent: HandledIdentity = { ...PERSON, person: { ...PERSON.person, mode: "steer" } };
+      const answer: Debt = { kind: "answer", key: "key-1", reply: { body: "Done." } };
+      const shown = completion(
+        sent,
+        { kind: "conversation", shown: true, effect: EFFECT },
+        "shown"
+      );
+      expect(owedOf(owes(PERSON, answer, "1"), shown)).toEqual([]);
+      expect(owedOf(shown, owes(PERSON, answer, "1"))).toEqual([]);
+      expect(owedOf(owes(PERSON, answer, "1"), completion(sent, passedOver, "late"))).toHaveLength(
+        1
+      );
+      expect(owedOf(owes(sent, answer, "1"), owes(PERSON, answer, "2"))).toHaveLength(1);
+    });
+
+    test("stays owed when only a copy that shows to nobody was handled", () => {
+      const quiet = completion({ ...card("one"), silent: true }, passedOver, "quiet");
+      expect(owedOf(owes(card("one"), text("first"), "1"), quiet)).toHaveLength(1);
+      expect(owedOf(quiet, owes(card("one"), text("first"), "1"))).toHaveLength(1);
+    });
+
+    test("ends without a completion where another session took it over", () => {
+      const view = found(
+        projectRecords(BINDING, [
+          owes(card("one"), text("first"), "1"),
+          owes(card("one"), { kind: "none", movedTo: "session-after-clear" }, "2"),
+        ])
+      );
+      expect(view.owed).toEqual([]);
+      expect(decideDelivery(view, card("one"), undefined, T0).kind).toBe("unseen");
+    });
+
+    test("does not make its message a handled one", () => {
+      const view = found(projectRecords(BINDING, [owes(card("one"), text("first"), "1")]));
+      expect(decideDelivery(view, card("one"), undefined, T0).kind).toBe("unseen");
+    });
+
+    test("keeps an answer exactly as it was sent, with its key", () => {
+      const answer: Debt = {
+        kind: "answer",
+        key: "key-1",
+        reply: { body: "Done.", command_outcome: "ran", followUp: true },
+        mayBeStored: true,
+      };
+      const written = JSON.stringify(owes(PERSON, answer, "1"));
+      expect(found(projectRecords(BINDING, [written])).owed).toEqual([
+        { identity: PERSON, debt: answer },
+      ]);
+    });
+
+    test("of another recipient is refused", () => {
+      const stranger = { ...card("one"), sessionId: "recipient-b" };
+      expect(projectRecords(BINDING, [owes(stranger, text("first"), "1")]).kind).toBe(
+        "unavailable"
+      );
+    });
+  });
+
   test("preserves optional unknown raw records and optional fields byte for byte", () => {
     const unknown =
       ' { "format":9,"required":false,"sessionId":"recipient-a","journalId":"journal-a","id":"future-a","recordedAt":1,"kind":"future-kind","payload":{"future":true} }\n';
@@ -82,6 +252,18 @@ describe("append only record projection", () => {
       { identity: { ...PERSON, person: { ...PERSON.person, mode: "future" } } },
     ],
     ["a follow operation", "follow-change", { operation: "future" }],
+    [
+      "an outcome of a queue run",
+      "person-row",
+      {
+        attribution: {
+          ...PERSON.person,
+          recipient: BINDING.sessionId,
+          uuid: "input",
+          queueOutcome: "future",
+        },
+      },
+    ],
   ] as const)(
     "a later build that adds %s gives that record the next format, since this one stops at it in its own",
     (_, kind, added) => {
@@ -294,6 +476,27 @@ describe("append only record projection", () => {
     expect(view.gaps.size).toBe(1);
   });
 
+  test("a Stop saved on an attempt is read with it, and a field of a later build stays in the attempt", () => {
+    const attempt = (id: string, added: object) => ({
+      format: 1,
+      required: true,
+      ...BINDING,
+      id,
+      recordedAt: T0,
+      kind: "acceptance-attempt",
+      payload: { identity: PERSON, acceptedAt: T0, ...added },
+    });
+    const saved = [
+      attempt("asked", {}),
+      attempt("stopped", { stoppedAt: T0 + 1 }),
+      attempt("asked-again", { future: "kept" }),
+    ].map((record) => `${JSON.stringify(record)}\n`);
+    const view = found(projectRecords(BINDING, saved));
+    const payload = view.attempts.get(attemptKey(PERSON) ?? "")?.payload;
+    expect(payload).toEqual({ identity: PERSON, acceptedAt: T0, stoppedAt: T0 + 1 });
+    expect(encodeRecords(view)).toBe(saved.join(""));
+  });
+
   test("tells what became of a text by the copy that showed after one that was passed over", () => {
     const late = { kind: "passed-over", shown: false, reason: "a late side question" } as const;
     const sent: HandledIdentity = { ...PERSON, person: { ...PERSON.person, mode: "steer" } };
@@ -429,6 +632,188 @@ test("a topic that was left keeps its follow time until a position says when tha
   expect(later.position?.follows).toEqual({});
 });
 
+describe("the time of a follow, where more than one process saves it", () => {
+  const T = "notifications.team.deploys";
+  const followed = { operation: "change", added: { topics: [T] }, removed: {} };
+  const left = { operation: "change", added: {}, removed: { topics: [T] } };
+  const at = (since?: number) => ({
+    consumer: "mail",
+    sequence: 1,
+    follows: since === undefined ? {} : { [T]: since },
+  });
+
+  test.each([
+    ["the other process follows the topic too", [followed, at(10), followed, at(30)], 10],
+    ["the other process saves a later time with its position", [followed, at(10), at(30)], 10],
+    ["the other process saves a position without the topic", [followed, at(10), at()], 10],
+    ["the topic was left and followed again", [followed, at(10), left, followed, at(50)], 50],
+    [
+      "the other process saves the earlier time after that of the new follow",
+      [followed, at(10), left, followed, at(50), at(10)],
+      50,
+    ],
+    [
+      "the other process saves the earlier time before that of the new follow",
+      [followed, at(10), left, followed, at(10), at(50)],
+      50,
+    ],
+    [
+      "the topic was left twice",
+      [followed, at(10), left, followed, left, followed, at(10), at(70), at(90)],
+      70,
+    ],
+    ["the topic was left for good", [followed, at(10), left, at()], undefined],
+  ] as const)("where %s", (_what, payloads, since) => {
+    const lines = payloads.map((payload, index) =>
+      JSON.stringify({
+        format: 1,
+        required: true,
+        ...BINDING,
+        recordedAt: T0,
+        id: `record-${index}`,
+        kind: "operation" in payload ? "follow-change" : "relay-position",
+        payload,
+      })
+    );
+    const { position } = savedFollows(found(projectRecords(BINDING, lines)));
+    expect(position?.follows).toEqual(since === undefined ? {} : { [T]: since });
+  });
+});
+
+test("a topic has the time of the line that left it last", () => {
+  const T = "notifications.team.deploys";
+  const follow = { operation: "change", added: { topics: [T] }, removed: {} };
+  const leave = { operation: "change", added: {}, removed: { topics: [T] } };
+  const replace = { operation: "replace", topics: [] };
+  const made = (fields: object = {}) => ({ ...replace, takenFrom: "state", ...fields });
+  const fileAt = (ms: number) => `state@${ms}000000`;
+  const leftAt = (...payloads: readonly unknown[]) =>
+    savedFollows(
+      found(
+        projectRecords(
+          BINDING,
+          payloads.map((payload, index) =>
+            JSON.stringify({
+              format: 1,
+              required: true,
+              ...BINDING,
+              recordedAt: T0 + index,
+              id: `record-${index}`,
+              kind: "follow-change",
+              payload,
+            })
+          )
+        )
+      )
+    ).leftAt.get(T);
+  expect([
+    leftAt(follow),
+    leftAt(follow, leave, leave),
+    leftAt(follow, leave, follow, leave),
+    leftAt(follow, replace),
+    leftAt(follow, leave, follow, made()),
+    leftAt(follow, made({ unfollowed: [T] })),
+    leftAt(follow, made({ unfollowed: [T], takenFrom: fileAt(T0 - HOUR) })),
+    leftAt(follow, made({ unfollowed: [T], takenFrom: fileAt(T0 + HOUR) })),
+    leftAt(follow, made({ since: {}, ended: { [T]: T0 - HOUR } })),
+  ]).toEqual([undefined, T0 + 1, T0 + 3, T0 + 1, undefined, T0 + 1, T0 - HOUR, T0 + 1, undefined]);
+});
+
+describe("the names that the agent asked for", () => {
+  const TOPIC = "notifications.team.deploys";
+  const WIDE = `${TOPIC}.>`;
+  const both = {
+    operation: "change",
+    added: { topics: [TOPIC, WIDE], asked: [TOPIC, WIDE] },
+    removed: {},
+  };
+  const change = (added: object, removed: object) => ({ operation: "change", added, removed });
+  const saved = (payloads: readonly unknown[]) =>
+    savedFollows(
+      found(
+        projectRecords(
+          BINDING,
+          payloads.map((payload, index) =>
+            JSON.stringify({
+              format: 1,
+              required: true,
+              ...BINDING,
+              recordedAt: T0,
+              id: `follow-${index}`,
+              kind: "follow-change",
+              payload,
+            })
+          )
+        )
+      )
+    ).state;
+
+  const rows: readonly (readonly [string, readonly unknown[], LedgerState])[] = [
+    [
+      "a record without names gives none",
+      [{ operation: "replace", topics: [TOPIC, WIDE] }],
+      { topics: [TOPIC, WIDE] },
+    ],
+    [
+      "a change of the names alone counts",
+      [change({ topics: [TOPIC, WIDE], asked: [WIDE] }, {}), change({ asked: [TOPIC] }, {})],
+      { topics: [TOPIC, WIDE], asked: [WIDE, TOPIC] },
+    ],
+    [
+      "a removed wide form leaves the name of its topic",
+      [both, change({}, { topics: [WIDE], asked: [WIDE] })],
+      { topics: [TOPIC], asked: [TOPIC] },
+    ],
+    [
+      "a removal that says nothing about names ends the names of its topics, also for a later follow",
+      [both, change({}, { topics: [TOPIC, WIDE] }), change({ topics: [TOPIC, WIDE] }, {})],
+      { topics: [TOPIC, WIDE] },
+    ],
+    [
+      "a new list without names ends each name",
+      [both, { operation: "replace", topics: [TOPIC, WIDE] }],
+      { topics: [TOPIC, WIDE] },
+    ],
+  ];
+  test.each(rows)("%s", (_, payloads, state) => {
+    expect(saved(payloads)).toEqual(state);
+  });
+
+  test("a reader whose form has no names follows the same topics, in each record of a run", () => {
+    const text = z.string();
+    const lists = z.object({
+      topics: z.array(text).optional(),
+      unfollowed: z.array(text).optional(),
+      unreleasedShortKeys: z.array(text).optional(),
+    });
+    const withoutNames = z.discriminatedUnion("operation", [
+      lists.extend({ operation: z.literal("replace"), topics: z.array(text) }),
+      z.object({ operation: z.literal("change"), added: lists, removed: lists }),
+    ]);
+    const states: readonly LedgerState[] = [
+      { topics: [TOPIC, WIDE], asked: [WIDE] },
+      { topics: [TOPIC, WIDE], asked: [WIDE, TOPIC] },
+      { topics: [TOPIC], asked: [TOPIC], unfollowed: [WIDE] },
+      { topics: [], unfollowed: [WIDE, TOPIC] },
+    ];
+    const written = states.map((state, index) => followChange(states[index - 1], state));
+    for (const [index, { asked: _names, ...state }] of states.entries()) {
+      const run = written.slice(0, index + 1);
+      expect(saved(run)).toEqual(states[index]);
+      expect(saved(run.map((payload) => withoutNames.parse(payload)))).toEqual(state);
+    }
+  });
+
+  test("a save holds only the names that changed", () => {
+    const before = { topics: [TOPIC, WIDE], asked: [WIDE] };
+    expect(followChange(before, { ...before, asked: [TOPIC, WIDE] })).toEqual({
+      operation: "change",
+      added: { asked: [TOPIC] },
+      removed: {},
+    });
+  });
+});
+
 test("a damaged list of owed frames refuses the append instead of forgetting what a topic is owed", () => {
   const base = { format: 1, required: true, ...BINDING, recordedAt: T0 };
   const owed = { seq: 5, subject: "notifications.team.deploys", stored_at: "2026-12-27T00:00:00Z" };
@@ -448,11 +833,8 @@ test("a damaged list of owed frames refuses the append instead of forgetting wha
     { owed: [{ ...owed, seq: "5" }] },
     { owed: [{ ...owed, subject: "" }] },
     { owed: [{ seq: 5, subject: owed.subject }] },
-    { passed: -1, owed: [owed] },
-    { passed: T0 },
+    {},
   ])
     expect(createRecordProjection(BINDING).prepare([position(damaged)]).kind).toBe("unavailable");
-  expect(
-    createRecordProjection(BINDING).prepare([position({ passed: T0, owed: [owed] })]).kind
-  ).toBe("found");
+  expect(createRecordProjection(BINDING).prepare([position({ owed: [owed] })]).kind).toBe("found");
 });

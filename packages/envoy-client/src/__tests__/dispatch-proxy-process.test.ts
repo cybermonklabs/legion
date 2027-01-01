@@ -75,8 +75,8 @@ type Environment = Record<string, string | undefined>;
 
 function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environment {
   return {
-    PATH: process.env.PATH,
-    TMPDIR: process.env.TMPDIR,
+    PATH: process.env["PATH"],
+    TMPDIR: process.env["TMPDIR"],
     ...podEnvironment(brokerUrl, dispatchUrl),
     DISPATCH_HOST: "omp",
     DISPATCH_SESSION_ID: SESSION,

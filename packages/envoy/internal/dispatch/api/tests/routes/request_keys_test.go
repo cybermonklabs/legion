@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -16,12 +17,15 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -273,7 +277,7 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 	}
 
 	owner, service := "Carol@example.com", "system:serviceaccount:legion:worker"
-	run := &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 97}
+	run := &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 97}
 	for name, test := range map[string]struct {
 		actor model.Actor
 		human bool
@@ -284,9 +288,9 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 		"a CI job's results token": {model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{ResultsOnly: true, CI: run}},
 			false, "ci-run:example-org/example-repo#97"},
 		"a service token":        {model.Actor{Service: &service}, false, "service:" + service},
-		"the shared agent token": {model.Actor{}, false, api.RequestKeyAgentTokenForTest},
+		"the shared agent token": {model.Actor{}, false, core.RequestKeyAgentTokenForTest},
 	} {
-		if got := api.RequestKeyLoginForTest(test.actor, test.human); got != test.want {
+		if got := core.RequestKeyLoginForTest(test.actor, test.human); got != test.want {
 			t.Errorf("%s's keys belong to %q, want %q", name, got, test.want)
 		}
 	}
@@ -305,7 +309,7 @@ func TestAKeyPastItsWindowIsUnusedAgain(t *testing.T) {
 		}
 	}
 	age("old")
-	if err := api.SweepRequestKeysForTest(context.Background(), rig.Database.Pool); err != nil {
+	if err := platform.SweepRequestKeysForTest(context.Background(), rig.Database.Pool); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	var kept []string
@@ -385,12 +389,94 @@ func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
 	names("a 204 replayed", rig.Send(t, "empty", nil, "alice", "echo-4"), http.StatusNoContent, "echo-4")
 	names("an answer past the kept size", rig.Send(t, "large", nil, "alice", "echo-5"), http.StatusCreated, "echo-5")
 	names("its replay, its status alone", rig.Send(t, "large", nil, "alice", "echo-5"), http.StatusCreated, "echo-5")
+	names("a quoted first request", rig.Send(t, "a", nil, "alice", `"echo-6"`), http.StatusCreated, "echo-6")
+	names("legacy whitespace normalization", rig.Send(t, "a", nil, "alice", "\u00a0\"echo-7\"\u00a0"), http.StatusCreated, "echo-7")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.Send(t, "slow", nil, "alice", "echo-3") }()
 	testwait.Receive(t, "the held keyed handler to run", running)
 	names("a key in flight", rig.Send(t, "slow", nil, "alice", "echo-3"), http.StatusConflict, "echo-3")
 	releaseOnce()
 	names("the slow run", apitest.AwaitResponse(t, answered), http.StatusCreated, "echo-3")
+}
+
+func TestV2KeyOutcomesEchoTheCurrentRequest(t *testing.T) {
+	t.Parallel()
+	running := make(chan struct{})
+	release, releaseOnce := apitest.HeldUntilReleased(t)
+	rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
+		if r.PathValue("thing") == "slow" {
+			close(running)
+			<-release
+		}
+		if err := write(r.Context(), nil); err != nil {
+			t.Errorf("write: %v", err)
+			return
+		}
+		if r.PathValue("thing") == "large" {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, strings.Repeat("x", core.KeyedAnswerKeptForTest+1))
+			return
+		}
+		testserver.AnswerRun(run, w, r)
+	})
+	rig.Handler = api.WithAPIVersionForTest(core.ApiV2ForTest, rig.Handler.ServeHTTP)
+	names := func(name string, response *httptest.ResponseRecorder, status int, code, key string) {
+		t.Helper()
+		if response.Code != status || response.Header().Get(contracts.IdempotencyKeyHeader) != key {
+			t.Errorf("%s: status=%d key=%q body=%s, want %d naming %q", name, response.Code, response.Header().Get(contracts.IdempotencyKeyHeader), response.Body.String(), status, key)
+		}
+		if code != "" && apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != code {
+			t.Errorf("%s: body=%s, want %s", name, response.Body.String(), code)
+		}
+	}
+	names("a run", rig.Send(t, "a", nil, "alice", "echo-1"), http.StatusCreated, "", "echo-1")
+	names("a different request", rig.Send(t, "b", nil, "alice", `"echo-1"`), http.StatusUnprocessableEntity, "KEY_REUSED", `"echo-1"`)
+	apitest.LoseAnswer(t, rig.Database, "echo-1")
+	names("a committed write", rig.Send(t, "a", nil, "alice", `"echo-1"`), http.StatusConflict, "KEY_COMMITTED", `"echo-1"`)
+	large := rig.Send(t, "large", nil, "alice", `"echo-large"`)
+	names("a streamed answer", large, http.StatusCreated, "", `"echo-large"`)
+	if large.Body.Len() != core.KeyedAnswerKeptForTest+1 {
+		t.Fatalf("streamed answer: %d bytes, want %d", large.Body.Len(), core.KeyedAnswerKeptForTest+1)
+	}
+	names("an answer not kept", rig.Send(t, "large", nil, "alice", "echo-large"), http.StatusCreated, "ANSWER_NOT_KEPT", "echo-large")
+
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.Send(t, "slow", nil, "alice", "echo-2") }()
+	testwait.Receive(t, "the first v2 keyed write to run", running)
+	names("a drained repeat", rig.Send(t, "slow", nil, "alice", `"echo-2"`), http.StatusConflict, "KEY_IN_FLIGHT", `"echo-2"`)
+	request := apitest.JsonRequest(t, http.MethodPost, "/test/slow/writes", map[string]any{"not": "read"}, nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set(contracts.IdempotencyKeyHeader, `"echo-2"`)
+	request.Header.Set("Expect", "100-continue")
+	response := httptest.NewRecorder()
+	rig.Handler.ServeHTTP(response, request)
+	names("an Expect-continue repeat", response, http.StatusConflict, "KEY_IN_FLIGHT", `"echo-2"`)
+	releaseOnce()
+	names("the first slow write", apitest.AwaitResponse(t, answered), http.StatusCreated, "", "echo-2")
+	if runs, writes := rig.Runs.Load(), rig.Writes(t); runs != 3 || len(writes) != 3 {
+		t.Fatalf("the handlers ran %d times and wrote %v, want the three original writes", runs, writes)
+	}
+}
+
+func TestV2PreKeyLookupFailureEchoesTheCurrentRequest(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	request := core.AdmitCallerForTest(httptest.NewRequestWithContext(ctx, http.MethodPost, "/test/a/writes", nil), *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true,
+	}))
+	request.Header.Set(contracts.IdempotencyKeyHeader, `"lookup-1"`)
+	request.Header.Set(contracts.GoingRunHeader, "not-a-run")
+	response := httptest.NewRecorder()
+	api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerWithinGoingRunForTest(rig.Server, rig.Handler.ServeHTTP, true))(response, request)
+	if response.Code != http.StatusInternalServerError || response.Header().Get(contracts.IdempotencyKeyHeader) != `"lookup-1"` {
+		t.Fatalf("lookup failure: status=%d key=%q body=%s, want 500 naming the current quoted key", response.Code, response.Header().Get(contracts.IdempotencyKeyHeader), response.Body.String())
+	}
+	if runs, rows := rig.Runs.Load(), rig.Rows(t); runs != 0 || rows != 0 {
+		t.Fatalf("lookup failure ran %d handlers and left %d keys, want none", runs, rows)
+	}
 }
 
 func TestAMalformedKeyIsRefusedBeforeAnythingRuns(t *testing.T) {
@@ -462,42 +548,9 @@ func TestALapsedHolderIsTakenOver(t *testing.T) {
 	}
 }
 
-type rigWrite func(ctx context.Context, held func()) error
-
-func newWritingRig(t *testing.T, answer func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite)) *testserver.KeyedRig {
-	t.Helper()
-	return newWritingRigWith(t, testserver.TestServerOptions{}, answer)
-}
-
-func newWritingRigWith(t *testing.T, options testserver.TestServerOptions, answer func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite)) *testserver.KeyedRig {
-	t.Helper()
-	var database *store.Store
-	rig := testserver.NewKeyedRigWith(t, options, apitest.KeyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
-		answer(run, w, r, func(ctx context.Context, held func()) error {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback(ctx)
-			if _, err := tx.Exec(ctx, `insert into keyed_rig_writes (run) values ($1)`, run); err != nil {
-				return err
-			}
-			if held != nil {
-				held()
-			}
-			return tx.Commit(ctx)
-		})
-	})
-	database = rig.Database
-	if _, err := database.Pool.Exec(context.Background(), `create table keyed_rig_writes (run integer not null)`); err != nil {
-		t.Fatalf("create the rig's table: %v", err)
-	}
-	return rig
-}
-
 func TestACommittedWriteWhoseAnswerWasLostIsNeverRunAgain(t *testing.T) {
 	t.Parallel()
-	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+	rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
@@ -555,7 +608,7 @@ func TestAReadOnlyTransactionMarksNothing(t *testing.T) {
 
 func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 	t.Parallel()
-	rig := newWritingRig(t, func(_ int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+	rig := testserver.NewWritingRig(t, func(_ int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
@@ -578,7 +631,7 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	holding := make(chan struct{})
 	release, releaseOnce := apitest.HeldUntilReleased(t)
 	slow := make(chan error, 1)
-	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+	rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		var held func()
 		if run == 1 {
 			held = func() {
@@ -612,8 +665,8 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, core.ErrRequestKeyTakenOverForTest) {
 		t.Fatalf("the slow holder's commit = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
 	}
-	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusConflict {
-		t.Fatalf("the slow holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())
+	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusConflict || first.Header().Get("Retry-After") != "1" {
+		t.Fatalf("the slow holder's answer: status=%d retry-after=%q body=%s, want 409 with Retry-After: 1", first.Code, first.Header().Get("Retry-After"), first.Body.String())
 	}
 	if writes := rig.Writes(t); len(writes) != 1 || writes[0] != 2 {
 		t.Fatalf("the rig's writes = %v, want the takeover's alone", writes)
@@ -624,23 +677,23 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		ends   func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, write rigWrite)
+		ends   func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, write testserver.RigWrite)
 		status int
 	}{
-		{"it_commits_its_write", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, write rigWrite) {
+		{"it_commits_its_write", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 			if err := write(r.Context(), nil); err != nil {
 				api.ServerWriteHandlerErrorForTest(s, w, r, err)
 				return
 			}
 			testserver.AnswerRun(1, w, r)
 		}, http.StatusConflict},
-		{"it_says_that_it_lost_its_key", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ rigWrite) {
+		{"it_says_that_it_lost_its_key", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ testserver.RigWrite) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, core.ErrRequestKeyTakenOverForTest)
 		}, http.StatusConflict},
-		{"it_answers_a_refusal_of_its_own", func(_ *api.ServerForTest, w http.ResponseWriter, _ *http.Request, _ rigWrite) {
+		{"it_answers_a_refusal_of_its_own", func(_ *api.ServerForTest, w http.ResponseWriter, _ *http.Request, _ testserver.RigWrite) {
 			core.WriteJSON(w, http.StatusBadRequest, core.ErrorBodyForTest{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
 		}, http.StatusBadRequest},
-		{"it_fails", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ rigWrite) {
+		{"it_fails", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ testserver.RigWrite) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, errors.New("the old holder fails"))
 		}, http.StatusInternalServerError},
 	} {
@@ -650,7 +703,7 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 			oldRuns, newHolds := make(chan struct{}), make(chan struct{})
 			endOld, letOldEnd := apitest.HeldUntilReleased(t)
 			commitNew, letNewCommit := apitest.HeldUntilReleased(t)
-			rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+			rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 				s := &api.ServerForTest{Server: &core.Server{}}
 				var err error
 				switch run {
@@ -739,7 +792,7 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 	t.Parallel()
 	answeredSignal := make(chan struct{})
 	detached := make(chan error, 1)
-	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+	rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		ctx := context.WithoutCancel(r.Context())
 		go func() {
 			select {
@@ -766,7 +819,7 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
+	testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
 	count := func(query string, args ...any) int {
 		t.Helper()
 		var n int
@@ -780,7 +833,6 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 		body   any
 		rows   string
 	}{
-		"an ask":   {"/api/v1/issues/" + issue + "/asks", map[string]any{"question": "Which region?"}, `select count(*) from asks where question = 'Which region?'`},
 		"an issue": {"/api/v1/issues", map[string]any{"project": "KEYS", "title": "Made once"}, `select count(*) from issues where title = 'Made once'`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -850,7 +902,7 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 		}
 		core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
 	})
-	content := bytes.Repeat([]byte("0123456789abcdef"), (api.KeyedBodyInMemoryForTest/16)*2)
+	content := bytes.Repeat([]byte("0123456789abcdef"), (requestkit.KeyedBodyInMemoryForTest/16)*2)
 	upload := func(boundary string, file []byte) *httptest.ResponseRecorder {
 		t.Helper()
 		var body bytes.Buffer
@@ -895,20 +947,198 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 	}
 }
 
-func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
+func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
 	t.Parallel()
-	body := "--BOUNDARY\r\nfield\r\n--BOUNDARY--\r\n"
-	want := strings.ReplaceAll(body, "BOUNDARY", string(api.MaskedBoundaryForTest))
-	for size := 1; size <= len(body); size++ {
+	form := func(boundary, name string) string {
+		return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n" + name + "\r\n--" + boundary + "--\r\n"
+	}
+	type upload struct{ contentType, body string }
+	for _, test := range []struct {
+		name          string
+		first, second upload
+		repeats       bool
+	}{
+		{
+			"the same form under a new boundary",
+			upload{"multipart/form-data; boundary=first; boundary*=utf-8''other", form("first", "notes.bin")},
+			upload{"multipart/form-data; boundary=second; boundary*=utf-8''other", form("second", "notes.bin")},
+			true,
+		},
+		{
+			"the same body under another boundary",
+			upload{"multipart/form-data; boundary=first; boundary*=utf-8''first", form("first", "notes.bin") + form("second", "other.bin")},
+			upload{"multipart/form-data; boundary=second; boundary*=utf-8''first", form("first", "notes.bin") + form("second", "other.bin")},
+			false,
+		},
+		{
+			"two files that each hold the boundary of their own form",
+			upload{"multipart/form-data; boundary=first", form("first", "see first")},
+			upload{"multipart/form-data; boundary=second", form("second", "see second")},
+			false,
+		},
+		{
+			"two files that each hold it as a delimiter after a line feed alone",
+			upload{"multipart/form-data; boundary=first", form("first", "see\n--first\nthere")},
+			upload{"multipart/form-data; boundary=second", form("second", "see\n--second\nthere")},
+			false,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run})
+			})
+			send := func(sent upload) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/KEYS-1/artifacts", strings.NewReader(sent.body))
+				request.Header.Set("Content-Type", sent.contentType)
+				request.Header.Set("X-Dispatch-User", "alice")
+				request.Header.Set(contracts.IdempotencyKeyHeader, "upload-1")
+				response := httptest.NewRecorder()
+				rig.Handler.ServeHTTP(response, request)
+				return response
+			}
+			if first := send(test.first); first.Code != http.StatusCreated || apitest.Replayed(first) {
+				t.Fatalf("first: status=%d replayed=%v body=%s, want a write", first.Code, apitest.Replayed(first), first.Body.String())
+			}
+			second := send(test.second)
+			if test.repeats {
+				if second.Code != http.StatusCreated || !apitest.Replayed(second) {
+					t.Fatalf("second: status=%d replayed=%v body=%s, want the first answer", second.Code, apitest.Replayed(second), second.Body.String())
+				}
+				return
+			}
+			if code, _ := testserver.RefusalOf(t, second); second.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused {
+				t.Fatalf("second: status=%d body=%s, want 422 %s", second.Code, second.Body.String(), contracts.IdempotencyKeyReused)
+			}
+		})
+	}
+}
+
+// Saved answers carry the digest that their upload had while the mask took every occurrence, so a form
+// whose files do not hold its boundary keeps that digest.
+func TestTheBoundaryIsMaskedWhereAFormEndsAPartOnly(t *testing.T) {
+	t.Parallel()
+	const boundary = "BOUNDARY"
+	const part = "\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n"
+	for _, row := range []struct {
+		name string
+		form string
+	}{
+		{"two parts", "--@" + part + "one\r\n--@" + part + "two\r\n--@--\r\n"},
+		{"no line break at the end", "--@" + part + "one\r\n--@--"},
+		{"an empty file", "--@" + part + "\r\n--@--\r\n"},
+		{"blanks after a delimiter", "--@ \t" + part + "one\r\n--@\t" + part + "two\r\n--@-- \r\n"},
+		{"line feeds alone", strings.ReplaceAll("--@"+part+"one\r\n--@"+part+"two\r\n--@--\r\n", "\r\n", "\n")},
+		{"text before and after", "before\r\n--@" + part + "one\r\n--@--\r\nafter"},
+		{"text before line feeds alone", strings.ReplaceAll("before\r\n--@"+part+"one\r\n--@--\r\n", "\r\n", "\n")},
+		{"a file that holds the boundary", "--@" + part + "# --# \r\n-#\r\n#--\r\n--@--\r\n"},
+		{"a file whose line goes on after the boundary", "--@" + part + "\r\n--#x\r\n--#-\r\n--#-x\r\n--@--\r\n"},
+		{"a file with a delimiter after a line feed alone", "--@" + part + "one\n--~\r\ntwo\n--~--\n\r\n--@--\r\n"},
+		{"such a file after text", "before\n--@" + part + "one\n--~\r\ntwo\r\n--@--\r\n"},
+		{"a line before the first delimiter that a carriage return ends", "--@\rbefore\n" + strings.ReplaceAll("--@"+part+"one\r\n--@--\r\n", "\r\n", "\n")},
+		{"a carriage return before the text that ends it", "--@ \r\r\n--@" + part + "one\n--~\n\r\n--@--\r\n"},
+		{"a file with a line that reads as a masked delimiter", "--@" + part + "one\r\n--!\r\n--!--\n--!\r\n--@--\r\n"},
+		{"text before that reads as one", "--!\r\n--@" + part + "one\r\n--@--\r\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			mask := string(requestkit.MaskedBoundaryForTest)
+			body := strings.NewReplacer("@", boundary, "#", boundary, "~", boundary, "!", mask).Replace(row.form)
+			want := strings.NewReplacer("@", mask, "#", boundary, "~", mask+"\x02"+boundary, "!", mask+"\x01").Replace(row.form)
+
+			held := 0
+			for parts := multipart.NewReader(strings.NewReader(body), boundary); ; {
+				read, err := parts.NextPart()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("mime/multipart refuses the form: %v", err)
+				}
+				content, err := io.ReadAll(read)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held += strings.Count(string(content), boundary)
+			}
+			if written := strings.Count(row.form, "#") + strings.Count(row.form, "~"); held != written {
+				t.Fatalf("mime/multipart reads the boundary %d times in the files, and the row has %d", held, written)
+			}
+
+			for size := 1; size <= len(body); size++ {
+				var out bytes.Buffer
+				mask := requestkit.NewBoundaryMaskForTest(requestkit.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte(boundary)})
+				for at := 0; at < len(body); at += size {
+					_, _ = mask.Write([]byte(body[at:min(at+size, len(body))]))
+				}
+				requestkit.BoundaryMaskFlushForTest(mask)
+				if out.String() != want {
+					t.Fatalf("writes of %d bytes masked %q, want %q", size, out.String(), want)
+				}
+			}
+		})
+	}
+}
+
+// A form sent again has another boundary and the same digest, so two forms with one digest must hold
+// the same files, whatever mime/multipart takes for a delimiter.
+func TestFormsWithOneDigestHoldTheSameFiles(t *testing.T) {
+	t.Parallel()
+	const first, second = "FIRST", "SECOND"
+	masked := "--" + string(requestkit.MaskedBoundaryForTest)
+	maskOf := func(form, boundary string) string {
 		var out bytes.Buffer
-		mask := api.NewBoundaryMaskForTest(api.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte("BOUNDARY")})
-		for at := 0; at < len(body); at += size {
-			_, _ = mask.Write([]byte(body[at:min(at+size, len(body))]))
+		mask := requestkit.NewBoundaryMaskForTest(requestkit.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte(boundary)})
+		_, _ = mask.Write([]byte(form))
+		requestkit.BoundaryMaskFlushForTest(mask)
+		return out.String()
+	}
+	filesOf := func(form, boundary string) (files []string, err error) {
+		for parts := multipart.NewReader(strings.NewReader(form), boundary); ; {
+			part, err := parts.NextRawPart()
+			if errors.Is(err, io.EOF) {
+				return files, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			content, err := io.ReadAll(part)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, string(content))
 		}
-		api.BoundaryMaskFlushForTest(mask)
-		if out.String() != want {
-			t.Fatalf("writes of %d bytes masked %q, want %q", size, out.String(), want)
+	}
+	pieces := []string{"--" + first, "--" + second, "--" + first + "--", "\r\n", "\n", "\r\n\r\n", "\n\n", "\r", " ", "-", "text"}
+	random := rand.New(rand.NewPCG(7, 364))
+	same, whole := 0, 0
+	for range 200_000 {
+		var written strings.Builder
+		written.WriteString(pieces[0])
+		for range 3 + random.IntN(12) {
+			written.WriteString(pieces[random.IntN(len(pieces))])
 		}
+		one := written.String() + "\r\n--" + first + "--"
+		if random.IntN(2) == 0 {
+			one = written.String() + "\n--" + first + "--"
+		}
+		digest := maskOf(one, first)
+		two := strings.ReplaceAll(digest, masked, "--"+second)
+		if maskOf(two, second) != digest {
+			continue
+		}
+		same++
+		files, err := filesOf(one, first)
+		again, againErr := filesOf(two, second)
+		if (err == nil) != (againErr == nil) || !slices.Equal(files, again) {
+			t.Fatalf("the forms %q and %q have one digest, and hold %q (%v) and %q (%v)", one, two, files, err, again, againErr)
+		}
+		if len(files) > 0 {
+			whole++
+		}
+	}
+	if whole < 1000 {
+		t.Fatalf("%d pairs have one digest and %d of them hold files, want at least 1,000 that do", same, whole)
 	}
 }
 
@@ -965,7 +1195,7 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 			} else {
 				checks.Set(apitest.HeadCommit, passed)
 			}
-			apitest.CloseCheckRefusal(t, close(key), http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
+			apitest.RequireRefused(t, close(key), http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
 			apitest.CloseCheckStatus(t, database, issue, "triage", false)
 			if got := apitest.CountRows(t, database, heldHead, apitest.CloseCheckRepo, issue); got != 1 {
 				t.Fatalf("refused close stored %d discovered heads, want one", got)
@@ -981,7 +1211,7 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 			if !unavailable {
 				apitest.SeedExec(t, database, "no whole-read request", `update pull_request_heads set ci_read_whole_sha = null where repo = $1 and number = 91`, apitest.CloseCheckRepo)
 				preview := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(issue), map[string]any{"status": "done", "dry_run": true}, "alice")
-				apitest.CloseCheckRefusal(t, preview, http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
+				apitest.RequireRefused(t, preview, http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
 				if asked := apitest.CiReadWholeSHA(t, database, apitest.CloseCheckRepo, 91); asked != "" {
 					t.Fatalf("the dry run asked for a whole read of %q, want none", asked)
 				}
@@ -1007,7 +1237,9 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			t.Parallel()
 			checks := apitest.NewCheckRunsFake()
 			standIn := testserver.NewReadThroughStandInWithChecks(t, checks.Serve, apitest.CloseCheckRepo)
-			handler, database, served := standIn.Process(t, nil)
+			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}}
+			database := storetest.Open(t)
+			handler, database, served := standIn.Process(t, storetest.TracedStore(t, database, fault))
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Keep the refresh after an answer error").Key
 			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("manual", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("job", apitest.CiCheckKept))
 			apitest.CloseCheckStoredMerge(t, database, issue)
@@ -1019,12 +1251,11 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			standIn.Fake.Answers(apitest.OpenPullAt(91, issue))
 			testserver.ForgetCommitPullReads(t, served)
 			checks.Set(apitest.HeadCommit, apitest.CompletedRun(91, apitest.CiCheckRun, "success"))
-			fault := &apitest.FailingStatement{Marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}
-			api.ServerDepsForTest(served).Store = storetest.TracedStore(t, database, fault)
+			fault.Armed.Store(true)
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, core.NoCommitNamedForTest, false, nil, nil)
+				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, checkkit.NoCommitNamedForTest, false, nil, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}
@@ -1037,7 +1268,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			case "keyed close":
 				const key = "close-after-answer-error"
 				close := apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
-				apitest.CloseCheckRefusal(t, close(key), http.StatusInternalServerError, "INTERNAL")
+				apitest.RequireRefused(t, close(key), http.StatusInternalServerError, "INTERNAL")
 				if got := apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
 					t.Fatalf("the failed close marked %d action keys committed, want none", got)
 				}
@@ -1065,7 +1296,7 @@ func TestAKeyedCloseReplaysAConflict(t *testing.T) {
 		testserver.ForgetCommitPullReads(t, served)
 		close := apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
 		const key = "retry-close-after-check-conflict"
-		apitest.CloseCheckRefusal(t, close(key), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+		apitest.RequireRefused(t, close(key), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
 		apitest.CloseCheckStatus(t, database, issue, "triage", false)
 		if got := apitest.CountRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, apitest.CloseCheckRepo, issue); got != 1 {
 			t.Fatalf("conflict stored %d discovered heads, want one", got)
@@ -1074,7 +1305,7 @@ func TestAKeyedCloseReplaysAConflict(t *testing.T) {
 			t.Errorf("discovery marked %d request keys committed before the conflict, want none", got)
 		}
 		testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.HeadCommit)
-		apitest.CloseCheckRefusal(t, close(key), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+		apitest.RequireRefused(t, close(key), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
 		apitest.RequireTaken(t, "new close after recording the check", close(key+"-new"), http.StatusOK)
 		apitest.CloseCheckStatus(t, database, issue, "done", true)
 	})
@@ -1088,11 +1319,11 @@ func TestAKeyedCloseReplaysAConflict(t *testing.T) {
 			"status": "done", "external_links": []map[string]string{{"url": url}},
 		})
 		const key = "retry-close-after-basis-conflict"
-		apitest.CloseCheckRefusal(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+		apitest.RequireRefused(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
 		apitest.CloseCheckStatus(t, database, issue, "triage", false)
 		apitest.LinkPullRequests(t, handler, issue, url)
-		apitest.CloseCheckRefusal(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
-		apitest.CloseCheckRefusal(t, close(key+"-new"), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+		apitest.RequireRefused(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+		apitest.RequireRefused(t, close(key+"-new"), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
 		apitest.CloseCheckStatus(t, database, issue, "triage", false)
 	})
 }

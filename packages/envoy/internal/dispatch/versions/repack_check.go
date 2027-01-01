@@ -58,11 +58,12 @@ const manifestChunk = 64
 // caller's that holds this build's schema and nothing else, and reports what it changed:
 //
 //  1. connect opens the source's connection, which reads outside any transaction, so each
-//     statement is short and none leaves its session idle in a transaction; repackSourceTables
-//     must be tables with row security off, and of the documents with the most versions each one
-//     whose text fits within MaxTextBytes beside those taken before it is chosen, the others left
-//     out for size; fewer than MinVersions versions, or a source without artifact_version_forms,
-//     is refused;
+//     statement is short and none leaves its session idle in a transaction. repackSourceTables
+//     must be tables whose row policies do not hold the connection's role, since a policy leaves
+//     rows out of an answer without an error: PostgreSQL is asked before the first read and again
+//     after the last. Of the documents with the most versions each one whose text fits within
+//     MaxTextBytes beside those taken before it is chosen, the others left out for size; fewer
+//     than MinVersions versions, or a source without artifact_version_forms, is refused;
 //  2. scratch drops the foreign keys of artifacts, and takes every column of those documents'
 //     rows of artifacts, artifact_versions and artifact_version_forms with its user triggers off,
 //     each document's versions up to the highest the selection read (copyRepackDocuments); the
@@ -190,11 +191,17 @@ func copyFromSource(ctx context.Context, connect func(context.Context) (*pgx.Con
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	source := &repackSource{conn: conn, report: report}
+	if err := requireWholeRepackSource(ctx, source); err != nil {
+		return nil, err
+	}
 	selected, err := selectRepackDocuments(ctx, source, options)
 	if err != nil {
 		return nil, err
 	}
 	if err := copyRepackDocuments(ctx, source, scratch, selected, options.BatchBytes); err != nil {
+		return nil, err
+	}
+	if err := requireWholeRepackSource(ctx, source); err != nil {
 		return nil, err
 	}
 	if report.Versions < options.MinVersions {
@@ -203,36 +210,41 @@ func copyFromSource(ctx context.Context, connect func(context.Context) (*pgx.Con
 	return selected, nil
 }
 
-func selectRepackDocuments(ctx context.Context, source *repackSource, options RepackCheckOptions) ([]repackDocument, error) {
+func requireWholeRepackSource(ctx context.Context, source *repackSource) error {
 	type table struct {
-		name        string
-		kind        *string
-		rowSecurity bool
+		name string
+		kind *string
+		role string
+		held bool
 	}
 	tables, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (table, error) {
 		var t table
-		err := row.Scan(&t.name, &t.kind, &t.rowSecurity)
+		err := row.Scan(&t.name, &t.kind, &t.role, &t.held)
 		return t, err
 	}, `
-		select t.name, c.relkind::text, coalesce(c.relrowsecurity, false)
+		select t.name, c.relkind::text, current_user::text, coalesce(pg_catalog.row_security_active(c.oid), false)
 		  from pg_catalog.unnest($1::text[]) with ordinality as t(name, n)
 		  left join pg_catalog.pg_class c on c.oid = pg_catalog.to_regclass('public.' || t.name)
 		 order by t.n`, repackSourceTables)
 	if err != nil {
-		return nil, fmt.Errorf("read the source's tables: %w", err)
+		return fmt.Errorf("read the source's tables: %w", err)
 	}
 	for _, t := range tables {
 		switch {
 		case t.kind == nil && t.name == "artifact_version_forms":
-			return nil, errors.New("the source has no table artifact_version_forms: run the check once the source has run migration 20261222010748_artifact_versions_text_form")
+			return errors.New("the source has no table artifact_version_forms: run the check once the source has run migration 20261222010748_artifact_versions_text_form")
 		case t.kind == nil:
-			return nil, fmt.Errorf("the source has no table public.%s", t.name)
+			return fmt.Errorf("the source has no table public.%s", t.name)
 		case *t.kind != "r" && *t.kind != "p":
-			return nil, fmt.Errorf("the source's public.%s is no table (relkind %s), so another login could have planted it", t.name, *t.kind)
-		case t.rowSecurity:
-			return nil, fmt.Errorf("row security is on for the source's public.%s, so a policy could leave the copy short", t.name)
+			return fmt.Errorf("the source's public.%s is no table (relkind %s), so another login could have planted it", t.name, *t.kind)
+		case t.held:
+			return fmt.Errorf("the row policies of the source's public.%s hold the role %s, so the copy could miss rows without an error: the source's URL must name the role that owns the table or a role with BYPASSRLS, which the owner needs too where the table forces row security", t.name, t.role)
 		}
 	}
+	return nil
+}
+
+func selectRepackDocuments(ctx context.Context, source *repackSource, options RepackCheckOptions) ([]repackDocument, error) {
 	candidates, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (repackDocument, error) {
 		var document repackDocument
 		err := row.Scan(&document.id, &document.versions, &document.last, &document.bytes)
@@ -307,8 +319,21 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		return err
 	}
 	storedBytes := repackStoredBytes
-	if slices.Contains(formColumns, "task_run_starts") {
-		storedBytes += ` + coalesce(pg_catalog.pg_column_size(f.task_run_starts)::bigint, 0)`
+	for _, optional := range []struct {
+		held        []string
+		alias, size string
+		columns     []string
+	}{
+		{versionColumns, "v", "octet_length", []string{"project_key", "owner", "writer_project", "writer_person", "writer_origin", "recipient_project"}},
+		{versionColumns, "v", "pg_column_size", []string{"parties"}},
+		{formColumns, "f", "octet_length", []string{"project_key", "owner", "schema_digest"}},
+		{formColumns, "f", "pg_column_size", []string{"task_run_starts", "parties"}},
+	} {
+		for _, name := range optional.columns {
+			if slices.Contains(optional.held, name) {
+				storedBytes += ` + coalesce(pg_catalog.` + optional.size + `(` + optional.alias + `.` + name + `)::bigint, 0)`
+			}
+		}
 	}
 	artifactStatement := `select ` + artifactList + ` from public.artifacts t where t.id = $1::uuid`
 	sizesStatement := `select v.number, ` + storedBytes + `

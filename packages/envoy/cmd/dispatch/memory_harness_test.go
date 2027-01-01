@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,8 +35,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -43,6 +46,8 @@ import (
 
 const memoryTestToken = "memory-test-token"
 const memoryTestSigningKey = "memory-test-signing-key"
+
+const productionMemoryLimit = 24 << 30
 
 func init() { testHooksOff = os.Getenv(memoryTestServeEnv) == "1" }
 
@@ -148,70 +153,50 @@ func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 
 func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 	t.Helper()
-	releaseSlot := dispatchSlots.take(t)
-	held := cmdtest.HoldPort(t)
-	port := strconv.Itoa(held.Port)
-	h.drainBeforeStart(t, port)
-	command := exec.Command(dispatchCopy(t))
 	dbConfig := h.database.Pool.Config()
 	databaseURL := dbConfig.ConnString()
-	command.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + t.TempDir(),
-		memoryTestServeEnv + "=1",
-		"DATABASE_URL=" + databaseURL,
-		"DISPATCH_AGENT_TOKEN=" + memoryTestToken,
-		"DISPATCH_SIGNING_KEY=" + memoryTestSigningKey,
-		"DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		"DISPATCH_NATS_DISABLED=1",
-		"DISPATCH_LISTEN_HOST=127.0.0.1",
-		"DISPATCH_PORT=" + port,
-		"DISPATCH_WEB_DIST=" + t.TempDir(),
-		"DISPATCH_SERVER_URL=http://127.0.0.1:" + port,
-		"GOGC=25",
-		memoryTestCollectEnv + "=1",
-	}
-	command.Env = append(command.Env, h.env...)
-	command.Env = append(command.Env, env...)
-	held.Pass(command, "DISPATCH_LISTEN_FD")
-	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, "")
-	requireProductionPools(t, budget, "a memory row measures one Dispatch process's resident memory against a "+
+	requireProductionPools(t, serverPoolBudget(t, databaseURL), "a memory row measures one Dispatch process's resident memory against a "+
 		"bound stated for production's process, whose pools hold production's connections")
-	startCPU := readHostCPUTicks()
-	startedAt := time.Now()
-	process := cmdtest.StartThen(t, "the Dispatch server", command, func() {
-		releaseConnections()
-		releaseSlot()
-	})
-	pid := command.Process.Pid
-	waitCtx := t.Context()
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithDeadline(waitCtx, deadline)
-		t.Cleanup(cancel)
+	environment := map[string]string{
+		"PATH":                 os.Getenv("PATH"),
+		memoryTestServeEnv:     "1",
+		memoryTestCollectEnv:   "1",
+		"DISPATCH_AGENT_TOKEN": memoryTestToken,
+		"GOGC":                 "25",
+		memorybudget.LimitEnv:  strconv.FormatInt(productionMemoryLimit, 10),
+	}
+	for _, entry := range slices.Concat(h.env, env) {
+		name, value, _ := strings.Cut(entry, "=")
+		environment[name] = value
 	}
 	server := &memoryServer{
-		command:    command,
-		base:       "http://127.0.0.1:" + port,
-		output:     process.Output,
-		exited:     process.Exited,
 		database:   h.database,
-		waitCtx:    waitCtx,
 		readingCtx: testwait.ReadingContext(t),
-		pid:        pid,
 		testName:   t.Name(),
 		dbName:     dbConfig.ConnConfig.Database,
-		godebug:    "none",
-		startedAt:  startedAt,
-		startCPU:   startCPU,
+		gogc:       environment["GOGC"],
+		godebug:    cmp.Or(environment["GODEBUG"], "none"),
 	}
-	for _, entry := range command.Env {
-		if value, ok := strings.CutPrefix(entry, "GOGC="); ok {
-			server.gogc = value
-		} else if value, ok := strings.CutPrefix(entry, "GODEBUG="); ok {
-			server.godebug = value
-		}
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
+		Binary:     dispatchCopy(t),
+		Dir:        ".",
+		SigningKey: memoryTestSigningKey,
+		Env:        environment,
+		Without:    hookSettingNames(),
+		BeforeStart: func(command *exec.Cmd, port int) {
+			server.base = "http://127.0.0.1:" + strconv.Itoa(port)
+			h.drainBeforeStart(t, server.base)
+			command.Env = append(command.Env, "DISPATCH_SERVER_URL="+server.base)
+			server.startCPU, server.startedAt = readHostCPUTicks(), time.Now()
+		},
+	})
+	server.command, server.pid = process.Cmd, process.Cmd.Process.Pid
+	server.output, server.exited = process.Output, process.Exited
+	server.waitCtx = t.Context()
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		var cancel context.CancelFunc
+		server.waitCtx, cancel = context.WithDeadline(server.waitCtx, deadline)
+		t.Cleanup(cancel)
 	}
 	t.Cleanup(func() { server.stop(t) })
 	return server
@@ -292,22 +277,22 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 	return owed
 }
 
-func (h *memoryHarness) drainBeforeStart(t *testing.T, port string) {
+func (h *memoryHarness) drainBeforeStart(t *testing.T, origin string) {
 	t.Helper()
-	documents, items, itemBlocks, texts := h.drainOwed(t, "http://127.0.0.1:"+port, nil)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
 	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
 		t.Name(), documents, items, itemBlocks, texts, 0)
 }
 
-func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string, documentIndexSlot chan struct{}) {
+func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string) {
 	t.Helper()
 	began := time.Now()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin, documentIndexSlot)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
 	t.Logf("block index after a snapshot build (%s): indexed %d documents, %d items, %d item blocks, %d texts in %s",
 		t.Name(), documents, items, itemBlocks, texts, time.Since(began))
 }
 
-func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	owed := h.readOwed(t)
 	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
@@ -323,10 +308,7 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot
 		h.settleOwed(t, service)
 	}
 	if owed.documents+owed.items+owed.itemBlocks+owed.texts > 0 {
-		if owed.documents == 0 {
-			documentIndexSlot = nil
-		}
-		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service, documentIndexSlot)
+		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
 	}
 	left := h.readOwed(t)
 	remaining := left.settlements + left.documents + left.items + left.itemBlocks + left.texts
@@ -396,19 +378,9 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 	return pending
 }
 
-func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
-	if documentIndexSlot != nil {
-		queued := time.Now()
-		testwait.Receive(t, "the owed document block index slot", documentIndexSlot)
-		began := time.Now()
-		defer func() {
-			t.Logf("owed document block index ended after %s", time.Since(began))
-			documentIndexSlot <- struct{}{}
-		}()
-		t.Logf("owed document block index started after %s waiting for the slot", began.Sub(queued))
-	}
 	var cursors docs.BlockIndexCursors
 	liveAheadTicks := 0
 	owed := lazyText(func() string {
@@ -663,7 +635,7 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {
 	written := p.output.Len()
 	operationErr := during()
 	peak, err := p.tryResident("VmHWM")
-	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written), opened))
+	return peak - p.idle, errors.Join(operationErr, err, noPassIn(p.outputFrom(written), opened))
 }
 
 func (p *memoryServer) refuseWriter() error {
@@ -673,17 +645,17 @@ func (p *memoryServer) refuseWriter() error {
 	return fmt.Errorf("%s opens a measured window on a server started with startWriter, which runs at Go's default GOGC and takes no reading: start a measured server with start", p.testName)
 }
 
-func noBlockIndexPass(window string, opened time.Time) error {
-	if line, found := blockIndexPassIn(window, opened); found {
-		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
+func noPassIn(window string, opened time.Time) error {
+	if line, found := passIn(window, opened); found {
+		return fmt.Errorf("the server ran a pass of the block index or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
 
-func blockIndexPassIn(window string, opened time.Time) (string, bool) {
+func passIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range dispatchlog.EmbeddedServerLines(window) {
-		if !strings.HasPrefix(line.Message, "dispatch: block index") {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && line.Message != "dispatch: object pass" {
 			continue
 		}
 		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {
@@ -694,8 +666,8 @@ func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 	return "", false
 }
 
-func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
-	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
+func (p *memoryServer) holdPassLeases() (func() error, error) {
+	return tryHoldPassLeases(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
 }
 
 func reportMemoryWindowError(t *testing.T, name string, err error) {
@@ -882,7 +854,7 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 
 func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 	written := p.output.Len()
-	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?" + schemapage.Query()
 	dialer := *gws.DefaultDialer
 	dialer.HandshakeTimeout = 0
 	connection, answer, err := dialer.DialContext(p.waitCtx, address, http.Header{"X-Dispatch-User": {"alice"}})

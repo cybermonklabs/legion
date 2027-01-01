@@ -13,12 +13,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -31,7 +36,7 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
 	t.Run("check opened event before owner lock", func(t *testing.T) {
-		plan := apitest.PlanWithoutSeqScans(t, database, core.AskOwnerForTransitionQueryForTest, "10000000-0000-0000-0000-000000000001")
+		plan := apitest.PlanWithoutSeqScans(t, database, asks.FactsStatement, "10000000-0000-0000-0000-000000000001")
 		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
 			apitest.AskPayloadIndex, "load the ask owner before locking it", explaintest.CondRequired)
 	})
@@ -60,17 +65,22 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}{
 		{
 			name: "select comment thread page",
-			sql:  core.CommentThreadPageQueryForTest,
-			args: append(core.ThreadPageArgsForTest((*core.NewThreadPageForTest(core.ThreadPageFieldsForTest{Limit: 20})), "TEST-1"), "", "in"),
+			sql:  conversationkit.CommentThreadPageQueryForTest,
+			args: append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", "in", "legion-daemon:TEST"),
+		},
+		{
+			name: "select comment thread page of no person",
+			sql:  conversationkit.CommentThreadPageQueryForTest,
+			args: append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", "none", "legion-daemon:TEST"),
 		},
 		{
 			name: "load comment reply chain",
-			sql:  fmt.Sprintf(core.ReplyChainQueryForTest, "reply_to"),
+			sql:  fmt.Sprintf(conversationkit.ReplyChainQueryForTest, "reply_to"),
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
 			name: "load comment thread replies",
-			sql:  api.CommentThreadRepliesQueryForTest,
+			sql:  conversations.CommentThreadRepliesQueryForTest,
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
@@ -83,35 +93,39 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 			assertPlanAvoidsSequentialRelation(t, ctx, tx, query.sql, "comments", query.args...)
 		})
 	}
+	for _, person := range []string{"in", "none"} {
+		for _, relation := range []string{"item_person_mentions", "user_threads"} {
+			t.Run("select comment thread page of person="+person+" by "+relation, func(t *testing.T) {
+				assertPlanAvoidsSequentialRelation(t, ctx, tx, conversationkit.CommentThreadPageQueryForTest, relation,
+					append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", person, "legion-daemon:TEST")...)
+			})
+		}
+	}
 }
 
 func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
+	alice := model.Actor{ID: "alice", Kind: "user", Credential: &model.Credential{}}
+	credential, err := access.CredentialArgument(alice)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, walk := range []struct {
 		name, statement, keyed string
 		args                   []any
 	}{
 		{
 			name:      "comment reply chain",
-			statement: fmt.Sprintf(core.ReplyChainQueryForTest, "reply_to"),
+			statement: fmt.Sprintf(conversationkit.ReplyChainQueryForTest, "reply_to"),
 			keyed:     "reply_to = r.id",
 			args:      []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
 			name:      "message reply chains",
-			statement: core.MessageReplyChainsQueryForTest,
+			statement: conversations.MessageReplyChainsQueryForTest,
 			keyed:     "in_reply_to = r.id",
-			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}},
-		},
-		{
-			name:      "scoped message reply chains",
-			statement: core.ScopedMessageReplyChainsQueryForTest,
-			keyed:     "in_reply_to = r.id",
-			args: []any{
-				[]string{"10000000-0000-0000-0000-000000000001"},
-				refs.VisibilityArg(model.Actor{ID: "alice", Kind: "user"}),
-			},
+			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}, refs.VisibilityArg(alice), credential},
 		},
 		{
 			name:      "inbox ask reply chains",
@@ -124,6 +138,12 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 			statement: "with recursive" + core.UnreadDirectRepliesCTEForTest + " select count(*) from unread_direct_replies",
 			keyed:     "in_reply_to = direct_thread",
 			args:      core.UnreadDirectRepliesArgsForTest("alice", nil),
+		},
+		{
+			name:      "unread direct replies of a viewer",
+			statement: "with recursive" + core.UnreadDirectRepliesCTEOfForTest("$4") + " select count(*) from unread_direct_replies",
+			keyed:     "in_reply_to = direct_thread",
+			args:      append(core.UnreadDirectRepliesArgsForTest("alice", nil), access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}})),
 		},
 	} {
 		t.Run(walk.name, func(t *testing.T) {
@@ -150,10 +170,37 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	}
 }
 
+// TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone: a rule beside the test of a person's marks has Postgres expect one
+// reply there, and compare each reply with every mark.
+func TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone(t *testing.T) {
+	t.Parallel()
+	_, database := testserver.NewTestHandlerWithStore(t)
+	args := append(core.UnreadDirectRepliesArgsForTest("alice", nil), access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}}))
+	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database,
+		"with recursive"+core.UnreadDirectRepliesCTEOfForTest("$4")+" select count(*) from unread_direct_replies", args...))
+	marks, rules := -1, 0
+	for at, node := range nodes {
+		if node.SubplanName == "CTE every_unread_direct_reply" {
+			marks = at
+		}
+		if node.Relation == "graph_nodes" {
+			rules++
+		}
+	}
+	if marks < 0 || rules == 0 {
+		t.Fatalf("the plan holds no node of the unread replies or reads no party of one: %v", nodes)
+	}
+	for _, at := range explaintest.Subtree(nodes, marks) {
+		if nodes[at].Relation == "graph_nodes" {
+			t.Errorf("the plan asks who may read a reply beside its mark: %v", nodes)
+		}
+	}
+}
+
 func TestTheCommentThreadWalkLooksUpRepliesAndAnswersApart(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
-	plan := apitest.PlanWithoutSeqScans(t, database, api.CommentThreadRepliesQueryForTest, "10000000-0000-0000-0000-000000000001")
+	plan := apitest.PlanWithoutSeqScans(t, database, conversations.CommentThreadRepliesQueryForTest, "10000000-0000-0000-0000-000000000001")
 	if strings.Contains(string(plan), `"BitmapOr"`) {
 		t.Errorf("one lookup joins reply_to and answers, which costs a bitmap of both for each walked reply:\n%s", plan)
 	}
@@ -230,7 +277,7 @@ func TestTheProjectDocumentLookupReadsItsIndexAndAnswersAsWithoutItsSessionCondi
 		statement apitest.CrossRankStatement
 		rows      int
 	}{
-		{"the lookup by file name", apitest.CrossRankStatement{SQL: core.ProjectDocumentReferencesSQLForTest, Args: []any{"CORE"}}, 4},
+		{"the lookup by file name", apitest.CrossRankStatement{SQL: documentkit.ProjectDocumentReferencesSQLForTest, Args: []any{"CORE"}}, 4},
 		{"the list's total", projectListStatement(t, r, target, "select count(*) from artifacts"), 1},
 		{"the list's page", projectListStatement(t, r, target, "limit $2 offset $3"), 4},
 	} {

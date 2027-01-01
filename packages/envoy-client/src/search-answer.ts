@@ -5,13 +5,15 @@ import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
-  SEARCH_KIND_DEPTH,
+  SEARCH_TOTAL_CAP,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
   type SearchResultsPage,
   type SearchResultsPageAbsentAs,
+  searchWordsLeftOutNotice,
   snippetText,
 } from "@legion/contracts";
 import { actorText, deletedMark, withEditedMark } from "./actor-text";
@@ -125,6 +127,10 @@ const searchDegradationNotice = new Map<string, string>([
     SEARCH_DEGRADED_INDEXES_BUILDING,
     "Search indexes are still being built after a deploy: keyword results may miss or misrank items.",
   ],
+  [
+    SEARCH_DEGRADED_MEANING_PARTIAL,
+    "Part of the meaning search did not run: some results were found by keyword only.",
+  ],
 ]);
 
 export function searchAnswer(
@@ -140,6 +146,13 @@ export function searchAnswer(
   const noun = count === 1 ? "result" : "results";
   const noResults = `No results for "${query}".`;
   const degraded = searchDegradationNotice.get(search.degraded ?? "");
+  const rerankFallback = search.rerank_fallback;
+  const rerankNotice =
+    rerankFallback === "timed_out"
+      ? "Kept the original result order: reranking timed out."
+      : rerankFallback === "failed"
+        ? "Kept the original result order: reranking failed."
+        : undefined;
   if (typeof search.total !== "number") {
     if (offset !== undefined && offset > 0) {
       throw new Error(
@@ -163,15 +176,20 @@ export function searchAnswer(
   const counted = search.total_capped === true ? `${matched}+` : `${matched}`;
   const end = pageOffset + count;
   const cut =
-    reachable < total
-      ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${counted} can be paged to; narrow the query or name a project to reach the rest.`
-      : search.total_capped === true
+    search.total_capped === true && total === reachable
+      ? total === SEARCH_TOTAL_CAP
         ? `The pages reach the first ${reachable} of the ${counted}; narrow the search to reach the rest.`
+        : `The search ran out of time before it counted every match, so there may be more than the ${reachable} that the pages reach; narrow the query or name a project to find them.`
+      : reachable < total || search.total_capped === true
+        ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
         : undefined;
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
+  const wordsLeftOut = search.query?.words_left_out ?? 0;
   const notes = [
     ...(degraded === undefined ? [] : [degraded]),
+    ...(rerankNotice === undefined ? [] : [rerankNotice]),
     ...(broadened === undefined ? [] : [broadened]),
+    ...(wordsLeftOut === 0 ? [] : [searchWordsLeftOutNotice(wordsLeftOut)]),
   ];
   const details = {
     query,
@@ -182,7 +200,9 @@ export function searchAnswer(
     offset: pageOffset,
     limit: search.limit,
     ...(degraded === undefined ? {} : { degraded: search.degraded }),
+    ...(rerankNotice === undefined ? {} : { rerank_fallback: rerankFallback }),
     ...(broadened === undefined ? {} : { broadened: true }),
+    ...(wordsLeftOut === 0 ? {} : { words_left_out: wordsLeftOut }),
   };
   if (count === 0) {
     return {

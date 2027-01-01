@@ -11,8 +11,11 @@ import type {
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
+  AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
+  type AgentStreamImage,
   agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
   completedShellOutput,
@@ -22,8 +25,24 @@ import {
   isAgentStreamPiCardId,
   readAgentStreamBackgroundJob,
   readAgentStreamDeliveredMessage,
+  readAgentStreamEventKind,
+  readAgentStreamFailure,
+  readAgentStreamImages,
+  readAgentStreamImagesOmitted,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
+import {
+  type AgentStreamToolCallView,
+  type AgentStreamToolKind,
+  type AgentStreamToolResultView,
+  type AgentStreamToolStatus,
+  readAgentStreamToolCallView,
+  readAgentStreamToolEnd,
+  readAgentStreamToolKind,
+  readAgentStreamToolResultView,
+  readAgentStreamToolStatus,
+  readAgentStreamToolTime,
+} from "@legion/contracts/agent-stream-tools";
 import {
   comparableLines,
   PICTURE_PLACEHOLDER,
@@ -32,6 +51,15 @@ import {
 } from "@legion/contracts/dispatch-text-rules";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 import { readRenderableFrame } from "./renderable-frame";
+import {
+  type CallSubagents,
+  rememberedAfter,
+  rememberList,
+  rememberResults,
+  resultSubagents,
+  type SubagentMemory,
+  withoutSubagents,
+} from "./subagent-memory";
 
 export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context" }>;
 
@@ -51,6 +79,7 @@ export interface AgentConversation {
   readonly turn?: AgentStreamTurnFrame;
   readonly plan?: AgentStreamPlanFrame;
   readonly subagents?: AgentStreamSubagentsFrame;
+  readonly rememberedSubagents?: SubagentMemory | undefined;
   readonly applied: Readonly<Record<string, number>>;
 }
 
@@ -77,6 +106,12 @@ export function resetStreamedTurns(state: AgentConversation, boundary: number): 
   return {
     ...header,
     applied,
+    rememberedSubagents: rememberedAfter(
+      state.rememberedSubagents,
+      state.subagents,
+      boundary,
+      (toolCallId) => Object.hasOwn(applied, `t:${toolCallId}`)
+    ),
     messages: state.messages.filter(({ id }) => Object.hasOwn(applied, `m:${id}`)),
     results: Object.fromEntries(
       Object.entries(state.results).filter(([id]) => Object.hasOwn(applied, `t:${id}`))
@@ -123,6 +158,21 @@ function latestRowEach(frame: AgentStreamSubagentsFrame): AgentStreamSubagentsFr
   return { ...frame, subagents: frame.subagents.filter(({ id }, index) => last.get(id) === index) };
 }
 
+const callsOf = new WeakMap<readonly AgentStreamMessage[], ReadonlySet<string>>();
+
+function loadedCalls(messages: readonly AgentStreamMessage[]): ReadonlySet<string> {
+  let calls = callsOf.get(messages);
+  if (calls === undefined) {
+    calls = new Set(
+      messages.flatMap(({ parts }) =>
+        parts.flatMap((part) => (part.type === "tool-call" ? [part.toolCallId] : []))
+      )
+    );
+    callsOf.set(messages, calls);
+  }
+  return calls;
+}
+
 export function applyRenderableFrame(
   previous: AgentConversation,
   frame: Exclude<AgentStreamFrame, { kind: "conversation" }>
@@ -136,12 +186,25 @@ export function applyRenderableFrame(
   const cleared = state.applied.conversation ?? 0;
   if (frame.kind === "tool-result") {
     if (frame.seq <= cleared) return state;
-    const key = `t:${frame.result.toolCallId}`;
-    if ((state.applied[key] ?? 0) >= frame.seq) return state;
+    const { toolCallId } = frame.result;
+    const key = `t:${toolCallId}`;
+    const rememberedSubagents = rememberResults(state.rememberedSubagents, state.subagents, [
+      [toolCallId, resultSubagents(frame.result)],
+    ]);
+    if ((state.applied[key] ?? 0) >= frame.seq) {
+      return rememberedSubagents === state.rememberedSubagents
+        ? state
+        : { ...state, rememberedSubagents };
+    }
+    const result = withoutSubagents(frame.result);
+    const onlySubagents =
+      result !== frame.result &&
+      JSON.stringify(result) === JSON.stringify(state.results[toolCallId]);
     return {
       ...state,
       applied: { ...state.applied, [key]: frame.seq },
-      results: { ...state.results, [frame.result.toolCallId]: frame.result },
+      rememberedSubagents,
+      results: onlySubagents ? state.results : { ...state.results, [toolCallId]: result },
     };
   }
   if (frame.kind === "commands") {
@@ -172,7 +235,15 @@ export function applyRenderableFrame(
   }
   if (frame.kind === "subagents") {
     if (state.subagents !== undefined && state.subagents.seq >= frame.seq) return state;
-    return { ...state, subagents: latestRowEach(frame) };
+    const subagents = latestRowEach(frame);
+    const loaded = loadedCalls(state.messages);
+    const rememberedSubagents = rememberList(
+      state.rememberedSubagents,
+      state.subagents,
+      subagents,
+      (toolCallId) => loaded.has(toolCallId) || Object.hasOwn(state.results, toolCallId)
+    );
+    return { ...state, rememberedSubagents, subagents };
   }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
     const key = "context";
@@ -184,20 +255,37 @@ export function applyRenderableFrame(
   }
   if (frame.seq <= cleared) return state;
   const key = `m:${frame.message.id}`;
-  if ((state.applied[key] ?? 0) >= frame.seq) return state;
   const index = state.messages.findIndex((message) => message.id === frame.message.id);
   const before = index === -1 ? undefined : state.messages[index];
+  if ((state.applied[key] ?? 0) >= frame.seq) {
+    if (before === undefined) return state;
+    const told = withFailure(before, frame.message);
+    if (told === before) return state;
+    return {
+      ...state,
+      messages: state.messages.map((message) => (message === before ? told : message)),
+    };
+  }
   if (before !== undefined && !before.streaming && frame.message.streaming) {
     return withoutSuperseded({ ...state, applied: { ...state.applied, [key]: frame.seq } }, frame);
   }
   const messages = [...state.messages];
-  if (index === -1) messages.push(frame.message);
-  else messages[index] = frame.message;
+  const shown = withFailure(frame.message, before);
+  if (index === -1) messages.push(shown);
+  else messages[index] = shown;
   messages.sort(compareMessages);
   return withoutSuperseded(
     { ...state, applied: { ...state.applied, [key]: frame.seq }, messages },
     frame
   );
+}
+
+function withFailure(
+  reply: AgentStreamMessage,
+  again: AgentStreamMessage | undefined
+): AgentStreamMessage {
+  const failure = again?.failure;
+  return failure === undefined || reply.failure !== undefined ? reply : { ...reply, failure };
 }
 
 function supersededIds(frame: Extract<AgentStreamFrame, { kind: "message" }>): readonly string[] {
@@ -270,6 +358,30 @@ function completesBackgroundNotice(
   });
 }
 
+interface Pictured {
+  readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
+}
+
+function withNewImages<T extends Pictured>(
+  known: T,
+  again: Pictured
+): Omit<T, keyof Pictured> & Pictured {
+  if (again.images === undefined && again.imagesOmitted === undefined) return known;
+  if (
+    JSON.stringify([known.images, known.imagesOmitted]) ===
+    JSON.stringify([again.images, again.imagesOmitted])
+  ) {
+    return known;
+  }
+  const { images: _images, imagesOmitted: _imagesOmitted, ...rest } = known;
+  return {
+    ...rest,
+    ...(again.images === undefined ? {} : { images: again.images }),
+    ...(again.imagesOmitted === undefined ? {} : { imagesOmitted: again.imagesOmitted }),
+  };
+}
+
 export function mergeReplay(
   previousState: AgentConversation,
   frames: readonly unknown[]
@@ -295,25 +407,28 @@ export function mergeReplay(
   for (const message of replay.messages) {
     const key = `m:${message.id}`;
     const newer = accept(key);
-    if (!newer) {
-      const seq = replay.applied[key];
-      if (
-        seq === undefined ||
-        seq !== state.applied[key] ||
-        seq <= (state.applied.conversation ?? 0) ||
-        !isTypedBackgroundNotice(message)
-      )
-        continue;
-    }
     byID ??= new Map(state.messages.map((known) => [known.id, known]));
     const previous = byID.get(message.id);
-    if (!newer) {
-      if (previous !== undefined && completesBackgroundNotice(previous, message)) {
-        byID.set(message.id, { ...previous, parts: message.parts });
+    if (newer) {
+      if (previous === undefined || previous.streaming || !message.streaming) {
+        byID.set(message.id, withFailure(message, previous));
         messagesChanged = true;
       }
-    } else if (previous === undefined || previous.streaming || !message.streaming) {
-      byID.set(message.id, message);
+      continue;
+    }
+    if (previous === undefined) continue;
+    const told = withFailure(previous, message);
+    const seq = replay.applied[key];
+    const repeats = seq !== undefined && seq === state.applied[key];
+    const completes =
+      repeats &&
+      seq > (state.applied.conversation ?? 0) &&
+      isTypedBackgroundNotice(message) &&
+      completesBackgroundNotice(previous, message);
+    const completed = completes ? { ...told, parts: message.parts } : told;
+    const next = repeats ? withNewImages(completed, message) : completed;
+    if (next !== previous) {
+      byID.set(message.id, next);
       messagesChanged = true;
     }
   }
@@ -323,7 +438,25 @@ export function mergeReplay(
     byID ??= new Map(state.messages.map((known) => [known.id, known]));
     if (byID.delete(key.slice(2))) messagesChanged = true;
   }
-  const incomingResults = Object.entries(replay.results).filter(([id]) => accept(`t:${id}`));
+  const incomingResults = Object.entries(replay.results).flatMap<[string, AgentStreamToolResult]>(
+    ([id, result]) => {
+      const key = `t:${id}`;
+      if (accept(key)) return [[id, result]];
+      const known = state.results[id];
+      const seq = replay.applied[key];
+      if (known === undefined || seq === undefined || seq !== state.applied[key]) return [];
+      const pictured = withNewImages(known, result);
+      return pictured === known ? [] : [[id, pictured]];
+    }
+  );
+  const fence = state.applied.conversation ?? 0;
+  const rememberedSubagents = rememberResults(
+    state.rememberedSubagents,
+    state.subagents,
+    Object.keys(replay.results)
+      .filter((id) => (replay.applied[`t:${id}`] ?? 0) > fence)
+      .map((id) => [id, replay.rememberedSubagents?.get(id)] as const)
+  );
   const context = accept("context") ? replay.context : state.context;
   const commands = accept("commands") ? replay.commands : state.commands;
   const settings = accept("settings") ? replay.settings : state.settings;
@@ -331,7 +464,12 @@ export function mergeReplay(
     replay.turn !== undefined && (state.turn === undefined || replay.turn.seq > state.turn.seq)
       ? replay.turn
       : state.turn;
-  if (applied === undefined && !messagesChanged) {
+  if (
+    applied === undefined &&
+    !messagesChanged &&
+    incomingResults.length === 0 &&
+    rememberedSubagents === state.rememberedSubagents
+  ) {
     return turn === undefined || turn === state.turn ? state : { ...state, turn };
   }
   const { context: _context, ...previous } = state;
@@ -339,6 +477,7 @@ export function mergeReplay(
     ...previous,
     applied: applied ?? state.applied,
     commands,
+    rememberedSubagents,
     messages:
       messagesChanged && byID !== undefined
         ? [...byID.values()].sort(compareMessages)
@@ -363,7 +502,9 @@ export function mergeHistory(
   frames: readonly unknown[]
 ): AgentConversation {
   const known = new Map(state.messages.map((message) => [message.id, message]));
-  let completions: Map<string, AgentStreamMessage["parts"]> | undefined;
+  let updated: Map<string, AgentStreamMessage> | undefined;
+  let pictured: Record<string, AgentStreamToolResult> | undefined;
+  const named: (readonly [string, CallSubagents | undefined])[] = [];
   let older = EMPTY_CONVERSATION;
   for (const value of frames) {
     const frame = readRenderableFrame(value);
@@ -372,22 +513,43 @@ export function mergeHistory(
       const previous = known.get(frame.message.id);
       if (previous === undefined) {
         older = applyRenderableFrame(older, frame);
-      } else if (completesBackgroundNotice(previous, frame.message)) {
-        completions ??= new Map();
-        completions.set(previous.id, frame.message.parts);
+        continue;
       }
-    } else if (frame.kind === "tool-result" && pageResultShows(state, frame.result)) {
-      older = applyRenderableFrame(older, frame);
+      const completed = completesBackgroundNotice(previous, frame.message)
+        ? { ...previous, parts: frame.message.parts }
+        : previous;
+      const next = withNewImages(withFailure(completed, frame.message), frame.message);
+      if (next !== previous) {
+        updated ??= new Map();
+        updated.set(previous.id, next);
+      }
+    } else if (frame.kind === "tool-result") {
+      named.push([frame.result.toolCallId, resultSubagents(frame.result)]);
+      const result = state.results[frame.result.toolCallId];
+      if (result === undefined || pageResultShows(state, frame.result)) {
+        older = applyRenderableFrame(older, frame);
+        continue;
+      }
+      const next = withNewImages(result, frame.result);
+      if (next !== result) {
+        pictured ??= {};
+        pictured[frame.result.toolCallId] = next;
+      }
     }
   }
-  if (older === EMPTY_CONVERSATION && completions === undefined) return state;
+  const rememberedSubagents = rememberResults(state.rememberedSubagents, state.subagents, named);
+  if (
+    older === EMPTY_CONVERSATION &&
+    updated === undefined &&
+    pictured === undefined &&
+    rememberedSubagents === state.rememberedSubagents
+  ) {
+    return state;
+  }
   const kept =
-    completions === undefined
+    updated === undefined
       ? state.messages
-      : state.messages.map((message) => {
-          const parts = completions?.get(message.id);
-          return parts === undefined ? message : { ...message, parts };
-        });
+      : state.messages.map((message) => updated?.get(message.id) ?? message);
   let historyMessages = state.historyMessages;
   if (older.messages.length !== 0) {
     const ids = new Set(historyMessages);
@@ -397,20 +559,62 @@ export function mergeHistory(
   return {
     ...state,
     ...(historyMessages === undefined ? {} : { historyMessages }),
+    rememberedSubagents,
     messages:
       older.messages.length === 0 ? kept : [...older.messages, ...kept].sort(compareMessages),
     results:
-      Object.keys(older.results).length === 0
+      Object.keys(older.results).length === 0 && pictured === undefined
         ? state.results
-        : { ...state.results, ...older.results },
+        : { ...state.results, ...older.results, ...pictured },
   };
 }
 
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
+export interface ToolFields {
+  readonly kind?: AgentStreamToolKind;
+  readonly kindSent: boolean;
+  readonly status: AgentStreamToolStatus;
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly call?: AgentStreamToolCallView;
+  readonly result?: AgentStreamToolResultView;
+}
+
 export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
   readonly title?: string;
+  readonly images?: AgentImagesData;
+  readonly tool?: ToolFields;
 };
+
+type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
+
+function toolFields(
+  part: ToolCallPart,
+  result: AgentStreamToolResult | undefined,
+  turnEnded: boolean
+): ToolFields {
+  const kind = readAgentStreamToolKind(part.kind);
+  const ended =
+    result === undefined
+      ? undefined
+      : (readAgentStreamToolEnd(result.status) ?? (result.isError ? "failed" : "completed"));
+  const call = readAgentStreamToolCallView(part.view);
+  const shown = result === undefined ? undefined : readAgentStreamToolResultView(result.view);
+  const startedAt = readAgentStreamToolTime(part.startedAt);
+  const endedAt = result === undefined ? undefined : readAgentStreamToolTime(result.endedAt);
+  const open = readAgentStreamToolStatus(part.status) ?? "in_progress";
+  return {
+    ...(kind === undefined ? {} : { kind }),
+    kindSent: part.kind !== undefined,
+    status:
+      ended ?? (turnEnded && (open === "pending" || open === "in_progress") ? "incomplete" : open),
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
+    ...(call?.kind === kind ? { call } : {}),
+    ...(shown?.kind === kind ? { result: shown } : {}),
+  };
+}
 
 export interface StreamPosition {
   readonly at: number;
@@ -422,12 +626,82 @@ export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
 
 export const AGENT_EVENT_PART = "agent-event";
 
+export const AGENT_IMAGES_PART = "agent-images";
+
+export const AGENT_FAILURE_PART = "agent-failure";
+
+export interface AgentImagesData {
+  readonly images: readonly AgentStreamImage[];
+  readonly omitted?: number;
+  readonly row: string;
+}
+
+function shownImages(
+  images: unknown,
+  imagesOmitted: unknown,
+  row: string
+): AgentImagesData | undefined {
+  const listed = images === undefined ? [] : readAgentStreamImages(images);
+  const omitted = readAgentStreamImagesOmitted(imagesOmitted);
+  if (listed === undefined || (listed.length === 0 && omitted === undefined)) return undefined;
+  return { images: listed, ...(omitted !== undefined && { omitted }), row };
+}
+
+function drawnImages(message: AgentStreamMessage): AgentImagesData | undefined {
+  const listed = shownImages(message.images, message.imagesOmitted, message.id);
+  const placeholders = placeholdersOf(listed);
+  const throughDispatch = typeof message.dispatchMessageId === "string";
+  return throughDispatch && placeholders > 0 && placeholders === deliveredPictures(message)
+    ? undefined
+    : listed;
+}
+
+function placeholdersOf(data: AgentImagesData | undefined): number {
+  return data === undefined ? 0 : data.images.length + (data.omitted ?? 0);
+}
+
+function lastPlaceholders(texts: readonly (string | undefined)[], count: number): Set<number> {
+  const hidden = new Set<number>();
+  for (let index = texts.length - 1; index >= 0 && hidden.size < count; index -= 1) {
+    if (texts[index] === PICTURE_PLACEHOLDER) hidden.add(index);
+  }
+  return hidden;
+}
+
+function withoutPlaceholderLines(output: string, count: number): string {
+  const lines = output.split("\n");
+  const hidden = lastPlaceholders(lines, count);
+  return hidden.size === 0 ? output : lines.filter((_, index) => !hidden.has(index)).join("\n");
+}
+
+const CODE_TEXT = /```[\s\S]*?```|`[^`\n]*`/g;
+
+function escapedAt(text: string, index: number): boolean {
+  let slashes = 0;
+  for (let before = index - 1; before >= 0 && text[before] === "\\"; before -= 1) slashes += 1;
+  return slashes % 2 === 1;
+}
+
+function deliveredPictures(message: AgentStreamMessage): number {
+  const addresses = new Set<string>();
+  for (const part of message.parts) {
+    if (part.type !== "text") continue;
+    const prose = part.text.replace(CODE_TEXT, "");
+    for (const match of prose.matchAll(pictureSyntax())) {
+      if (escapedAt(prose, match.index)) continue;
+      addresses.add(match[1] as string);
+    }
+  }
+  return addresses.size;
+}
+
 export interface AgentEventData {
   readonly source: string;
   readonly body: string;
   readonly code: boolean;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly backgroundJobsTruncated?: boolean;
+  readonly kind?: AgentStreamEventKind;
 }
 
 function fencedCardWords(text: string): string | undefined {
@@ -446,15 +720,18 @@ function messageTexts(message: AgentStreamMessage): string[] {
   return message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
 }
 
-function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
-  if (message.role !== "user") return undefined;
-  const card = isAgentStreamPiCardId(message.id);
-  if (
+function personMessage(message: AgentStreamMessage): boolean {
+  return (
+    message.role === "user" &&
     message.sender === undefined &&
-    (typeof message.dispatchMessageId === "string" || (!card && !isAgentStreamEventId(message.id)))
-  ) {
-    return undefined;
-  }
+    (typeof message.dispatchMessageId === "string" ||
+      (!isAgentStreamPiCardId(message.id) && !isAgentStreamEventId(message.id)))
+  );
+}
+
+function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
+  if (message.role !== "user" || personMessage(message)) return undefined;
+  const card = isAgentStreamPiCardId(message.id);
   let data: AgentEventData;
   if (message.sender !== undefined) {
     const delivered = readAgentStreamDeliveredMessage(message);
@@ -494,35 +771,83 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
           source,
         };
       } else {
-        data = { body, code: false, source };
+        const kind = readAgentStreamEventKind(message.eventKind);
+        data =
+          kind === undefined ? { body, code: false, source } : { body, code: false, kind, source };
       }
     }
   }
-  return [{ data, name: AGENT_EVENT_PART, type: "data" }];
+  const placeholders = placeholdersOf(
+    shownImages(message.images, message.imagesOmitted, message.id)
+  );
+  const drawn = drawnImages(message);
+  const shownData =
+    placeholders === 0 ? data : { ...data, body: withoutPlaceholderLines(data.body, placeholders) };
+  const event = { data: shownData, name: AGENT_EVENT_PART, type: "data" } as const;
+  return drawn === undefined
+    ? [event]
+    : [event, { data: drawn, name: AGENT_IMAGES_PART, type: "data" }];
 }
 
-export function toThreadMessages(
-  state: Pick<AgentConversation, "messages" | "results">
-): StreamMessage[] {
-  return state.messages.map((message) => ({
-    content:
-      eventParts(message) ??
-      message.parts.flatMap<ThreadPart>((part) => {
-        if (part.type === "text") return [{ text: part.text, type: "text" as const }];
-        if (message.role !== "assistant") return [];
-        if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
-        const result = state.results[part.toolCallId];
-        const call: ToolThreadPart = {
-          argsText: part.argsText,
-          isError: result?.isError ?? false,
-          result: result?.output,
-          toolCallId: part.toolCallId,
-          toolName: part.toolName,
-          type: "tool-call",
-          ...(part.title === undefined ? {} : { title: part.title }),
-        };
-        return [call];
-      }),
+function threadParts(
+  message: AgentStreamMessage,
+  results: AgentConversation["results"],
+  turnEnded: boolean
+): ThreadPart[] {
+  const listed = shownImages(message.images, message.imagesOmitted, message.id);
+  const placeholders = placeholdersOf(listed);
+  const images = message.role === "user" ? drawnImages(message) : listed;
+  const hidden = lastPlaceholders(
+    message.parts.map((part) => (part.type === "text" ? part.text : undefined)),
+    placeholders
+  );
+  const parts = message.parts.flatMap<ThreadPart>((part, index) => {
+    if (part.type === "text") {
+      return hidden.has(index) ? [] : [{ text: part.text, type: "text" as const }];
+    }
+    if (message.role !== "assistant") return [];
+    if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
+    const result = results[part.toolCallId];
+    const resultImages = shownImages(result?.images, result?.imagesOmitted, part.toolCallId);
+    const call: ToolThreadPart = {
+      argsText: part.argsText,
+      isError: result?.isError ?? false,
+      result:
+        result === undefined
+          ? undefined
+          : withoutPlaceholderLines(result.output, placeholdersOf(resultImages)),
+      toolCallId: part.toolCallId,
+      toolName: part.toolName,
+      tool: toolFields(part, result, turnEnded),
+      type: "tool-call",
+      ...(part.title === undefined ? {} : { title: part.title }),
+      ...(resultImages === undefined ? {} : { images: resultImages }),
+    };
+    return [call];
+  });
+  const shown: ThreadPart[] =
+    images === undefined
+      ? parts
+      : [...parts, { data: images, name: AGENT_IMAGES_PART, type: "data" }];
+  const failure =
+    message.role === "assistant" ? readAgentStreamFailure(message.failure) : undefined;
+  if (failure === undefined) return shown;
+  const data: AgentEventData = {
+    body: failure.words ?? "",
+    code: false,
+    kind: "notice",
+    source: `${failure.title}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  };
+  return [...shown, { data, name: AGENT_FAILURE_PART, type: "data" }];
+}
+
+function threadMessage(
+  message: AgentStreamMessage,
+  results: AgentConversation["results"],
+  turnEnded: boolean
+): StreamMessage {
+  return {
+    content: eventParts(message) ?? threadParts(message, results, turnEnded),
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,
@@ -537,7 +862,45 @@ export function toThreadMessages(
     ...(message.role === "assistant" && message.model !== undefined
       ? { metadata: dispatchMetadata({ model: message.model }) }
       : {}),
-  }));
+  };
+}
+
+interface BuiltRow {
+  readonly results: readonly (AgentStreamToolResult | undefined)[];
+  readonly turnEnded: boolean;
+  readonly row: StreamMessage;
+}
+
+const builtRows = new WeakMap<AgentStreamMessage, BuiltRow>();
+
+export function toThreadMessages(
+  state: Pick<AgentConversation, "messages" | "results">
+): StreamMessage[] {
+  const laterTurn: boolean[] = [];
+  let replied = false;
+  let later = false;
+  for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+    laterTurn[index] = later;
+    const message = state.messages[index];
+    if (message?.role === "assistant") replied = true;
+    else if (replied && message !== undefined && personMessage(message)) later = true;
+  }
+  return state.messages.map((message, index) => {
+    const turnEnded = laterTurn[index] === true;
+    const results = message.parts.flatMap((part) =>
+      part.type === "tool-call" ? [state.results[part.toolCallId]] : []
+    );
+    const built = builtRows.get(message);
+    if (
+      built?.turnEnded === turnEnded &&
+      built.results.every((result, at) => result === results[at])
+    ) {
+      return built.row;
+    }
+    const row = threadMessage(message, state.results, turnEnded);
+    builtRows.set(message, { results, row, turnEnded });
+    return row;
+  });
 }
 
 export function currentModel(state: AgentConversation): string | undefined {

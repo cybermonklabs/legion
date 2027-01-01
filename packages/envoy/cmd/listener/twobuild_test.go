@@ -40,7 +40,7 @@ func tbTargets() []mpTarget {
 	subjects := bus.StreamSubjects()
 	var targets []mpTarget
 	for _, subject := range subjects {
-		if bus.StreamFilterLaneOf(subject) != "" {
+		if !bus.StreamCaptures(subject) || !strings.HasPrefix(subject, bus.NotificationTopicPrefix) {
 			continue
 		}
 		prefix := strings.TrimSuffix(subject, ">")
@@ -207,9 +207,8 @@ func tbHandBacks(output string) map[string]int {
 	return handBacks
 }
 
-func tbRequireEachOnce(t *testing.T, publisher *mpPublisher, serving *mpNATSSession) {
+func tbRequireEachOnce(t *testing.T, serving *mpNATSSession, messages []mpMessage) {
 	t.Helper()
-	messages := publisher.all()
 	serving.awaitAll(t, messages, 30*time.Second)
 	tbRequireQuietDelivery(t, serving, messages)
 	perSession := map[string]int{}
@@ -281,25 +280,42 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-c active", plainC.active, nil)
 		stop()
 
-		tbRequireEachOnce(t, publisher, serving)
+		tbRequireEachOnce(t, serving, publisher.all())
 	})
 }
 
-// The first roll from a pre-lease listener build to this one skips or doubles no message
-// on any subject. The old build, from before the delivery lease, is the machine's active pod,
-// delivering from the durable; this build's pod starts as its standby and waits on the old
-// build's push binding of the durable, its /healthz 200 with role "standby" and receive
-// receiveAwaitingBinding's text; a SIGTERM of the old pod hands the machine's delivery to this
-// build. A message is published every tbEvery on each subject tbTargets names, each to a session
-// of its own, which the old pod registered, publishing paused across the SIGTERM (tbTerminate):
-// each session takes each of its messages exactly once (tbRequireEachOnce).
+// The first roll from the released listener build to this one skips or doubles no message on any
+// subject, and tells no session of a loss that did not happen. ENVOY_LISTENER_OLD_BINARY names the
+// released build, a listener built from the commit production's dispatch-listener image was built
+// from. Without it only the repeat rule's cases run and the rolls are skipped; CI does not set it.
 //
-// ENVOY_LISTENER_OLD_BINARY names a listener built from the commit production's
-// dispatch-listener image was built from. Without it only the repeat rule's cases run and the two
-// rolls are skipped; CI does not set it.
+// The old build's pod is the machine's active pod, delivering from the durable, and this build's
+// pod starts beside it. A SIGTERM of the old pod hands the machine's delivery to this build. A
+// message is published every tbEvery on each subject tbTargets names, each to a session of its own,
+// which the old pod registered, publishing paused across the SIGTERM (tbTerminate): each session
+// takes each of its messages exactly once (tbRequireEachOnce).
 //
-// The row waits for this build's pod to wait on the binding or to be active, and fails there,
-// before the SIGTERM, when the pod is active instead: it did not wait out the old build's binding.
+// The row judges the old build by whether its active pod holds the machine's delivery lease
+// (tbHoldsLease). For a build that does, this build's pod is a plain standby, its /healthz 200 with
+// role "standby" and no receive. The roll then also goes back: a pod of the old build stands by and
+// takes over at this build's SIGTERM. Two more sessions stop before the roll, one to return after it
+// and again after the way back, the other only then, and each takes what was published meanwhile
+// exactly once.
+//
+// For such a build the case "expired mail" (tbExpiredMail) is the roll and its way back while mail
+// that nobody read comes to its end, with the traffic going on across each SIGTERM. A real loss is
+// told, by whichever build recorded it and whichever is active then, and nothing else is. Its times
+// are real, but the stream holds a message for tbMailLives instead of 72 hours; the expiry walk
+// records a message at two thirds of that. A listener sets the stream's age back at its start, so
+// these pods run with ENVOY_STREAMS_OPERATOR_MADE=1, which production does not set, on the stores
+// that a pod of the old build made without it. The case takes about 30 minutes.
+//
+// A build from before the lease holds the durable by its push binding alone, so this build's pod
+// waits on that binding, its receive receiveAwaitingBinding's text. The case "released link drop"
+// is about that wait from its first step to its last, so it runs for such a build only.
+//
+// The row waits for this build's pod to stand by in that way or to be active, and fails there,
+// before the SIGTERM, when the pod is active instead: it did not wait out the old build's delivery.
 // That check, not a count, fails such a build: every session here is on consumer delivery
 // (tbRegister), whose messages the durable's handler, in this build and in the old build, leaves
 // to the relay of the session's consumer (delivery.go: agentSubjectDelivery's
@@ -313,6 +329,7 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 		t.Skip("ENVOY_LISTENER_OLD_BINARY names no listener built from the commit production's dispatch-listener image was built from")
 	}
 	plain := cmdtest.Build(t, "envoy-listener")
+	leased := false
 	t.Run("first roll", func(t *testing.T) {
 		uri := mpNATS(t)
 		serving := mpStartNATSSessions(t, uri)
@@ -324,44 +341,109 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 		stop := publisher.everyOn(tbEvery, targets...)
 		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-old active", oldA.active, nil)
 
+		leased = tbHoldsLease(t, publisher, oldA)
+		mail := mpConnectPublisher(t, uri)
+		mail.mark = "own-"
+		returns, stays := tbHostOf(serving, "returns"), tbHostOf(serving, "stays-away")
+		how, receive := "standing by", ""
+		if leased {
+			for _, host := range []*tbHost{returns, stays} {
+				host.register(t, oldA)
+				host.take(t, mail)
+				host.stop(t, mail, oldA)
+				host.mail(t, mail, 3)
+			}
+		} else {
+			how, receive = "waiting on its durable binding", receiveAwaitingBinding.String()
+		}
+
 		newB := mpStartPod(t, plain, uri, "pod-new")
 		var code int
 		var health listenerwire.Health
 		waiting := false
-		awaitingBinding := func() bool {
+		standsBy := func() bool {
 			code, health = newB.health()
-			return code == http.StatusOK && health.Role == listenerwire.RoleStandby && health.Receive == receiveAwaitingBinding.String()
+			return code == http.StatusOK && health.Role == listenerwire.RoleStandby && health.Receive == receive
 		}
-		mpEventually(t, 30*time.Second, newB.instance+" to wait on "+oldA.instance+"'s binding of the durable, or to be active", func() bool {
-			waiting = awaitingBinding()
+		mpEventually(t, 30*time.Second, newB.instance+" to be "+how+" beside "+oldA.instance+", or to be active", func() bool {
+			waiting = standsBy()
 			return waiting || (code == http.StatusOK && health.Role == listenerwire.RoleActive)
 		})
-		t.Logf("%s with %s running: /healthz %d, status %v, role %v, receive %v",
-			newB.instance, oldA.instance, code, health.Status, health.Role, health.Receive)
+		t.Logf("%s with %s running, which holds a delivery lease: %v: /healthz %d, status %v, role %v, receive %v",
+			newB.instance, oldA.instance, leased, code, health.Status, health.Role, health.Receive)
 		if !waiting {
-			t.Fatalf("%s answered /healthz %d, status %v, role %v, receive %v with %s running; want 200, role standby, receive %q: it did not wait on the old build's binding of the durable",
-				newB.instance, code, health.Status, health.Role, health.Receive, oldA.instance, receiveAwaitingBinding.String())
+			t.Fatalf("%s answered /healthz %d, status %v, role %v, receive %v with %s running; want 200, role standby, receive %q: it did not wait for the old build's delivery to end",
+				newB.instance, code, health.Status, health.Role, health.Receive, oldA.instance, receive)
 		}
-		tbObserveTraffic(t, publisher, serving, targets, 5*time.Second, "pod-old active and pod-new waiting on its durable binding", func() bool {
-			return oldA.active() && awaitingBinding()
+		tbObserveTraffic(t, publisher, serving, targets, 5*time.Second, "pod-old active and pod-new "+how, func() bool {
+			return oldA.active() && standsBy()
 		}, nil)
+		tbHandOver(t, publisher, serving, targets, oldA, newB)
 
-		stopped := tbTerminate(t, publisher, serving, oldA)
-		left := 60*time.Second - time.Since(stopped.signalled)
-		if left <= 0 {
-			t.Fatalf("%s did not take over within 60 s of %s's SIGTERM: the wait for its hand-back lines or its exit took them all", newB.instance, oldA.instance)
+		if leased {
+			tbRegister(t, newB, serving, targets)
+			returns.register(t, newB)
+			serving.awaitAll(t, returns.sent, 30*time.Second)
+			returns.take(t, mail)
+			returns.stop(t, mail, newB)
+			returns.mail(t, mail, 3)
+			stays.mail(t, mail, 3)
+
+			oldC := mpStartPod(t, old, uri, "pod-old-again")
+			mpWaitStandby(t, oldC, 30*time.Second)
+			tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-new active and pod-old-again standing by", func() bool {
+				return newB.active() && oldC.standby()
+			}, nil)
+			tbHandOver(t, publisher, serving, targets, newB, oldC)
+			tbRegister(t, oldC, serving, targets)
+			for _, host := range []*tbHost{returns, stays} {
+				host.register(t, oldC)
+				serving.awaitAll(t, host.sent, 30*time.Second)
+				host.take(t, mail)
+			}
 		}
-		mpWaitActive(t, newB, left)
-		t.Logf("%s took over %s after %s's SIGTERM", newB.instance, time.Since(stopped.signalled).Round(time.Millisecond), oldA.instance)
-		stopped.waitExit(t)
-		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-new active", newB.active, nil)
 		stop()
 
-		tbRequireEachOnce(t, publisher, serving)
+		messages := slices.Concat(publisher.all(), mail.all())
+		tbRequireEachOnce(t, serving, messages)
+		for _, sessionID := range mpSessionsOf(messages) {
+			if heard := serving.gapsHeard(sessionID); len(heard) != 0 {
+				t.Errorf("%s was told of a loss with nothing lost: %v", sessionID, heard)
+			}
+		}
+		if leased && !t.Failed() {
+			tbSay(t, "1", "traffic on %d subjects, both ways: %d messages, each taken once", len(targets), len(publisher.all()))
+			for _, host := range []*tbHost{returns, stays} {
+				tbSay(t, "3", "%s: %d messages, those stored while it was stopped among them, each taken once", host.target.session, len(host.sent))
+			}
+			tbSay(t, "2", "both ways with nothing lost: no session of %d was told of a loss", len(mpSessionsOf(messages)))
+		}
+	})
+	t.Run("expired mail", func(t *testing.T) {
+		if !leased {
+			t.Skip("the old build holds no delivery lease")
+		}
+		tbExpiredMail(t, old, plain)
 	})
 	t.Run("released link drop", func(t *testing.T) {
+		if leased {
+			t.Skip("the old build holds a delivery lease, so no pod waits on its binding of the durable")
+		}
 		tbReleasedLinkDrop(t, old, plain)
 	})
+}
+
+func tbHandOver(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, targets []mpTarget, from, to *mpPod) {
+	t.Helper()
+	stopped := tbTerminate(t, publisher, serving, from)
+	left := 60*time.Second - time.Since(stopped.signalled)
+	if left <= 0 {
+		t.Fatalf("%s did not take over within 60 s of %s's SIGTERM: the wait for its hand-back lines or its exit took them all", to.instance, from.instance)
+	}
+	mpWaitActive(t, to, left)
+	tbSay(t, "5", "%s took over %s after %s's SIGTERM, which came between messages", to.instance, time.Since(stopped.signalled).Round(time.Millisecond), from.instance)
+	stopped.waitExit(t)
+	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, to.instance+" active", to.active, nil)
 }
 
 // While two builds serve the machine during a roll, the older build delivers a message on a topic
@@ -386,7 +468,7 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 // A session consumer's filter carries every followed topic a consumer can filter on, whatever any
 // stream's subjects capture (sessionConsumerFilter, bus.CanFilterOn).
 func TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures(t *testing.T) {
-	// Not parallel: the session must take the message within mpGracefulBound (10 s) of its publish,
+	// Not parallel: the session must take the message within mpGracefulBound (10 s) of its publish.
 	const (
 		sessionID = "ses_tb_newer_subject"
 		topic     = "notifications.twobuild.mp-newer-subject"
@@ -527,7 +609,7 @@ func tbRoutedMessage(t *testing.T, answer, sessionID string, published time.Time
 // pulling consumer past a message its filter does not match, so the message on the topic would be
 // skipped and never reach the session.
 func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefreshWindow(t *testing.T) {
-	// Not parallel: the publish and the receipt must come inside pod-a's refresh window,
+	// Not parallel: the publish and the receipt must come inside pod-a's refresh window.
 	const (
 		sessionID = "ses_tb_roll_window_relay"
 		topic     = "notifications.twobuild.mp-roll-window-relay"
@@ -575,7 +657,7 @@ func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefr
 // connect, with a warning naming it, so that the session's row never holds it and no message on
 // it reaches the session.
 func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindow(t *testing.T) {
-	// Not parallel: the registration and the receipt must come inside pod-a's refresh window,
+	// Not parallel: the registration and the receipt must come inside pod-a's refresh window.
 	const (
 		sessionID = "ses_tb_roll_window_register"
 		topic     = "notifications.twobuild.mp-roll-window-register"
@@ -627,7 +709,7 @@ func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindo
 // subjects by then (internal/bus's TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects is that
 // judgement's row).
 func TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRefreshWindow(t *testing.T) {
-	// Not parallel: the publish and the receipt must come inside pod-a's refresh window,
+	// Not parallel: the publish and the receipt must come inside pod-a's refresh window.
 	const (
 		sessionID = "ses_tb_roll_window_publish"
 		topic     = "notifications.twobuild.mp-roll-window-publish"
@@ -906,8 +988,7 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	oldNames := connections.connectionNames()
 	mainName, sessionName := "", ""
 	for _, name := range oldNames {
-		if name == "envoy" || strings.HasPrefix(name, "envoy legion@") || name == mpReceiveConnection(oldA.instance) ||
-			strings.HasPrefix(name, mpReceiveConnection(oldA.instance)+" legion@") {
+		if name == "envoy" || strings.HasPrefix(name, "envoy legion@") || strings.HasPrefix(name, "envoy-listener "+oldA.instance) {
 			mainName = name
 		}
 		if name == mpSessionConsumerConnection || strings.HasPrefix(name, mpSessionConsumerConnection+" legion@") {

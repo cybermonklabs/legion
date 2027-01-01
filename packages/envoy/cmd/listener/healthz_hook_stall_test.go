@@ -10,12 +10,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,60 +64,20 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 		t.Fatalf("/healthz a whole bus.RepairGrace into the stall = %d %v, want 200 degraded, role active", code, body)
 	}
 	reported := fmt.Sprint(body["error"])
-	if !strings.Contains(reported, "KV watch rebuild") || !strings.Contains(reported, errHookStallRewatch.Error()) {
-		t.Fatalf("/healthz a whole bus.RepairGrace into the stall reported %q, want it to name the KV watch rebuild and %q", reported, errHookStallRewatch)
+	if !strings.HasPrefix(reported, "KV watch rebuild unavailable: ") ||
+		!strings.Contains(reported, errHookStallRewatch.Error()) || strings.Contains(reported, "cutover marker read") ||
+		body["bucket"] != nil || body["key"] != nil {
+		t.Fatalf("/healthz a whole bus.RepairGrace into the stall reported %v, want only the KV watch rebuild and %q with no marker bucket or key", body, errHookStallRewatch)
 	}
 	t.Logf("/healthz a whole bus.RepairGrace into the stall: %d %s", code, reported)
 }
 
-func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
-	rig, clock, get := hookStallFixture(t, "healthz-marker-stall")
-	client := rig.client
-	ctx := context.Background()
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
-		t.Fatal(err)
-	}
-	client.GateOnMarker(nil)
-	if err := client.ReadMarker(ctx); err != nil {
-		t.Fatalf("control: the marker read before the stall = %v", err)
-	}
-	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" || body["role"] != "active" {
-		t.Fatalf("control: /healthz with the marker read = %d %v, want 200 healthy and active", code, body)
-	}
-	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kv, err := js.KeyValue(ctx, consumernames.SessionBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := kv.Put(ctx, consumernames.SentinelKey, []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`)); err != nil {
-		t.Fatal(err)
-	}
-	reconnectAndAwaitStall(t, rig)
-	clock.Advance(bus.RepairGrace)
-	code, body := get()
-	if code != http.StatusOK || body["status"] != "degraded" {
-		t.Fatalf("/healthz a whole bus.RepairGrace into the marker read's stall = %d %v, want 200 degraded", code, body)
-	}
-	reported := fmt.Sprint(body["error"])
-	if !strings.HasPrefix(reported, "cutover marker read") || strings.Contains(reported, "KV watch rebuild") ||
-		body["bucket"] != consumernames.SessionBucket || body["key"] != consumernames.SentinelKey {
-		t.Fatalf("/healthz a whole bus.RepairGrace into the marker read's stall = %v; want the cutover marker read named as the cause, with bucket %s and key %s, and no KV watch rebuild",
-			body, consumernames.SessionBucket, consumernames.SentinelKey)
-	}
-	t.Logf("/healthz a whole bus.RepairGrace into the marker read's stall: %d %v", code, body)
-}
-
-func hookStallFixture(t *testing.T, machineID string) (*receiverRig, *clocktest.Fake, func() (int, map[string]any)) {
+func hookStallFixture(t *testing.T, machineID string, options ...bus.ConnectOption) (*receiverRig, *clocktest.Fake, func() (int, map[string]any)) {
 	t.Helper()
 	clock := clocktest.New(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
+	options = append([]bus.ConnectOption{bus.WithReconnectErrClock(clock.Now)}, options...)
 	rig, get := setupUnboundDurableFixture(t, machineID,
-		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() },
-		bus.WithReconnectErrClock(clock.Now))
+		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, options...)
 	return rig, clock, get
 }
 

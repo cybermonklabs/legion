@@ -5,9 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { ApiError, api } from "./api/client";
 import { aliceWrite, renderApp } from "./app-sign-out-fixture";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-store";
 
-test("a lapsed tab's sign-in page says which writes signing in drops: a machine login code's lookup, and an upload whose file the tab could not store", async () => {
+test("a lapsed tab's sign-in page says which writes leaving it drops, beside them and on its link: a machine login code's lookup, and an upload whose file the tab could not store", async () => {
   const user = userEvent.setup();
   let signedIn = true;
   const spies = [
@@ -15,7 +16,7 @@ test("a lapsed tab's sign-in page says which writes signing in drops: a machine 
       dispatch_sign_in: false,
       machine_code_page: true,
     }),
-    spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] }),
+    spyOn(api, "getMachineLogins").mockResolvedValue([]),
   ];
   const lookup = spyOn(api, "lookupMachineCredential").mockImplementation(
     () => Promise.withResolvers<never>().promise
@@ -59,7 +60,10 @@ test("a lapsed tab's sign-in page says which writes signing in drops: a machine 
 
     signedIn = false;
     await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
-    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(
+      await screen.findByRole("link", { name: "Sign in with Google" }),
+      "the sign-in page is not drawn"
+    ).toBeInTheDocument();
     const lists = screen.getAllByRole("list").map((list) => [
       list.previousElementSibling?.textContent,
       within(list)
@@ -68,11 +72,13 @@ test("a lapsed tab's sign-in page says which writes signing in drops: a machine 
     ]);
     expect(Object.fromEntries(lists)).toEqual({
       "Kept until you sign in again as alice:": ["CORE-7 set to todo"],
-      "Signing in drops this. Check it after you sign in as alice, and do it again if needed:": [
-        "Lookup of a machine login code",
-        "Upload of spec.md — Not saved",
-      ],
+      "Leaving this page drops this. Check it after you sign in as alice, and do it again if needed:":
+        ["Lookup of a machine login code", "Upload of spec.md — Not saved"],
     });
+    const link = screen.getByRole("link", { name: "Sign in with Google" });
+    expect(link).toHaveAccessibleDescription(
+      "Leaving this page drops this. Check it after you sign in as alice, and do it again if needed:"
+    );
     expect(
       within(screen.getByRole("region", { name: "Changes not kept" })).getAllByRole("listitem")
     ).toHaveLength(2);

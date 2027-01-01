@@ -5,6 +5,8 @@ package routes_test
 import (
 	"context"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,146 +16,218 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
+var replacedPersonNodeProof = `t.to_kind = '` + graphstore.KindPerson + `' and t.to_id = $1
+			  and t.kind = '` + graphstore.TupleAliasOf + `' and t.from_kind = '` + graphstore.KindSession + `'`
+
 var replacedPersonNodeTies = `
-	with authored as (
-		select current.from_kind, current.from_id, '` + graphstore.TupleAuthoredBy + `'::text as relation
-		from (
+	with recursive sessions(session, asserted) as (
+		(select t.from_id, t.asserted from graph_tuples t
+		where ` + replacedPersonNodeProof + `
+		order by t.from_id, t.seq desc limit 1)
+		union all
+		select later.from_id, later.asserted from sessions cross join lateral (
+			select t.from_id, t.asserted from graph_tuples t
+			where ` + replacedPersonNodeProof + ` and t.from_id > sessions.session
+			order by t.from_id, t.seq desc limit 1
+		) later
+	), ties as (
+		select from_kind, from_id, '` + graphstore.TupleAuthoredBy + `'::text as relation from (
 			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1
-			  and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
-		) current
-		where current.asserted
-	), aliases as (
-		select current.session
-		from (
-			` + graphstore.CurrentTupleRead(`t.from_id`, `t.from_id as session, t.asserted`,
-	`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1
-			  and t.kind = '`+graphstore.TupleAliasOf+`' and t.from_kind = '`+graphstore.KindSession+`'`) + `
-		) current
-		where current.asserted
-	), received as (
-		select current.from_kind, current.from_id, '` + graphstore.TupleDeliveredTo + `'::text as relation
-		from (
-			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.to_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindSession+`' and t.to_id in (select session from aliases)
-			  and t.kind = '`+graphstore.TupleDeliveredTo+`'`) + `
-		) current
-		where current.asserted
+	`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
+		) current where asserted
+		union all
+		select from_kind, from_id, '` + graphstore.TupleDeliveredTo + `' from (
+			` + graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+	`t.to_kind = '`+graphstore.KindSession+`' and t.kind = '`+graphstore.TupleDeliveredTo+`'
+			  and t.to_id = any(array(select session from sessions where asserted))`) + `
+		) current where asserted
 	)`
 
 const replacedPersonNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.StateGone + `'`
 
-var (
-	replacedRelatedStoredJoin, replacedRelatedStoredColumns = refs.StoredNodeJoin("r.from_kind", "r.from_id")
-	replacedTieStoredJoin, _                                = refs.StoredNodeJoin("tie.from_kind", "tie.from_id")
-)
+var replacedTieStoredJoin, _ = refs.StoredNodeJoin("tie.from_kind", "tie.from_id")
 
-var replacedPersonPageShownQuery = replacedPersonNodeTies + `
+func replacedPersonPageShown(hides bool) string {
+	sight := ""
+	if hides {
+		sight = `
+		  and (case tie.from_kind
+		    when '` + graphstore.KindComment + `'
+		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.ItemClause("c", "$3") + `)
+		    when '` + graphstore.KindMessage + `'
+		    then exists (select 1 from messages m where m.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.MessageClause("m", "$3") + `)
+		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
+		      and ` + access.StoreNodeClause("n", "$3") + `
+		      and (` + graphstore.AddressKindSQL("n.kind", "n.id") + ` not in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
+		        or ` + access.IssueProjectClause(refs.StandingIssueSQL("n.kind", "n.id", "$3"), "$3") + `)) end)`
+	}
+	return replacedPersonNodeTies + `
 	select exists (
 		select 1 from graph_nodes
 		where kind = '` + graphstore.KindPerson + `' and id = $1 and state <> '` + graphstore.StateGone + `'
 		  and ` + refs.VisibleRow("graph_nodes", "$2") + `
 	) and exists (
-		select 1 from (select from_kind, from_id from authored union all select from_kind, from_id from received) tie
+		select 1 from ties tie
 		` + replacedTieStoredJoin + `
 		where ` + refs.VisibleNode("tie.from_kind", "tie.from_id", "$2") + `
-		  and ` + replacedPersonNodeNotGone + `
+		  and ` + replacedPersonNodeNotGone + sight + `
 	)`
+}
 
-var replacedPersonNodesQuery = replacedPersonNodeTies + `, related as (
-		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
-		from (select * from authored union all select * from received) ties
-		group by from_kind, from_id
-	), held as (
-		select r.from_kind, r.from_id, r.relations, ` + replacedRelatedStoredColumns + `
-		from related r
-		` + replacedRelatedStoredJoin + `
-		where ` + refs.VisibleNode("r.from_kind", "r.from_id", "$2") + `
-		  and ` + replacedPersonNodeNotGone + `
-	), items as (
-		select h.from_kind as kind, c.id::text as id, h.relations, c.body as text, c.created_at, h.stored_state, h.stored_visibility,
-		       case
-		         when i.key is not null then '/issues/' || i.key || '/comments/' || c.id::text
-		         else '/projects/' || a.project_key || '/documents/' || a.slug || '?comment=' || c.id::text
-		       end as href,
-		       h.from_kind as stored_kind, c.edited_at, c.deleted_at, c.deleted_by,
-		       coalesce(i.project_key, a.project_key) as project
-		from held h
-		join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
-		left join issues i on i.key = c.issue_key
-		left join artifacts a on a.id = c.artifact_id
-		where (i.key is not null or a.id is not null)
-		union all
-		select standing.kind, standing.id, standing.relations, null::text, standing.made_at, standing.stored_state,
-		       standing.stored_visibility, '/issues/' || standing.issue_key, standing.stored_kind,
-		       null::timestamptz, null::timestamptz, null::jsonb, standing.project
-		from (
-			select ` + graphstore.AddressKindSQL("h.from_kind", "h.from_id") + ` as kind, h.from_id as id, h.relations,
-			       n.made_at, h.stored_state, h.stored_visibility, ` + refs.StandingIssueSQL("n.kind", "n.id", "$6") + ` as issue_key,
-			       h.from_kind as stored_kind, n.project_key as project
-			from held h
+var replacedPersonNodeKindsBesideComments = append([]string{graphstore.KindInteraction}, refs.StandingKinds()...)
+
+const replacedInAskedProjects = `(cardinality($5::text[]) = 0 or %s = any($5::text[]))`
+
+func replacedPersonNodesShowing(hides bool) string {
+	body, commentSight, nodeSight, issueSight := "c.body", "", "", ""
+	if hides {
+		body = refs.StatusCommentBodySQL("c.body", "c.author", "$6")
+		commentSight = " and " + access.ItemClause("c", "$6")
+		nodeSight = " and " + access.StoreNodeClause("n", "$6")
+		issueSight = " and " + access.IssueProjectClause("stored.issue_key", "$6")
+	}
+	return replacedPersonNodeTies + `, unlike as (
+		select unlike_node.id, ` + refs.StoredRowOf("unlike_node") + `, ` + refs.VisibleRow("unlike_node", "$2") + ` as seen
+		from graph_nodes unlike_node
+		where unlike_node.kind = '` + graphstore.KindComment + `'
+		  and (unlike_node.state <> '` + graphstore.StateLive + `' or unlike_node.visibility <> '` + graphstore.VisibilityProject + `')
+	), written as (
+		select c.id::text as id, c.created_at, c.issue_key, c.artifact_id
+		from comments c
+		where c.id = any(array(
+			select tie.id from (
+				select ` + store.CastableUUID("from_id") + ` as id, from_id from ties where from_kind = '` + graphstore.KindComment + `' offset 0
+			) tie where tie.id::text = tie.from_id))
+		  and c.id::text not in (select id from unlike where stored_state = '` + graphstore.StateGone + `' or seen is false)` + commentSight + `
+	), others as (
+		select * from (
+			select ` + graphstore.AddressKindSQL("n.kind", "n.id") + ` as kind, n.id, h.relations, n.made_at as created_at, n.kind as stored_kind,
+			       ` + refs.StoredRowOf("n") + `,
+			       case when n.kind <> '` + graphstore.KindInteraction + `' then ` + refs.StandingIssueSQL("n.kind", "n.id", "$6") + ` end as issue_key,
+			       n.project_key
+			from (
+				select from_kind, from_id, array_agg(distinct relation order by relation) as relations
+				from ties
+				where ` + graphstore.AddressKindSQL("from_kind", "from_id") + ` in (` + store.QuoteLiterals(replacedPersonNodeKindsBesideComments) + `)
+				group by from_kind, from_id
+			) h
 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
-			where ` + graphstore.AddressKindSQL("h.from_kind", "h.from_id") + ` in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
+			where n.state <> '` + graphstore.StateGone + `'
+			  and ` + refs.VisibleRow("n", "$2") + nodeSight + `
 			offset 0
-		) standing
-		where standing.issue_key is not null
-		union all
-		select h.from_kind, h.from_id, h.relations, coalesce(n.attributes->>'` + graphstore.AttributeWords + `', ''), n.made_at,
-		       h.stored_state, h.stored_visibility, '', h.from_kind, null::timestamptz, null::timestamptz, null::jsonb, n.project_key
-		from held h
-		join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
-		where h.from_kind = '` + graphstore.KindInteraction + `'
-	)
-	select page.total, page.kind, page.id, page.relations, coalesce(page.text, ` + refs.StandingTextSQL("n", "$2") + `, ''),
-	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by,
-	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
-	from (
-		select count(*) over () as total, kind, id, relations, text, created_at, href, stored_state, stored_visibility, stored_kind,
-		       edited_at, deleted_at, deleted_by
-		from items
-		where cardinality($5::text[]) = 0 or project = any($5::text[])
+		) stored
+		where (stored.kind = '` + graphstore.KindInteraction + `' or (stored.issue_key is not null` + issueSight + `))
+		  and ` + fmt.Sprintf(replacedInAskedProjects, `stored.project_key`) + `
+	), places as (
+		select place.issue_key, place.artifact_id, place.comments,
+		       (i.key is not null or a.id is not null) and ` + fmt.Sprintf(replacedInAskedProjects, `coalesce(i.project_key, a.project_key)`) + ` as listed
+		from (select issue_key, artifact_id, count(*) as comments from written group by issue_key, artifact_id) place
+		left join issues i on i.key = place.issue_key
+		left join artifacts a on a.id = place.artifact_id
+	), chosen as (
+		select * from (
+			(select '` + graphstore.KindComment + `'::text as kind, id, null::text[] as relations, created_at, '` + graphstore.KindComment + `'::text as stored_kind,
+			        null::text as stored_state, null::text as stored_visibility, null::text as issue_key
+			from written
+			where (coalesce(issue_key, ''), coalesce(artifact_id::text, '')) not in (
+				select coalesce(issue_key, ''), coalesce(artifact_id::text, '') from places where listed is not true)
+			order by created_at desc, id desc
+			limit $3::bigint + least($4::bigint, 9223372036854775807 - $3::bigint))
+			union all
+			select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
+		) listed
 		order by created_at desc, kind, id desc
 		limit $3 offset $4
+	), related as materialized (
+		select from_id, array_agg(distinct relation order by relation) as relations
+		from ties
+		where case when from_kind = '` + graphstore.KindComment + `' then from_id in (select id from chosen where kind = '` + graphstore.KindComment + `') end
+		group by from_id
+	)
+	select page.total, page.kind, page.id, page.relations,
+	       coalesce(case page.kind
+	         when '` + graphstore.KindComment + `' then comment.body
+	         when '` + graphstore.KindInteraction + `' then stored.attributes->>'` + graphstore.AttributeWords + `'
+	         else ` + refs.StandingTextSQL("stored", "$2") + `
+	       end, ''),
+	       page.created_at,
+	       case
+	         when page.kind <> '` + graphstore.KindComment + `' then coalesce('/issues/' || page.issue_key, '')
+	         when comment.issue_key is not null then '/issues/' || comment.issue_key || '/comments/' || page.id
+	         else '/projects/' || comment.project_key || '/documents/' || comment.slug || '?comment=' || page.id
+	       end,
+	       page.stored_state, page.stored_visibility, comment.edited_at, comment.deleted_at, comment.deleted_by,
+	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
+	from (
+		select (select count(*) from others) + (select coalesce(sum(comments), 0)::bigint from places where listed) as total,
+		       chosen.kind, chosen.id, coalesce(chosen.relations, related.relations) as relations, chosen.created_at, chosen.stored_kind,
+		       coalesce(chosen.stored_state, unlike.stored_state) as stored_state,
+		       coalesce(chosen.stored_visibility, unlike.stored_visibility) as stored_visibility, chosen.issue_key
+		from chosen
+		left join related on chosen.kind = '` + graphstore.KindComment + `' and related.from_id = chosen.id
+		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
-	left join graph_nodes n on page.text is null and n.kind = page.stored_kind and n.id = page.id
+	left join lateral (
+		select ` + body + ` as body, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
+		from comments c
+		left join artifacts owner on owner.id = c.artifact_id
+		where page.kind = '` + graphstore.KindComment + `' and c.id::text = page.id
+		limit 1
+	) comment on true
+	left join lateral (
+		select n.kind, n.id, n.attributes from graph_nodes n
+		where page.kind <> '` + graphstore.KindComment + `' and n.kind = page.stored_kind and n.id = page.id
+		limit 1
+	) stored on true
 	order by page.created_at desc, page.kind, page.id desc`
+}
 
-func replacedReadPersonNodes(s *core.Server, ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (core.PersonNodesForTest, bool, error) {
+func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (graph.PersonNodesForTest, bool, error) {
 	login := model.CanonicalLogin(rawLogin)
-	reader, err := s.GraphReader(ctx, credential)
+	reader, err := api.ServerGraphReaderForTest(s, ctx, credential)
 	if err != nil {
-		return core.PersonNodesForTest{}, false, err
+		return graph.PersonNodesForTest{}, false, err
 	}
 	viewer, err := refs.ViewerArg(reader)
 	if err != nil {
-		return core.PersonNodesForTest{}, false, err
+		return graph.PersonNodesForTest{}, false, err
 	}
 	seen := refs.VisibilityArg(credential)
-	response := core.PersonNodesForTest{Person: login, Rows: []core.PersonNodeForTest{}, Limit: limit, Offset: offset}
+	response := graph.PersonNodesForTest{Person: login, Rows: []graph.PersonNodeForTest{}, Limit: limit, Offset: offset}
+	hides, asked := !access.SeesEveryRow(*reader.Viewer), []any{login, seen}
+	if hides {
+		asked = append(asked, viewer)
+	}
 	var shown bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, replacedPersonPageShownQuery, login, seen).Scan(&shown); err != nil {
-		return core.PersonNodesForTest{}, false, err
+	if err := api.ServerDepsForTest(s).Store.Pool.QueryRow(ctx, replacedPersonPageShown(hides), asked...).Scan(&shown); err != nil {
+		return graph.PersonNodesForTest{}, false, err
 	}
 	if !shown {
 		return response, login == caller.ID, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, replacedPersonNodesQuery, login, seen, limit, offset, projects, viewer)
+	query := replacedPersonNodesShowing(hides)
+	rows, err := api.ServerDepsForTest(s).Store.Pool.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
-		return core.PersonNodesForTest{}, false, err
+		return graph.PersonNodesForTest{}, false, err
 	}
-	response.Rows, err = pgx.CollectRows(rows, func(scanned pgx.CollectableRow) (core.PersonNodeForTest, error) {
-		var row core.PersonNodeForTest
+	response.Rows, err = pgx.CollectRows(rows, func(scanned pgx.CollectableRow) (graph.PersonNodeForTest, error) {
+		var row graph.PersonNodeForTest
 		var body string
 		var stored refs.StoredNode
 		var deletedAt *time.Time
@@ -161,10 +235,10 @@ func replacedReadPersonNodes(s *core.Server, ctx context.Context, caller, creden
 		var scope *string
 		if err := scanned.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
 			&stored.State, &stored.Visibility, &row.EditedAt, &deletedAt, &deletedBy, &scope); err != nil {
-			return core.PersonNodeForTest{}, err
+			return graph.PersonNodeForTest{}, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, core.PersonNodeTitleRunesForTest)
+		row.Title, row.TitlePiece = refs.FirstLineWithin(body, api.ServerDepsForTest(s).Origins, graph.PersonNodeTitleRunesForTest)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if row.EditedAt != nil {
 			row.EditedAt = new(row.EditedAt.UTC())
@@ -173,7 +247,9 @@ func replacedReadPersonNodes(s *core.Server, ctx context.Context, caller, creden
 			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		}
 		var err error
-		row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy)
+		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); row.DeletedBy != nil {
+			row.DeletedBy = new(core.VisibleActor(ctx, "", *row.DeletedBy))
+		}
 		return row, err
 	})
 	return response, true, err
@@ -182,42 +258,42 @@ func replacedReadPersonNodes(s *core.Server, ctx context.Context, caller, creden
 func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Handler {
 	t.Helper()
 	answer := func(w http.ResponseWriter, r *http.Request, login string, projects []string, page core.PageQueryForTest, enveloped bool) {
-		credential, _, ok := served.AdmittedCaller(w, r)
+		credential, _, ok := api.ServerAdmittedCallerForTest(served, w, r)
 		if !ok {
 			return
 		}
-		caller, ok := served.ActingPerson(w, r)
+		caller, ok := api.ServerActingPersonForTest(served, w, r)
 		if !ok {
 			return
 		}
-		read, shown, err := replacedReadPersonNodes(served.Server, r.Context(), caller, credential, login, projects, page.Limit, page.Offset)
+		read, shown, err := replacedReadPersonNodes(served, r.Context(), caller, credential, login, projects, page.Limit, page.Offset)
 		if err != nil {
-			served.WriteHandlerError(w, r, err)
+			api.ServerWriteHandlerErrorForTest(served, w, r, err)
 			return
 		}
 		if !shown && !enveloped {
-			core.WriteError(w, r, apicode.NotFound, "not found")
+			core.WriteErrorForTest(w, r, apicode.NotFound, "not found")
 			return
 		}
-		core.PersonNodeTitleTrees(read.Rows, core.WantsDisplayTrees(r))
+		graph.PersonNodeTitleTreesForTest(read.Rows, texttrees.Wanted(r))
 		if enveloped {
-			core.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, page))
+			core.WriteJSON(w, http.StatusOK, core.NewPageForTest(read.Rows, read.Total, page))
 			return
 		}
 		core.WriteJSON(w, http.StatusOK, read)
 	}
 	handlers := map[string]http.HandlerFunc{
 		"/api/v1/people/{login}/nodes": func(w http.ResponseWriter, r *http.Request) {
-			limit, offset, err := core.ParseMyAnswersPage(r)
+			limit, offset, err := ownhistory.Page(r)
 			if err != nil {
-				served.WriteHandlerError(w, r, err)
+				api.ServerWriteHandlerErrorForTest(served, w, r, err)
 				return
 			}
 			answer(w, r, r.PathValue("login"), []string{}, core.PageQueryForTest{Limit: limit, Offset: offset}, false)
 		},
 		"/api/v2/nodes": func(w http.ResponseWriter, r *http.Request) {
-			query := core.V2Query[api.PersonNodesV2QueryForTest](r)
-			answer(w, r, *query.Person, append([]string{}, query.Project...), query.PageQuery, true)
+			query := core.V2QueryForTest[graph.PersonNodesV2QueryForTest](r)
+			answer(w, r, *query.Person, append([]string{}, query.Project...), graph.PersonNodesV2QueryPageQueryForTest(&query), true)
 		},
 	}
 	mux := http.NewServeMux()
@@ -241,7 +317,7 @@ const (
 	replacedAuthored      = 150
 )
 
-func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store.Store) {
+func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store.Store) string {
 	t.Helper()
 	open := apitest.CreateInteractionIssue(t, handler, replacedOpenProject, "The issue every reader sees", "# Spec\n\nA passage.\n")
 	hidden := apitest.CreateInteractionIssue(t, handler, replacedHiddenProject, "The issue of a private project", "# Spec\n\nA passage.\n")
@@ -264,12 +340,12 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 	visibility := `case when n in (7, 8) then 'author' else 'project' end`
 	state := `case n when 4 then 'gone' when 5 then 'proposed' else 'live' end`
 	author := `case n when 8 then @alice else @bob end`
+	facts.LetRowsDiffer(t, database.Pool)
 	for _, step := range []struct{ what, statement string }{
 		{"the readers", `insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full'), ('carol', 'full')
 			on conflict (email) do update set member_kind = excluded.member_kind`},
-		{"the private project", `update projects set owner = 'alice', visibility = 'private' where key = '` + replacedHiddenProject + `'`},
 		{"the persons", nodes + `
-			select 'person', login, 'person', 'project', 'live', '{}', @base, @alice, 0, null from unnest(array['bob', 'dave', 'erin']) login
+			select 'person', login, 'person', 'project', 'live', '{}', @base, @alice, 0, null from unnest(array['alice', 'bob', 'dave', 'erin', 'frank', 'grace']) login
 			on conflict (kind, id) do nothing`},
 		{"the comments", `
 			insert into comments (id, issue_key, artifact_id, author, body, created_at, edited_at, deleted_at, deleted_by)
@@ -281,7 +357,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 				     when n % 5 = 1 then chr(65279) || 'Remark ' || n || ' behind a byte order mark'
 				     when n % 5 = 2 then E'\n\nRemark ' || n || ' on ' || @open_issue || E' and #1\nA second line.'
 				     else 'Remark ' || n end,
-				@base + n / 3 * interval '1 minute',
+				@base + n / 3 * interval '40 minutes',
 				case when n % 7 = 0 then @base + n * interval '1 hour' end,
 				case when n % 11 = 0 then @base + n * interval '1 day' end,
 				case when n % 11 = 0 then @bob end
@@ -303,11 +379,22 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 			from unnest(array['00000000-0000-4000-8000-000000000001', 'no-uuid']) id`},
 		{"the sessions", tuples + `
 			select 'session', session, 'alias_of', 'person', login, @base, @bob, 0, true
-			from (values ('replaced-one', 'bob'), ('replaced-two', 'bob'), ('replaced-former', 'bob'), ('replaced-other', 'alice')) held (session, login)`},
-		{"a session that is the person's no more", tuples + `values ('session', 'replaced-former', 'alias_of', 'person', 'bob', @base, @bob, 0, false)`},
+			from (values ('replaced-one', 'bob'), ('replaced-two', 'bob'), ('replaced-former', 'bob'), ('replaced-back', 'bob'), ('replaced-moved', 'bob'),
+				('replaced-other', 'alice'), ('replaced-franks', 'frank')) held (session, login)`},
+		{"the owners of the sessions", `insert into session_owners (session_id, login)
+			select distinct from_id, to_id from graph_tuples where kind = 'alias_of' and from_id like 'replaced-%'`},
+		{"the same tie, stated by each write of a session", tuples + `
+			select 'session', session, 'alias_of', 'person', 'bob', @base, @bob, 0, true
+			from unnest(array['replaced-one', 'replaced-former']) session, generate_series(1, 40)`},
+		{"the sessions that are the person's no more", tuples + `
+			select 'session', session, 'alias_of', 'person', 'bob', @base, @bob, 0, false from unnest(array['replaced-former', 'replaced-back']) session`},
+		{"one that is the person's again", tuples + `values ('session', 'replaced-back', 'alias_of', 'person', 'bob', @base, @bob, 0, true)`},
+		{"one that proved another person since", tuples + `values ('session', 'replaced-moved', 'alias_of', 'person', 'alice', @base, @alice, 0, true)`},
+		{"the owner row of a session that states no tie", `insert into session_owners (session_id, login) values ('replaced-silent', 'bob')`},
 		{"the deliveries", tuples + `
 			select 'comment', (` + comment + `)::text, 'delivered_to', 'session', session, @base, @bob, 0, true
-			from @comments cross join (values ('replaced-one', 3, 0), ('replaced-two', 6, 0), ('replaced-former', 3, 1), ('replaced-other', 3, 2)) reached (session, every, rest)
+			from @comments cross join (values ('replaced-one', 3, 0), ('replaced-two', 6, 0), ('replaced-former', 3, 1), ('replaced-back', 27, 1),
+				('replaced-silent', 27, 2), ('replaced-moved', 27, 4), ('replaced-other', 3, 2), ('replaced-franks', 40, 2)) reached (session, every, rest)
 			where n % every = rest`},
 		{"a delivery taken back", tuples + `
 			select 'comment', (` + comment + `)::text, 'delivered_to', 'session', 'replaced-one', @base, @bob, 0, false from @comments where n % 31 = 0`},
@@ -318,7 +405,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 			select 'lens', ` + standing("lens") + `, 'lens', ` + visibility + `, ` + state + `, jsonb_strip_nulls(jsonb_build_object(
 					'verdict', case when n % 2 = 1 then 'Verdict ' || n end,
 					'artifact_id', case n when 2 then @open_spec when 6 then @hidden_document end)),
-				@base + n * interval '5 minutes', ` + author + `, 0, case when n % 4 = 1 then '` + replacedHiddenProject + `' else '` + replacedOpenProject + `' end
+				@base + n * interval '5 hours', ` + author + `, 0, case when n % 4 = 1 then '` + replacedHiddenProject + `' else '` + replacedOpenProject + `' end
 			from generate_series(1, 8) n`},
 		{"the lenses' kind", tuples + `
 			select 'lens', ` + standing("lens") + `, 'has_kind', 'lens_kind', 'trade-off', @base, @bob, 0, true from generate_series(1, 8) n`},
@@ -328,13 +415,13 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 					when 2 then (select ref_key || '#b1' from artifacts where id = @open_spec::uuid) else md5('replaced-result')::uuid::text end, @base, @bob, 0, true
 			from generate_series(1, 8) n`},
 		{"the findings, risks and constraints", nodes + `
-			select 'block', ` + finding + `, 'finding', ` + visibility + `, ` + state + `, '{}', @base + n * interval '5 minutes', ` + author + `, 0, '` + replacedOpenProject + `'
+			select 'block', ` + finding + `, 'finding', ` + visibility + `, ` + state + `, '{}', @base + n * interval '5 hours', ` + author + `, 0, '` + replacedOpenProject + `'
 			from generate_series(1, 8) n
 			union all
-			select 'risk', ` + standing("risk") + `, 'risk', ` + visibility + `, ` + state + `, jsonb_build_object('heading', 'Risk ' || n), @base + n * interval '6 minutes', ` + author + `, 0, '` + replacedHiddenProject + `'
+			select 'risk', ` + standing("risk") + `, 'risk', ` + visibility + `, ` + state + `, jsonb_build_object('heading', 'Risk ' || n), @base + n * interval '6 hours', ` + author + `, 0, '` + replacedHiddenProject + `'
 			from generate_series(1, 8) n
 			union all
-			select 'constraint', ` + standing("constraint") + `, 'constraint', ` + visibility + `, ` + state + `, jsonb_build_object('standard', 'Standard ' || n), @base + n * interval '6 minutes', ` + author + `, 0, '` + replacedOpenProject + `'
+			select 'constraint', ` + standing("constraint") + `, 'constraint', ` + visibility + `, ` + state + `, jsonb_build_object('standard', 'Standard ' || n), @base + n * interval '6 hours', ` + author + `, 0, '` + replacedOpenProject + `'
 			from generate_series(1, 8) n`},
 		{"where they stand", tuples + `
 			select 'block', ` + finding + `, 'part_of', 'lens', ` + standing("lens") + `, @base, @bob, 0, true from generate_series(1, 8) n
@@ -347,7 +434,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 		{"the interactions", nodes + `
 			select 'interaction', ` + standing("interaction") + `, 'interaction', ` + visibility + `, ` + state + `,
 				case when n < 10 then jsonb_build_object('words', 'Question ' || n || E'\nA second line.') when n = 10 then jsonb_build_object('source', 'going_runs', 'words', 'A run') else '{}' end,
-				@base + n * interval '4 minutes', ` + author + `, 0, case n % 3 when 0 then '` + replacedOpenProject + `' when 1 then '` + replacedHiddenProject + `' end
+				@base + n * interval '4 hours', ` + author + `, 0, case n % 3 when 0 then '` + replacedOpenProject + `' when 1 then '` + replacedHiddenProject + `' end
 			from generate_series(1, 12) n`},
 		{"who wrote what stands and what was asked", tuples + `
 			select held.kind, held.id, 'authored_by', 'person', 'bob', @base, @bob, 0, true
@@ -365,6 +452,15 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 			select kind, 'replaced-' || kind || '-' || n, relation, to_kind, to_id, @base, @bob, 0, true
 			from unnest(array['ask', 'message', 'issue', 'artifact', 'block', 'session']) kind, generate_series(1, 6) n,
 				(values ('authored_by', 'person', 'bob'), ('authored_by', 'person', 'dave'), ('delivered_to', 'session', 'replaced-one')) tie (relation, to_kind, to_id)`},
+		{"an issue that dave wrote", tuples + `values ('issue', @open_issue, 'authored_by', 'person', 'dave', @base, @bob, 0, true)`},
+		{"comments of one moment", `
+			insert into comments (id, issue_key, author, body, created_at)
+			select md5('replaced-equal-' || n)::uuid, @open_issue, @erin, 'Equal ' || n, @base from generate_series(1, 40) n`},
+		{"the session they reached, and its person", tuples + `
+			select 'comment', md5('replaced-equal-' || n)::uuid::text, 'delivered_to', 'session', 'replaced-equal', @base, @erin, 0, true from generate_series(1, 40) n
+			union all
+			select 'session', 'replaced-equal', 'alias_of', 'person', 'grace', @base, @erin, 0, true`},
+		{"its owner", `insert into session_owners (session_id, login) values ('replaced-equal', 'grace')`},
 		{"a comment that its author keeps", `
 			insert into comments (id, issue_key, author, body, created_at) values (md5('replaced-kept')::uuid, @open_issue, @erin, 'A remark erin keeps.', @base)`},
 		{"its node", nodes + `values ('comment', md5('replaced-kept')::uuid::text, 'comment', 'author', 'live', '{}', @base, @erin, 0, null)`},
@@ -372,6 +468,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 	} {
 		apitest.SeedExec(t, database, step.what, names.Replace(step.statement))
 	}
+	return open.Key
 }
 
 func personNodesDifference(got, want string) string {
@@ -383,23 +480,74 @@ func personNodesDifference(got, want string) string {
 	return fmt.Sprintf("at byte %d answers\n…%s…\nwhere the replaced statement answers\n…%s…", at, around(got), around(want))
 }
 
+func TestAPageLeavesOutAKeptCommentThatARepairByHandTookAway(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "OPEN", "An issue", "# Spec\n\nA passage.\n").Key
+	var written []string
+	for _, body := range []string{"The first", "Deleted by hand", "Moved by hand to a session's file", "The last"} {
+		written = append(written, apitest.CreateThreadComment(t, handler, issue, map[string]any{"body": body}, "bob").ID)
+	}
+	apitest.SeedExec(t, database, "a session's file", `
+		insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ('7292c000-0000-4000-8000-0000000000d2', 'ses_files', 'notes-md', 'notes.md', 'doc', '{"kind":"session","id":"ses_files"}')`)
+	for _, repair := range []struct{ trigger, sql, id string }{
+		{"person_nodes_note_comment_deleted", `delete from comments where id = $1::uuid`, written[1]},
+		{"person_nodes_note_comment_updated", `update comments set issue_key = null, artifact_id = '7292c000-0000-4000-8000-0000000000d2' where id = $1::uuid`, written[2]},
+	} {
+		apitest.SeedExec(t, database, "the trigger off", `alter table comments disable trigger `+repair.trigger)
+		apitest.SeedExec(t, database, "the repair", repair.sql, repair.id)
+		apitest.SeedExec(t, database, "the trigger on", `alter table comments enable trigger `+repair.trigger)
+	}
+	requireBobsList := func(when string, total int) {
+		t.Helper()
+		for _, address := range []string{"/api/v1/people/bob/nodes", "/api/v2/nodes?person=bob"} {
+			answer := apitest.DispatchRequest(t, handler, http.MethodGet, address, nil, "carol")
+			if answer.Code != http.StatusOK {
+				t.Errorf("%s: %s answers %d %s, want 200", when, address, answer.Code, answer.Body.String())
+				continue
+			}
+			listed := apitest.DecodeBody[struct {
+				Total int
+				Rows  []struct{ ID string }
+				Items []struct{ ID string }
+			}](t, answer)
+			var ids []string
+			for _, row := range append(listed.Rows, listed.Items...) {
+				ids = append(ids, row.ID)
+			}
+			if want := []string{written[3], written[0]}; !slices.Equal(ids, want) || listed.Total != total {
+				t.Errorf("%s: %s lists %v of %d, want %v of %d", when, address, ids, listed.Total, want, total)
+			}
+		}
+	}
+	requireBobsList("before the call by hand", 4)
+	apitest.SeedExec(t, database, "the call by hand", `
+		select person_nodes_bring(array_agg(login), array_agg(kind), array_agg(id), array_agg(null::text))
+		from person_nodes where kind = 'comment' and id = any($1)`, written[1:3])
+	requireBobsList("after the call by hand", 2)
+}
+
+// TestThePersonNodesAnswerAsTheStatementTheyReplaced compares the live writes and loses a kept row
+// before it makes a project private, because person_nodes answers only until then. Afterwards the lost
+// row would show in any page that still came from there.
 func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	seedReplacedPersonNodes(t, handler, database)
-	replaced := replacedPersonNodesHandler(t, served)
+	rig := &testserver.IdentityRig{BrokerTokenRig: *testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: testserver.NewIdentityListener(t)})}
+	issue := seedReplacedPersonNodes(t, rig.Handler, rig.Database)
+	replaced := replacedPersonNodesHandler(t, rig.Served)
 	same := func(reader, target string, trees bool) *httptest.ResponseRecorder {
 		t.Helper()
 		send := func(to http.Handler) *httptest.ResponseRecorder {
 			request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, reader)
 			if trees {
-				request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+				request.Header.Set(texttrees.Header, "1")
 			}
 			response := httptest.NewRecorder()
 			to.ServeHTTP(response, request)
 			return response
 		}
-		got, want := send(handler), send(replaced)
+		got, want := send(rig.Handler), send(replaced)
 		if got.Code != want.Code || got.Body.String() != want.Body.String() {
 			t.Errorf("GET %s as %s (trees %t): status=%d, want %d; %s", target, reader, trees, got.Code, want.Code,
 				personNodesDifference(got.Body.String(), want.Body.String()))
@@ -407,44 +555,150 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		return want
 	}
 
-	totals := map[string]int{}
 	seen := map[string]bool{}
-	for _, reader := range []string{"alice", "bob", "carol"} {
-		for _, person := range []string{"bob", "dave", "erin", "nobody-at-all"} {
-			lists := []string{"/api/v1/people/" + person + "/nodes?", "/api/v2/nodes?person=" + person + "&"}
-			if person == "bob" {
-				for _, projects := range []string{"project=" + replacedOpenProject, "project=" + replacedHiddenProject,
-					"project=" + replacedOpenProject + "&project=" + replacedHiddenProject, "project=NONE"} {
-					lists = append(lists, lists[1]+projects+"&")
+	type list struct{ reader, address string }
+	compare := func(readers, persons []string) map[list]int {
+		t.Helper()
+		totals := map[list]int{}
+		for _, reader := range readers {
+			for _, person := range persons {
+				addresses := []string{"/api/v1/people/" + person + "/nodes?", "/api/v2/nodes?person=" + person + "&"}
+				if person == "bob" {
+					for _, projects := range []string{"project=" + replacedOpenProject, "project=" + replacedHiddenProject,
+						"project=" + replacedOpenProject + "&project=" + replacedHiddenProject, "project=NONE"} {
+						addresses = append(addresses, addresses[1]+projects+"&")
+					}
+				}
+				for _, address := range addresses {
+					whole := same(reader, address+"limit=200", false)
+					if whole.Code != http.StatusOK {
+						seen[fmt.Sprintf("%s reads %s: %d", reader, person, whole.Code)] = true
+						continue
+					}
+					read := apitest.DecodeBody[struct {
+						graph.PersonNodesForTest
+						Items []graph.PersonNodeForTest `json:"items"`
+					}](t, whole)
+					rows := slices.Concat(read.Rows, read.Items)
+					if len(rows) != read.Total {
+						t.Fatalf("GET %slimit=200 as %s holds %d rows of %d, so the comparison leaves rows out", address, reader, len(rows), read.Total)
+					}
+					totals[list{reader, address}] = read.Total
+					for _, row := range rows {
+						seen["kind "+row.Kind], seen["state "+row.State], seen["visibility "+row.Visibility] = true, true, true
+						seen["relations "+strings.Join(row.Relations, " ")] = true
+						seen["on a document"] = seen["on a document"] || strings.HasPrefix(row.Href, "/projects/")
+						seen["on an issue"] = seen["on an issue"] || strings.HasPrefix(row.Href, "/issues/") && row.Kind == graphstore.KindComment
+						seen["edited"], seen["deleted"] = seen["edited"] || row.EditedAt != nil, seen["deleted"] || row.DeletedBy != nil
+					}
 				}
 			}
-			for _, list := range lists {
-				same(reader, list+"limit=200", true)
-				whole := same(reader, list+"limit=200", false)
-				if whole.Code != http.StatusOK {
-					seen[fmt.Sprintf("%s reads %s: %d", reader, person, whole.Code)] = true
+		}
+		return totals
+	}
+	const bobs, daves, franks = "/api/v1/people/bob/nodes?", "/api/v1/people/dave/nodes?", "/api/v1/people/frank/nodes?"
+	readers, everyone := []string{"alice", "carol", "bob"}, []string{"alice", "bob", "dave", "erin", "frank", "grace", "nobody-at-all"}
+	comparePages := func(totals map[list]int) {
+		t.Helper()
+		addresses := map[string]bool{}
+		for of := range totals {
+			addresses[of.address] = true
+		}
+		for at, address := range slices.Sorted(maps.Keys(addresses)) {
+			for turn, reader := range readers {
+				total, shown := totals[list{reader, address}]
+				if !shown || address != bobs && turn != at%len(readers) {
 					continue
 				}
-				read := apitest.DecodeBody[struct {
-					core.PersonNodesForTest
-					Items []core.PersonNodeForTest `json:"items"`
-				}](t, whole)
-				rows := slices.Concat(read.Rows, read.Items)
-				if len(rows) != read.Total {
-					t.Fatalf("GET %slimit=200 as %s holds %d rows of %d, so the comparison leaves rows out", list, reader, len(rows), read.Total)
+				same(reader, address+"limit=200", true)
+				page := max(7, total/8)
+				for offset := 0; offset < total+page; offset += page {
+					same(reader, fmt.Sprintf("%slimit=%d&offset=%d", address, page, offset), false)
 				}
-				totals[reader+" "+list] = read.Total
-				for _, row := range rows {
-					seen["kind "+row.Kind], seen["state "+row.State], seen["visibility "+row.Visibility] = true, true, true
-					seen["relations "+strings.Join(row.Relations, " ")] = true
-					seen["on a document"] = seen["on a document"] || strings.HasPrefix(row.Href, "/projects/")
-					seen["on an issue"] = seen["on an issue"] || strings.HasPrefix(row.Href, "/issues/") && row.Kind == graphstore.KindComment
-					seen["edited"], seen["deleted"] = seen["edited"] || row.EditedAt != nil, seen["deleted"] || row.DeletedBy != nil
-				}
-				for _, offset := range slices.Compact([]int{0, max(read.Total-1, 0), read.Total, read.Total + 1}) {
-					same(reader, fmt.Sprintf("%slimit=20&offset=%d", list, offset), false)
+				const limit = 20
+				for _, offset := range []int{total - 1, total, math.MaxInt - limit, math.MaxInt - limit + 1, math.MaxInt} {
+					if last := same(reader, fmt.Sprintf("%slimit=%d&offset=%d", address, limit, max(offset, 0)), false); last.Code != http.StatusOK {
+						t.Errorf("GET %s as %s at offset %d: status=%d, want a page", address, reader, offset, last.Code)
+					}
 				}
 			}
+		}
+	}
+
+	public := compare(readers, everyone)
+	comparePages(public)
+
+	comments := "/api/v1/issues/" + issue + "/comments"
+	deliver := func(what string) {
+		t.Helper()
+		sent := apitest.DecodeMentionedComment(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, comments,
+			map[string]any{"body": what, "mentions": []map[string]any{{"target": "session:" + apitest.BrokerTestSession}}}, "alice"))
+		testserver.RelaySeededIntents(t, testserver.DirectServer(rig.Deps), rig.Database, sent.ID)
+		testserver.SettledCommentDeliveries(t, rig.Database, sent.ID)
+		rig.Publish(t, issue)
+		if reached := rig.CurrentOut(t, graphstore.KindComment, sent.ID, graphstore.TupleDeliveredTo); len(reached) != 1 || reached[0].ToID != apitest.BrokerTestSession {
+			t.Fatalf("%s: the store records the deliveries %+v, want one to the session", what, reached)
+		}
+	}
+	deliver("Delivered to a session that has proved no person")
+	caller := testserver.NewBrokerCaller(t)
+	const token = "a-token-proving-bobs-session"
+	proof := apitest.LiveNamedToken(caller.Jkt)
+	proof.Person, proof.Projects = "bob", []string{replacedOpenProject}
+	rig.Broker.Says(token, proof)
+
+	before := compare(readers, []string{"bob"})
+	for _, write := range []struct {
+		what string
+		make func()
+	}{
+		{"the first write of a session that holds a delivery", func() {
+			rig.Created(t, "the session's comment", rig.Serve(caller.Presenting(t, http.MethodPost, comments, token, map[string]any{"body": "Written by bob's session"})))
+		}},
+		{"a delivery to a session of the person", func() { deliver("Delivered to bob's session") }},
+		{"a node that the person writes", func() {
+			rig.Created(t, "bob's comment", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, comments, map[string]any{"body": "Written by bob"}, "bob"))
+		}},
+	} {
+		write.make()
+		after := compare(readers, []string{"bob"})
+		for _, reader := range readers {
+			if after[list{reader, bobs}] <= before[list{reader, bobs}] {
+				t.Errorf("%s reads %d of bob's nodes after %s, as before it (%d), so the comparison does not cover that write",
+					reader, after[list{reader, bobs}], write.what, before[list{reader, bobs}])
+			}
+		}
+		before = after
+	}
+
+	kept := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, bobs+"limit=200", nil, "alice").Body.String()
+	apitest.SeedExec(t, rig.Database, "a kept entry lost, with its count", `
+		with lost as (
+			delete from person_nodes where (kind, id, login) in (
+				select kind, id, login from person_nodes where login = 'bob' and project_key is not null and wrote order by at desc limit 1)
+			returning login, project_key, date_trunc('hour', at, 'UTC') as hour)
+		update person_node_hours kept set entries = entries - 1 from lost
+		where (kept.login, kept.project_key, kept.hour) = (lost.login, lost.project_key, lost.hour)`)
+	if lost := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, bobs+"limit=200", nil, "alice").Body.String(); lost == kept {
+		t.Error("bob's list is the same without one of the entries person_nodes held, so it does not come from there and the comparison proves nothing")
+	}
+
+	apitest.SeedExec(t, rig.Database, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = $1`, replacedHiddenProject)
+	private := compare(readers, everyone)
+	comparePages(private)
+	if public[list{"alice", bobs}] <= 20 || private[list{"alice", bobs}] != before[list{"alice", bobs}] || private[list{"carol", bobs}] >= before[list{"carol", bobs}] {
+		t.Errorf("alice and carol read %d and %d of bob's nodes while no project is private, and %d and %d once carol may not see %s; want more than one page, and fewer afterwards for carol alone",
+			before[list{"alice", bobs}], before[list{"carol", bobs}], private[list{"alice", bobs}], private[list{"carol", bobs}], replacedHiddenProject)
+	}
+	if private[list{"bob", bobs}] <= private[list{"carol", bobs}] {
+		t.Errorf("bob reads %d of his own nodes and carol %d, want more for him: he alone sees the ones he keeps to himself", private[list{"bob", bobs}], private[list{"carol", bobs}])
+	}
+	for _, reader := range readers {
+		if total, shown := private[list{reader, daves}]; !shown || total != 0 {
+			t.Errorf("%s reads %d of dave's nodes (page shown: %t), want his page with no row: each of his nodes is of a kind the list never shows", reader, total, shown)
+		}
+		if private[list{reader, franks}] == 0 {
+			t.Errorf("%s reads none of frank's nodes, want the ones that reached his session, though he wrote none", reader)
 		}
 	}
 
@@ -459,13 +713,5 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		if !seen[want] {
 			t.Errorf("the generated database shows no case %q, so the comparison does not cover it: %v", want, seen)
 		}
-	}
-	const bobs, daves = " /api/v1/people/bob/nodes?", " /api/v1/people/dave/nodes?"
-	if totals["alice"+bobs] <= 20 || totals["carol"+bobs] >= totals["alice"+bobs] {
-		t.Errorf("alice reads %d of bob's nodes and carol, who may not see %s, %d; want more than one page and fewer for carol",
-			totals["alice"+bobs], replacedHiddenProject, totals["carol"+bobs])
-	}
-	if total, shown := totals["alice"+daves]; !shown || total != 0 {
-		t.Errorf("alice reads %d of dave's nodes (page shown: %t), want his page with no row: each of his nodes is of a kind the list never shows", total, shown)
 	}
 }

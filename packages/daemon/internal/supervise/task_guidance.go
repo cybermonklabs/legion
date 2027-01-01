@@ -14,7 +14,7 @@ const phaseWaitGuidance = "\n\n**Wait.** If blocked, call `declare_wait` once an
 const firstCommitGuidance = "\n\n**First commit.** Fetch the task branch. If the fetch fails or the heads diverge, stop and tell the architect. " +
 	"Start from the newest comparable commit among the local head, remote head and working-copy parent. Set aside edits you cannot attribute."
 
-const outsideJobGuidance = "\n\n**CI retry.** Retry only if evidence shows a failure outside the repository. Allow one retry per job and head across all roles. " +
+const outsideJobGuidance = "\n\n**CI retry.** Retry only if evidence shows a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error). Allow one retry per job and head across all roles. " +
 	"Record the job link and failure line on the pull request. The implementer fixes failures the change causes. The merger fixes required failures reproduced on the base."
 
 const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the original head first. Keep cleanup in one commit and reviewer prose deletions in a separate commit. " +
@@ -22,7 +22,8 @@ const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the origin
 	"Record the earlier pass, cleanup commit, report and negative control. Read CI at the new head. " +
 	"The next deciding role that did not make the new head decides which results still apply."
 
-func (d Delivery) stepGuidance() string {
+// StepGuidance says how to do the step of the task, or "" where the task names none.
+func (d Delivery) StepGuidance() string {
 	if d.RetroRun > 0 {
 		return workerTaskGuidance
 	}

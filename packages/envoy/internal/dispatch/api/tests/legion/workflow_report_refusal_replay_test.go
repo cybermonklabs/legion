@@ -4,207 +4,283 @@ package legion_test
 
 import (
 	"bytes"
-	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func TestRunReportReplaysFinalProviderRefusalAfterLostReply(t *testing.T) {
-	f := newReportProviderReplayFixture(t, apitest.SettlementPull+1, http.StatusNotFound)
+func TestWorkerReportRefusesRepositoryIDThatDiffersFromItsLaunch(t *testing.T) {
+	t.Parallel()
+	const number = apitest.SettlementPull
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+	f := testserver.NewBoundReportObservationReplayFixture(t)
+	f.CheckLaunchPull(t, number, pullID)
+	t.Log("PUT /api/v2/issues/{key}/runs/{run}/reports with the worker's session credential. The matching observation came from a signed pull_request webhook.")
+
+	settlement := testserver.TaskSettlementFixture{TaskWorkflowRig: f.TaskWorkflowRig}
+	attempt := apitest.TaskSlotIn(t, settlement.Workflow(t), "work").Attempt
+	checkStanding := func(stage, receiptID string) {
+		t.Helper()
+		workflow := settlement.Workflow(t)
+		source := apitest.TaskAttemptIn(t, workflow, attempt)
+		dependent := apitest.TaskSlotIn(t, workflow, "dependent")
+		var gotReceiptID string
+		if source.Report != nil {
+			gotReceiptID = source.Report.ID
+		}
+		wantPass := receiptID != ""
+		wantDecision := report.TaskDecision("")
+		if wantPass {
+			wantDecision = "pass"
+		}
+		t.Logf("%s decision=%q pass_stands=%t current=%t attempt_receipt=%q dependent_ready=%t",
+			stage, source.Decision, source.PassStands, source.Current, gotReceiptID, dependent.Ready)
+		if !source.Current || source.Decision != wantDecision || source.PassStands != wantPass ||
+			(source.Report != nil) != wantPass || gotReceiptID != receiptID || dependent.Ready != wantPass {
+			t.Fatalf("%s: decision=%q, pass stands=%t, current=%t, receipt=%q, dependent ready=%t, want decision=%q, pass stands=%t, current=true, receipt=%q, dependent ready=%t",
+				stage, source.Decision, source.PassStands, source.Current, gotReceiptID, dependent.Ready, wantDecision, wantPass, receiptID, wantPass)
+		}
+	}
+
+	f.CheckEffects(t, "before report", 0)
+	checkStanding("before report", "")
+	refused := f.Serve(f.RequestWithRepositoryID(t, uuid.NewString(), repositoryID+1))
+	if refused.Code != http.StatusConflict {
+		t.Fatalf("worker report with a different repository ID returned HTTP %d %s, want 409 RUN_REPORT_CONFLICT", refused.Code, refused.Body)
+	}
+	t.Logf("worker report with a different repository ID returned HTTP %d", refused.Code)
+	apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	f.CheckEffects(t, "after refusal", 0)
+	checkStanding("after refusal", "")
+
+	key := uuid.NewString()
+	accepted := f.RequireAcceptance(t, f.Serve(f.Request(t, key)), key)
+	t.Logf("matching worker report under a fresh key accepted receipt %s", accepted.ID)
+	f.CheckEffects(t, "after matching report", 1)
+	checkStanding("after matching report", accepted.ID)
+}
+
+func TestRunReportReplaysFinalPullConflictAfterLostReply(t *testing.T) {
+	t.Parallel()
+	const number = apitest.SettlementPull + 1
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+	f := testserver.NewReportObservationReplayFixture(t, number, false)
+	f.ObservePull(t, repositoryID, pullID+1)
 	key := uuid.NewString()
 	first := loseReportAnswer(t, f.Handler, f.Request(t, key), func() {})
 	apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT")
-	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-		!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "GitHub answers that the pull request does not exist") {
-		t.Fatalf("first answer to the missing pull was %d %s with headers %v", first.Code, first.Body, first.Header())
+	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key {
+		t.Fatalf("first conflict returned %s with headers %v", first.Body, first.Header())
 	}
-	f.checkProviderReads(t, "first submission", http.StatusNotFound)
-	f.checkEffects(t, "first submission", 0)
-	f.checkKeptRefusals(t, key, 1)
+	f.CheckEffects(t, "first submission", 0)
+	f.CheckKeptRefusals(t, key, 1)
 
-	f.answerPull(http.StatusOK)
+	f.ObservePull(t, repositoryID, pullID)
 	retry := f.Serve(f.Request(t, key))
 	if retry.Code != http.StatusConflict || !bytes.Equal(retry.Body.Bytes(), first.Body.Bytes()) ||
 		retry.Header().Get(contracts.IdempotencyKeyHeader) != key ||
 		retry.Header().Get("Content-Type") != first.Header().Get("Content-Type") || !apitest.Replayed(retry) {
-		t.Errorf("retry after GitHub recovery = %d %s with headers %v, want the original %d %s with the replay marker",
-			retry.Code, retry.Body, retry.Header(), first.Code, first.Body)
+		t.Fatalf("retry after a matching observation = %d %s with headers %v, want the original conflict", retry.Code, retry.Body, retry.Header())
 	}
-	f.checkProviderReads(t, "same-key retry", http.StatusNotFound)
-	f.checkEffects(t, "same-key retry", 0)
+	f.CheckEffects(t, "same-key retry", 0)
 
 	freshKey := uuid.NewString()
-	f.requireAcceptance(t, f.Serve(f.Request(t, freshKey)), freshKey)
-	f.checkProviderReads(t, "fresh key", http.StatusNotFound, http.StatusOK)
-	f.checkEffects(t, "fresh key", 1)
+	f.RequireAcceptance(t, f.Serve(f.Request(t, freshKey)), freshKey)
+	f.CheckEffects(t, "fresh key", 1)
 }
 
-func TestRunReportRetriesProviderOutageUnderSameKey(t *testing.T) {
-	f := newReportProviderReplayFixture(t, apitest.SettlementPull+2, http.StatusServiceUnavailable)
-	key := uuid.NewString()
-	first := f.Serve(f.Request(t, key))
-	apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
-	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-		!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "GitHub did not answer with both IDs") {
-		t.Fatalf("first answer during the GitHub outage was %d %s with headers %v", first.Code, first.Body, first.Header())
-	}
-	f.checkProviderReads(t, "submission during outage", http.StatusServiceUnavailable)
-	f.checkEffects(t, "submission during outage", 0)
-	f.checkKeptRefusals(t, key, 0)
-
-	f.answerPull(http.StatusOK)
-	f.requireAcceptance(t, f.Serve(f.Request(t, key)), key)
-	f.checkProviderReads(t, "same-key retry after recovery", http.StatusServiceUnavailable, http.StatusOK)
-	f.checkEffects(t, "same-key retry after recovery", 1)
-}
-
-type reportProviderReplayFixture struct {
-	testserver.TaskWorkflowRig
-	run         string
-	submitter   testserver.TourCaller
-	facts       report.Facts
-	requestBody []byte
-	providerMu  sync.Mutex
-	reads       []int
-}
-
-func newReportProviderReplayFixture(t *testing.T, number, providerStatus int) *reportProviderReplayFixture {
-	t.Helper()
-	rig := testserver.NewTaskWorkflowRig(t)
-	route := rig.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports")
-	if !core.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
-		t.Fatal("the mounted report PUT must require a key, authorize its submitter, and keep its answer out of the ordinary key cache")
-	}
-	rig.ServeRepositoryRead(apitest.SettlementRepo)
-	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
-	apitest.SeedExec(t, rig.Database, "record the protected default branch", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, apitest.TaskWorkflowHead)
-	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
-	team := uuid.NewString()
-	run := rig.Take(t, "work", team)
-	worker := rig.Worker(t, "session-provider-report-"+uuid.NewString())
-	binding := rig.Confirm(t, run, team, worker)
+func TestRunReportAcceptsTheRecordedPullOnce(t *testing.T) {
+	t.Parallel()
+	const number = apitest.SettlementPull + 2
 	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
-	facts := report.Facts{
-		Summary: "Completed the work at the bound revision", Commit: apitest.TaskWorkflowHead, Body: "{}",
-		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: number, RepositoryID: repositoryID, PullID: pullID},
-	}
-	body, err := json.Marshal(report.Submission{Launch: 1, BindingID: binding, Facts: facts})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads where lower(repo) = lower($1) and number = $2`, apitest.SettlementRepo, number); got != 0 {
-		t.Fatalf("Dispatch already observed %s#%d in %d rows, so the provider read would be optional", apitest.SettlementRepo, number, got)
-	}
-	f := &reportProviderReplayFixture{TaskWorkflowRig: rig, run: run, submitter: worker, facts: facts, requestBody: body}
-	f.answerPull(providerStatus)
-	return f
-}
-
-func (f *reportProviderReplayFixture) Request(t *testing.T, key string) *http.Request {
-	t.Helper()
-	request := f.ReportRequest(t, f.run, f.submitter, nil, key)
-	request.Body = io.NopCloser(bytes.NewReader(f.requestBody))
-	request.ContentLength = int64(len(f.requestBody))
-	return request
-}
-
-func (f *reportProviderReplayFixture) answerPull(status int) {
-	pull := f.facts.PullRequest
-	path := fmt.Sprintf("/repos/%s/pulls/%d", pull.Repository, pull.Number)
-	f.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, _ *http.Request) {
-		f.providerMu.Lock()
-		f.reads = append(f.reads, status)
-		f.providerMu.Unlock()
-		if status != http.StatusOK {
-			core.WriteJSON(w, status, map[string]string{"message": http.StatusText(status)})
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, map[string]any{
-			"id": pull.PullID, "number": pull.Number, "state": "open",
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": pull.RepositoryID, "full_name": pull.Repository}},
-			"head": map[string]any{"ref": "legion/work", "sha": f.facts.Commit},
+	for _, tc := range []struct {
+		name          string
+		nameOnly      bool
+		reportFirst   bool
+		signedWebhook bool
+	}{
+		{name: "IDs and report first", reportFirst: true, signedWebhook: true},
+		{name: "name only and event first", nameOnly: true},
+		{name: "name only and report first", nameOnly: true, reportFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewReportObservationReplayFixture(t, number, tc.nameOnly)
+			key := uuid.NewString()
+			if tc.signedWebhook {
+				f.CheckLaunchPull(t, 0, 0)
+			}
+			if tc.reportFirst {
+				first := f.Serve(f.Request(t, key))
+				apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
+					!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "pull_request webhook") {
+					t.Fatalf("pending report returned %s with headers %v", first.Body, first.Header())
+				}
+				f.CheckEffects(t, "before the event", 0)
+				f.CheckKeptRefusals(t, key, 0)
+			}
+			at := time.Now().UTC()
+			if tc.signedWebhook {
+				f.ObserveSignedPull(t, repositoryID, pullID)
+				f.CheckEffects(t, "after the webhook and before retry", 0)
+			} else {
+				f.ObservePullAt(t, repositoryID, pullID, at)
+			}
+			receipt := f.RequireAcceptance(t, loseReportAnswer(t, f.Handler, f.Request(t, key), func() {}), key)
+			if tc.signedWebhook {
+				f.CheckEffects(t, "after acceptance", 1)
+			} else {
+				f.ObservePullAt(t, repositoryID, pullID, at)
+			}
+			again := apitest.WantStatus(t, "replay the accepted report", f.Serve(f.Request(t, key)), http.StatusOK)
+			if replay := apitest.DecodeBody[report.Receipt](t, again); !apitest.Replayed(again) ||
+				again.Header().Get(contracts.IdempotencyKeyHeader) != key || replay.ID != receipt.ID {
+				t.Fatalf("the repeated submission returned %s with headers %v, want receipt %s", again.Body, again.Header(), receipt.ID)
+			}
+			f.CheckEffects(t, "after replay", 1)
 		})
+	}
+}
+
+func TestRunReportWaitsForSignedPullAfterResultReadThrough(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewResultFirstReportObservationReplayFixture(t)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	key := uuid.NewString()
+	f.CheckEffects(t, "after the result and before the report", 0)
+
+	first := f.Serve(f.Request(t, key))
+	t.Logf("report before signed pull_request delivery: key=%s status=%d replayed=%t", key, first.Code, apitest.Replayed(first))
+	if first.Code != http.StatusServiceUnavailable {
+		t.Errorf("report key %s returned HTTP %d before any signed pull_request delivery, want pending: %s", key, first.Code, first.Body)
+	} else {
+		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, first)
+		if refusal.Code != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" || !strings.Contains(refusal.Error, "pull_request webhook") {
+			t.Errorf("expected the report to wait for a pull_request webhook: %s", first.Body)
+		}
+	}
+	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key {
+		t.Errorf("the first report did not echo its original key %s without replay: %v", key, first.Header())
+	}
+	f.CheckEffects(t, "after the report and before the signed webhook", 0)
+	f.CheckKeptRefusals(t, key, 0)
+
+	f.ObserveSignedPull(t, repositoryID, pullID)
+	f.CheckEffects(t, "after the signed webhook and before retry", 0)
+	var receipt report.Receipt
+	if first.Code == http.StatusOK {
+		receipt = f.RequireAcceptance(t, first, key)
+		t.Logf("report key %s already committed receipt %s before the signed webhook", key, receipt.ID)
+	} else {
+		retry := loseReportAnswer(t, f.Handler, f.Request(t, key), func() {})
+		receipt = f.RequireAcceptance(t, retry, key)
+		t.Logf("report key %s committed receipt %s after the signed webhook", key, receipt.ID)
+	}
+	f.CheckEffects(t, "before replay", 1)
+
+	again := apitest.WantStatus(t, "replay the report under its original key", f.Serve(f.Request(t, key)), http.StatusOK)
+	replay := apitest.DecodeBody[report.Receipt](t, again)
+	t.Logf("report replay: key=%s receipt=%s replayed=%t", key, replay.ID, apitest.Replayed(again))
+	if !apitest.Replayed(again) || again.Header().Get(contracts.IdempotencyKeyHeader) != key || replay.ID != receipt.ID {
+		t.Errorf("the repeated submission returned %s with headers %v, want receipt %s for key %s", again.Body, again.Header(), receipt.ID, key)
+	}
+	f.CheckEffects(t, "after replay", 1)
+	f.CheckKeptRefusals(t, key, 0)
+}
+
+func TestTaskCheckResultDoesNotDiscoverAPullFromAChild(t *testing.T) {
+	t.Parallel()
+	t.Run("task issue posts its own check", func(t *testing.T) {
+		t.Parallel()
+		testserver.CheckTaskCheckResultDiscovery(t, false)
+	})
+	t.Run("non-task child posts the task ancestor check", func(t *testing.T) {
+		t.Parallel()
+		testserver.CheckTaskCheckResultDiscovery(t, true)
 	})
 }
 
-func (f *reportProviderReplayFixture) checkProviderReads(t *testing.T, stage string, want ...int) {
-	t.Helper()
-	f.providerMu.Lock()
-	defer f.providerMu.Unlock()
-	if !slices.Equal(f.reads, want) {
-		t.Errorf("%s: GitHub pull HTTP responses = %v, want %v", stage, f.reads, want)
-	}
-}
-
-func (f *reportProviderReplayFixture) checkEffects(t *testing.T, stage string, want int) {
-	t.Helper()
-	var receipts, events, acceptances, handoffs int
-	err := f.Database.Pool.QueryRow(t.Context(), `select
-		(select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2),
-		(select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'),
-		(select count(*) from workflow_run_report_acceptances a join workflow_run_reports r on r.id = a.receipt_id
-			where r.issue_key = $1 and r.run_id = $2),
-		(select count(*) from handoffs where issue_key = $1)`, f.Issue.Key, f.run).Scan(&receipts, &events, &acceptances, &handoffs)
-	if err != nil {
-		t.Fatalf("%s: read report effects: %v", stage, err)
-	}
-	if receipts != want || events != want || acceptances != want || handoffs != want {
-		t.Errorf("%s: got %d receipts, %d acceptance events, %d acceptance records and %d handoffs, want %d each",
-			stage, receipts, events, acceptances, handoffs, want)
-	}
-}
-
-func (f *reportProviderReplayFixture) checkKeptRefusals(t *testing.T, key string, want int64) {
-	t.Helper()
-	if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_refusals
-		where issue_key = $1 and run_id = $2 and request_key = $3`, f.Issue.Key, f.run, key); got != want {
-		t.Errorf("the report key kept %d refusals, want %d", got, want)
-	}
-	if got := apitest.CountRows(t, f.Database, `select count(*) from request_keys
-		where idempotency_key = $1 and (status is not null or response is not null)`, key); got != 0 {
-		t.Errorf("the ordinary key cache kept %d report answers, want 0", got)
-	}
-}
-
-func (f *reportProviderReplayFixture) requireAcceptance(t *testing.T, answer *httptest.ResponseRecorder, key string) {
-	t.Helper()
-	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the report after GitHub recovery", answer, http.StatusOK))
-	if receipt.ID == "" || !receipt.ForLaunch(f.Issue.Key, f.run, 1, f.submitter.Token) ||
-		receipt.Status != report.Accepted || !receipt.Facts.SameAs(f.facts) ||
-		answer.Header().Get(contracts.IdempotencyKeyHeader) != key || apitest.Replayed(answer) {
-		t.Fatalf("recovered submission returned %s with headers %v, want a new acceptance of the original report", answer.Body, answer.Header())
-	}
-	fields := apitest.DecodeBody[map[string]json.RawMessage](t, answer)
-	if _, included := fields["write_recipients"]; included {
-		t.Errorf("the accepted report includes write_recipients: %s", answer.Body)
-	}
-	pull := f.facts.PullRequest
-	var linked bool
-	err := f.Database.Pool.QueryRow(t.Context(), `select exists (
-		select 1 from workflow_run_reports r
-		join workflow_run_report_acceptances a on a.receipt_id = r.id
-		join events e on e.issue_key = r.issue_key and e.type = 'workflow.report.accepted'
-		where r.id = $1 and a.request_key = $2 and a.submitter_session = $3
-			and r.pull_repository_id = $4 and r.pull_request_id = $5
-			and e.payload = jsonb_build_object('run', r.run_id::text, 'receipt', r.id::text)
-	)`, receipt.ID, key, f.submitter.Token, pull.RepositoryID, pull.PullID).Scan(&linked)
-	if err != nil || !linked {
-		t.Fatalf("the receipt did not commit with the accepted key, confirmed GitHub IDs and its acceptance event: %v", err)
+func TestRunLaunchUsesCompletePullObservations(t *testing.T) {
+	t.Parallel()
+	const repo, number = apitest.SettlementRepo, apitest.SettlementPull
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	for _, tc := range []struct {
+		name        string
+		named       bool
+		observation string
+		undated     string
+		wantIDs     bool
+	}{
+		{name: "no pull number stays unanchored"},
+		{name: "named pull is not yet observed", named: true},
+		{name: "named pull has only a pull ID", named: true, observation: "partial"},
+		{name: "complete named pull supplies both IDs", named: true, observation: "complete", wantIDs: true},
+		{name: "newer undated observation belongs to another repository", named: true, observation: "complete", undated: "other"},
+		{name: "newer undated named pull supplies both IDs", named: true, observation: "complete", undated: "named", wantIDs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.HoldSettlementRepository(t)
+			apitest.SeedExec(t, rig.Database, "the server has no recorded project repository ID",
+				`delete from project_repository_ids where project = $1 and repo = $2`, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+			team := uuid.NewString()
+			attempt := rig.Take(t, "work", team)
+			worker := rig.Worker(t, "session-no-project-repository-id")
+			rig.Github.RejectRequests(t)
+			apitest.WriteHead(t, rig.Database, repo, number+1, apitest.TaskWorkflowHead, "open", "")
+			if tc.observation != "" {
+				apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", "")
+			}
+			if tc.observation == "partial" {
+				apitest.SeedExec(t, rig.Database, "leave only the named observation's pull ID",
+					`update pull_request_heads set pull_repository_id = null where repo = $1 and number = $2`, repo, number)
+			}
+			if tc.undated != "" {
+				foreignID := repositoryID + 1
+				apitest.SeedExec(t, rig.Database, "store a complete observation of another repository using the same name",
+					`update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
+						where repo = $1 and number = $2`, repo, number+1, foreignID, apitest.TestPullID(foreignID, number+1))
+				undated := number
+				if tc.undated == "other" {
+					undated = number + 1
+				}
+				apitest.SeedExec(t, rig.Database, "only the newer observation lacks an event timestamp",
+					`update pull_request_heads set
+						event_at = case when number = $2 then null else now() - interval '2 hours' end,
+						checked_at = now() - interval '1 hour' where repo = $1`, repo, undated)
+			}
+			wantPullNumber := 0
+			if tc.named {
+				f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: team}
+				f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+				wantPullNumber = number
+			} else {
+				rig.Confirm(t, attempt, team, worker)
+			}
+			var placement report.Placement
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
+				where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, attempt).Scan(&placement); err != nil {
+				t.Fatal(err)
+			}
+			wantRepositoryID, wantPullID := int64(0), int64(0)
+			if tc.wantIDs {
+				wantRepositoryID, wantPullID = repositoryID, pullID
+			}
+			if placement.Repository != repo || placement.RepositoryID != wantRepositoryID || placement.PullID != wantPullID || placement.PullRequest != wantPullNumber {
+				t.Fatalf("stored placement = %+v, want repository ID %d, pull number %d and pull ID %d", placement, wantRepositoryID, wantPullNumber, wantPullID)
+			}
+		})
 	}
 }

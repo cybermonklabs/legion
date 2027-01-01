@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -48,10 +50,28 @@ func NewKeyedRigWith(t *testing.T, options TestServerOptions, pattern string, an
 	route := api.V1RouteForTest(served, KeyedRigRoute(pattern))
 	mux.HandleFunc(http.MethodPost+" "+pattern, api.RouteContextForTest(api.ServerGateCallerScopesForTest(served, route, api.ServerKeyedWritesForTest(served,
 		route,
-		func(w http.ResponseWriter, r *http.Request) { answer(rig.Runs.Add(1), w, r) },
+		api.ServerWriteAttemptsForTest(served, http.MethodPost, pattern, api.SendAgain, nil, func(w http.ResponseWriter, r *http.Request) { answer(rig.Runs.Add(1), w, r) }),
 	))))
 	rig.Handler = mux
 	return rig
+}
+
+func (rig *KeyedRig) V2Writes(write http.HandlerFunc) http.Handler {
+	return rig.V2Answers(func(route core.ApiRouteForTest) http.HandlerFunc {
+		return api.ServerKeyedWritesForTest(rig.Server, route, write)
+	})
+}
+
+func (rig *KeyedRig) V2Answers(answers func(route core.ApiRouteForTest) http.HandlerFunc) http.Handler {
+	route := requestkit.MountRowForTest(core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
+	})[0]
+	gated := api.ServerGateCallerScopesForTest(rig.Server, route, answers(route))
+	mux := http.NewServeMux()
+	mux.HandleFunc(route.Method+" "+route.Pattern,
+		api.RouteContextForTest(requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Route: &route}),
+			api.ServerAddInvocationStepsToRefusalsForTest(rig.Server, route, gated))))
+	return mux
 }
 
 func KeyedRigRoute(pattern string) core.RouteDeclForTest {
@@ -79,10 +99,7 @@ func AnswerRun(run int32, w http.ResponseWriter, _ *http.Request) {
 
 func RefusalOf(t *testing.T, response *httptest.ResponseRecorder) (code, text string) {
 	t.Helper()
-	refusal := apitest.DecodeBody[struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	return refusal.Code, refusal.Error
 }
 
@@ -123,7 +140,7 @@ func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member,
 		}
 	}
 	members := map[string]any{}
-	written, err := json.Marshal(route.Body.Arms[arm])
+	written, err := json.Marshal(reflect.Zero(route.Body.Arms[arm]).Interface())
 	if err == nil {
 		err = json.Unmarshal(written, &members)
 	}
@@ -145,11 +162,13 @@ func RequestDigestOf(t *testing.T, request *http.Request, pattern string) string
 	t.Helper()
 	digest := sha256.New()
 	limit := core.JsonBodyLimitForTest.Bytes
-	if declaration, declared := core.DeclaredRouteForTest(request.Method + " " + pattern); declared {
-		limit = core.RouteDeclBodyLimitForTest(declaration).Bytes
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		if route.Method == request.Method && route.Pattern == pattern {
+			limit = route.BodyLimit.Bytes
+		}
 	}
-	api.WriteRequestFieldsForTest(digest, request, request.Method, pattern, core.PatternWildcards(pattern))
-	body, err := api.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)
+	requestkit.WriteRequestFieldsForTest(digest, request, request.Method, pattern, core.PatternWildcards(pattern))
+	body, err := requestkit.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer core.KeyedBodyCloseForTest(body)
 	if err != nil {
 		t.Fatalf("read the request's body: %v", err)

@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { conversationHolds, rowReachesDisk } from "../src/claude-conversation"
+import { claudeConversation, conversationHolds, rowReachesDisk } from "../src/claude-conversation"
 
 const directory = temporaryDirectories("claude-conversation")
 
@@ -85,7 +85,11 @@ test.each([
     ],
     holds: true,
   },
-  { name: "a row that is not in the file is not in the conversation", rows: [row("a", null)], holds: false },
+  {
+    name: "a row that is not in the file is not in the conversation",
+    rows: [row("a", null)],
+    holds: false,
+  },
 ])("$name", async ({ rows, holds }) => {
   const path = join(directory(), "session.jsonl")
   await writeFile(path, `${rows.map((each) => JSON.stringify(each)).join("\n")}\nnot json\n`)
@@ -94,7 +98,43 @@ test.each([
 })
 
 test("a session with no transcript holds nothing", async () => {
-  expect(await conversationHolds(join(directory(), "none.jsonl"), SESSION, new Set(["waiting"]))).toBe(false)
+  expect(
+    await conversationHolds(join(directory(), "none.jsonl"), SESSION, new Set(["waiting"])),
+  ).toBe(false)
+})
+
+function longConversation() {
+  const conversation = claudeConversation(SESSION)
+  conversation.add(row("0", null))
+  conversation.add(row("left", "0"))
+  for (let at = 1; at < 1_000; at += 1) conversation.add(row(`${at}`, `${at - 1}`))
+  return conversation
+}
+
+test("a question about one more row does not read the conversation again", () => {
+  const conversation = longConversation()
+  expect(conversation.holds("0")).toBe(true)
+
+  using reads = spyOn(Map.prototype, "get")
+  const held = ["1", "left"].map((uuid) => conversation.holds(uuid))
+  const asked = reads.mock.calls.length
+
+  expect(held).toEqual([true, false])
+  expect(asked).toBeLessThan(10)
+})
+
+test("a rewind after a question leaves the rows of the branch that it left", () => {
+  const conversation = longConversation()
+  expect(conversation.holds("999")).toBe(true)
+
+  conversation.add(row("rewound", "5"))
+
+  expect(["rewound", "5", "6", "999"].map((uuid) => conversation.holds(uuid))).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ])
 })
 
 test("a row that Claude Code writes later is waited for, in the file that the session has by then", async () => {

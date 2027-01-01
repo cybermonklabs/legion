@@ -111,6 +111,7 @@ func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the registering listener's session registry: %v", err)
 	}
+	t.Cleanup(registrar.StopWatch)
 	if err := registrar.Put(target, session.SessionEntry{
 		SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + target, Title: "cold target",
 		Delivery: session.DeliveryConsumer, Epoch: "e",
@@ -141,7 +142,7 @@ func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 0 {
 		t.Fatalf("%d wake lines, want none: the bucket holds the target's record:\n%s", len(reports), harness.logs.String())
 	}
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, target)
 }
 
 func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
@@ -263,7 +264,7 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	}
 	control := item
 	control.Topic = subject
-	if err := publishDeliveryException(harness.client, control, "delivery_failed", ""); err != nil {
+	if err := publishTestException(harness.client, control, "delivery_failed", ""); err != nil {
 		t.Fatalf("control: publish an exception on %s's lane: %v", subject, err)
 	}
 	if _, err := exceptions.NextMsgWithContext(testwait.Context(t)); err != nil {
@@ -291,6 +292,13 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 		seq = ack.Sequence
 	}
 
+	consumer := "listener-" + strings.ReplaceAll(target, "_", "-")
+	startDurable(t, harness, handler, consumer, subject)
+	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: seq}
+}
+
+func startDurable(t *testing.T, harness listenerDeliveryHarness, handler durableHandler, consumer, subject string) {
+	t.Helper()
 	inbox := natsgo.NewInbox()
 	subscription, err := harness.client.Conn.Subscribe(inbox, func(msg *natsgo.Msg) { handler(context.Background(), msg) })
 	if err != nil {
@@ -300,8 +308,6 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the delivery subscription: %v", err)
 	}
-
-	consumer := "listener-" + strings.ReplaceAll(target, "_", "-")
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
 	applyListenerConsumerPolicy(&config)
 	config.FilterSubject = subject
@@ -310,7 +316,6 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 		t.Fatalf("create the durable %s over %s: %v", consumer, subject, err)
 	}
 	t.Cleanup(func() { _ = harness.client.JS().DeleteConsumer(bus.Stream, consumer) })
-	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: seq}
 }
 
 func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesThisListener(t *testing.T) {
@@ -342,7 +347,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 			t.Errorf("%s = %d, want no series at all - the message was never failed", deliveredSeries("failed"), got)
 		}
 		requireNoException(t, run)
-		requireNoWake(t, newWakeReporter(t.Context(), run.harness.client), wakes, wakeKindAgent, target)
+		requireNoWake(t, newTestWakeReporter(t, run.harness.client), wakes, wakeKindAgent, target)
 	}
 
 	t.Run("a session with no record waits once, then reports one wake", func(t *testing.T) {

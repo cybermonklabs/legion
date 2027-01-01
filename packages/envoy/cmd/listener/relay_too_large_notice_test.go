@@ -8,8 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -27,7 +31,7 @@ func TestTheNoticeOfAFrameTooLargeToPublishFitsWhateverTheMessageHolds(t *testin
 
 	long := strings.Repeat("x", 4000)
 	item := listenerTestEnvelope("notifications.team."+strings.Repeat("t", contracts.SubjectMaxBytes-len("notifications.team.")), "relay-too-large-worst")
-	item.EventID, item.SourceSession, item.PayloadSummary = long, long, long
+	item.EventID, item.SourceSession, item.PayloadSummary, item.Payload = long, long, long, ""
 	fixed := len(marshalListenerEnvelope(t, item))
 	item.Payload = `{"repo":"owner/` + strings.Repeat("r", maxPayload-fixed-len(`,"payload":"{\"repo\":\"owner/\"}"`)) + `"}`
 	data := marshalListenerEnvelope(t, item)
@@ -251,4 +255,250 @@ func jsonFieldNames(v any) map[string]bool {
 		names[name] = true
 	}
 	return names
+}
+
+func TestAPendingNoticeRestartedManyTimesKeepsABoundedSliceAndOneRefusal(t *testing.T) {
+	t.Parallel()
+	const restarts = 10
+	copies := make([]orderCopy, restarts)
+	for i := range copies {
+		copies[i] = orderCopy{frame: i, notice: true}
+	}
+	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: copies})
+	defer close(r.abandoned)
+	pending := func() int {
+		r.relays.framesMu.Lock()
+		defer r.relays.framesMu.Unlock()
+		most := 0
+		for record := range r.relays.records {
+			for _, identity := range record.identities {
+				most = max(most, len(identity.notices))
+			}
+		}
+		return most
+	}
+	for i := range copies {
+		for _, e := range []orderEvent{
+			{kind: orderFramed, copy: i, delivered: 1}, {kind: orderTooLarge, copy: i}, {kind: orderPublished, copy: i},
+			{kind: orderRestartAtFloor, priorDelivered: true},
+		} {
+			r.step(e)
+		}
+		if held := pending(); held > relayForgottenTokensKept+2 {
+			t.Fatalf("after %d restarts the message holds %d pending notices, want at most %d", i+1, held, relayForgottenTokensKept+2)
+		}
+	}
+	r.step(orderEvent{kind: orderRelayEnd})
+	if got := r.counts(); got.refused != 1 || got.refusal != refusalTooLarge {
+		t.Fatalf("the relay's end counted %d refusals (%q), want one too_large", got.refused, got.refusal)
+	}
+}
+
+// A refusal counted at the relay's end names the oldest delivery whose notice has no answer: the
+// first delivery's where a later one's notice got a nak or never went out, or where so many later
+// notices followed that the relay keeps the first one's token no more; the second's where the first
+// one's got a nak.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestARefusalAtTheRelaysEndNamesTheOldestUnansweredDelivery(t *testing.T) {
+	const evicting = relayForgottenTokensKept + 3
+	notice := func(copies int) (events []orderEvent) {
+		for i := range copies {
+			events = append(events, orderEvent{kind: orderFramed, copy: i, delivered: uint64(i + 1)},
+				orderEvent{kind: orderTooLarge, copy: i}, orderEvent{kind: orderPublished, copy: i})
+			if copies > 2 {
+				events = append(events, orderEvent{kind: orderRestartAtFloor, priorDelivered: true})
+			}
+		}
+		return events
+	}
+	nak := func(i int) orderEvent {
+		return orderEvent{kind: orderAnswered, answer: orderAnswer{token: orderToken{frame: i, notice: true}, reply: bus.RelayReplyNak}}
+	}
+	for _, row := range []struct {
+		name   string
+		copies int
+		events []orderEvent
+		want   float64
+	}{
+		{"neither notice is answered", 2, notice(2), 1},
+		{"the later notice gets a nak", 2, append(notice(2), nak(1)), 1},
+		{"the earlier notice gets a nak", 2, append(notice(2), nak(0)), 2},
+		{"the later notice's publish fails", 2, append(notice(1), orderEvent{kind: orderFramed, copy: 1, delivered: 2},
+			orderEvent{kind: orderTooLarge, copy: 1}, orderEvent{kind: orderPublishFailed, copy: 1}), 1},
+		{"the first notice's token is kept no more", evicting, append(notice(evicting), nak(evicting-1)), 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "refusal-at-the-end", time.Hour)
+			copies := make([]orderCopy, row.copies)
+			for i := range copies {
+				copies[i] = orderCopy{frame: i, notice: true}
+			}
+			r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: copies})
+			defer close(r.abandoned)
+			for _, e := range append(row.events, orderEvent{kind: orderRelayEnd}) {
+				r.step(e)
+			}
+			if got := r.counts(); got.refused != 1 || got.refusal != refusalTooLarge {
+				t.Errorf("the relay's end counted %d refusals (%q), want one too_large", got.refused, got.refusal)
+			}
+			var named []any
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.delivery" && entry["outcome"] == "refused" {
+					named = append(named, entry["delivery_count"])
+				}
+			}
+			if !slices.Equal(named, []any{row.want}) {
+				t.Errorf("the refused lines name the deliveries %v, want %v alone", named, row.want)
+			}
+		})
+	}
+}
+
+func TestANoticeWhosePublishFailsAfterItsFrameRetiredLeavesNothingPending(t *testing.T) {
+	t.Parallel()
+	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0, notice: true}}}, events: []orderEvent{
+		{kind: orderFramed, copy: 0, delivered: 1}, {kind: orderPublished, copy: 0},
+		{kind: orderFramed, copy: 1}, {kind: orderTooLarge, copy: 1},
+		{kind: orderAnswered, answer: orderAnswer{token: orderToken{frame: 0}, reply: bus.RelayReplyNak}},
+		{kind: orderPublishFailed, copy: 1},
+		{kind: orderRelayEnd},
+	}}
+	if failure := checkOrder(s, 0); failure != nil {
+		t.Fatal(failure)
+	}
+}
+
+func TestATooLargeResultAfterItsMessageLeftTheRecordMarksNoNotice(t *testing.T) {
+	t.Parallel()
+	answer := func(token orderToken, reply string) orderEvent {
+		return orderEvent{kind: orderAnswered, answer: orderAnswer{token: token, reply: reply}}
+	}
+	for _, row := range []struct {
+		name   string
+		copies []orderCopy
+		before []orderEvent
+		leave  func(r *orderRelay)
+	}{
+		{
+			name:   "a new stream",
+			copies: []orderCopy{{frame: 0, notice: true}},
+			leave: func(r *orderRelay) {
+				r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: "stream-replacing", CreatedAt: r.created})
+				r.relays.presenceSweep("stream-replacing", 1, r.relays.presenceReadStarts())
+			},
+		},
+		{
+			name:   "a floor past the message",
+			copies: []orderCopy{{frame: 0}, {frame: 1, notice: true}},
+			before: []orderEvent{
+				{kind: orderFramed, copy: 0, delivered: 1}, {kind: orderPublished, copy: 0},
+				answer(orderToken{frame: 0}, bus.RelayReplyReceived), answer(orderToken{frame: 0}, bus.RelayReplyDone),
+			},
+			leave: func(r *orderRelay) { r.step(orderEvent{kind: orderPendingFloor}) },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, published := range []bool{true, false} {
+				name := "a failed notice publish"
+				if published {
+					name = "a successful notice publish"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					r := newOrderRelay(orderMessage{age: time.Hour, copies: row.copies})
+					defer close(r.abandoned)
+					held := func() int {
+						r.relays.framesMu.Lock()
+						defer r.relays.framesMu.Unlock()
+						n := 0
+						for record := range r.relays.records {
+							n += len(record.identities)
+						}
+						return n
+					}
+					for _, e := range row.before {
+						r.step(e)
+					}
+					last := len(row.copies) - 1
+					r.step(orderEvent{kind: orderFramed, copy: last, delivered: uint64(last) + 1})
+					row.leave(r)
+					if n := held(); n != 0 {
+						t.Fatalf("the record holds %d identities once the message left it during the publish, want none", n)
+					}
+					r.step(orderEvent{kind: orderTooLarge, copy: last})
+					if published {
+						r.step(orderEvent{kind: orderPublished, copy: last})
+						r.step(answer(row.copies[last].token(), bus.RelayReplyDone))
+					} else {
+						r.step(orderEvent{kind: orderPublishFailed, copy: last})
+					}
+					if n := held(); n != 0 {
+						t.Errorf("the record holds %d identities after the notice's publish result, want none", n)
+					}
+					r.step(orderEvent{kind: orderRelayEnd})
+					if got := r.counts(); got.refused != 0 {
+						t.Fatalf("the relay's end counted %d refusals (%q), want none", got.refused, got.refusal)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestANakdNoticeThenAFailedProbeResendCountsNoRefusal(t *testing.T) {
+	t.Parallel()
+	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0, notice: true}, {frame: 0, notice: true}}}, events: []orderEvent{
+		frameCopy(0, 1), tooLargeCopy(0), publishCopy(0),
+		frameCopy(1, 0), replyTo(0, true, bus.RelayReplyNak),
+		tooLargeCopy(1), failCopy(1),
+		{kind: orderRelayEnd},
+	}}
+	requireOrderAt(t, s, 7, orderCounts{sent: 1, nak: 1})
+}
+
+func TestANakdNoticeThenASuccessfulProbeResendKeepsItsReplyAnswerable(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		reply string
+		want  orderCounts
+	}{
+		{"a nak to the new notice", bus.RelayReplyNak, orderCounts{sent: 2, redelivered: 1, nak: 2, acks: 1}},
+		{"a done to the new notice", bus.RelayReplyDone, orderCounts{sent: 2, redelivered: 1, nak: 1, refused: 1, refusal: refusalTooLarge, acks: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOrderRelay(orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0, notice: true}, {frame: 0, notice: true}}})
+			defer close(r.abandoned)
+			for _, e := range []orderEvent{frameCopy(0, 1), tooLargeCopy(0), publishCopy(0), frameCopy(1, 0), replyTo(0, true, bus.RelayReplyNak), tooLargeCopy(1)} {
+				r.step(e)
+			}
+			reply := r.flight.attempt.msg.Reply
+			r.step(publishCopy(1))
+			r.relays.onReply(&natsgo.Msg{Subject: reply, Data: []byte("invalid")})
+			r.quiet()
+			if got, want := r.counts(), (orderCounts{sent: 2, redelivered: 1, nak: 1, awaiting: 1, oldestOwed: time.Hour}); got != want {
+				t.Fatalf("after an invalid answer to the published notice: %+v, want %+v", got, want)
+			}
+			r.relays.onReply(&natsgo.Msg{Subject: reply, Data: []byte(bus.RelayReplyReceived)})
+			r.quiet()
+			r.step(orderEvent{kind: orderAckedOutOfBand})
+			if got, want := r.counts(), (orderCounts{sent: 2, redelivered: 1, nak: 1, acks: 1, awaiting: 1, oldestOwed: time.Hour}); got != want {
+				t.Fatalf("after the notice's received and the consumer acknowledgement: %+v, want %+v; its reply must keep the client entry open", got, want)
+			}
+			r.relays.onReply(&natsgo.Msg{Subject: reply, Data: []byte(row.reply)})
+			r.quiet()
+			if got := r.counts(); got != row.want {
+				t.Fatalf("after %s through the published notice reply: %+v, want %+v", row.reply, got, row.want)
+			}
+			r.relays.onReply(&natsgo.Msg{Subject: reply, Data: []byte(row.reply)})
+			r.quiet()
+			r.step(orderEvent{kind: orderRelayEnd})
+			if got := r.counts(); got != row.want {
+				t.Fatalf("after the repeated answer and relay end: %+v, want %+v", got, row.want)
+			}
+		})
+	}
 }

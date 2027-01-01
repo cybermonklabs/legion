@@ -2,7 +2,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "logindb",
-    srcs = ["logindb.go"],
+    srcs = [
+        "dead_linux.go",
+        "dead_other.go",
+        "logindb.go",
+        "place.go",
+        "rows.go",
+        "together.go",
+        "tx.go",
+        "writes.go",
+    ],
     embedsrcs = glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/cipher/logindb",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -12,7 +21,15 @@ go_library(
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -20,23 +37,41 @@ go_test(
     size = "small",
     srcs = [
         "dead_linux_test.go",
+        "export_test.go",
+        "kept_plan_test.go",
         "logindb_test.go",
         "pool_test.go",
         "silent_test.go",
+        "together_test.go",
+        "writes_test.go",
     ],
+    embed = [":logindb"],
     services = ["postgres"],
     deps = [
-        ":logindb",
+        "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/oauthstore",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
+        "@com_authelia_provider_oauth2//:oauth2",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_stretchr_testify//require",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # keep

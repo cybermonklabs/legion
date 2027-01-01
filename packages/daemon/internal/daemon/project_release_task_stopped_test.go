@@ -525,7 +525,7 @@ func TestProjectReleaseBootDistinguishesIssueAbsenceFromABare404(t *testing.T) {
 
 			var reads atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if req.Method != http.MethodGet || (req.URL.Path != "/api/v2/issues/"+issue.Key && req.URL.Path != "/api/v1/issues/"+issue.Key) {
+				if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue.Key {
 					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL)
 					http.Error(w, "unexpected request", http.StatusBadRequest)
 					return
@@ -538,7 +538,7 @@ func TestProjectReleaseBootDistinguishesIssueAbsenceFromABare404(t *testing.T) {
 				answerRefusal(w, http.StatusNotFound, tc.code, "issue not found")
 			}))
 			t.Cleanup(server.Close)
-			rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport, dispatch.Logs(quietLogger()))
+			rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
 
 			rig.enqueue(t, record.ReleaseStoppedStart(issue.Tree, claim.RoleArchitect, architect.Token, issue.GenerationOf("start", claim.RoleArchitect)))
 			rig.run(t)

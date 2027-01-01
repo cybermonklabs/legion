@@ -23,6 +23,9 @@ test("a button of only a glyph keeps its words as its name and title, and draws 
   expect(button.getAttribute("title")).toBe("Filter · 3");
   expect(button.textContent).toBe("3");
   expect(button.querySelector("svg")?.getAttribute("data-icon")).toBe("funnel");
+  rerender(<ToolbarButton count={100} glyph="funnel" glyphOnly label="Filter" />);
+  expect(button.getAttribute("aria-label")).toBe("Filter · 100");
+  expect(button.textContent).toBe("99+");
   rerender(
     <ToolbarButton glyph="funnel" glyphOnly label="Filter" title="Only the owner filters" />
   );
@@ -34,6 +37,17 @@ test("a button of only a glyph keeps its words as its name and title, and draws 
 test("a button that is to show only its glyph and has none shows its words", () => {
   render(<ToolbarButton glyphOnly label="Done" />);
   expect(screen.getByRole("button", { name: "Done" }).textContent).toBe("Done");
+});
+
+test("a trailing glyph stands after the words and out of the name, and not on a glyph alone", () => {
+  const { rerender } = render(<ToolbarButton label="View" trailingGlyph="chevron-down" />);
+  const button = screen.getByRole("button", { name: "View" });
+  expect(button.textContent).toBe("View");
+  expect(button.lastElementChild?.getAttribute("data-icon")).toBe("chevron-down");
+  expect(button.lastElementChild?.getAttribute("aria-hidden")).toBe("true");
+  rerender(<ToolbarButton glyph="sliders" glyphOnly label="View" trailingGlyph="chevron-down" />);
+  expect(button.querySelector('[data-icon="chevron-down"]')).toBeNull();
+  expect(button.querySelector("svg")?.getAttribute("data-icon")).toBe("sliders");
 });
 
 test("a caller's own name stands before the label", () => {
@@ -53,10 +67,26 @@ test("a held toolbar button stays reachable and hands each press to its caller",
   expect(press).toHaveBeenCalledTimes(1);
 });
 
-test("a glyph of a short word and its count is one hidden text; no glyph draws nothing", () => {
-  const { container, rerender } = render(<ToolbarGlyph glyph={{ count: 3, text: "You" }} />);
-  expect(container.textContent).toBe("You 3");
-  expect(container.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+test("a caller's key handler reads a held Enter before the button stops its press", () => {
+  const stopped: boolean[] = [];
+  render(
+    <ToolbarButton label="Filter" onKeyDown={(event) => stopped.push(event.defaultPrevented)} />
+  );
+  const button = screen.getByRole("button", { name: "Filter" });
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+  expect(stopped).toEqual([false, false]);
+});
+
+test("a word with its count is one hidden text, drawn the same while the count is unknown", () => {
+  const { container, rerender } = render(<ToolbarGlyph glyph={{ count: 3, words: "You" }} />);
+  const glyph = container.firstElementChild;
+  expect(glyph?.textContent).toBe("You 3");
+  expect(glyph?.getAttribute("aria-hidden")).toBe("true");
+  expect(glyph?.className).toBe("text-xs tabular-nums");
+  rerender(<ToolbarGlyph glyph={{ count: undefined, words: "You" }} />);
+  expect(container.firstElementChild?.textContent).toBe("You");
+  expect(container.firstElementChild?.className).toBe("text-xs tabular-nums");
   rerender(<ToolbarGlyph glyph={undefined} />);
   expect(container.childNodes.length).toBe(0);
 });

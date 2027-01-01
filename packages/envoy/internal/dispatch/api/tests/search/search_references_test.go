@@ -3,12 +3,14 @@
 package search_test
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -28,6 +31,7 @@ type keyAnswer struct {
 	TotalCapped bool                        `json:"total_capped"`
 	Degraded    string                      `json:"degraded"`
 	SearchID    string                      `json:"search_id"`
+	Query       map[string]any              `json:"query"`
 }
 
 func readKeyAnswer(t *testing.T, response *httptest.ResponseRecorder) keyAnswer {
@@ -65,6 +69,58 @@ func (a keyAnswer) require(t *testing.T, want []string, total int, capped bool) 
 	if a.Total != total || a.Reachable != total || a.TotalCapped != capped || a.Degraded != "" {
 		t.Errorf("total %d, reachable %d, capped %t, degraded %q; want %d of each, capped %t, not degraded",
 			a.Total, a.Reachable, a.TotalCapped, a.Degraded, total, capped)
+	}
+}
+
+func TestASearchForOnlyAKeyListsTheIssueThenWhatReferencesItWithoutTheModel(t *testing.T) {
+	t.Parallel()
+	embedder := &apitest.FakeEmbedder{}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Embedder: embedder})
+	cited := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation instruments", "").Key
+	apitest.SearchComment(t, handler, cited, "alice", "The issue's own comment cites "+cited+".")
+	other := apitest.CreateSearchIssue(t, handler, "SRCH", cited+" follow-up", "")
+	edited := apitest.SearchComment(t, handler, other, "alice", "It cites nothing yet.")
+	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+other, "notes.md", "It rests on "+cited+".\n").Artifact.ID
+	message := apitest.CreateIssueMessage(t, handler, other, map[string]any{"body": "It waits for " + cited + "."}, "alice").ID
+	apitest.SearchComment(t, handler, other, "alice", "It writes `"+cited+"` as code.")
+	apitest.SearchComment(t, handler, other, "alice", "It holds the number 1 alone.")
+	apitest.SearchComment(t, handler, other, "alice", "It holds SRCH alone.")
+	apitest.Succeeded(t, "edit the oldest comment to cite the issue", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+edited,
+		map[string]any{"body": "It cites " + cited + " now."}, "alice"))
+	asked := func() int {
+		embedder.CallsMu.Lock()
+		defer embedder.CallsMu.Unlock()
+		return embedder.Calls
+	}
+	before := asked()
+
+	searchForKey(t, handler, "alice", "/api/v1/search", url.Values{"q": {other}}).require(t, []string{"issue " + other}, 1, false)
+	want := []string{"issue " + cited, "comment " + edited, "message " + message, "document " + document}
+	for _, text := range []string{cited, strings.ToLower(cited)} {
+		for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+			t.Run(path+" "+text, func(t *testing.T) {
+				answer := searchForKey(t, handler, "alice", path, url.Values{"q": {text}})
+				answer.require(t, want, len(want), false)
+				if !slices.IsSortedFunc(answer.hits(), func(a, b displaymodel.SearchResult) int { return cmp.Compare(b.Rank, a.Rank) }) {
+					t.Errorf("the ranks of %+v do not fall in the order of the list", answer.hits())
+				}
+				if operators, ok := answer.Query["operators"].([]any); !ok || len(operators) != 0 {
+					t.Errorf("the answer's query is %v, want no text operator", answer.Query)
+				}
+				record := answer.record(t, database, served)
+				if steps := searchStepNames(record.Steps); record.Shape != searchkit.SearchShapeReferences ||
+					!slices.Equal(steps, []string{searchkit.SearchStepKeysForTest, searchkit.SearchStepReferencesForTest, searchkit.SearchStepPostMarksForTest, searchkit.SearchStepDisplayForTest}) {
+					t.Errorf("the record's shape is %s with the steps %v, want a read of the key and of its references alone", record.Shape, steps)
+				}
+			})
+		}
+	}
+	if calls := asked() - before; calls != 0 {
+		t.Errorf("the searches for a key alone asked the embedding model %d times, want none", calls)
+	}
+	searchForKey(t, handler, "alice", "/api/v1/search", url.Values{"q": {cited + " follow-up"}})
+	if asked() == before {
+		t.Error("control: a search for a key and a word asked the embedding model nothing")
 	}
 }
 
@@ -150,7 +206,7 @@ func TestASearchForOnlyAKeyShowsNothingItsReaderMayNotRead(t *testing.T) {
 		answer := search("bob", text)
 		answer.require(t, []string{}, 0, false)
 		record := answer.record(t, database, served)
-		if steps := searchStepNames(record.Steps); record.Shape != core.SearchShapeReferencesForTest || !slices.Equal(steps, []string{core.SearchStepKeysForTest}) {
+		if steps := searchStepNames(record.Steps); record.Shape != searchkit.SearchShapeReferences || !slices.Equal(steps, []string{searchkit.SearchStepKeysForTest}) {
 			t.Errorf("%s: the record's shape is %s with the steps %v, want the read of the key alone", text, record.Shape, steps)
 		}
 	}
@@ -173,8 +229,8 @@ func TestAKeyOfAProjectItsReaderMayNotReadSearchesAsOneOfNoProject(t *testing.T)
 
 	owner, ownerRecord := search("alice", hidden)
 	owner.require(t, []string{"issue " + hidden, "comment " + comment}, 2, false)
-	if ownerRecord.Shape != core.SearchShapeReferencesForTest {
-		t.Errorf("the shape of the owner's search is %s, want %s", ownerRecord.Shape, core.SearchShapeReferencesForTest)
+	if ownerRecord.Shape != searchkit.SearchShapeReferences {
+		t.Errorf("the shape of the owner's search is %s, want %s", ownerRecord.Shape, searchkit.SearchShapeReferences)
 	}
 	got, gotRecord := search("bob", hidden)
 	want, wantRecord := search("bob", absent)
@@ -184,7 +240,7 @@ func TestAKeyOfAProjectItsReaderMayNotReadSearchesAsOneOfNoProject(t *testing.T)
 			got.nodes(), got.Reachable, got.Total, want.nodes(), want.Reachable, want.Total)
 	}
 	gotSteps, wantSteps := searchStepNames(gotRecord.Steps), searchStepNames(wantRecord.Steps)
-	if gotRecord.Shape != wantRecord.Shape || !slices.Equal(gotSteps, wantSteps) || !slices.Contains(gotSteps, core.SearchStepStatementForTest) {
+	if gotRecord.Shape != wantRecord.Shape || !slices.Equal(gotSteps, wantSteps) || !slices.Contains(gotSteps, searchkit.SearchStepStatementForTest) {
 		t.Errorf("the key of a hidden project runs %s %v, and the key of no project %s %v; want the same full search",
 			gotRecord.Shape, gotSteps, wantRecord.Shape, wantSteps)
 	}
@@ -274,7 +330,7 @@ func TestASearchForOnlyAKeyListsWhatItsReadersOwnConversationHolds(t *testing.T)
 func TestASearchThatIsNotOnlyAKeyStaysASearchOfTexts(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KEYS", "Navigation", "")
-	w.Comment(t, "It stands on "+w.issue+".")
+	comment := w.Comment(t, "It stands on "+w.issue+", also written KEYS1.")
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	for _, query := range []url.Values{
@@ -289,13 +345,16 @@ func TestASearchThatIsNotOnlyAKeyStaysASearchOfTexts(t *testing.T) {
 		t.Run(query.Encode(), func(t *testing.T) {
 			answer := searchForKey(t, w.handler, "alice", "/api/v1/search/results", query)
 			record := answer.record(t, w.database, w.served)
-			if steps := searchStepNames(record.Steps); record.Shape == core.SearchShapeReferencesForTest || !slices.Contains(steps, core.SearchStepStatementForTest) {
+			if steps := searchStepNames(record.Steps); record.Shape == searchkit.SearchShapeReferences || !slices.Contains(steps, searchkit.SearchStepStatementForTest) {
 				t.Errorf("the record's shape is %s with the steps %v, want a search of texts", record.Shape, steps)
+			}
+			if text := query.Get("q"); text == "KEYS 1" || text == "KEYS1" {
+				answer.require(t, []string{"issue " + w.issue, "comment " + comment}, 2, false)
 			}
 		})
 	}
 	answer := searchForKey(t, w.handler, "alice", "/api/v1/search/results", url.Values{"q": {w.issue}, "kind": {"issue"}})
-	if record := answer.record(t, w.database, w.served); record.Shape == core.SearchShapeReferencesForTest {
+	if record := answer.record(t, w.database, w.served); record.Shape == searchkit.SearchShapeReferences {
 		t.Errorf("a search of issues alone runs %s %v, want no read of references", record.Shape, searchStepNames(record.Steps))
 	}
 }

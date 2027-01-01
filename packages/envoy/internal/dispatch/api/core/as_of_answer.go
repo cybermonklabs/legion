@@ -2,7 +2,6 @@ package core
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,15 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-type pastAnswerKey struct{}
-
 type PastAnswer struct {
 	http.ResponseWriter
-	Route    string `json:"-" dispatch:"private"`
-	version  ApiVersion
+	Route    string                      `json:"-" dispatch:"private"`
 	Absent   []asof.AbsentField          `json:"-" dispatch:"private"`
 	Cut      asof.Cut                    `json:"-" dispatch:"private"`
 	Misnamed func(route, problem string) `json:"-" dispatch:"private"`
+	req      *http.Request
 
 	mu               sync.Mutex
 	members          []string
@@ -35,19 +32,11 @@ type PastAnswer struct {
 }
 
 func (a *PastAnswer) Serve(r *http.Request, next http.HandlerFunc) {
-	a.version = RequestAPIVersion(r)
-	ctx := context.WithValue(asof.WithCut(r.Context(), a.Cut), pastAnswerKey{}, a)
+	a.req = r
+	ctx := asof.WithLeaver(asof.WithCut(r.Context(), a.Cut), a.leave)
 	NoteReadShape(ctx, ReadShape{})
 	next(a, r.WithContext(ctx))
 	a.finish()
-}
-
-func LeaveOut(ctx context.Context, members ...string) {
-	answer, _ := ctx.Value(pastAnswerKey{}).(*PastAnswer)
-	if answer == nil {
-		return
-	}
-	answer.leave(members)
 }
 
 func (a *PastAnswer) leave(members []string) {
@@ -79,7 +68,7 @@ func (a *PastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	WriteVersionedError(a.ResponseWriter, a.version, apicode.InternalError, 0, "internal server error")
+	WriteError(a.ResponseWriter, a.req, apicode.InternalError, "internal server error")
 }
 
 func (a *PastAnswer) isRefused() bool {
@@ -168,7 +157,7 @@ func (a *PastAnswer) ReadFrom(body io.Reader) (int64, error) {
 	if from, ok := a.ResponseWriter.(io.ReaderFrom); ok {
 		return from.ReadFrom(body)
 	}
-	return io.Copy(WriteOnly{a.ResponseWriter}, body)
+	return io.Copy(WriteOnly{Writer: a.ResponseWriter}, body)
 }
 
 // FlushError sends what the answer has so far and returns the inner writer's error, unless it is

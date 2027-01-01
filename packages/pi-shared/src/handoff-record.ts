@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { type ExecFileException, execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
@@ -51,24 +52,62 @@ const FILE_BACKED: Readonly<Partial<Record<LegionPhase, { word: string; role: Le
 
 const execFileAsync = promisify(execFile);
 
-export const pathJj: JjRunner = async (args, cwd) => {
-  try {
-    const { stdout } = await execFileAsync("jj", ["-R", cwd, ...args], {
-      cwd,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    return stdout.trim();
-  } catch (error) {
-    const detail =
-      error !== null && typeof error === "object" && "stderr" in error
-        ? String(error.stderr).trim()
-        : error instanceof Error
-          ? error.message
-          : String(error);
-    const note = await staleGitLockNote(detail);
-    throw new Error(`jj ${args.join(" ")} failed: ${detail}${note === "" ? "" : `\n${note}`}`);
-  }
-};
+class MissingDirectoryError extends Error {}
+
+function failureDetail(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const { stderr, code, signal }: ExecFileException = error;
+  const said = stderr?.trim();
+  if (said) return said;
+  const ended = signal ? ` (${signal})` : typeof code === "number" ? ` (exit code ${code})` : "";
+  return `${error.message.trim()}${ended}`;
+}
+
+export function jjWithin(limitMs: number): JjRunner {
+  return async (args, cwd) => {
+    const limit = AbortSignal.timeout(limitMs);
+    try {
+      const { stdout } = await execFileAsync("jj", ["-R", cwd, ...args], {
+        cwd,
+        maxBuffer: 16 * 1024 * 1024,
+        signal: limit,
+      });
+      return stdout.trim();
+    } catch (error) {
+      if (limit.aborted) {
+        throw new Error(
+          `jj ${args.join(" ")} in ${cwd} did not end within ${limitMs / 1_000} seconds and was stopped. ` +
+            "jj waits without end for a watchman that does not answer. If a watchman process runs, end it by its process ID; in an issue's pod it starts again by itself. " +
+            "Then send this call again. If jj is stopped again, tell the issue's architect."
+        );
+      }
+      if (!existsSync(cwd)) {
+        throw new MissingDirectoryError(
+          `jj ${args.join(" ")} failed: the directory ${cwd} does not exist`
+        );
+      }
+      const detail = failureDetail(error);
+      const note = await staleGitLockNote(detail);
+      throw new Error(`jj ${args.join(" ")} failed: ${detail}${note === "" ? "" : `\n${note}`}`);
+    }
+  };
+}
+
+function inStepCopy(jj: JjRunner, step: StepCopy | undefined): JjRunner {
+  if (step === undefined) return jj;
+  return async (args, cwd) => {
+    try {
+      return await jj(args, cwd);
+    } catch (error) {
+      if (!(error instanceof MissingDirectoryError)) throw error;
+      throw new Error(
+        `${error.message}. It is the working copy of your task's branch, ${step.bookmark}: run the \`legion working-copy --branch ${step.bookmark}\` command of your brief, which makes it and prints its path, commit and push your work there, then send this call again`
+      );
+    }
+  };
+}
+
+export const pathJj = jjWithin(120_000);
 
 export function paneHandoffReport(env: NodeJS.ProcessEnv, jj: JjRunner = pathJj): HandoffReporter {
   return (issue, role, report) =>
@@ -231,7 +270,7 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
 /** The words a refusal names a report's `head` in: the whole commit id, in the contracts' rule
- * for either object format (COMMIT_ID_PATTERN): a SHA-256 repository's commits are 64 digits. */
+ * for either object format (COMMIT_ID_PATTERN). */
 const HEAD_WORDS = `its whole id of ${COMMIT_ID_RULE_WORDS}`;
 
 function reportHead(report: string): string | undefined {
@@ -252,7 +291,7 @@ export async function findPushedBranchHead(input: {
   readonly jj?: JjRunner;
 }): Promise<string> {
   const { env } = input;
-  const jj = input.jj ?? pathJj;
+  const jj = inStepCopy(input.jj ?? pathJj, input.step);
   const purpose = "ready_for_update cannot find the branch head to report";
   const workspace = stepWorkspace(env, input.step, purpose);
   const bookmark = input.step?.bookmark ?? issueBranch(env, purpose).bookmark;
@@ -272,7 +311,7 @@ async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<
 
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
   const { role, env, report } = input;
-  const jj = input.jj ?? pathJj;
+  const jj = inStepCopy(input.jj ?? pathJj, input.step);
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
@@ -282,6 +321,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       throw new Error("Set report.head to the commit you checked.");
     }
     return { commit: head };
+  }
+  if (of === "reviewing" && input.step?.phase === "reviewing" && role === "implementer") {
+    const head = report === undefined ? undefined : reportHead(report);
+    if (report === undefined || head === undefined) {
+      throw new Error("Set report.head to the commit you checked.");
+    }
+    return { commit: head, report };
   }
   if (handoff === undefined || handoff.role !== role) {
     return { ...(await standingReport(input, jj)), ...(report === undefined ? {} : { report }) };
@@ -319,7 +365,9 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
         ? known.head
         : undefined;
     const origin =
-      knownHead !== undefined || input.deferMissingBookmark || input.mergedPullForBranch !== undefined
+      knownHead !== undefined ||
+      input.deferMissingBookmark ||
+      input.mergedPullForBranch !== undefined
         ? await readPushedBranch(jj, bookmark, workspace)
         : undefined;
     const lookup =
@@ -327,7 +375,9 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
         ? await input.mergedPullForBranch?.(bookmark, stands)
         : undefined;
     const mergedHead =
-      origin === "" ? (knownHead ?? (lookup?.state === "merged" ? lookup.head : undefined)) : undefined;
+      origin === ""
+        ? (knownHead ?? (lookup?.state === "merged" ? lookup.head : undefined))
+        : undefined;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
         throw new Error(

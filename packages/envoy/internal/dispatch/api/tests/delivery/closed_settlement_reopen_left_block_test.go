@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -63,9 +64,7 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 		t.Fatalf("the closed issue's document reads:\n%s\nwant it without the deleted block", live)
 	}
 
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 	if got := testserver.ReadBlockAsk(t, handler, ask); got.State != "open" || got.Resolution != nil {
 		t.Fatalf("ask %s reads %s %+v after the reopen, want restored open", ask, got.State, got.Resolution)
 	}
@@ -85,9 +84,9 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 	}, settles)
 	resolution := retracted.Resolution
 	if retracted.State != "resolved" || resolution == nil || resolution.Kind != "retracted" ||
-		!(resolution.Actor.SameAs(docs.SettlementActor) || strings.HasPrefix(resolution.Reason, docs.SettlementRetractionReason)) {
+		!(resolution.Actor.SameAs(docs.SettlementActor) || strings.HasPrefix(resolution.Reason, asks.SettlementRetractionReason)) {
 		t.Fatalf("ask %s ends %s %+v, want retracted by the document's settlement (actor %+v or a reason opening %q)",
-			ask, retracted.State, resolution, docs.SettlementActor, docs.SettlementRetractionReason)
+			ask, retracted.State, resolution, docs.SettlementActor, asks.SettlementRetractionReason)
 	}
 	if lists := openAskListsHolding(t, handler, issue.Key, ask); len(lists) != 0 {
 		t.Fatalf("the retracted ask %s is still in %v, want it in no open-ask list", ask, lists)
@@ -101,9 +100,7 @@ func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)
 	ctx := context.Background()
-	if reopened := apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, f.handler, f.issue, map[string]string{"status": "todo"}, "alice")
 	if !apitest.DocumentOwesSettlement(t, f.database, f.spec) {
 		t.Fatal("the reopen left the document owing no settlement, so nothing takes the block's question into the restored ask")
 	}
@@ -125,9 +122,7 @@ func TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen(t *testing.T) 
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seq := apitest.LatestIssueSeq(t, f.database, f.issue)
-	if reopened := apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]string{"status": "todo"}, "bob"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen as bob: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, f.handler, f.issue, map[string]string{"status": "todo"}, "bob")
 	if err := f.documents.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
 		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
 	}

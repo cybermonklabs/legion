@@ -32,7 +32,7 @@ This setup captures a reader of stored source, not what main's current upload wr
 Builds before writes stopped storing new carriage returns could store this shape; a current write cannot create it.
 Every other ask fixture keeps its real write.
 The document-at-cut case inserts its second source after taking the cut and searches at the earlier cut.
-The unknown-ask case uses the existing older-release edit-event fixture and the real `RestoreDecidedWordings` pass before taking its cut.
+The unknown-ask case uses the existing older-release edit-event fixture and the wording write of an older release, which appended no event, before taking its cut.
 
 The request is a real `GET /api/v1/search/results` with `keywords_only=true` and `Dispatch-Trees: 1`.
 The request runs main's `searchPageAndTailReading` statement, `scanSearchRows` and `SearchSnippet` path.
@@ -82,7 +82,7 @@ Those API files do not read a headline/tag JSON golden or expose a capture envir
 The existing real-PostgreSQL headline/tag cases can still be run from the repository root with:
 
 ```bash
-go -C packages/envoy test -tags testhooks -count=1 -run '^(TestSearchScanTakesARowWithANullHeadline|TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom|TestSearchSnippetsKeepTagTextInACommentAndADocument|TestSearchSnippetKeepsEveryTagShapeTheParserReads|TestSearchScanMarksAMatchInsideABlockOfHTMLTags|TestSearchSnippetsKeepTagsBesideStoredSentinels|TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree)$' ./internal/dispatch/api/
+go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^(TestSearchScanTakesARowWithANullHeadline|TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom|TestSearchSnippetsKeepTagTextInACommentAndADocument|TestSearchSnippetKeepsEveryTagShapeTheParserReads|TestSearchScanMarksAMatchInsideABlockOfHTMLTags|TestSearchSnippetsKeepTagsBesideStoredSentinels|TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree)$' ./internal/dispatch/api/
 ```
 
 ## Main symbols used by the harness
@@ -104,7 +104,6 @@ Paths below are relative to `packages/envoy/internal/dispatch/`.
 | `askSearchTextOf`, `asks.NodeAnswerJSONOf` | `api/ask_rows.go:237`, `asks/node_answer.go:200` |
 | `appendAskEventAsAnEarlierRelease` | `api/as_of_undated_writes_test.go:200` |
 | `model.NewAskEditEventPayload`, `model.NewAskEditPrevious` | `model/model.go:3181`, `:2892` |
-| `docs.Service.RestoreDecidedWordings` | `docs/decided_wording.go:125` |
 | `searchScanSettings`, `searchKeywordScan`, `searchMaxLimit` | `api/search.go:1154`, `:1002`, `:44` |
 | `texttrees.ModeOfKind` | `texttrees/texttrees.go:91` |
 | `pmdoc.SearchSnippet`, `pmdoc.DisplaySnippetJSON`, `markSnippet` | `pmdoc/fragment.go:188`, `pmdoc/display_json.go:181`, `api/search.go:2997` |

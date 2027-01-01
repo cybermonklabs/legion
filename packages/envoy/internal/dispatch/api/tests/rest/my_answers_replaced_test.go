@@ -4,6 +4,7 @@ package rest_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,40 +12,49 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query string) displaymodel.MyAnswersResponse {
 	t.Helper()
 	r := testserver.WithAdmittedCaller(t, served, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/me/answers"+query, nil, login))
-	caller, ok := served.ActingPerson(httptest.NewRecorder(), r)
+	caller, ok := api.ServerActingPersonForTest(served, httptest.NewRecorder(), r)
 	if !ok {
 		t.Fatalf("%s is no acting person", login)
 	}
-	limit, offset, err := core.ParseMyAnswersPage(r)
+	limit, offset, err := ownhistory.Page(r)
 	if err != nil {
 		t.Fatalf("%s: read the page: %v", query, err)
 	}
-	filters, err := api.ParseHistoryFiltersForTest(r)
+	filters, err := ownhistory.Parse(r)
 	if err != nil {
 		t.Fatalf("%s: read the filters: %v", query, err)
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
-	where := api.MyAnswersHistoryWhereForTest(filters, &args, api.HistoryColumnsForTest{
+	where := filters.Where(&args, ownhistory.Columns{
 		Project: "coalesce(i.project_key, ar.project_key)", Issue: "coalesce(a.issue_key, ar.issue_key)",
 		ActRecorded: "coalesce(m.act, 'null'::jsonb) <> 'null'::jsonb", TokenName: "m.act->>'token_name'", At: "m.at",
-	})
-	rows, err := served.Deps.Store.Pool.Query(r.Context(), `
+	}, refs.IssuesUnder)
+	rows, err := api.ServerDepsForTest(served).Store.Pool.Query(r.Context(), `
 		with answered as (
-		`+core.AnswerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
+		`+askrows.AnswerEvents(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
 		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 		       coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') as act`, `events e`,
@@ -57,9 +67,17 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
 		select count(*) over () as total, m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+api.MyAnswerItemColumnsForTest+`
+		       `+askrows.ItemRoute+` as ref,
+		       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
+		       i.key, i.title, ar.project_key, ar.slug, ar.name, a.person as waiting_on_person,
+		       i.project_key, `+refs.TopIssueOf("coalesce(a.issue_key, ar.issue_key)")+`,
+		       `+refs.ScopeColumn("ask", "a.id", "$4")+`,
+		       case when m.reply_id is not null then `+refs.ScopeColumn("comment", "m.reply_id", "$4")+` end
 		from mine m
-		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
+		join `+askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Question, askrows.Kind, askrows.EditedAt,
+		askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer, askrows.Person)+` a on a.id = m.ask_id::uuid
+		left join issues i on i.key = a.issue_key
+		left join artifacts ar on ar.id = a.artifact_id
 		where true `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
@@ -67,10 +85,78 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 	if err != nil {
 		t.Fatalf("%s: read the replaced statement: %v", query, err)
 	}
-	response, err := api.CollectMyAnswersForTest(served, r, rows, limit, offset)
-	if err != nil {
+	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
+	reader := api.ServerReadDisplayTreesForTest(served, r.Context(), texttrees.Wanted(r))
+	tokens := map[int]string{}
+	var row displaymodel.MyAnswerRow
+	var total int
+	var answer, act, deletedBy, askAnswer, nodeAnswer []byte
+	var state string
+	var replyID, body, issueKey, issueTitle, project, slug, name, person, issueProject, root, scope, replyScope *string
+	var replyEditedAt, deletedAt, editedAt *time.Time
+	if _, err := pgx.ForEachRow(rows, []any{
+		&total, &row.At, &row.Kind, &row.AskID, &answer, &replyID, &body, &row.EventID, &replyEditedAt, &deletedAt, &deletedBy, &act,
+		&row.Ref, &row.Question, &row.AskKind, &state, &askAnswer, &nodeAnswer, &editedAt,
+		&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
+	}, func() error {
+		listed := displaymodel.MyAnswerRow{MyAnswerItem: row.MyAnswerItem}
+		listed.EditedAt, listed.WaitingOnPerson, listed.Root = apiform.TimestampPtr(editedAt), core.DerefForTest(person), core.DerefForTest(root)
+		listed.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
+		if issueKey != nil {
+			listed.Owner.Issue, listed.Project = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}, core.DerefForTest(issueProject)
+		} else {
+			listed.Owner.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
+		}
+		ask, err := asks.ReadAnswer(row.AskID, state, askAnswer, nodeAnswer)
+		if err != nil {
+			return err
+		}
+		listed.AskState = ask.State
+		if replyID != nil {
+			reply := &displaymodel.MyAnswerReply{ID: *replyID, Body: *body, EditedAt: replyEditedAt, NamedDocument: model.NamedDocumentOf(model.ScopeNamed(replyScope))}
+			if reply.DeletedAt, reply.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+				return err
+			}
+			reader.Body(&reply.BodyTree, reply.Body)
+			listed.Reply = reply
+			response.Rows = append(response.Rows, listed)
+			return nil
+		}
+		var given *model.AskAnswer
+		if err := json.Unmarshal(answer, &given); err != nil {
+			return err
+		}
+		listed.EventID, listed.Answer = row.EventID, texttrees.NewAskAnswer(given, reader)
+		listed.Current = given != nil && ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(given.At)
+		if len(act) != 0 {
+			var recorded model.ActorAct
+			if err := json.Unmarshal(act, &recorded); err != nil {
+				return err
+			}
+			if recorded.TokenID != "" {
+				listed.ThroughToken = &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}
+				if len(recorded.Scopes) == 0 {
+					tokens[len(response.Rows)] = recorded.TokenID
+				}
+			}
+		}
+		response.Rows = append(response.Rows, listed)
+		return nil
+	}); err != nil {
 		t.Fatalf("%s: collect the replaced statement's rows: %v", query, err)
 	}
+	for index, id := range tokens {
+		held, err := access.TokenScopes(r.Context(), api.ServerDepsForTest(served).Store.Pool, login, []string{id})
+		if err != nil {
+			t.Fatalf("%s: read the scopes of token %s: %v", query, id, err)
+		}
+		response.Rows[index].ThroughToken.Scopes = append([]string{}, held[id]...)
+	}
+	for index := range response.Rows {
+		reader.Text(&response.Rows[index].QuestionTree, response.Rows[index].Question)
+	}
+	reader.Resolve()
+	response.Total = total
 	return response
 }
 
@@ -96,12 +182,12 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 		if filters != "" {
 			continue
 		}
-		items := make([]displaymodel.MyAnswerItem, len(replaced.Rows))
-		for index := range replaced.Rows {
-			items[index] = replaced.Rows[index].MyAnswerItem
+		items := make([]displaymodel.MyAnswerV2, len(replaced.Rows))
+		for index, row := range replaced.Rows {
+			items[index] = displaymodel.MyAnswerV2(row)
 		}
 		want = httptest.NewRecorder()
-		core.WriteJSON(want, http.StatusOK, core.NewPage(items, total, core.PageQuery{Limit: page[0], Offset: page[1]}))
+		core.WriteJSON(want, http.StatusOK, routing.NewPage(items, total, routing.PageQuery{Limit: page[0], Offset: page[1]}))
 		got = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers"+query, nil, login)
 		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
 			t.Errorf("%s: GET /api/v2/me/answers%s: status=%d\ngot  %s\nwant %s", login, query, got.Code, got.Body, want.Body)
@@ -188,17 +274,17 @@ func seedReplacedAnswers(t *testing.T) replacedAnswersSeed {
 	mixed := apitest.CreateAnswerListAsk(t, handler, other.Key, "Written under another case")
 	answer(mixed.ID, "alice")
 	exec("store the answer under Alice", `update events set actor = jsonb_set(actor, '{id}', '"Alice"'), payload = jsonb_set(payload, '{answer,user}', '"Alice"') where type = 'ask.answered' and payload->>'id' = $1`, mixed.ID)
-	exec("store the reply under Alice", `update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply(mixed, "alice", "Alice under another case").ID)
+	facts.ExecItems(t, database.Pool, `update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply(mixed, "alice", "Alice under another case").ID)
 
 	changed := apitest.CreateChangeableAsk(t, handler, root.Key)
 	first := apitest.AnswerAskForChange(t, handler, changed.ID, "alice", "Ship", nil)
-	firstAt := core.TimestampValue(first.Answer.At)
+	firstAt := apiform.Timestamp(first.Answer.At)
 	apitest.AnswerAskForChange(t, handler, changed.ID, "alice", "Hold", &firstAt)
 
 	onIssueDocument := apitest.CreateAnswerListAsk(t, handler, leaf.Key, "On an issue's document")
 	answer(onIssueDocument.ID, "alice")
 	reply(onIssueDocument, "alice", "Alice on the issue's document")
-	exec("give the ask to the issue's document", `update asks set issue_key = null, artifact_id = $2 where id = $1`, onIssueDocument.ID, leaf.PrimaryArtifactID)
+	facts.ExecItems(t, database.Pool, `update asks set issue_key = null, artifact_id = $2 where id = $1`, onIssueDocument.ID, leaf.PrimaryArtifactID)
 	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{"question": "On a project's document", "actor": apitest.SessionActor()})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("ask on the project's document: status=%d body=%s", created.Code, created.Body)
@@ -216,7 +302,7 @@ func seedReplacedAnswers(t *testing.T) replacedAnswersSeed {
 	}
 
 	tied := time.Date(2026, 1, 2, 3, 4, 5, 678000, time.UTC)
-	exec("give the replies of two asks one time", `update comments set created_at = $1 where ask_id = any($2::uuid[])`, tied, []string{onRoot.ID, mixed.ID})
+	facts.ExecItems(t, database.Pool, `update comments set created_at = $1 where ask_id = any($2::uuid[])`, tied, []string{onRoot.ID, mixed.ID})
 	exec("give the answers of three asks that time", `update events set created_at = $1 where type = 'ask.answered' and payload->>'id' = any($2::text[])`, tied, []string{onRoot.ID, tokenAsk.ID, onDocument.ID})
 	return replacedAnswersSeed{handler: handler, served: served, database: database, root: root.Key, child: child.Key, leaf: leaf.Key}
 }

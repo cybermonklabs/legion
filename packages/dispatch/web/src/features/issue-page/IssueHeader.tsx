@@ -1,7 +1,8 @@
+import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
-
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
 import {
   calloutWarningBg,
@@ -12,25 +13,39 @@ import {
 } from "../../theme/shell-classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { buildDispatchReference } from "../refs/routes";
+import { useMediaQuery } from "../shell/useDialog";
+import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { chipOfLostAction } from "./approval-chip-box";
+import { standingDetailsControl } from "./DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
-import type { IssueAction } from "./IssueActionsMenu";
+import { CLOSE_CONTROL, HeaderActs, PIN_CONTROL } from "./HeaderActs";
+import { HeaderStateLine } from "./HeaderStateLine";
+import { useHeaderAncestors } from "./header-ancestors";
+import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
-import { useIdentityBlock } from "./identity-block";
+import { HEADER_SCROLLS_QUERY, useIdentityBlock, useTitleGone } from "./identity-block";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
-import { type IssueHeaderWrites, statusPickOnly } from "./useIssueHeaderWrites";
+import { SubscribersList } from "./subscribers-list";
+import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useIssuePalette } from "./useIssuePalette";
+import { useIssueSubscribers } from "./useIssueSubscribers";
+
+const REOPEN_CONTROL = '[data-issue-action="reopen"]';
 
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   chipOfLostAction,
-  ({ root }) =>
-    root.querySelector<HTMLElement>(`button[aria-label="${CONTROL_LABELS.issue_actions}"]`),
+  standingDetailsControl,
+  ({ lost, root }) =>
+    lost.matches(CLOSE_CONTROL) ? root.querySelector<HTMLElement>(REOPEN_CONTROL) : null,
+  ({ lost, root }) =>
+    lost.matches(REOPEN_CONTROL) ? root.querySelector<HTMLElement>(CLOSE_CONTROL) : null,
+  ({ root }) => root.querySelector<HTMLElement>(PIN_CONTROL),
+  ({ root }) => root.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON),
   ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
 ];
 
@@ -53,57 +68,83 @@ export function IssueHeader({
   state: UserIssueState;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const { drafts, pendingStatus, updateIssue } = writes;
+  const { drafts, pendingStatus, statusWrite, updateIssue } = writes;
   const block = useRef<HTMLDivElement | null>(null);
+  const titleBox = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
+  const titleGone = useTitleGone(block, titleBox);
+  const narrow = useMediaQuery(HEADER_SCROLLS_QUERY);
   const header = useRef<HTMLElement | null>(null);
+  const followingBox = useRef<HTMLDivElement | null>(null);
+  const menuButton = useRef<HTMLElement | null>(null);
+  const [followingAsked, setFollowingAsked] = useState(false);
+  const [followingOpen, setFollowingOpen] = useState(false);
+  const subscribers = useIssueSubscribers(issue.key, followingAsked);
+  const ancestors = useHeaderAncestors(issue.key, issue.parent);
+  const copy = useCopyFeedback();
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
+  const closing = pendingStatus === "done" && statusWrite.isPending;
+  const reopening = pendingStatus === "backlog" && statusWrite.isPending;
   useIssuePalette({
     isClosed,
     priorityWrite,
     requestStatus: writes.requestStatus,
-    saving: updateIssue.isPending,
+    saving: closing || reopening,
   });
+
+  const status = pendingStatus ?? issue.status;
 
   const actions: IssueAction[] = [
     {
-      disabled: writes.pin.isPending,
-      id: "pin",
-      pressed: state.pinned,
-      run: () =>
-        writes.pinGuard.guard(() =>
-          writes.pin.mutate({ issueKey: issue.key, pinned: !state.pinned })
-        ),
-      text: state.pinned ? CONTROL_LABELS.unpin_issue : CONTROL_LABELS.pin_issue,
-    },
-    isClosed
-      ? {
-          disabled: updateIssue.isPending,
-          id: "reopen",
-          run: () => writes.requestStatus("backlog"),
-          text:
-            pendingStatus === "backlog"
-              ? ANSWER_LINES.saving_reopen
-              : CONTROL_LABELS.reopen_into_backlog,
-        }
-      : {
-          disabled: updateIssue.isPending,
-          id: "close",
-          run: () => writes.requestStatus("done"),
-          text: pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue,
-        },
-    {
-      disabled: isClosed,
       id: "parent",
+      opensField: true,
+      refused: isClosed ? STATE_LINES.closed : undefined,
       run: () => onOpenField("parent"),
       text: issue.parent === null ? CONTROL_LABELS.set_parent : CONTROL_LABELS.edit_parent,
     },
+    {
+      id: "agents",
+      run: () => {
+        menuButton.current =
+          header.current?.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON) ?? null;
+        setFollowingAsked(true);
+        setFollowingOpen((open) => !open);
+        requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
+      },
+      text: subscribers.counted
+        ? `${CONTROL_LABELS.agents_following} (${subscribers.rows.length})`
+        : CONTROL_LABELS.agents_following,
+    },
+    {
+      id: "copy",
+      run: () => copy.copy(buildDispatchReference({ key: issue.key, kind: "issue" })),
+      text: CONTROL_LABELS.copy_reference,
+    },
   ];
 
-  const issueRefused =
-    updateIssue.isError &&
-    !statusPickOnly(updateIssue.variables?.input) &&
-    !writes.parentSaveFailed;
+  const { route: routeWrite, title: titleWrite } = writes.fieldWrites;
+  const fieldRefused = titleWrite.isError ? titleWrite : routeWrite.isError ? routeWrite : null;
+  const retryRefused = () => {
+    if (titleWrite.isError) drafts.requestTitleSubmit();
+    else if (routeWrite.isError) drafts.requestRouteSubmit();
+  };
+  const pinFailure = writeFailure(
+    writes.pin,
+    "the pin status",
+    "saved",
+    "Could not save pin status."
+  );
+
+  const stateLine = (part: "all" | "pull" | "state") => (
+    <HeaderStateLine
+      isClosed={isClosed}
+      issue={issue}
+      onPickStatus={writes.requestStatus}
+      part={part}
+      priorityWrite={priorityWrite}
+      status={status}
+    />
+  );
 
   return (
     <header
@@ -113,9 +154,9 @@ export function IssueHeader({
       data-testid="issue-header"
       ref={header}
     >
-      {}
       <div
-        className={`z-20 flex min-w-0 flex-col px-3.5 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-7 min-[761px]:pt-[7px] min-[761px]:pb-px ${pagePaperBg} ${pageInkText} ${
+        // biome-ignore lint/plugin/literal-style: the first line lies over the head of the Spec view, which sticks under it on the design's layer for a bar of the page (15)
+        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 any-pointer-coarse:max-[761px]:pt-1 min-[761px]:sticky min-[768px]:z-50 min-[761px]:pb-0 min-[761px]:top-0 min-[761px]:px-6 ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
@@ -125,21 +166,77 @@ export function IssueHeader({
         data-identity-block=""
         ref={block}
       >
+        <IssueIdentityRow
+          actions={actions}
+          ancestors={ancestors}
+          issueKey={issue.key}
+          note={
+            copy.status === "idle"
+              ? null
+              : copy.status === "copied"
+                ? ANSWER_LINES.copied
+                : ANSWER_LINES.copy_failed
+          }
+          project={issue.project}
+          title={drafts.title}
+          titleGone={titleGone}
+        >
+          <HeaderActs
+            closing={closing}
+            isClosed={isClosed}
+            onClose={() => writes.requestStatus("done")}
+            onPin={writes.togglePin}
+            pinned={state.pinned}
+            pinning={writes.pin.isPending}
+          />
+        </IssueIdentityRow>
+      </div>
+      <div className="flex min-w-0 flex-col px-3 min-[761px]:px-6" data-issue-head-body="">
+        {followingOpen ? (
+          <div
+            className="flex min-w-0 flex-col gap-2 pb-2"
+            data-testid="issue-following"
+            ref={followingBox}
+          >
+            <SubscribersList
+              issueKey={issue.key}
+              open
+              opener={menuButton}
+              subscribers={subscribers}
+            />
+          </div>
+        ) : null}
         {isClosed ? (
           <p
-            className={`mb-1 rounded-lg border px-3 py-1 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+            className={`mb-1 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
             {...pageChrome}
           >
             {STATE_LINES.closed}
+            <PaletteScope name="page">
+              <Button
+                data-issue-action="reopen"
+                onClick={() => writes.requestStatus("backlog")}
+                pending={reopening}
+                size="compact"
+                variant="ghost"
+                {...pageChrome}
+              >
+                {reopening ? ANSWER_LINES.saving_reopen : CONTROL_LABELS.reopen_into_backlog}
+              </Button>
+            </PaletteScope>
           </p>
         ) : null}
-        <IssueIdentityRow
-          actions={actions}
-          issueKey={issue.key}
-          parent={issue.parent}
-          project={issue.project}
-        />
-        <IssueTitleRow drafts={drafts} isClosed={isClosed} />
+        {narrow ? (
+          <div
+            className="flex min-h-12 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 pt-1 pb-2 text-sm"
+            data-testid="issue-head-state"
+          >
+            {stateLine("state")}
+          </div>
+        ) : null}
+        <div className="min-w-0" ref={titleBox}>
+          <IssueTitleRow drafts={drafts} isClosed={isClosed} />
+        </div>
         {drafts.titleError === null ? null : (
           <p className={`text-sm ${pageFailedText}`} id="issue-title-help">
             {drafts.titleError}
@@ -151,11 +248,11 @@ export function IssueHeader({
         isClosed={isClosed}
         issue={issue}
         onOpenLabels={onOpenLabels}
-        priorityWrite={priorityWrite}
         writes={writes}
-      />
-      {}
-      <div className="flex min-w-0 flex-col gap-1 px-3.5 empty:hidden min-[761px]:px-7">
+      >
+        {stateLine(narrow ? "pull" : "all")}
+      </IssuePropertiesRow>
+      <div className="flex min-w-0 flex-col gap-1 px-3 pb-2 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
             {pendingStatus === "done"
@@ -165,13 +262,10 @@ export function IssueHeader({
                 : ANSWER_LINES.saving_field}
           </span>
         ) : null}
-        {}
         <RefusalLine
           failed={writes.pin.isError}
-          message={
-            stoppedNote(writes.pin, "the pin status", "saved") ?? "Could not save pin status."
-          }
-          onRetry={() => writes.pinGuard.retryLast(writes.pin)}
+          message={pinFailure.message}
+          onRetry={pinFailure.retryable ? () => writes.pinGuard.retryLast(writes.pin) : undefined}
           pending={writes.pin.isPending}
         />
         {writes.titleRefusal !== null ? (
@@ -180,15 +274,16 @@ export function IssueHeader({
           </p>
         ) : null}
         <RefusalLine
-          failed={issueRefused && writes.titleRefusal === null}
+          failed={fieldRefused !== null && writes.titleRefusal === null}
           message={
-            updateIssue.error instanceof SendStoppedError
-              ? stoppedWriteNote("this change to the issue", "saved", {
-                  anew: "Retry sends what the field holds now as a new write.",
-                })
-              : "Could not update this issue."
+            doubtedNote(
+              fieldRefused?.error,
+              "this change to the issue",
+              "saved",
+              "Retry sends what the field holds now as a new write."
+            ) ?? "Could not update this issue."
           }
-          onRetry={drafts.retry}
+          onRetry={retryRefused}
           pending={updateIssue.isPending}
         />
         <IssueStatusNotes
@@ -209,7 +304,7 @@ function RefusalLine({
 }: {
   failed: boolean;
   message: string;
-  onRetry: () => void;
+  onRetry: (() => void) | undefined;
   pending: boolean;
 }): ReactNode {
   const [drawn, setDrawn] = useState(failed);

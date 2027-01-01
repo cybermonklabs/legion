@@ -11,11 +11,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const readersFirstVersion = 12
@@ -137,13 +139,13 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, path+"/text", nil)
 		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {
 			t.Fatalf("read version %d's live text: %d %s", version, response.Code, response.Body.String())
 		}
-		text := apitest.DecodeBody[core.ArtifactTextForTest](t, response)
+		text := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, response)
 		if text.Version == nil || *text.Version != version || !apitest.Contains(prose, ":::decision{#decide", ":::reading{#reading", shaped)(text.Markdown) {
 			t.Fatalf("version %d's live text lost stored content: %s", version, response.Body.String())
 		}
@@ -186,7 +188,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 		t.Fatalf("read the second decision's block address: %v", err)
 	}
 	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, "block", address)
-	if err != nil || !found || node.Supertag != "decision" {
+	if err != nil || !found || node.Type.Supertag() != "decision" {
 		t.Fatalf("the second decision's node = %+v (found %t, %v), want a decision node", node, found, err)
 	}
 	var typed int

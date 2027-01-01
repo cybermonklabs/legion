@@ -1,0 +1,19 @@
+{
+  "action": "completed",
+  "check_suite": {
+    "id": 502,
+    "status": "completed",
+    "conclusion": "success",
+    "head_sha": "3333333333333333333333333333333333333333",
+    "updated_at": "2026-09-07T04:05:00Z",
+    "latest_check_runs_count": 1,
+    "app": { "id": 15368 },
+    "pull_requests": [{ "number": 43 }]
+  },
+  "sender": { "login": "octocat", "type": "User" },
+  "repository": {
+    "name": "example-repo",
+    "full_name": "example-org/example-repo",
+    "owner": { "login": "example-org" }
+  }
+}

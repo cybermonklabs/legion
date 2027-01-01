@@ -13,10 +13,14 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -59,15 +63,10 @@ func (p *settingProblems) group(class string, err error, names ...string) {
 	}
 }
 
-func (p *settingProblems) file(err error) {
-	if err == nil {
-		return
+func (p *settingProblems) file(err *settingFileError) {
+	if err != nil {
+		p.add(err.name, err.class, err)
 	}
-	if fileErr, ok := errors.AsType[*settingFileError](err); ok {
-		p.add(fileErr.name, fileErr.class, fileErr)
-		return
-	}
-	p.invalid("configuration", err)
 }
 
 func (p *settingProblems) has(names ...string) bool {
@@ -151,13 +150,12 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
 			continue
 		}
-		if row.Name == natscred.NkeySeedEnvVar && blankNATSCredential(env) == nil && !boot.NATSDisabled && !boot.NATSCredential.ServiceTokenFileSet && !boot.NATSCredential.ServiceGoogleAudienceSet {
+		if row.Name == natscred.NkeySeedEnvVar && boot.NATSSeedRead {
 			continue
 		}
 		if _, set := env.lookup(row.fileVariable()); set {
-			if _, _, err := fileSetting(env, row.Name); err != nil {
-				problems.file(err)
-			}
+			_, _, err := fileSetting(env, row.Name)
+			problems.file(err)
 		}
 	}
 	if !problems.has("DATABASE_URL") {
@@ -167,15 +165,21 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 				err = errors.New("the database pool size is set by Dispatch")
 			}
 		}
-		problems.invalid("DATABASE_URL", err)
+		if errors.Is(err, store.ErrQueryModeRefused) {
+			problems.found = append(problems.found, settingProblem{Name: "DATABASE_URL", Class: "invalid", err: err, replacement: "remove default_query_exec_mode from it"})
+		} else {
+			problems.invalid("DATABASE_URL", err)
+		}
 	}
 	if bucket, gcs := strings.CutPrefix(boot.FileStoreBucket, files.GCSScheme); gcs {
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
 	}
 	if boot.SpecRoots != "" {
-		_, err := api.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
+		_, err := documents.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
 		problems.invalid("DISPATCH_SPEC_ROOTS", err)
 	}
+	problems.invalid("DISPATCH_NEW_ISSUE_LABEL", api.NewIssueSettingsRefusal(boot.NewIssueLabel, ""))
+	problems.invalid("DISPATCH_NEW_ISSUE_SESSION", api.NewIssueSettingsRefusal("", boot.NewIssueSession))
 	cfg := collectEnvoyConfig(env, &problems)
 	serverURL := ""
 	if cfg != nil && cfg.Dispatch != nil {
@@ -192,9 +196,18 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	if boot.DevSignIn && !problems.has("DISPATCH_GITHUB_API_BASE", "DISPATCH_CANCEL_APP_PEM_B64") {
 		problems.add("DISPATCH_CANCEL_APP_PEM_B64", "conflict", devSignInCancelAppFence(boot))
 	}
-	collectAppCredentials(boot, env, &problems)
+	if !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
+		class := "invalid"
+		if serverURL == "" {
+			class = "required"
+		}
+		_, err := brokerTokenVerifier(boot, &store.Store{}, serverURL)
+		problems.add("DISPATCH_SERVER_URL", class, err)
+	}
+	app := collectAppCredentials(boot, env, &problems)
+	collectMergeBotNeeds(boot, app, env, &problems)
 	if !boot.NATSDisabled {
-		collectNATSSettings(env, cfg, boot.NATSCredential, &problems)
+		collectNATSSettings(env, cfg, boot, &problems)
 	}
 	return boot, cfg, problems.found
 }
@@ -213,13 +226,16 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 	var dropped []string
 	var options config.LoadOptions
 	lookup := func(name string) (string, bool) {
+		if name == "XDG_CONFIG_HOME" && options.CWD != "" {
+			return os.DevNull, true
+		}
 		if slices.Contains(dropped, name) {
 			return "", false
 		}
 		return env.lookup(name)
 	}
 	for {
-		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger, io.Discard)
+		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger)
 		if err == nil {
 			return cfg
 		}
@@ -230,7 +246,6 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 				return nil
 			}
 			options = config.LoadOptions{CWD: os.DevNull, HomeDir: os.DevNull}
-			dropped = append(dropped, "XDG_CONFIG_HOME")
 			continue
 		}
 		problems.invalid(name, err)
@@ -238,13 +253,36 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 	}
 }
 
-func collectAppCredentials(boot bootConfig, env settingValues, problems *settingProblems) {
+func collectMergeBotNeeds(boot bootConfig, app *auth.AppConfig, env settingValues, problems *settingProblems) {
+	if problems.has("DISPATCH_MERGE_WINDOW_REPOS") {
+		return
+	}
+	set := func(name string) bool { return strings.TrimSpace(env.get(name)) != "" }
+	modesTaken := !problems.has("DISPATCH_MERGE_BOT_MODES")
+	appTaken := !problems.has("HOME", "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_PEM_B64")
+	if modesTaken && appTaken {
+		missing := slices.DeleteFunc([]string{"DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_PEM_B64"}, set)
+		problems.group("required", mergeBotNeedsAppKey(boot, app), missing...)
+	}
+	if slices.ContainsFunc(brokerSettings, set) {
+		return
+	}
+	if modesTaken {
+		problems.group("required", mergeBotWithoutBroker(boot.MergeBotModes, boot.MergeWindowRepos), brokerSettings...)
+	}
+	windowOn := appTaken && app != nil && app.PEM != ""
+	if windowOn && !problems.has("DISPATCH_MERGE_WINDOW_CI_GATE") {
+		problems.group("required", ciGateWithoutBroker(boot.MergeWindowCIGate), brokerSettings...)
+	}
+}
+
+func collectAppCredentials(boot bootConfig, env settingValues, problems *settingProblems) *auth.AppConfig {
 	dataDir, err := defaultDataDir()
 	if err != nil {
 		problems.invalid("HOME", err)
-		return
+		return nil
 	}
-	for originalLoad := true; ; originalLoad = false {
+	for {
 		app, source, err := loadAppCredentials(env, dataDir)
 		if err == nil {
 			if boot.DevSignIn && !problems.has("DISPATCH_APP_PEM_B64") {
@@ -256,15 +294,16 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 					problems.add(name, "conflict", devSignInAppFence(boot, app, source))
 				}
 			}
-			if originalLoad {
-				problems.add(gitHubReadProfileSetting, "conflict", api.RefuseMixedGitHubCredentials(app, boot.ResultsGitHubTokenSource))
-			}
-			return
+			reader := strings.TrimSpace(env.get(gitHubReadProfileSetting)) != ""
+			problems.add(gitHubReadProfileSetting, "conflict", github.RefuseMixedGitHubCredentials(app, reader))
+			_, err := githubapp.New(app, "")
+			problems.invalid("DISPATCH_APP_CLIENT_ID", err)
+			return app
 		}
 		name := settingErrorPrefix(err, "load app from env: ", "DISPATCH_APP_PEM_B64", "DISPATCH_APP_ID")
 		if name == "" {
 			problems.invalid("DISPATCH_APP_CLIENT_ID", err)
-			return
+			return nil
 		}
 		problems.invalid(name, err)
 		env = maps.Clone(env)
@@ -284,7 +323,7 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 	return ""
 }
 
-func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential natscred.Credential, problems *settingProblems) {
+func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, boot bootConfig, problems *settingProblems) {
 	proxy, proxySet := env.lookup(natscred.SOCKS5ProxyEnvVar)
 	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
 	if proxySet {
@@ -297,14 +336,12 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential 
 		urls, _, why := natsurl.Check(cfg.Envoy.NatsURLs)
 		if why != "" {
 			problems.invalid("NATS_URLS", fmt.Errorf("%s", why))
-		} else if !allowRemote {
-			for _, server := range urls {
-				if !natsurl.LocalNATSURL(server) {
-					problems.add("NATS_URLS", "conflict", natsurl.ErrRemoteNATS)
-					break
-				}
-			}
+		} else if !allowRemote && namesRemoteNATS(urls) {
+			problems.add("NATS_URLS", "conflict", natsurl.ErrRemoteNATS)
 		}
+	}
+	if !allowRemote && namesRemoteNATS(boot.NativeNATSURLs) {
+		problems.add(config.NativeNATSURLsVariable, "conflict", natsurl.ErrRemoteNATS)
 	}
 	var credentials []string
 	services := 0
@@ -325,8 +362,12 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential 
 	}
 	name := credentials[0]
 	if !problems.has(name) {
-		if _, _, err := credential.Option(); err != nil {
+		if _, _, err := boot.NATSCredential.Option(); err != nil {
 			problems.invalid(name, fmt.Errorf("unusable NATS credential"))
 		}
 	}
+}
+
+func namesRemoteNATS(urls []string) bool {
+	return slices.ContainsFunc(urls, func(server string) bool { return !natsurl.LocalNATSURL(server) })
 }

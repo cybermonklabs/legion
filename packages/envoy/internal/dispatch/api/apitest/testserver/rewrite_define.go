@@ -21,6 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -91,13 +94,14 @@ func NewRewriteListener(t *testing.T, capabilities ...string) (string, *apitest.
 }
 
 type RewriteRig struct {
-	T        *testing.T
-	Handler  http.Handler
-	Database *store.Store
-	Served   *api.ServerForTest
-	Stand    *modeltest.Model
-	Listener *apitest.RewriteListener
-	Issue    string
+	T           *testing.T
+	Handler     http.Handler
+	Database    *store.Store
+	Served      *api.ServerForTest
+	EndLifetime context.CancelFunc
+	Stand       *modeltest.Model
+	Listener    *apitest.RewriteListener
+	Issue       string
 }
 
 func NewRewriteRig(t *testing.T, capabilities []string, rules ...modeltest.Rule) *RewriteRig {
@@ -133,13 +137,17 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 	if options.Clock == nil {
 		options.Clock = clock.Real()
 	}
+	lifetime, endLifetime := context.WithCancel(t.Context())
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second, Clock: options.Clock, Settle: options.Settle, Relay: true,
 		defineBound: options.DefineBound, Logger: options.Logger, BuildCommit: options.BuildCommit,
-		TestHooks: options.TestHooks,
+		TestHooks:       options.TestHooks,
+		Lifetime:        lifetime,
+		DocsTestOptions: options.DocsTestOptions,
+		Metrics:         options.Metrics, Tracer: options.Tracer,
 	})
-	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
+	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, EndLifetime: endLifetime, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
 	return rig
 }
@@ -162,13 +170,13 @@ func (rig *RewriteRig) Ask(question string, options ...map[string]string) string
 	}](rig.T, response).ID
 }
 
-func (rig *RewriteRig) Rewrite(id string) api.AskRewriteAnswerForTest {
+func (rig *RewriteRig) Rewrite(id string) askroutes.AskRewriteAnswer {
 	rig.T.Helper()
-	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
+	response := rig.RewriteWithout(id)
 	if response.Code != http.StatusAccepted {
 		rig.T.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.AskRewriteAnswerForTest](rig.T, response)
+	return apitest.DecodeBody[askroutes.AskRewriteAnswer](rig.T, response)
 }
 
 func (rig *RewriteRig) WaitRewrite(id, state string) string {
@@ -308,7 +316,7 @@ func (rig *RewriteRig) UploadBlock(markdown string) string {
 		rig.T.Fatalf("the document with a decision block: %d %s", response.Code, response.Body.String())
 	}
 	var askID string
-	apitest.PollUntil(rig.T, 20*time.Second, "the decision block's ask", func() bool {
+	apitest.WaitUntil(rig.T, "the decision block's ask", func() bool {
 		return rig.Database.Pool.QueryRow(context.Background(), `
 			select id::text from asks where block_id is not null and issue_key = $1`, rig.Issue).Scan(&askID) == nil
 	})
@@ -347,28 +355,28 @@ func (rig *RewriteRig) AsksOfDeletableDocuments() []apitest.DeletedAskSubject {
 	}
 }
 
-func (rig *RewriteRig) Define(login string, body map[string]any) core.DefinitionReadForTest {
+func (rig *RewriteRig) Define(login string, body map[string]any) graphkit.DefinitionReadForTest {
 	rig.T.Helper()
-	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/definitions", body, login)
+	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v2/definitions", body, login)
 	if response.Code != http.StatusCreated {
 		rig.T.Fatalf("%s's Define: %d %s", login, response.Code, response.Body.String())
 	}
-	return rig.CompletedDefinition(login, apitest.DecodeBody[core.DefinitionReadForTest](rig.T, response))
+	return rig.CompletedDefinition(login, apitest.DecodeBody[graphkit.DefinitionReadForTest](rig.T, response))
 }
 
-func (rig *RewriteRig) CompletedDefinition(login string, read core.DefinitionReadForTest) core.DefinitionReadForTest {
+func (rig *RewriteRig) CompletedDefinition(login string, read graphkit.DefinitionReadForTest) graphkit.DefinitionReadForTest {
 	rig.T.Helper()
-	if read.State != core.DefinitionDefiningForTest {
+	if read.State != graphkit.DefinitionDefiningForTest {
 		return read
 	}
-	target := "/api/v1/definitions/" + read.ID
-	return testwait.Until(rig.T, "the completed Define (as last read)", func() (core.DefinitionReadForTest, bool) {
+	target := "/api/v2/definitions/" + read.ID
+	return testwait.Until(rig.T, "the completed Define (as last read)", func() (graphkit.DefinitionReadForTest, bool) {
 		response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodGet, target, nil, login)
 		if response.Code != http.StatusOK {
 			rig.T.Fatalf("read Define: %d %s", response.Code, response.Body)
 		}
-		read := apitest.DecodeBody[core.DefinitionReadForTest](rig.T, response)
-		return read, read.State != core.DefinitionDefiningForTest
+		read := apitest.DecodeBody[graphkit.DefinitionReadForTest](rig.T, response)
+		return read, read.State != graphkit.DefinitionDefiningForTest
 	})
 }
 
@@ -392,14 +400,14 @@ func (rig *RewriteRig) DefinitionFrames(id string) []apitest.ListenerFrame {
 	return frames
 }
 
-func (rig *RewriteRig) DefineAsks(body map[string]any) (core.DefinitionReadForTest, bool) {
+func (rig *RewriteRig) DefineAsks(body map[string]any) (graphkit.DefinitionReadForTest, bool) {
 	rig.T.Helper()
 	defined := rig.Define("alice", body)
 	frames := rig.DefinitionFrames(defined.ID)
 	switch agent := defined.Agent; {
-	case agent.State == core.DefinitionAgentWaitingForTest && agent.Session == apitest.AskWriter && agent.Question != "" && len(frames) == 1:
+	case agent.State == graphkit.DefinitionAgentWaitingForTest && agent.Session == apitest.AskWriter && agent.Question != "" && len(frames) == 1:
 		return defined, true
-	case agent.State == core.DefinitionAgentNoneForTest && agent.Session == "" && agent.Question == "" && len(frames) == 0:
+	case agent.State == graphkit.DefinitionAgentNoneForTest && agent.Session == "" && agent.Question == "" && len(frames) == 0:
 		return defined, false
 	}
 	rig.T.Fatalf("alice's Define of %v: agent %+v and frames %+v, want a side question sent or none at all", body, defined.Agent, frames)
@@ -423,7 +431,7 @@ func (rig *RewriteRig) BlockDocument(id string) (string, int) {
 		rig.T.Fatal(err)
 	}
 	var version int
-	apitest.PollUntil(rig.T, 20*time.Second, "a version of the decision block's document that holds the block", func() bool {
+	apitest.WaitUntil(rig.T, "a version of the decision block's document that holds the block", func() bool {
 		var markdown string
 		return rig.Database.Pool.QueryRow(context.Background(), `
 			select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`,

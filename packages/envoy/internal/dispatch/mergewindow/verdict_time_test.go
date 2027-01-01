@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -304,12 +303,17 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 	}
 }
 
+const verdictTimePRCount = 700
+
 func verdictTimeNumbers() []int {
-	numbers := make([]int, 700)
+	numbers := make([]int, verdictTimePRCount)
 	for i := range numbers {
 		numbers[i] = i + 1
 	}
 	return numbers
+}
+func verdictTimeIntakeNumbers(numbers []int) []int {
+	return append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
 }
 
 func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.T) {
@@ -320,8 +324,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	)
 	numbers := verdictTimeNumbers()
 	t.Run("cold_without_statistics", func(t *testing.T) {
-		cold := append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
-		runVerdictTime(t, cold, true, steadyBound, steadyPace, eventWork{passes: 2, blocks: 12_000, rows: 25_000})
+		runVerdictTime(t, verdictTimeIntakeNumbers(numbers), true, steadyBound, steadyPace, eventWork{passes: 2, blocks: 12_000, rows: 25_000})
 	})
 	t.Run("warm_700", func(t *testing.T) {
 		runVerdictTime(t, numbers, false, steadyBound, steadyPace, eventWork{passes: 2, blocks: 90_000, rows: 70_000})
@@ -354,6 +357,10 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
 	began := time.Now()
+	var seed *verdictSeed
+	if open == verdictTimePRCount {
+		seed = newVerdictSeed(t, r.h, verdictTimeIntakeNumbers(numbers))
+	}
 	heads := make([]string, 0, open)
 	for _, n := range numbers {
 		head := fmt.Sprintf("%040x", n)
@@ -365,14 +372,28 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		}
 		heads = append(heads, head)
 		worker.head(head, n)
+		if seed != nil && !seed.intake[n] {
+			r.h.OpenOnGitHub(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main", mergewindowtest.Repo)
+			r.h.CI.Failed(head)
+			seed.bulk = append(seed.bulk, n)
+			continue
+		}
 		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
 		r.h.Settle(n, head)
-		r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
-			p.Mergeable = mergewindow.MergeableYes
-			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
-		})
+		submittedAt := time.Now().UTC()
+		setVerdictApproval(r.h, n, head, submittedAt)
+		if seed != nil && n == seed.reference {
+			seed.approvedAt = submittedAt
+		}
+	}
+	if seed != nil {
+		seed.fill(t, numbers)
+		seed.requireEqual(t, numbers)
 	}
 	r.h.Reconcile()
+	if seed != nil {
+		seed.requireReconciled(t, numbers)
+	}
 	if !cold {
 		r.h.Exec("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
@@ -441,17 +462,12 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
-	worker.push(pushed, 350, pushDelay, 2*(open-1))
+	worker.push(pushed, 350, pushDelay, open-1)
 	t.Logf("push worker delay: %v per conflict question", pushDelay)
 	statements.startEvent()
 	pushedAt := windowClock.Now().UTC()
 	r.h.Push(350, pushed)
-	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
-		"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "350", "head_sha": pushed,
-		"updated_at": pushedAt.Format(time.RFC3339Nano),
-	}, nil, ""); err != nil {
-		t.Fatalf("journal the push of #350: %v", err)
-	}
+	r.h.JournalPush(350, pushed, pushedAt)
 	event, eventAt := requireDecidedWithin(t, r, worker, windowClock, pushedAt, journalChanged, "the push of #350", "push", pushed, since, bound)
 	requireEventAt(t, "the push of #350", eventAt, pushedAt)
 	mostForPush := most

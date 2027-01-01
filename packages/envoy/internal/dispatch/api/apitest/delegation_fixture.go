@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -24,6 +25,21 @@ func ServeDelegationForTest(options *ciphertoken.Options) {
 	if field.IsValid() && field.CanSet() && field.Kind() == reflect.Bool {
 		field.SetBool(true)
 	}
+}
+
+func DelegationWireAnswer(t *testing.T, jkt, session string) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"active": true, "sub": session, "session": session,
+		"act":    map[string]any{"sub": "legion-daemon:ACME"},
+		"person": "alice", "project_scope": "delegated", "projects": []string{"ACME"},
+		"scope": "", "exp": time.Now().Add(time.Hour).Unix(),
+		"client_id": cipheroauth.ExchangeClientID, "jkt": jkt, "valid_for": 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
 }
 
 func DelegationListener(t *testing.T, roles *RoleRouteListener) (string, *atomic.Int64) {

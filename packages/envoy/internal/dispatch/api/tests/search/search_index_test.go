@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,7 +35,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	})
 	deps.Store = database
 	ctx := context.Background()
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "cached meaning", Project: "CACHE", Limit: 5, Viewer: apitest.EveryProjectViewer})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "cached meaning", Project: "CACHE", Limit: 5, Viewer: apitest.EveryProjectViewer})
 	arguments := testserver.PresentMeaningArguments(t, ctx, database, parameters, apitest.QueryVector(), (&apitest.FakeEmbedder{}).Identity())
 	tx, err := api.ServerBeginMeaningScanForTest(testserver.DirectServer(deps), ctx)
 	if err != nil {
@@ -42,7 +43,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	const prepared = "meaning_value_aware_cache"
-	if _, err := tx.Conn().Prepare(ctx, prepared, core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)))); err != nil {
+	if _, err := store.ConnForTest(tx).Prepare(ctx, prepared, searchkit.SearchStatementsMeaningScopedForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0)))); err != nil {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(apitest.QueryVector())
@@ -54,7 +55,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
 	for execution := 1; execution <= 6; execution++ {
 		var raw []byte
-		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+		if err := store.ConnForTest(tx).QueryRow(ctx, explain).Scan(&raw); err != nil {
 			t.Fatalf("execution %d: %v", execution, err)
 		}
 		explaintest.OnePlan(t, raw)
@@ -77,7 +78,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if restored != "force_generic_plan" {
 		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
 	}
-	keyword, err := api.ServerBeginKeywordReadForTest(testserver.DirectServer(deps), ctx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), 15*time.Second)
+	keyword, err := api.ServerBeginKeywordReadForTest(testserver.DirectServer(deps), ctx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), 15*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +86,17 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if err := keyword.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
 		t.Fatal(err)
 	}
+	if restored != "force_custom_plan" {
+		t.Fatalf("keyword plan policy = %q, want force_custom_plan, so the BM25 read is planned for its values", restored)
+	}
+	if err := keyword.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
 	if restored != "force_generic_plan" {
-		t.Fatalf("keyword plan policy = %q, want its unchanged force_generic_plan", restored)
+		t.Fatalf("pooled plan policy after the keyword read = %q, want its original force_generic_plan", restored)
 	}
 }
 
@@ -103,7 +113,7 @@ r as (select 'document'::text as kind, '00000000-0000-4000-8000-000000000001'::t
 txt as (select '` + text + `'::text as text),
 src as (select txt.text from txt)
 select origin.text, $3::timestamptz from q cross join r cross join txt cross join src
-` + core.SearchOriginLateralForTest(0)
+` + searchkit.SearchOriginLateralForTest(0)
 	cut := asof.CutAt(time.Unix(1700000000, 0))
 	for _, atCut := range []bool{false, true} {
 		ctx := t.Context()
@@ -111,10 +121,10 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 			ctx = asof.WithCut(ctx, cut)
 		}
 		for _, trees := range []bool{false, true} {
-			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Trees: trees, Viewer: apitest.EveryProjectViewer})
-			keyword := core.SearchQueryArgumentsForTest(ctx, parameters)
-			meaning := core.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "origin-test")
-			for _, arguments := range [][]any{keyword[core.SearchSeenParamForTest:], meaning[core.SearchMeaningSeenParamForTest:]} {
+			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Trees: trees, Viewer: apitest.EveryProjectViewer})
+			keyword := searchkit.SearchQueryArgumentsForTest(ctx, parameters)
+			meaning := searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "origin-test")
+			for _, arguments := range [][]any{keyword[searchkit.SearchSeenParamForTest:], meaning[searchkit.SearchMeaningSeenParamForTest:]} {
 				var source *string
 				var readCut *time.Time
 				if err := database.Pool.QueryRow(t.Context(), statement, arguments...).Scan(&source, &readCut); err != nil {
@@ -131,7 +141,7 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 	}
 }
 
-func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database *store.Store, write func()) {
+func withEmbeddingsGraphsBuiltAfter(t testing.TB, ctx context.Context, database *store.Store, write func()) {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname, pg_get_indexdef(c.oid)
@@ -177,31 +187,14 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 	}
 }
 
-func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.Store, action string, triggers ...string) {
+func setTableTriggers(t testing.TB, ctx context.Context, database *store.Store, table, action string, triggers ...string) {
 	t.Helper()
 	actions := make([]string, len(triggers))
 	for at, trigger := range triggers {
 		actions[at] = action + " trigger " + trigger
 	}
-	if _, err := database.Pool.Exec(ctx, "alter table public.embeddings "+strings.Join(actions, ", ")); err != nil {
-		t.Fatalf("%s the triggers %s of embeddings: %v", action, strings.Join(triggers, ", "), err)
-	}
-}
-
-func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
-		set kind = '', id = '', done = false, paused = false, requires_backup = false, backup_ref = null`); err != nil {
-		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)
-	}
-	for {
-		batch, err := database.FillMeaningVectorsBatch(ctx)
-		if err != nil {
-			t.Fatalf("fill meaning_vectors: %v", err)
-		}
-		if batch.Done {
-			return
-		}
+	if _, err := database.Pool.Exec(ctx, "alter table public."+table+" "+strings.Join(actions, ", ")); err != nil {
+		t.Fatalf("%s the triggers %s of %s: %v", action, strings.Join(triggers, ", "), table, err)
 	}
 }
 

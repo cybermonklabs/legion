@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -8,12 +7,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -29,16 +30,20 @@ const ciLaneUsage = `usage: envoy-dispatch ci-lane status
        envoy-dispatch ci-lane serve --generation N
        envoy-dispatch ci-lane legacy
 Records the CI lane's activations and suspensions (docs/site/src/content/docs/dispatch/server/ci-lane.md).
-status prints every recorded control, newest first, and the lane's state.
+status prints every recorded control, newest first, which evidence serves, and the lane's state.
 suspend and activate check the control against the record, publish it for the CI intake, which
 alone applies it, and read back what the intake did with it. N is the latest generation plus one.
 activate's FILE (- for standard input) is the operator's evidence record, JSON: the operator's own
 attestation, from their infrastructure and Kubernetes reads, of every GitHub webhook receiver path
 and its replicas. The command checks only its shape; it cannot check that it is true or complete.
-serve switches CI evidence and disables legacy CI polling after the full backfill of generation N.
-Before serve, verify every Dispatch replica supports this command, and every listener has the
-suite-completeness guard, a running repair reader, and ENVOY_CI_VERIFY off.
-legacy restores the legacy readers and polling without suspending copying or intake.
+serve switches CI evidence and stops the legacy CI reconcile, once the full backfill of generation N
+has read the head of every open pull request and the newest merged commit of each open issue.
+Before serve, verify every Dispatch replica runs a release whose changelog says that the CI verify
+loop goes on after ci-lane serve, and every listener has the suite-completeness guard and a running
+repair reader. Update every listener to a release that may have ENVOY_CI_VERIFY on beside this
+Dispatch, as ci-lane.md says, then turn it on where it is off: the loop that answers it runs in both
+modes. Before a roll back to an older release, run legacy.
+legacy restores the legacy readers and the CI reconcile without suspending copying or intake.
 Opens DATABASE_URL, and for suspend and activate NATS as the server does.
 Exit codes: 0 applied (or already applied), 1 a failure before anything was published, 2 refused
 before anything was published, 3 published and not applied, or not known to be applied.
@@ -49,10 +54,10 @@ const ciLaneWait = 2 * time.Minute
 const ciLanePoll = 200 * time.Millisecond
 
 func ciLane(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
-	return runCILane(ctx, args, env, os.Stdin, out, errOut, nil)
+	return runCILane(ctx, args, env, os.Stdin, out, errOut, ciLaneHooks{}, slog.Default())
 }
 
-func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func()) int {
+func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, hooks ciLaneHooks, natsLog *slog.Logger) int {
 	if len(args) == 0 {
 		fmt.Fprint(errOut, ciLaneUsage)
 		return 2
@@ -61,7 +66,7 @@ func runCILane(ctx context.Context, args []string, env settingValues, stdin io.R
 	case "status":
 		return ciLaneStatus(ctx, args[1:], env, out, errOut)
 	case contracts.LaneSuspend, contracts.LaneActivate:
-		return ciLaneControl(ctx, args[0], args[1:], env, stdin, out, errOut, beforePublish)
+		return ciLaneControl(ctx, args[0], args[1:], env, stdin, out, errOut, hooks, natsLog)
 	case "serve", "legacy":
 		return ciLaneServing(ctx, args[0], args[1:], env, out, errOut)
 	}
@@ -94,12 +99,16 @@ func ciLaneServing(ctx context.Context, op string, args []string, env settingVal
 		}
 		return 1
 	}
-	if event {
-		fmt.Fprintf(out, "ci-lane: serving stored CI evidence from activation %d\n", generation)
-	} else {
-		fmt.Fprintln(out, "ci-lane: serving legacy CI evidence")
-	}
+	writeServing(out, event, generation)
 	return 0
+}
+
+func writeServing(out io.Writer, stored bool, generation int64) {
+	if stored {
+		fmt.Fprintf(out, "ci-lane: serving stored CI evidence from activation %d\n", generation)
+		return
+	}
+	fmt.Fprintln(out, "ci-lane: serving legacy CI evidence")
 }
 
 type laneControlRow struct {
@@ -149,7 +158,7 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 		return 1
 	}
 	defer rows.Close()
-	state := "not active"
+	state, newest := "not active", int64(0)
 	for first := true; rows.Next(); first = false {
 		var row laneControlRow
 		var recordedAt time.Time
@@ -163,6 +172,7 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 		if !first {
 			continue
 		}
+		newest = row.generation
 		if row.op == contracts.LaneActivate {
 			state = fmt.Sprintf("active since generation %d", row.generation)
 		} else {
@@ -173,6 +183,12 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 		fmt.Fprintf(errOut, "ci-lane status: read ci_lane_controls: %v\n", err)
 		return 1
 	}
+	stored, err := cievents.Serving(ctx, database.Pool)
+	if err != nil {
+		fmt.Fprintf(errOut, "ci-lane status: read which evidence serves: %v\n", err)
+		return 1
+	}
+	writeServing(out, stored, newest)
 	fmt.Fprintf(out, "ci-lane: %s\n", state)
 	return 0
 }
@@ -193,7 +209,7 @@ func (r laneReport) done(code int, format string, args ...any) int {
 	return code
 }
 
-func ciLaneControl(ctx context.Context, op string, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func()) int {
+func ciLaneControl(ctx context.Context, op string, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, hooks ciLaneHooks, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("ci-lane "+op, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
@@ -267,7 +283,7 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 		fmt.Fprintf(errOut, "ci-lane %s: %v\n", op, err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), credential, bus.WithName("dispatch-ci-lane"))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), credential, bus.WithName("dispatch-ci-lane"), bus.WithLogger(natsLog))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-lane %s: connect NATS: %v\n", op, err)
 		return 1
@@ -283,9 +299,7 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 		fmt.Fprintf(errOut, "ci-lane %s: %v\n", op, err)
 		return 1
 	}
-	if beforePublish != nil {
-		beforePublish()
-	}
+	hooks.runBeforePublish()
 	ack, err := natsClient.PublishStoredAck(ctx, envelope.Topic, envelope, control.MessageID())
 	if err != nil {
 		return report.done(3, "the stream did not acknowledge the publish, which it may still hold; run ci-lane status, then this command again: %v", err)
@@ -396,12 +410,8 @@ func readBackLaneControl(ctx context.Context, q store.Queryer, report laneReport
 		case !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil:
 			readErr = fmt.Errorf("read ci_lane_controls: %w", err)
 		}
-		timer := time.NewTimer(ciLanePoll)
-		select {
-		case <-timer.C:
+		if clock.Real().Sleep(ctx, ciLanePoll) == nil {
 			continue
-		case <-ctx.Done():
-			timer.Stop()
 		}
 		if other != nil {
 			return report.done(3, "not applied: %s holds another request, and the CI intake has not parked this one within %s", other, wait)

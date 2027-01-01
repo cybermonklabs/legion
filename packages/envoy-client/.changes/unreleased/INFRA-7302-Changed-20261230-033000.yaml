@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  `dispatch search` for only an issue key, whose pages reach every item that Dispatch counted, says
-  that the pages reach the first 1000 of the 1000+ where the count stopped at its cap. It no longer
-  names the limit of 100 matches for each kind there, which holds only for a search of texts.
-time: 2026-12-30T03:30:00Z
-custom:
-    Issue: INFRA-7302

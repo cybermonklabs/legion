@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Two writes that met in the database could end one of them with `500 INTERNAL`, although sending it again would have worked. Dispatch now runs such a write again itself, up to three attempts in all, as long as nothing of it was stored. When no further attempt can run, the answer is `503 WRITE_CONFLICT` with `Retry-After: 1`: nothing was stored, so send the same request again. A write that had already stored a part of its work is not run again. A status change of several issues and the reversal of a command then answer `503 WRITE_CONFLICT` too: what they had changed stays, and they finish the rest when you send them again. Other such writes answer as before. On `/metrics`, `envoy_dispatch_write_attempts_retried_total` counts the attempts that ran again and `envoy_dispatch_write_conflicts_total` counts the `WRITE_CONFLICT` answers, each by route.
+time: 2026-12-29T15:20:00Z
+custom:
+  Issue: INFRA-7304

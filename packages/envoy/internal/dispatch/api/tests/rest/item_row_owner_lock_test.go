@@ -14,7 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -40,50 +41,50 @@ func (c itemRowLockCase) Writer() string { return c.file + " " + c.function }
 var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
-		file:     "internal/dispatch/api/comment_create.go",
-		function: "writeComment",
+		file:     "internal/dispatch/api/core/conversationkit/comment_create.go",
+		function: "WriteComment",
 		ready:    readyCommentCreate,
 	},
 	{
 		name:     "the comment edit route",
-		file:     "internal/dispatch/api/comment_actions.go",
+		file:     "internal/dispatch/api/conversations/comment_actions.go",
 		function: "editCommentAs",
 		ready:    readyCommentEdit,
 	},
 	{
 		name:     "the comment resolve route",
-		file:     "internal/dispatch/api/comment_actions.go",
-		function: "commentActionAs",
+		file:     "internal/dispatch/api/conversations/comment_actions.go",
+		function: "commentActionUnderSchema",
 		ready:    readyCommentResolve,
 	},
 	{
 		name:     "the comment reopen route",
-		file:     "internal/dispatch/api/comment_actions.go",
+		file:     "internal/dispatch/api/conversations/comment_actions.go",
 		function: "reopenCommentAs",
 		ready:    readyCommentReopen,
 	},
 	{
 		name:     "the comment delete route",
-		file:     "internal/dispatch/api/post_history.go",
+		file:     "internal/dispatch/api/conversations/post_history.go",
 		function: "clearDeletedPostBody",
 		ready:    readyCommentDelete,
 	},
 	{
 		name:     "the mention reply route",
-		file:     "internal/dispatch/api/comment_delivery.go",
+		file:     "internal/dispatch/api/conversations/comment_delivery_reply.go",
 		function: "answerCommentDelivery",
 		ready:    readyCommentReply,
 	},
 	{
 		name:     "the ask create route",
-		file:     "internal/dispatch/api/asks.go",
-		function: "openAsk",
+		file:     "internal/dispatch/asks/open.go",
+		function: "Open",
 		ready:    readyAskCreate,
 	},
 	{
 		name:     "the ask edit route",
-		file:     "internal/dispatch/api/asks.go",
-		function: "writeAskEdit",
+		file:     "internal/dispatch/asks/reword.go",
+		function: "Reword",
 		ready:    readyAskEdit,
 	},
 	{
@@ -94,51 +95,51 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the ask hand-on route",
-		file:     "internal/dispatch/api/ask_asked_of.go",
-		function: "handAskOn",
+		file:     "internal/dispatch/asks/handto.go",
+		function: "HandTo",
 		ready:    readyAskHandOn,
 	},
 	{
 		name:     "the approval request route",
-		file:     "internal/dispatch/api/reviews.go",
-		function: "openApprovalAsk",
+		file:     "internal/dispatch/asks/open.go",
+		function: "Open",
 		ready:    readyApprovalRequest,
 	},
 	{
 		name:     "the approval hand-back",
-		file:     "internal/dispatch/api/reviews.go",
-		function: "handBackApprovalAsk",
+		file:     "internal/dispatch/asks/approval.go",
+		function: "HandBack",
 		ready:    readyApprovalHandBack,
 	},
 	{
 		name:     "the issue message route",
-		file:     "internal/dispatch/api/messages.go",
-		function: "createStoredMessage",
+		file:     "internal/dispatch/api/core/conversationkit/messages.go",
+		function: "PrepareStoredMessage",
 		ready:    readyIssueMessage,
 	},
 	{
 		name:     "the task workflow notice",
-		file:     "internal/dispatch/api/task_dependent_notices.go",
-		function: "appendTaskNoticeMessages",
+		file:     "internal/dispatch/api/core/legionkit/task_dependent_notices.go",
+		function: "AppendTaskNoticeMessages",
 		ready:    readyTaskWorkflowNotice,
 	},
 	{
 		name:     "the issue message edit route",
-		file:     "internal/dispatch/api/message_corrections.go",
+		file:     "internal/dispatch/api/conversations/message_corrections.go",
 		function: "editMessageAs",
 		ready:    readyMessageEdit,
 	},
 	{
 		name:     "the session reply route",
-		file:     "internal/dispatch/api/message_delivery.go",
+		file:     "internal/dispatch/api/conversations/message_delivery.go",
 		function: "insertSessionReply",
 		ready:    readySessionReply,
 	},
 	{
-		name:     "the anchor-block backfill",
+		name:     "the anchor artifact spelling fill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
-		function: "backfillAnchorBlock",
-		ready:    readyAnchorBlockBackfill,
+		function: "respellAnchorArtifact",
+		ready:    readyAnchorArtifactSpellingFill,
 	},
 }
 
@@ -278,13 +279,13 @@ func TestCurrentResolveAndLabelWritesTakeNoReadPhaseIssueRowLock(t *testing.T) {
 							where id = $2::uuid and xmax::text = a.backend_xid::text
 						)
 					from pg_stat_activity a where a.pid = $1
-				`, write.Pid, comment.ID).Scan(&statement, &state, &waitType, &waitEvent, &xid,
+				`, write.Pid(), comment.ID).Scan(&statement, &state, &waitType, &waitEvent, &xid,
 					&direct, &rowWait, &commentWritten); err != nil {
 					t.Fatalf("read %s's active wait before releasing its blocker: %v", name, err)
 				}
 				rig := testserver.StoreWriterRig{Database: fixture.Database}
-				held := rig.LocksHeld(t, t.Context(), write.Pid)
-				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.Pid)
+				held := rig.LocksHeld(t, t.Context(), write.Pid())
+				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.Pid())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -641,7 +642,7 @@ func readyTaskWorkflowNotice(t *testing.T) apitest.LockedItemWrite {
 		Writes:   "the issue's task notice message",
 		Call: func() string {
 			appended, err = testserver.WriteTaskNoticeBatch(t.Context(), database, fixture.Deps.Events, &fixture.IssueKey,
-				graphstore.LatestEvent, []api.TaskNoticeMessageForTest{*api.NewTaskNoticeMessageForTest(api.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
+				graphstore.LatestEvent, []legionkit.TaskNoticeMessageForTest{*legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
 			return fmt.Sprint(err)
 		},
 		Wrote: func(t *testing.T) {
@@ -696,71 +697,57 @@ func readySessionReply(t *testing.T) apitest.LockedItemWrite {
 		}, nil)
 }
 
-const (
-	backfillAnchorQuote = "Target passage"
-	backfillMovedQuote  = "Introduction"
-)
-
-func readyAnchorBlockBackfill(t *testing.T) apitest.LockedItemWrite {
+func readyAnchorArtifactSpellingFill(t *testing.T) apitest.LockedItemWrite {
 	t.Helper()
 	ctx := context.Background()
-	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{Settle: apitest.PastTheRun}, "Anchor block backfill", "Introduction.\n\nTarget passage.\n")
-	comment := apitest.CreateThreadComment(t, fixture.Handler, fixture.IssueKey, map[string]any{
-		"body":   "Please clarify this.",
-		"anchor": map[string]any{"artifact": "spec", "quote": backfillAnchorQuote},
+	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{Settle: apitest.PastTheRun}, "Anchor artifact spelling fill", "Introduction.\n\nTarget passage.\n")
+	created := apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues/"+fixture.IssueKey+"/asks", map[string]any{
+		"question": "Is this passage right?",
+		"anchor":   map[string]any{"artifact": "spec", "quote": "Target passage"},
 	}, "alice")
-	pinned := fixture.AnchorBlockID(t, comment.ID)
-	if pinned == "" {
-		t.Fatal("the anchored comment pinned no block, so the backfill would have nothing to write")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the anchored ask: status=%d body=%s", created.Code, created.Body.String())
 	}
+	askID := apitest.DecodeBody[model.Ask](t, created).ID
+	other := apitest.UploadVersionsTo(t, fixture.Handler, fixture.IssueKey, "other.md", "Another passage.\n")
 	if _, err := fixture.Database.Pool.Exec(ctx,
-		`update comments set anchor = anchor - 'block_id' where id = $1`, comment.ID); err != nil {
-		t.Fatalf("unpin the comment's anchor block: %v", err)
+		`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
+		askID, "{"+fixture.ArtifactID+"}"); err != nil {
+		t.Fatalf("store the ask's document in a legacy spelling: %v", err)
 	}
 
 	service, pid := oneConnectionDocs(t, fixture.Deps)
-	var report docs.AnchorBlockBackfill
-	var backfillErr error
+	var rewritten int64
+	var fillErr error
 	return apitest.LockedItemWrite{
 		Database: fixture.Database,
 		Owner:    store.IssueOwner(fixture.IssueKey),
 		Pid:      pid,
-		Writes:   "the comment anchor it pins",
+		Writes:   "the ask anchor it respells",
 		Call: func() string {
-			report, backfillErr = service.BackfillAnchorBlocks(ctx)
-			return fmt.Sprintf("%+v with error %v", report, backfillErr)
+			rewritten, fillErr = service.FillAnchorArtifactSpellings(ctx)
+			return fmt.Sprintf("%d row(s) with error %v", rewritten, fillErr)
 		},
 		Meanwhile: func(t *testing.T, holder pgx.Tx) {
-			if _, err := holder.Exec(ctx, `
-				update comments set anchor = jsonb_set(anchor, '{quote}', to_jsonb($2::text), true)
-				where id = $1
-			`, comment.ID, backfillMovedQuote); err != nil {
-				t.Fatalf("move the anchor's quote while the backfill waits: %v", err)
+			if _, err := holder.Exec(ctx,
+				`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
+				askID, "{"+other+"}"); err != nil {
+				t.Fatalf("re-anchor the ask to the other document while the fill waits: %v", err)
 			}
 		},
 		Wrote: func(t *testing.T) {
-			if backfillErr != nil {
-				t.Fatalf("backfill the anchor blocks once the lock was released: %v", backfillErr)
+			if fillErr != nil {
+				t.Fatalf("run the anchor artifact spelling fill once the lock was released: %v", fillErr)
 			}
-			if report.Comments != 1 {
-				t.Fatalf("the backfill pinned %+v, want the one comment this fixture unpinned", report)
+			if rewritten != 1 {
+				t.Fatalf("the fill rewrote %d row(s), want the one ask this fixture spelled in a legacy form", rewritten)
 			}
-			moved, err := service.BlockForQuote(ctx, fixture.ArtifactID, backfillMovedQuote)
-			if err != nil {
-				t.Fatalf("resolve the block of the quote the anchor was moved to: %v", err)
-			}
-			if moved == pinned {
-				t.Fatalf("both quotes of this row's document resolve to block %s, so the row cannot "+
-					"tell the anchor the backfill read under the lock from the one it read before it",
-					moved)
-			}
-			if blockID := fixture.AnchorBlockID(t, comment.ID); blockID != moved {
-				t.Fatalf("the comment's block_id = %q, want %q, the block of the quote the anchor held "+
-					"when the backfill was let through: %q is the block of the quote it held before "+
-					"this test's holder moved it, so the backfill read the anchor before it took the "+
-					"row's owner lock and pinned a block for a quote the row no longer carries. Take "+
-					"the owner's lock (refs.LockItemOwner) first and re-read the anchor under it "+
-					"(backfillAnchorBlock).", blockID, moved, pinned)
+			if held := fixture.AskAnchorArtifactID(t, askID); held != other {
+				t.Fatalf("the ask's anchor names %q, want %q, the canonical id of the document the "+
+					"holder re-anchored it to: %q is the spec's, the document the anchor named before "+
+					"the holder moved it, so the fill read the anchor before it took the row's owner "+
+					"lock and moved the ask back. Take the owner's lock (refs.LockItemOwner) first and "+
+					"re-read the anchor under it (respellAnchorArtifact).", held, other, fixture.ArtifactID)
 			}
 		},
 	}
@@ -775,7 +762,7 @@ func decodeApprovalAskID(t *testing.T, answer *httptest.ResponseRecorder) string
 	}](t, answer).Ask.ID
 }
 
-func oneConnectionDocs(t *testing.T, deps core.Deps) (*docs.Service, uint32) {
+func oneConnectionDocs(t *testing.T, deps core.Deps) (*docs.Service, storetest.CurrentPID) {
 	t.Helper()
 	callStore, pid := testserver.OneConnectionStore(t, deps)
 	service := docs.New(docs.Deps{

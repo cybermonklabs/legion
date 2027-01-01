@@ -43,7 +43,7 @@ type healthAnswer struct {
 	body listenerwire.Health
 }
 
-func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
+func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[startingListener], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	var ready firstReadiness
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), healthzDeadline)
@@ -74,7 +74,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets,
 	}
 }
 
-func startingHealth(ctx context.Context, starting *atomic.Pointer[bus.Client]) healthAnswer {
+func startingHealth(ctx context.Context, starting *atomic.Pointer[startingListener]) healthAnswer {
 	if starting != nil {
 		ctx, cancel := context.WithTimeout(ctx, healthzBudget)
 		defer cancel()
@@ -90,6 +90,13 @@ func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
 		return nil
 	}
 	return d.consumers.consumers.SelectionHealth(ctx)
+}
+
+func sessionNamingMode(d *listenerDeps) consumernames.Mode {
+	if d.consumers != nil && d.consumers.consumers != nil && d.consumers.consumers.Fresh() {
+		return consumernames.ModeFresh
+	}
+	return consumernames.ModeFixed
 }
 
 type firstReadiness struct {
@@ -115,7 +122,7 @@ func (f *firstReadiness) hold(ctx context.Context, d *listenerDeps, answer healt
 	})
 	held := listenerwire.Health{Status: listenerwire.HealthStarting}
 	selection := latched(&f.selection, func() bool {
-		unadmitted := selectionUnadmitted(ctx, d.client)
+		unadmitted := selectionUnadmitted(ctx, d)
 		if unadmitted != nil {
 			held = *unadmitted
 		}
@@ -134,19 +141,16 @@ func (f *firstReadiness) hold(ctx context.Context, d *listenerDeps, answer healt
 	return healthAnswer{http.StatusServiceUnavailable, held}
 }
 
-func selectionUnadmitted(ctx context.Context, client *bus.Client) *listenerwire.Health {
-	if client.ConsumerNames() != consumernames.ModeFresh {
+func selectionUnadmitted(ctx context.Context, d *listenerDeps) *listenerwire.Health {
+	if sessionNamingMode(d) != consumernames.ModeFresh {
 		return nil
 	}
-	state, err := client.SelectionStore().State(ctx)
-	if err == nil {
-		err = consumernames.Admit(state)
-	}
-	if err == nil {
-		return nil
-	}
-	if refused := startingSelectionHealth(ctx, client); refused != nil {
+	state, err := d.consumers.consumers.SelectionState(ctx)
+	if refused := selectionStateHealth(state, err); refused != nil {
 		return refused
+	}
+	if err == nil {
+		return nil
 	}
 	return &listenerwire.Health{
 		Status: listenerwire.HealthStarting,
@@ -209,7 +213,7 @@ func runningHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets
 				errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, bus.ErrRequestLostWithConnection))
 		}
 	}
-	response := listenerwire.Health{Status: listenerwire.HealthHealthy, ConsumerNames: string(d.client.ConsumerNames()), SessionCache: sessionHealthFields(d.sessions)}
+	response := listenerwire.Health{Status: listenerwire.HealthHealthy, ConsumerNames: string(sessionNamingMode(d)), SessionCache: sessionHealthFields(d.sessions)}
 	if d.ciStore == nil {
 		response.CICache = "not_applicable"
 	}
@@ -266,12 +270,12 @@ func receiveHealth(ctx context.Context, response listenerwire.Health, d *listene
 		}
 		return unhealthy(inactive)
 	}
-	consumerInfo, err := durableInfo(ctx, d.client, d.receiver.consumer)
+	consumerInfo, counting, err := durableInfoCounted(ctx, d.client, d.receiver.consumer)
 	if err == nil && !boundHere(report, consumerInfo) {
 		if waitErr := d.clk().Sleep(ctx, durableProbeConfirm); waitErr != nil {
 			return dependencyHealth("durable consumer", waitErr, true)
 		}
-		consumerInfo, err = durableInfo(ctx, d.client, d.receiver.consumer)
+		consumerInfo, counting, err = durableInfoCounted(ctx, d.client, d.receiver.consumer)
 	}
 	if report = d.receiver.report(); report.State != receiveActive {
 		return standbyHealth(ctx, response, report, d, held)
@@ -286,8 +290,8 @@ func receiveHealth(ctx context.Context, response listenerwire.Health, d *listene
 	var unknown listenerwire.Health
 	if err != nil {
 		unknown = listenerwire.Health{ConsumerNames: "UNKNOWN", ConsumerNamesUnknown: fmt.Sprintf(
-			"the durable consumer's read failed, so the %s naming mode this process runs is unconfirmed on the server: %v",
-			d.client.ConsumerNames(), err)}
+			"the durable consumer's read failed; this process runs %s session consumer names: %v",
+			sessionNamingMode(d), err)}
 		response.ConsumerNames, response.ConsumerNamesUnknown = unknown.ConsumerNames, unknown.ConsumerNamesUnknown
 	}
 	switch {
@@ -299,7 +303,7 @@ func receiveHealth(ctx context.Context, response listenerwire.Health, d *listene
 		carryReport(&response, "durable consumer", err)
 	case !boundHere(report, consumerInfo):
 		return dependencyHealth("durable consumer", errDurableUnbound, true)
-	default:
+	case !counting:
 		response.DurableLag = &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending}
 	}
 	return okAnswer(ctx, response, d, held)
@@ -373,14 +377,14 @@ func okAnswer(ctx context.Context, response listenerwire.Health, d *listenerDeps
 	} else if err := sessionSelectionHealth(ctx, d); err != nil {
 		carryReport(&response, "session consumer selection bucket "+consumernames.SessionBucket, err)
 	}
-	stall, hookErr := d.client.HookStall()
-	if stall < bus.RepairGrace {
-		return healthAnswer{http.StatusOK, response}
+	if stall, hookErr := d.client.HookStall(); stall >= bus.RepairGrace {
+		carryReport(&response, "KV watch rebuild", hookStallError("rebuild", stall, hookErr))
 	}
-	dependency, stalled, extra := hookStallHealth(stall, hookErr)
-	carryReport(&response, dependency, stalled)
-	if extra.Bucket != "" {
-		response.Bucket, response.Key = extra.Bucket, extra.Key
+	if d.consumers != nil && d.consumers.consumers != nil {
+		if stall, readErr := d.consumers.consumers.MarkerStall(); stall >= bus.RepairGrace {
+			carryReport(&response, "cutover marker read", hookStallError("read", stall, readErr))
+			response.Bucket, response.Key = consumernames.SessionBucket, consumernames.SentinelKey
+		}
 	}
 	return healthAnswer{http.StatusOK, response}
 }

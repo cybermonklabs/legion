@@ -20,9 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -69,7 +68,7 @@ var laterPlanSizes = []int{1000, 16000}
 // writes or relays as it found it - no send, no settle, no claim, no renewal of a claim, no
 // adoption - and none of them holds back a row of this build behind it on its lane.
 //
-// The later release's rows are written by SQL, comments_one_owner dropped in the test's own
+// The later release's rows are written by SQL, comments_one_owner_or_session dropped in the test's own
 // database and T-1 routed to s-edited, each with an intent of this build behind it on its lane
 // where it has an intent, and each comment intent of that release on a post with a message side
 // under the message's own key (model.MessageIdempotencyKey), as that release commits it:
@@ -206,7 +205,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		ctx := context.Background()
 		rig := newRelayRig(t, newStandInListener(t, map[string]string{laterDirect: answersStored}, nil))
 		db := rig.database
-		laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+		laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 		seedLaterDirectPost(t, db)
 		thread := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, which the replies answer.", laterCarried)
 		seedLaterRetriedByBoth(t, db, rig, thread, laterTaken, "s-taken, a reply in the moved thread that both builds retried.",
@@ -246,7 +245,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		message := rig.directMessage(t, laterDirect, "s-direct, a message of this build that waits out a back-off.")
 		intent := requireCommittedIntents(t, db, message, 1)[0]
 		laterExec(t, db, "the message's event, published, and its intent, backed off two hours", `
-			with published as (update events set published_at = now() where id = $2)
+			with published as (update event_delivery_state set published_at = now() where id = $2)
 			update delivery_intents
 			set attempt_count = 1, next_attempt_at = now() + interval '2 hours', first_tried_at = now(),
 			    last_error = 'the listener was not up'
@@ -268,7 +267,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	listener := newStandInListener(t, answers, nil)
 	rig := newRelayRig(t, listener)
 	db := rig.database
-	laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	_, keptLanes := streamClient(t)
 	laterExec(t, db, "T-1's route to the session the edit mentions",
 		`update issues set route = $2 where key = $1`, relayIssue, "session:"+laterEdited)
@@ -344,7 +343,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterExec(t, db, "the 73 hours since the message to s-window committed",
 		`update delivery_intents set created_at = now() - interval '73 hours' where id = $1`, windowIntent.ID)
 	laterExec(t, db, "the events of this build's writes, published as a batch beside them left them", `
-		update events set published_at = now() where id = any($1)
+		update event_delivery_state set published_at = now() where id = any($1)
 	`, []int64{
 		eventOfPost(t, db, "message.created", message), eventOfPost(t, db, "message.created", nextMessage),
 		eventOfPost(t, db, "comment.created", comment), eventOfPost(t, db, "message.created", retriedMessage),
@@ -356,7 +355,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	})
 	earlierEvent := eventOfPost(t, db, "message.created", earlier)
 	laterExec(t, db, "the earlier message's event, held unpublished",
-		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
+		`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
 
 	laterPosts := append([]string{direct.post, direct.abandonedPost, carried, claimFree, retried, cast, takenOver, rolled, owedCopy}, named...)
 	laterPosts = append(laterPosts, roleExpiries.carried...)
@@ -381,11 +380,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	outbox := New(deps)
 	outbox.clock = timers
 	atRest := restReading(t, outbox)
-	restingHook := outbox.afterServeWait
-	outbox.afterServeWait = func() {
-		restingHook()
-		holderWaits.Add(1)
-	}
+	addBeforeServeWait(t, outbox, func() { holderWaits.Add(1) })
 	driven := laterOutbox{outbox: outbox, timers: timers, statements: statements, atRest: atRest}
 	ownerLock, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -513,7 +508,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			held, held.LastError)
 	}
 
-	laterExec(t, db, "the earlier message's event, due", `update events set next_attempt_at = now() where id = $1`, earlierEvent)
+	laterExec(t, db, "the earlier message's event, due", `update event_delivery_state set next_attempt_at = now() where id = $1`, earlierEvent)
 	listener.answer(laterFlaky, answersStored)
 	dueIntent(t, db, flakyIntent.ID)
 	lateIntents := map[string]model.DeliveryIntent{
@@ -561,7 +556,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	if publishedAt(t, db, edit) == nil {
 		t.Errorf("the carried post's edit %d is unpublished with the holder at rest, want it published: a copy of it waits", edit)
 	}
-	if topic := contracts.LegacyDispatchIssueSubject(relayIssue, "comment.edited"); !rig.published.tookOn(topic, edit) {
+	if topic := contracts.DispatchIssueSubject("TT", relayIssue, "comment.edited"); !rig.published.tookOn(topic, edit) {
 		t.Errorf("the carried post's edit %d reached no copy on %s", edit, topic)
 	}
 	if !rig.published.tookOn(contracts.LegacyAgentSubject(laterEdited), edit) {
@@ -569,7 +564,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			"release's attempt of the edit's mention can still fail", edit, laterEdited)
 	}
 	var destinations []string
-	if err := db.Pool.QueryRow(ctx, `select published_destinations from events where id = $1`, edit).Scan(&destinations); err != nil {
+	if err := db.Pool.QueryRow(ctx, `select published_destinations from event_delivery where id = $1`, edit).Scan(&destinations); err != nil {
 		t.Fatalf("read where the edit %d went: %v", edit, err)
 	}
 	for _, destination := range destinations {
@@ -815,7 +810,7 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 			}
 			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterPaired: answersStored}, holders))
 			db := rig.database
-			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+			laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 			laterExec(t, db, "T-1's route to s-paired",
 				`update issues set route = $2 where key = $1`, relayIssue, "session:"+laterPaired)
 			if row.role {
@@ -848,14 +843,14 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 			deps.Publisher = publisher
 			if row.lapsed {
 				holder := roleClaimStub{
-					holder: bound, seenAgo: 2 * session.GoneHorizon, windows: roles.Windows{Now: roleRigNow},
+					holder: bound, seenAgo: 2 * roleresolution.GoneHorizon, windows: roleresolution.Windows{Now: roleRigNow},
 				}
 				deps.RoleClaims, deps.Sessions = holder, holder
-				resolved, err := roles.ResolveHolder(context.Background(), deps.RoleClaims, deps.Sessions, mentioned)
+				resolved, err := roleresolution.ResolveHolder(context.Background(), deps.RoleClaims, deps.Sessions, mentioned)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if resolved.State != roles.Lapsed || resolved.Holder != bound {
+				if resolved.State != roleresolution.Lapsed || resolved.Holder != bound {
 					t.Fatalf("the role resolved to state %q and holder %q, want lapsed with holder %q", resolved.State, resolved.Holder, bound)
 				}
 			}

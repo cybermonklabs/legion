@@ -26,22 +26,18 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 		t.Fatalf("approval request before the close = %s waiting on %q, want open waiting on human", before.State, before.WaitingOn)
 	}
 
-	if closed := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{
+	apitest.ChangeIssue(t, f.Handler, f.Issue, map[string]any{
 		"status": "done",
-	}, "alice"); closed.Code != http.StatusOK {
-		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
-	}
+	}, "alice")
 	if err := f.Documents.SettleIssueDocuments(ctx, f.Issue); err != nil {
 		t.Fatalf("settle the closed issue's documents: %v", err)
 	}
 	testserver.AwaitSettled(t, f.Database, f.Spec, f.Copy)
 
 	settled := apitest.ReadIssueDetail(t, f.Handler, f.Issue)
-	if reopened := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{
+	apitest.ChangeIssue(t, f.Handler, f.Issue, map[string]any{
 		"status": "todo", "expected_sequence": settled.LastSeq,
-	}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	}, "alice")
 	if err := f.Documents.SettleIssueDocuments(ctx, f.Issue); err != nil {
 		t.Fatalf("settle the reopened issue's documents: %v", err)
 	}
@@ -56,17 +52,6 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	}
 	if inbox := apitest.InboxAskIDs(t, f.Handler); !slices.Contains(inbox, f.ApprovalAsk) {
 		t.Fatalf("inbox after the reopen's settlement = %v, want the restored approval request %s", inbox, f.ApprovalAsk)
-	}
-}
-
-func requireCarriedTo(t *testing.T, handler http.Handler, artifactID string, from, number int, what string) {
-	t.Helper()
-	read := apitest.ReadApproval(t, handler, artifactID)
-	if read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != number ||
-		read.Approval.Version == nil || *read.Approval.Version != number || read.Approval.By == nil || read.Approval.By.ID != "alice" ||
-		read.Approval.CarriesVersion == nil || *read.Approval.CarriesVersion != from {
-		t.Fatalf("%s: the spec's approval = %s, want approved by alice at version %d, carrying version %d",
-			what, apitest.DescribeApproval(read), number, from)
 	}
 }
 
@@ -96,9 +81,7 @@ func TestAReopenKeepsTheRequestWithThePersonWhenItsVersionDiffersOnlyInTheAskAtt
 	apitest.CloseArtifactIssue(t, handler, issue.Key)
 	settle("the closed issue's spec")
 	seq := apitest.LatestIssueSeq(t, database, issue.Key)
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 	settle("the reopened issue's spec")
 	reopened := apitest.LatestVersion(t, database, spec).Number
 	if _, text := testserver.DocumentTexts(t, handler, spec); reopened <= named || !strings.Contains(text, `#reopen-decision urgency="med" multiple="false"}`) {
@@ -161,9 +144,7 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 			write: func(t *testing.T, c reopenCarryCase) {
 				apitest.CloseArtifactIssue(t, c.handler, c.issue)
 				c.Settle(t, "the closed issue's spec")
-				if reopened := apitest.DispatchRequest(t, c.handler, http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-					t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-				}
+				apitest.ChangeIssue(t, c.handler, c.issue, map[string]string{"status": "todo"}, "alice")
 				c.Settle(t, "the reopened issue's spec")
 			},
 		},
@@ -239,9 +220,7 @@ func TestAReopenWithNoClosedVersionMovesAndCarriesNothing(t *testing.T) {
 		t.Fatalf("the spec is at version %d after the close, want %d: the close left nothing to save", latest, named+1)
 	}
 	seq := apitest.LatestIssueSeq(t, database, issue.Key)
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 	apitest.SettleNow(t, documentService, database, spec, settles)
 	if kinds := apitest.EventKinds(apitest.IssueEventsAfter(t, database, issue.Key, seq)); !slices.Equal(kinds, []string{"ask.opened", "issue.updated"}) {
 		t.Fatalf("the reopen appended %v, want only the restored request's ask.opened and the issue.updated", kinds)
@@ -280,9 +259,7 @@ func TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersio
 	apitest.CloseArtifactIssue(t, handler, issue.Key)
 	apitest.SettleNow(t, documentService, database, spec, settles)
 	seq := apitest.LatestIssueSeq(t, database, issue.Key)
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 	apitest.SettleNow(t, documentService, database, spec, settles)
 	if kinds := apitest.EventKinds(apitest.IssueEventsAfter(t, database, issue.Key, seq)); !slices.Equal(kinds, []string{"issue.updated"}) {
 		t.Fatalf("the reopen appended %v, want only its issue.updated", kinds)
@@ -332,9 +309,7 @@ func TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved(t *testing
 	}
 	apitest.RequireLiveText(t, handler, spec, `#reopen-decision state="resolved"`)
 
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 	if !apitest.DocumentOwesSettlement(t, database, spec) {
 		t.Fatal("the reopen left the spec owing no settlement: this test is for the window before that settlement")
 	}
@@ -348,7 +323,7 @@ func TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved(t *testing
 		t.Fatalf("the reopened issue's settlement left the spec at version %d reading:\n%s\nwant version %d showing the restored decision open, with no state on its opener, the one version the reopen wrote", reopened, written, closed+1)
 	}
 	apitest.RequireLiveText(t, handler, spec, `#reopen-decision state="open"`)
-	requireCarriedTo(t, handler, spec, closed, reopened, "after the reopen's settlement")
+	apitest.RequireCarriedTo(t, handler, spec, closed, reopened, "after the reopen's settlement")
 }
 
 const closeReopenSpec = "Context\n\n" +
@@ -404,9 +379,7 @@ func TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries(t
 		t.Fatalf("approval after the closed issue's settlement = %s, want stale at version %d: a settlement on the closed issue carries nothing", apitest.DescribeApproval(read), approved+1)
 	}
 
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 	settle("the reopened issue's spec")
 	requireVersion("after the reopen", approved+2, "open")
 	read := apitest.ReadApproval(t, handler, spec)
@@ -455,9 +428,7 @@ func TestAReopenCarriesAnApprovalOfAClosedVersionAnotherRendererVersionStored(t 
 		t.Fatalf("the closed issue's settlement left the spec at version %d reading:\n%s\nwant the withdrawn decision resolved", closed, stored)
 	}
 
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, c.issue, map[string]string{"status": "todo"}, "alice")
 	if !apitest.DocumentOwesSettlement(t, database, c.spec) {
 		t.Fatal("the reopen left the spec owing no settlement: this test is for the window before that settlement")
 	}
@@ -497,9 +468,7 @@ func TestAReopenKeepsTheRequestWithThePersonOverATextAnotherRendererVersionStore
 
 	apitest.CloseArtifactIssue(t, handler, c.issue)
 	c.Settle(t, "the closed issue's spec")
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, c.issue, map[string]string{"status": "todo"}, "alice")
 	c.Settle(t, "the reopened issue's spec")
 
 	_, written := testserver.DocumentTexts(t, handler, c.spec)

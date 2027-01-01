@@ -1,17 +1,21 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,6 +27,15 @@ type compactRule struct {
 
 var tailRule = compactRule{}
 
+// heldEditSQL selects the version and the time of the first stored edit that compaction leaves out so that
+// the edits up to the end of the newest version stay apart from it, and no row where nothing is held. Its
+// age stands in the text because readCompaction passes only the document and one argument.
+var heldEditSQL = `
+	select past.version, past.created_at from (` + firstEditPastVersionSQL + `
+	) past
+	where past.created_at >= now() - make_interval(secs => ` + strconv.Itoa(int(compactMaxTailAge/time.Second)) + `)
+		and exists (select 1 from doc_updates kept where kept.artifact_id = $1 and kept.version < past.version)`
+
 func (r compactRule) foldPointSQL() (string, any) {
 	if r.keep > 0 {
 		return `select (
@@ -33,7 +46,9 @@ func (r compactRule) foldPointSQL() (string, any) {
 	}
 	return `select max(version) from doc_updates
 		where artifact_id = $1 and version <= ` + headVersion + `
-			and created_at < now() - make_interval(secs => $2)`, compactTail.Seconds()
+			and created_at < now() - make_interval(secs => $2)
+			and version < coalesce((select held.version from (` + heldEditSQL + `
+			) held), ` + pastEveryEdit + `)`, compactTail.Seconds()
 }
 
 type compactOutcome int
@@ -44,6 +59,7 @@ const (
 	compactDropped
 	compactBusy
 	compactUnfoldable
+	compactElsewhere
 )
 
 type compactResult struct {
@@ -68,6 +84,7 @@ type compactFold struct {
 	bytes   int64
 	state   []byte
 	misread error
+	landed  []guardedRange
 }
 
 func (f compactFold) point() rowVersion {
@@ -86,12 +103,24 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	if err != nil {
 		return compactResult{}, err
 	}
-	folded, ended, err := p.readCompaction(ctx, pool, room, rule)
-	if err != nil {
-		if passed := p.passRoomLock(ctx, pool, room, wait); passed != nil {
-			err = errors.Join(err, passed)
+	refused := func(err error) (compactResult, error) {
+		passed := p.passRoomLock(ctx, pool, room, wait)
+		switch {
+		case errors.Is(err, roomowner.ErrOwnedElsewhere):
+			return compactResult{outcome: compactElsewhere}, passed
+		case errors.Is(err, roomowner.ErrFenced):
+			return compactResult{outcome: compactDropped}, passed
+		case passed != nil:
+			return compactResult{}, errors.Join(err, passed)
 		}
 		return compactResult{}, err
+	}
+	if _, err := p.owners.Judge(ctx, pool, room); err != nil {
+		return refused(err)
+	}
+	folded, ended, err := p.readCompaction(ctx, pool, room, rule)
+	if err != nil {
+		return refused(err)
 	}
 	if ended == compactUnfoldable {
 		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
@@ -99,21 +128,26 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	if folded.rows == nil {
 		return compactResult{outcome: ended}, p.passRoomLock(ctx, pool, room, wait)
 	}
-	if p.duringCompactionFold != nil {
-		p.duringCompactionFold(room)
+	var held roomowner.Held
+	if folded.misread == nil {
+		if held, err = p.takeRoom(ctx, pool, room); err != nil {
+			return refused(err)
+		}
+		defer p.giveUpUnlessOpen(pool, room)
 	}
+	p.persistenceSeams.onCompactionFold(room)
 	if folded.misread != nil {
 		p.recordUnfoldable(room, folded.point(), folded.misread)
 		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
 	}
-	result, err := p.writeCompaction(ctx, pool, room, wait, folded)
+	result, err := p.writeCompaction(ctx, pool, room, wait, held, folded)
 	if err == nil && result.outcome == compactCompacted {
 		p.forgetUnfoldable(room)
 	}
 	return result, err
 }
 
-func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room string, wait bool) error {
+func (p *PgVersioned) passRoomLock(ctx context.Context, pool store.SeparatePool, room string, wait bool) error {
 	if !wait {
 		return nil
 	}
@@ -131,7 +165,7 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 // write waits for.
 const compactionReadTimeout = 5 * time.Minute
 
-func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
+func (p *PgVersioned) readCompaction(ctx context.Context, pool store.SeparatePool, room string, rule compactRule) (compactFold, compactOutcome, error) {
 	var folded compactFold
 	var outcome compactOutcome
 	err := store.Within(ctx, p.log(), compactionReadTimeout, "a compaction's read", func(ctx context.Context) (err error) {
@@ -141,8 +175,8 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 	return folded, outcome, err
 }
 
-func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(compactionReadTimeout)})
+func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.SeparatePool, room string, rule compactRule) (compactFold, compactOutcome, error) {
+	tx, err := pool.Snapshot(ctx, compactionReadTimeout)
 	if err != nil {
 		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)
 	}
@@ -186,23 +220,127 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Po
 	if p.knownUnfoldable(room, folded.point()) {
 		return folded, compactUnfoldable, nil
 	}
-	through := persistence.Version(*point)
-	if err := p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", nil, func(updates updateSource) error {
-		var err error
-		if folded.state, _, folded.misread, err = fold(updates, p.maxPendingItems); err != nil {
-			return fmt.Errorf("fold compacted document updates: %w", err)
-		}
-		return nil
-	}); err != nil {
+	cuts, err := readGuardedCuts(ctx, tx, room, *point)
+	if err != nil {
 		return compactFold{}, compactNothing, err
 	}
+	var readBack *crdt.Doc
+	through := persistence.Version(*point)
+	err = p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", cuts, func(updates updateSource) error {
+		var err error
+		if folded.state, readBack, folded.misread, err = fold(ctx, updates, p.maxPendingItems); err != nil {
+			return fmt.Errorf("fold compacted document updates: %w", err)
+		}
+		if folded.misread != nil || len(cuts.rows) == 0 {
+			return nil
+		}
+		folded.state, folded.landed, err = cuts.keep(ctx, folded.state, readBack.StateVector())
+		return err
+	})
+	switch {
+	case errors.Is(err, ErrDocumentUnloadable):
+		folded.misread = err
+	case err != nil:
+		return compactFold{}, compactNothing, err
+	}
+	if folded.misread != nil || len(cuts.parts) > 0 {
+		return folded, compactNothing, nil
+	}
+	merged, err := p.mergeDeleted(ctx, folded.state, readBack)
+	if err != nil {
+		if ctx.Err() != nil {
+			return compactFold{}, compactNothing, fmt.Errorf("merge the deleted items of a compacted document: %w", err)
+		}
+		p.log().Warn(keptWithoutMerge, "room", room, "version", *point, "error", err)
+		return folded, compactNothing, nil
+	}
+	folded.state = merged
 	return folded, compactNothing, nil
 }
 
-func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, folded compactFold) (compactResult, error) {
+const keptWithoutMerge = "dispatch: a document's state does not read the same once its deleted items are merged; " +
+	"compaction stores it without the merge"
+
+func (p *PgVersioned) mergeDeleted(ctx context.Context, state []byte, readBack *crdt.Doc) ([]byte, error) {
+	if parksOrGuards(readBack) {
+		return state, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	before, err := contentOf(readBack)
+	if errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocNewerContent) {
+		return state, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the state: %w", err)
+	}
+	readBack = p.persistenceSeams.onHistoryMerge(readBack)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	crdt.RunGC(readBack)
+	merged := crdt.EncodeStateAsUpdateV1(readBack, nil)
+	readBack.Destroy()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	doc := newCappedDocumentCopy(p.maxPendingItems)
+	if err := decodeStoredState(doc, merged); err != nil {
+		return nil, fmt.Errorf("decode the merged state: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	after, err := contentOf(doc)
+	if err != nil {
+		return nil, fmt.Errorf("read the merged state: %w", err)
+	}
+	if err := before.differsFrom(after); err != nil {
+		return nil, err
+	}
+	return merged, nil
+}
+
+type documentContent struct {
+	snapshot *crdt.Snapshot
+	tree     *pmdoc.Node
+	margin   []byte
+}
+
+func contentOf(doc *crdt.Doc) (documentContent, error) {
+	valid, err := treeOfUnshared(doc)
+	if err != nil {
+		return documentContent{}, err
+	}
+	margin, err := doc.GetMap(marksMapName).ToJSON()
+	if err != nil {
+		return documentContent{}, fmt.Errorf("read the margin records: %w", err)
+	}
+	return documentContent{snapshot: crdt.CaptureSnapshot(doc), tree: valid.Node(), margin: margin}, nil
+}
+
+func (c documentContent) differsFrom(other documentContent) error {
+	switch {
+	case !crdt.EqualSnapshots(c.snapshot, other.snapshot):
+		return errors.New("the merged state holds other clocks or deleted ranges")
+	case !c.tree.EqualWithBlockIDs(other.tree):
+		return errors.New("the merged state reads as another tree")
+	case !bytes.Equal(c.margin, other.margin):
+		return errors.New("the merged state holds other margin records")
+	}
+	return nil
+}
+
+func (p *PgVersioned) writeCompaction(ctx context.Context, pool store.SeparatePool, room string, wait bool, held roomowner.Held, folded compactFold) (compactResult, error) {
 	result := compactResult{outcome: compactDropped}
 	point := folded.point()
 	err := p.withRoomTx(ctx, room, wait, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := p.owners.Check(ctx, tx, held); errors.Is(err, roomowner.ErrFenced) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 		_, recovered, err := p.recoverPruneTx(ctx, tx, room)
 		if err != nil {
 			return err
@@ -233,6 +371,12 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, r
 		contentChanged := false
 		for _, row := range folded.rows {
 			contentChanged = contentChanged || (row.version > cursor && row.contentChanged)
+		}
+		if len(folded.landed) > 0 {
+			ended := landedMarksDelete(room, folded.landed)
+			if _, err := tx.Exec(ctx, ended.sql, ended.args...); err != nil {
+				return fmt.Errorf("%s: %w", ended.what, err)
+			}
 		}
 		if _, err := tx.Exec(ctx, `
 			update doc_updates set update = $3, content_changed = $4 where artifact_id = $1 and version = $2

@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7349
 package delivery
 
 import (
@@ -41,19 +39,17 @@ type intakeDelivery struct {
 	held            []*natsgo.Msg
 	released        bool
 	handBackAllowed bool
-	publishing      int
-	published       chan struct{}
-	sealed          bool
+	handBacks       duty.Work
+	everHandedBack  bool
 	sealedSignal    chan struct{}
 	settled         *atomic.Bool
 
-	beforeHandBackPublish atomic.Pointer[func()]
-	afterHandBackAdmitted atomic.Pointer[func()]
-	tuning                *intakeTuning
-	missed                func(missed, after, at uint64)
-	lastStream            uint64
-	lastPending           uint64
-	durable               string
+	deliveryHooks
+	tuning      *intakeTuning
+	missed      func(missed, after, at uint64)
+	lastStream  uint64
+	lastPending uint64
+	durable     string
 }
 
 type intakeMessage struct {
@@ -109,21 +105,12 @@ func (d *intakeDelivery) settledBeforeRelease() bool {
 }
 
 func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
-	return client.Subscribe(wanted.FilterSubject, bus.Stream, wanted.Durable, deliver,
-		natsgo.ManualAck(), natsgo.DeliverSubject(deliverSubject), natsgo.SkipConsumerLookup())
+	return client.Subscribe(bus.PushConsumer{
+		Stream: bus.Stream, Name: wanted.Durable, FilterSubject: wanted.FilterSubject, DeliverSubject: deliverSubject,
+	}, deliver)
 }
 
 const intakeStopBudget = 15 * time.Second
-
-func stopContext(ctx context.Context, c intakeClock, budget time.Duration) (stopping context.Context, arm, release func()) {
-	stopping, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	arm = sync.OnceFunc(func() { c.AfterFunc(budget, cancel) })
-	disarm := context.AfterFunc(ctx, arm)
-	return stopping, arm, func() {
-		disarm()
-		cancel()
-	}
-}
 
 func (d *heldDurable) StopDelivering(ctx context.Context) {
 	d.mu.Lock()
@@ -143,9 +130,7 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 	}
 	giveUp := context.AfterFunc(ctx, d.abandon)
 	defer giveUp()
-	if armed := d.tuning.stopArmed.Load(); armed != nil {
-		(*armed)()
-	}
+	d.tuning.runAfterStopArmed()
 	d.stopped.Do(func() {
 		draining, answered := callNATS(d.tuning, "drain the intake's subscription", func() (*natsgo.Subscription, error) {
 			return d.nats.DrainSubscription(d.sub)
@@ -276,26 +261,17 @@ func (d *intakeDelivery) handBackOwn(msg *natsgo.Msg, after time.Duration) bool 
 }
 
 func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) bool {
-	if hook := d.beforeHandBackPublish.Load(); hook != nil {
-		(*hook)()
-	}
+	d.runBeforeHandBackPublish()
 	written, admitted := d.admitHandBack()
 	if !admitted {
 		d.tuning.log.Info(handBackSealed, "subject", msg.Subject)
 		return false
 	}
-	if hook := d.afterHandBackAdmitted.Load(); hook != nil {
-		(*hook)()
-	}
+	d.runAfterHandBackAdmitted()
 	callNATS(d.tuning, "hand a message back for redelivery", func() (struct{}, error) {
 		defer func() {
 			written()
-			d.mu.Lock()
-			d.publishing--
-			if d.publishing == 0 {
-				close(d.published)
-			}
-			d.mu.Unlock()
+			d.handBacks.Done()
 		}()
 		if err := msg.NakWithDelay(after); err != nil {
 			return struct{}{}, err
@@ -312,48 +288,34 @@ const handBackSealed = "dispatch delivery: the intake has stopped or lost its ho
 func (d *intakeDelivery) admitHandBack() (written func(), admitted bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.sealed {
+	if !d.handBacks.Begin(1) {
 		return nil, false
 	}
-	if d.publishing == 0 {
-		d.published = make(chan struct{})
-	}
-	d.publishing++
+	d.everHandedBack = true
 	return d.nats.MarkUnconfirmed(), true
 }
 
 func (d *intakeDelivery) seal() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.sealed {
+	if d.handBacks.Stopped() {
 		return
 	}
-	d.sealed = true
+	d.handBacks.Stop()
 	close(d.sealedSignal)
 }
 
 func (d *intakeDelivery) handBacksLanded() <-chan struct{} {
 	if d == nil {
-		return closedLanded()
+		return new(duty.Work).Idle()
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.publishing == 0 {
-		return closedLanded()
-	}
-	return d.published
-}
-
-func closedLanded() <-chan struct{} {
-	landed := make(chan struct{})
-	close(landed)
-	return landed
+	return d.handBacks.Idle()
 }
 
 func (d *intakeDelivery) handedBack() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.published != nil
+	return d.everHandedBack
 }
 
 func (d *intakeDelivery) mayHandBack() bool {
@@ -444,7 +406,11 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
-	readiness := window && len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind
+	readiness := len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind &&
+		(window || tokens[3] == contracts.GithubOrganizationSegment && slices.ContainsFunc(windowRepos, func(repo string) bool {
+			owner, _, err := refs.SplitGitHubRepo(repo)
+			return err == nil && strings.EqualFold(contracts.SanitizeSubjectSegment(owner), tokens[2])
+		}))
 	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness {
 		return "", nil, false
 	}

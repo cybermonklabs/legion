@@ -12,9 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -111,13 +113,13 @@ func knownSessionsPath(ids ...string) string {
 	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
 }
 
-func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []core.KnownSessionForTest {
+func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []access.KnownSessionForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(ids...), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %v: status=%d body=%s", ids, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.KnownSessionsForTest](t, response).Sessions
+	return apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions
 }
 
 // One request carries every id a page holds, and the answer lists exactly those Dispatch holds a
@@ -132,7 +134,7 @@ func TestKnownSessionsAnswersTheAskedSessionsWithARecordInTheOrderAsked(t *testi
 	got := askKnownSessions(t, handler,
 		knownNever, knownFollower, knownTitled, knownActivity, knownUntitled, knownPersonOnly,
 		knownConversation, knownDelivery, knownMention, knownFile, knownTitled, knownFollower)
-	want := []core.KnownSessionForTest{
+	want := []access.KnownSessionForTest{
 		{SessionID: knownFollower},
 		{SessionID: knownTitled, Title: new("Planner")},
 		{SessionID: knownActivity},
@@ -161,7 +163,6 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 		"a message targeted at the session":    knownConversation,
 		"a message delivery to the session":    knownDelivery,
 		"a comment delivery to the session":    knownMention,
-		"a pending mention of the session":     knownPendingMention,
 		"a file of the session's conversation": knownFile,
 		"an ask the session follows":           knownFollower,
 	} {
@@ -178,6 +179,7 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	for what, id := range map[string]string{
 		"an id no agent ever held":                 knownNever,
 		"a person's login that reads as a session": knownPersonOnly,
+		"a mention still on its way":               knownPendingMention,
 		"a mention given up with no answer":        knownGivenUp,
 	} {
 		t.Run(what, func(t *testing.T) {
@@ -216,7 +218,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %d sessions: status=%d body=%s", len(ids), response.Code, response.Body.String())
 	}
-	if got := apitest.DecodeBody[api.KnownSessionsForTest](t, response).Sessions; len(got) != 4 {
+	if got := apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions; len(got) != 4 {
 		t.Fatalf("known sessions = %s, want the four with a record", knownSessionsText(got))
 	}
 	if len(counted) != 1 {
@@ -266,7 +268,7 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 		t.Fatalf("known sessions = %.400s, want none for an unheld id at the longest", knownSessionsText(got))
 	}
 	acting := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(knownTitled)+"&session=s-acting", nil, "alice")
-	if acting.Code != http.StatusOK || len(apitest.DecodeBody[api.KnownSessionsForTest](t, acting).Sessions) != 1 {
+	if acting.Code != http.StatusOK || len(apitest.DecodeBody[access.KnownSessionsForTest](t, acting).Sessions) != 1 {
 		t.Fatalf("ask with the acting session named: status=%d body=%s, want 200 and the one session", acting.Code, acting.Body.String())
 	}
 }
@@ -277,11 +279,11 @@ func TestKnownSessionsLongestIDIsTheLongestAReferenceNames(t *testing.T) {
 	t.Parallel()
 	const server = "https://dispatch.test"
 	longest := strings.Repeat("s", core.KnownSessionIDMaxForTest)
-	got := text.Extract("dispatch://agent/"+longest, text.NewOrigins(server))
+	got := text.Refs(text.ExtractAt("dispatch://agent/"+longest, text.NewOrigins(server)))
 	if len(got) != 1 || got[0].Kind != "session" || got[0].ID != longest {
 		t.Fatalf("the reference to a session id of %d bytes cites %.200v, want that session", len(longest), got)
 	}
-	if got := text.Extract("dispatch://agent/"+longest+"s", text.NewOrigins(server)); len(got) != 0 {
+	if got := text.Refs(text.ExtractAt("dispatch://agent/"+longest+"s", text.NewOrigins(server))); len(got) != 0 {
 		t.Fatalf("the reference to a session id of %d bytes cites %.200v, want nothing", len(longest)+1, got)
 	}
 }
@@ -304,7 +306,7 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 		return token
 	}
 	personScoped := apitest.LiveNamedToken(caller.Jkt)
-	personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
+	personScoped.ProjectScope, personScoped.Projects = cipheroauth.ProjectScopePerson, nil
 	brokerTokens := map[string]string{
 		"a broker token for a person":    broker("person", personScoped),
 		"a broker token for one project": broker("project", apitest.LiveNamedToken(caller.Jkt)),
@@ -355,7 +357,69 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 	}
 }
 
-func knownSessionsText(sessions []core.KnownSessionForTest) string {
+// TestKnownSessionsLeavesOutASessionItsCallerCannotSee holds both versions to the roster's rule: once
+// the project of a session's work is private, a full member off its list gets for that session what
+// they get for one with no record, a member of the project still gets its row, their agent for another
+// project does not, and a session of a public project keeps its row and its title.
+func TestKnownSessionsLeavesOutASessionItsCallerCannotSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, database, deps := rig.Handler, rig.Database, rig.Deps
+	knownSessionsFixture(t, database)
+	apitest.CreateTestProject(t, handler, "TALLY")
+	apitest.SeedExec(t, database, "the sessions' projects", `insert into session_projects (session_id, project_key)
+		values ($1, 'TALLY'), ($2, 'KNOWN') on conflict do nothing`, knownTitled, knownActivity)
+	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
+	const hiddenTitle = "The cobaltlantern watch"
+	apitest.SeedExec(t, database, "a title of each session", `update route_roster set sessions = sessions || jsonb_build_array(
+		jsonb_build_object('session_id', $1::text, 'title', $2::text, 'state', 'live'))`, knownActivity, hiddenTitle)
+	testserver.SeedMember(t, database, deps, "bob@example.com", "full", "")
+	routes := []string{"/api/v1/agents/known?", "/api/v2/known-sessions?"}
+	read := func(route, login string, ids ...string) string {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, route+url.Values{"id": ids}.Encode(), nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s of %v for %s: %d %s", route, ids, login, response.Code, response.Body.String())
+		}
+		return response.Body.String()
+	}
+	for _, route := range routes {
+		if both := read(route, "bob@example.com", knownTitled, knownActivity); !strings.Contains(both, knownTitled) || !strings.Contains(both, knownActivity) {
+			t.Fatalf("GET %s while no project is private: %s, want both sessions", route, both)
+		} else if !strings.Contains(both, hiddenTitle) {
+			t.Fatalf("GET %s while no project is private: %s, want the title %q", route, both, hiddenTitle)
+		}
+	}
+	testserver.MakeProjectPrivate(t, database, deps, "KNOWN")
+	agent := rig.AgentOf(t, "alice", "TALLY")
+	for _, route := range routes {
+		asAgent := func(id string) string {
+			t.Helper()
+			response := agent(http.MethodGet, route+url.Values{"id": {id}}.Encode(), nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s of %s for the owner's agent: %d %s", route, id, response.Code, response.Body.String())
+			}
+			return response.Body.String()
+		}
+		if got, want := asAgent(knownActivity), asAgent(knownNever); got != want {
+			t.Errorf("GET %s of a session of the private project for the owner's agent for TALLY: %s, want an unknown session's answer %s", route, got, want)
+		}
+		if got := asAgent(knownTitled); !strings.Contains(got, "Planner") {
+			t.Errorf("GET %s of a public session for the owner's agent for TALLY: %s, want its title", route, got)
+		}
+		if got, want := read(route, "bob@example.com", knownActivity), read(route, "bob@example.com", knownNever); got != want {
+			t.Errorf("GET %s of a session of the private project: %s, want an unknown session's answer %s", route, got, want)
+		}
+		if got, want := read(route, "bob@example.com", knownActivity, knownTitled), read(route, "bob@example.com", knownNever, knownTitled); got != want || !strings.Contains(got, "Planner") {
+			t.Errorf("GET %s of a hidden and a public session: %s, want %s with the public one's title", route, got, want)
+		}
+		if owner := read(route, "alice", knownActivity); !strings.Contains(owner, knownActivity) || !strings.Contains(owner, hiddenTitle) {
+			t.Errorf("GET %s for the private project's owner: %s, want %s with its title %q", route, owner, knownActivity, hiddenTitle)
+		}
+	}
+}
+
+func knownSessionsText(sessions []access.KnownSessionForTest) string {
 	parts := make([]string, len(sessions))
 	for index, session := range sessions {
 		title := "-"

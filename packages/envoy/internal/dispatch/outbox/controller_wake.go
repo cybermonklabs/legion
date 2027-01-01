@@ -7,12 +7,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const (
 	controllerWatchRetry      = time.Second
 	controllerWatchRetryBound = 30 * time.Second
 )
+
+var controllerWatchBackoff = retry.Backoff{Base: controllerWatchRetry, Cap: controllerWatchRetryBound}
 
 type controllerWakes struct {
 	ready    chan struct{}
@@ -64,14 +67,10 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 				wait, level = controllerWatchRetry, slog.LevelWarn
 			}
 			o.deps.log().Log(ctx, level, "dispatch outbox: the controller claim watch ended and starts again after a wait; pending controller feeds keep their timed retries", "instance", o.instance, "wait", wait, "error", err)
-			retry := o.clock.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				retry.Stop()
+			if o.clock.Sleep(ctx, wait) != nil {
 				return
-			case <-retry.C():
 			}
-			wait, level = min(2*wait, controllerWatchRetryBound), slog.LevelDebug
+			wait, level = controllerWatchBackoff.Next(wait), slog.LevelDebug
 		}
 	}()
 	return wakes, func() {
@@ -85,12 +84,27 @@ func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) 
 		return
 	}
 	if _, err := o.deps.Store.Pool.Exec(ctx, `
-		with ready as (
-			update events set next_attempt_at = now()
-			where coalesce(issue_key, artifact_id::text, project_key) = any($1::text[])
-			  and project_key = any($1::text[]) and type = $2
-			  and published_at is null and next_attempt_at > now()
-			  and (payload ->> 'pending') is distinct from 'true'
+		with legacy_ids as materialized (
+			select e.id from events e
+			where (select legacy_writes from event_delivery_rollout where one)
+			  and coalesce(e.issue_key, e.artifact_id::text, e.project_key) = any($1::text[])
+			  and e.project_key = any($1::text[]) and e.type = $2
+			  and e.published_at is null and e.next_attempt_at > now()
+			  and (e.payload ->> 'pending') is distinct from 'true'
+			order by e.id for no key update of e
+		), ready as (
+			update events e set next_attempt_at = now()
+			from legacy_ids r where e.id = r.id
+		), state_ids as materialized (
+			select s.id from event_delivery_state s
+			join event_delivery_queue q on q.id = s.id
+			where not (select legacy_writes from event_delivery_rollout where one)
+			  and q.feed and q.owner = any($1::text[]) and q.next_attempt_at > now()
+			  and s.published_at is null and s.next_attempt_at > now()
+			order by s.id for no key update of s
+		), state_ready as (
+			update event_delivery_state s set next_attempt_at = now()
+			from state_ids r where s.id = r.id
 		)
 		update outbox_role_copy_expiries x set next_attempt_at = now()
 		from events e where e.id = x.event_id and e.type = $2 and e.project_key = any($1::text[])

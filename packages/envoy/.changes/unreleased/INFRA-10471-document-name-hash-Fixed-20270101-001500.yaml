@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `POST /api/v2/me/capability-checks` no longer judges a reply by a link that `dispatch comment`
+  refuses: one through a document whose name holds `#b-` after another `#`, such as
+  `dispatch://PROJECT/artifact/C# notes#b-1.md/comment/<id>`.
+time: 2027-01-01T00:15:00Z
+custom:
+  Issue: INFRA-10471

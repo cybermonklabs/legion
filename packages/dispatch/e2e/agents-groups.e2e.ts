@@ -21,10 +21,12 @@ import {
   createIssue,
   createProject,
   getIssueEvents,
-  patchIssue,
   replyToMessageDelivery,
 } from "./api";
+import { coveredPresses, wordsUnder } from "./design-audits";
+import { refuseChanges, refuseStartNext, seedRefusedMove } from "./foot-floats";
 import { expectFootClear } from "./foot-probe";
+import { resizeTo } from "./frames";
 import { pendingWrites } from "./keyed-writes";
 import { expectRailAgents } from "./rail";
 import { setEventCreatedAt } from "./seed";
@@ -264,7 +266,7 @@ test("each filter on the Agents page is a multi-select with a text box, a count 
 
     await page.getByRole("option", { exact: true, name: "Idle" }).click();
     await page.getByRole("option", { exact: true, name: "Quiet" }).click();
-    await expect(agentFilter(page, "group")).toHaveText("Group · 2");
+    await expect(agentFilter(page, "group")).toHaveText("GroupIdle, Quiet");
     await page.keyboard.press("Escape");
     await expect(shownAgentRows(page).locator("h2")).toHaveText([
       "Dozing",
@@ -275,12 +277,12 @@ test("each filter on the Agents page is a multi-select with a text box, a count 
 
     await pickAgentFilter(page, "group", "Quiet");
     await openAgentFilters(page);
-    await expect(agentFilter(page, "group")).toHaveText("Group · 1");
+    await expect(agentFilter(page, "group")).toHaveText("GroupIdle");
     await expect(shownAgentRows(page).locator("h2")).toHaveText(["Dozing", "Silent"]);
 
     await openFilter(page, "group");
     await page.getByRole("button", { exact: true, name: "Clear group" }).click();
-    await expect(agentFilter(page, "group")).toHaveText("Group");
+    await expect(agentFilter(page, "group")).toHaveText("GroupAny");
     await page.keyboard.press("Escape");
     await expect(shownAgentRows(page)).toHaveCount(4);
 
@@ -289,7 +291,7 @@ test("each filter on the Agents page is a multi-select with a text box, a count 
     await roleSearch.fill("doz");
     await expect(filterOptions(page)).toHaveText(["dozing"]);
     await page.getByRole("option", { exact: true, name: "dozing" }).click();
-    await expect(agentFilter(page, "role")).toHaveText("Role · 1");
+    await expect(agentFilter(page, "role")).toHaveText("Roledozing");
     await page.keyboard.press("Escape");
     await expect(shownAgentRows(page).locator("h2")).toHaveText(["Dozing"]);
     await openFilter(page, "role");
@@ -302,7 +304,7 @@ test("each filter on the Agents page is a multi-select with a text box, a count 
 });
 
 // SLOW(>=2s): forty sessions, each on a machine of its own, then one page load and two picks
-test("the machine filter narrows forty machines to the ones typed, and two picks list the rows of either", async ({
+test("the machine filter narrows forty machines to the ones typed on its closed row, and two picks list the rows of either", async ({
   browser,
 }) => {
   const machines = Array.from({ length: 40 }, (_, index) =>
@@ -328,12 +330,16 @@ test("the machine filter narrows forty machines to the ones typed, and two picks
 
     await openFilter(page, "machine");
     await expect(filterOptions(page)).toHaveCount(40);
-    await page.getByRole("combobox", { name: "Search machines" }).fill("relay");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await expect(agentFilter(page, "machine")).toBeFocused();
+    await page.keyboard.type("relay");
+    await expect(page.getByRole("combobox", { name: "Search machines" })).toHaveValue("relay");
     await expect(filterOptions(page)).toHaveText(["relay-0", "relay-10", "relay-20", "relay-30"]);
 
     await page.getByRole("option", { exact: true, name: "relay-10" }).click();
     await page.getByRole("option", { exact: true, name: "relay-30" }).click();
-    await expect(agentFilter(page, "machine")).toHaveText("Machine · 2");
+    await expect(agentFilter(page, "machine")).toHaveText("Machinerelay-10, relay-30");
     await page.keyboard.press("Escape");
     await expect(shownAgentRows(page).locator("h2")).toHaveText(["Worker 10", "Worker 30"]);
     await expect(agentGroupToggle(page, "idle")).toHaveAccessibleName("Idle (2)");
@@ -466,6 +472,152 @@ test("an agent row stands at the height recorded for its width @phone", async ({
   }
 });
 
+// SLOW(>=2s): four sessions seeded, one page load on a phone, and nine rows measured.
+test("on a phone the copy buttons of an agent row stand beside a short name, and no press area covers another control @phone @phone-only", async ({
+  browser,
+}) => {
+  const named = [
+    [TALKER, "Talker"],
+    [SILENT, "Planner"],
+    [DOZING, "Reviewer"],
+    [SLEEPER, "Implementer"],
+  ] as const;
+  await setLiveSessions(named.map(([id, title]) => session(id, title)));
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    for (const [width, fitting] of [
+      [390, 4],
+      [375, 3],
+      [360, 2],
+    ] as const) {
+      await resizeTo(page, { height: 844, width });
+      for (const [id, title] of named.slice(0, fitting)) {
+        const row = agentRow(page, id);
+        await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
+        const name = await boxOf(row.locator("[data-agent-toggle]"));
+        const said = `at ${width} px, in the row of ${title}`;
+        for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
+          const button = await boxOf(row.getByRole("button", { exact: true, name: copy }));
+          expect
+            .soft(button.top, `${said}, "${copy}" is on a line under the name`)
+            .toBeLessThan(name.bottom);
+          expect
+            .soft(button.height, `${said}, "${copy}" is lower than a finger`)
+            .toBeGreaterThanOrEqual(44);
+        }
+        expect.soft(await coveredPresses(page, `[data-agent-row="${id}"]`), said).toEqual([]);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two sessions seeded, and one page load and eight copies at each of three sizes.
+test("the note of a copy in an agent row covers no words, on a phone, on a wide touch screen and with a 32 px font at 280 px @phone @phone-only", async ({
+  browser,
+}) => {
+  const named = [
+    [TALKER, "Planner"],
+    [SILENT, "Release coordinator of the nightly pipeline"],
+  ] as const;
+  await setLiveSessions(named.map(([id, title]) => session(id, title)));
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      navigator.clipboard.writeText = () =>
+        document.documentElement.hasAttribute("data-refuse-copies")
+          ? Promise.reject(new Error("refused"))
+          : Promise.resolve();
+      document.execCommand = () => false;
+    });
+    for (const [width, font] of [
+      [390, 16],
+      [1280, 16],
+      [280, 32],
+    ] as const) {
+      await page.setViewportSize({ height: 844, width });
+      await page.goto("/agents");
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}px`;
+      }, font);
+      for (const says of ["Copied", "Copy failed"]) {
+        await page.evaluate(
+          (refuse) => document.documentElement.toggleAttribute("data-refuse-copies", refuse),
+          says === "Copy failed"
+        );
+        for (const [id, title] of named) {
+          for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
+            const button = agentRow(page, id).getByRole("button", { exact: true, name: copy });
+            const part = button.locator("..");
+            await button.tap();
+            const note = part.getByRole("status");
+            await expect(note).toHaveText(says);
+            const said = `at ${width} px with a font of ${font} px, "${says}" of "${copy}"`;
+            expect.soft(await wordsUnder(note), said).toEqual([]);
+            if (says === "Copied") continue;
+            expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
+          }
+        }
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): one session seeded and three page loads on a phone.
+test("on a phone a refused copy leaves both copy buttons of an agent row whole and apart @phone @phone-only", async ({
+  browser,
+}) => {
+  const title = "Legion implementer of the nightly release pipeline and its notes";
+  expect(title).toHaveLength(64);
+  await setLiveSessions([session(TALKER, title)]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
+      document.execCommand = () => false;
+    });
+    const row = agentRow(page, TALKER);
+    const id = row.getByRole("button", { exact: true, name: `Copy session ID ${TALKER}` });
+    const name = row.getByRole("button", { exact: true, name: `Copy session title ${title}` });
+    const places = async () => {
+      const [card, ...faces] = await Promise.all([row, id, name].map((part) => part.boundingBox()));
+      if (!card || !faces[0] || !faces[1]) throw new Error("the row draws no copy buttons");
+      return { card, id: faces[0], name: faces[1] };
+    };
+    for (const refused of [["title"], ["ID"], ["ID", "title"]]) {
+      await page.goto("/agents");
+      await expect(id).toBeVisible();
+      const before = await places();
+      if (refused.includes("ID")) await id.tap();
+      if (refused.includes("title")) await name.tap();
+      await expect(row.getByText("Copy failed", { exact: true })).toHaveCount(refused.length);
+      const after = await places();
+      const said = `with ${refused.join(" and ")} refused`;
+      expect.soft(after.id.width, `${said}, the ID button is narrower`).toBe(before.id.width);
+      expect
+        .soft(after.name.width, `${said}, the title button is narrower`)
+        .toBe(before.name.width);
+      const apart =
+        after.id.x + after.id.width <= after.name.x || after.id.y + after.id.height <= after.name.y;
+      expect.soft(apart, `${said}, the ID button lies under the title button`).toBe(true);
+      expect
+        .soft(after.name.x + after.name.width, `${said}, the title button leaves the row`)
+        .toBeLessThanOrEqual(after.card.x + after.card.width);
+      expect.soft(await coveredPresses(page, `[data-agent-row="${TALKER}"]`), said).toEqual([]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): fifteen sessions seeded and a write refused, then the foot settled at four sizes.
 test("scrolled to its end in a short window, the Agents page's broadcast composer and Pending changes do not meet @foot", async ({
   browser,
 }) => {
@@ -481,24 +633,15 @@ test("scrolled to its end in a short window, the Agents page's broadcast compose
   ]);
   await seedUnreadReply(ENDED);
   await setSessionLive(ENDED, false);
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const refused = await createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  const refused = await seedRefusedMove();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
-      if (route.request().method() === "PATCH")
-        await route.fulfill({ status: 403, json: { error: "Move refused" } });
-      else await route.continue();
-    });
+    await refuseChanges(page, refused.key);
     await page.goto("/projects/CORE/issues");
-    await page.getByRole("checkbox", { name: `Select ${refused.key}`, exact: true }).check();
-    await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
+    await refuseStartNext(page, refused.key);
     const pending = pendingWrites(page);
-    await expect(pending).toContainText(refused.key);
     await page.goto("/agents");
     await expect(pending).toContainText(refused.key);
     for (const title of titles.slice(0, 3)) {

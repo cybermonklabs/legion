@@ -22,6 +22,7 @@ import {
   templateEnvoyImportPrefix,
 } from "./dispatch-blocks-environment";
 import { GO_MOD, plantedEnvoyModule } from "./dispatch-blocks-fixture";
+import { parserDeclarations } from "./dispatch-blocks-glue";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks-layouts");
 
@@ -31,7 +32,22 @@ const API_LAYOUT_COMMIT = "a".repeat(40);
 const ROOT_API = "internal/dispatch/api";
 const CORE_API = `${ROOT_API}/core`;
 
-function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struct{}"): string {
+const DOCS_LAYOUT = {
+  "internal/dispatch/docs/ask_text.go": [
+    "package docs",
+    "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }",
+    "func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }",
+    "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }",
+    "func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence *int, spec MarkSpec) (pmdoc.Range, error) { return pmdoc.Range{}, nil }",
+  ],
+  "internal/dispatch/pmdoc/attrs.go": ["package pmdoc", "type Attrs map[string]any"],
+};
+
+function apiLayout(
+  split: boolean,
+  coreEditInput = "type EditArtifactInput struct{}",
+  inputs: "root" | "subjects" | "none" = "root"
+): string {
   return plantedEnvoyModule(
     {
       [`${ROOT_API}/server.go`]: [
@@ -46,6 +62,8 @@ function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struc
               "func decodeJSON(r *http.Request, value any) error { return nil }",
               "func decodeJSONBody(r *http.Request, value any) ([]byte, error) { return nil, nil }",
               "func replaceFieldsRefusal(ops []model.EditOp, body []byte) error { return nil }",
+              'func parseAskListState(r *http.Request) (string, error) { return "all", nil }',
+              "func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }",
               "type createIssueInput struct {}",
               "type updateIssueInput struct {}",
               "type actorInput struct {}",
@@ -53,8 +71,9 @@ function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struc
               "type createMessageInput struct {}",
               "type commentInput struct {}",
             ]),
-        "type claimIssueInput struct {}",
-        "type approvalRequestInput struct {}",
+        ...(inputs === "root"
+          ? ["type claimIssueInput struct {}", "type approvalRequestInput struct {}"]
+          : []),
       ],
       [`${CORE_API}/server.go`]: split
         ? [
@@ -69,12 +88,15 @@ function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struc
             "func DecodeJSON(r *http.Request, value any) error { return nil }",
             "func DecodeJSONBody(r *http.Request, value any) ([]byte, error) { return nil, nil }",
             "func replaceFieldsRefusal(ops []model.EditOp, body []byte) error { return nil }",
+            'func ParseAskListState(r *http.Request) (string, error) { return "all", nil }',
+            "func (s *Server) AnchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }",
             "func fileUnderRoleNameRefusal(target ArtifactTarget, kind, name string, found *model.Artifact, minted string) error { return nil }",
             "func createRoleNameRefusal(name, slug, role string) error { return nil }",
             "func blankWriteToADocumentThatExists(name string, artifact model.Artifact) error { return nil }",
             "func documentTextRefusal[T string | []byte](content T, file bool) error { return nil }",
             "func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation, media ArtifactUploadMedia) {}",
             "func (s *Server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation) (artifactUploadInput, bool) { return artifactUploadInput{}, false }",
+            "func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget, recovery RecoveryHandle[UploadRecovery]) {}",
             "type CreateIssueInput struct{}",
             "type UpdateIssueInput struct{}",
             "type ActorInput struct{}",
@@ -83,13 +105,19 @@ function apiLayout(split: boolean, coreEditInput = "type EditArtifactInput struc
             "type CommentInput struct{}",
           ]
         : ["package core", "type Unrelated struct{}"],
-      "internal/dispatch/docs/ask_text.go": [
-        "package docs",
-        "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }",
-        "func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }",
-        "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }",
-      ],
-      "internal/dispatch/pmdoc/attrs.go": ["package pmdoc", "type Attrs map[string]any"],
+      ...DOCS_LAYOUT,
+      ...(inputs === "subjects"
+        ? {
+            [`${ROOT_API}/issues/issue_claim.go`]: [
+              "package issues",
+              "type ClaimIssueInput struct{}",
+            ],
+            [`${ROOT_API}/documents/reviews.go`]: [
+              "package documents",
+              "type ApprovalRequestInput struct{}",
+            ],
+          }
+        : {}),
     },
     fresh()
   );
@@ -103,6 +131,117 @@ test("the parser plan places overlays in both packages of the split API", () => 
   expect(path.basename(root)).toBe("dispatch-blocks-api-split.go");
   expect(readFileSync(root, "utf8")).toMatch(/^package api$/m);
   expect(readFileSync(core, "utf8")).toMatch(/^package core$/m);
+  expect(
+    path.basename(replace[path.join(module, ROOT_API, "skill_scenarios_upload_recovery.go")])
+  ).toBe("dispatch-blocks-api-with-upload-recovery.go");
+  expect(replace[path.join(module, ROOT_API, "skill_scenarios_subject_inputs.go")]).toBeUndefined();
+});
+
+test("the parser plan aliases the split API's inputs that the packages under api/ declare", () => {
+  const module = apiLayout(true, undefined, "subjects");
+  const { replace } = dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh());
+  expect(path.basename(replace[path.join(module, ROOT_API, "skill_scenarios_glue.go")])).toBe(
+    "dispatch-blocks-api-split.go"
+  );
+  const inputs = replace[path.join(module, ROOT_API, "skill_scenarios_subject_inputs.go")];
+  expect(path.basename(inputs)).toBe("dispatch-blocks-api-split-subject-inputs.go");
+  const glue = readFileSync(inputs, "utf8");
+  expect(glue).toMatch(/^\tclaimIssueInput\s+= apiissues\.ClaimIssueInput$/m);
+  expect(glue).toMatch(
+    /^func \(s \*server\) postMarkdownRoundTrip\(w http\.ResponseWriter, r \*http\.Request\) \{$/m
+  );
+  expect(glue).toMatch(
+    /^func \(s \*server\) postFileRoundTrip\(w http\.ResponseWriter, r \*http\.Request\) \{$/m
+  );
+});
+
+const KITS_LAYOUT = {
+  [`${ROOT_API}/server.go`]: ["package api", "type server struct {", "\t*core.Server", "}"],
+  [`${CORE_API}/server.go`]: [
+    "package core",
+    "func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {}",
+    "func DecodeJSON(r *http.Request, value any) error { return nil }",
+    "func DecodeJSONBody(r *http.Request, value any) ([]byte, error) { return nil, nil }",
+    "type UpdateIssueInput struct{}",
+    "type ActorInput struct{}",
+    "type CreateMessageInput struct{}",
+    "type CommentInput struct{}",
+  ],
+  [`${CORE_API}/documentkit/artifacts.go`]: [
+    "package documentkit",
+    "type EditArtifactInput struct{}",
+    "type ArtifactUploadInput struct {",
+    "\tPrecondition *model.EditPrecondition",
+    "}",
+    "func FileUnderRoleNameRefusal(target core.ArtifactTarget, kind, name string, found *model.Artifact, minted string) error { return nil }",
+    "func createRoleNameRefusal(name, slug, role string) error { return nil }",
+    "func blankWriteToADocumentThatExists(name string, artifact model.Artifact) error { return nil }",
+    "func ReplaceFieldsRefusal(ops []model.EditOp, body []byte) error { return nil }",
+    "func DocumentTextRefusal[T string | []byte](content T, file bool) error { return nil }",
+    "func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation, media ArtifactUploadMedia) {}",
+  ],
+  [`${ROOT_API}/issues/issue_claim.go`]: ["package issues", "type ClaimIssueInput struct{}"],
+  [`${ROOT_API}/issues/issuekit/issue_create.go`]: [
+    "package issuekit",
+    "type CreateIssueInput struct{}",
+  ],
+  [`${ROOT_API}/graph/markdown_round_trip.go`]: [
+    "package graph",
+    "func (s *Server) AnswerMarkdownRoundTrip(w http.ResponseWriter, r *http.Request, input MarkdownRoundTripInput) {}",
+    "func (s *Server) AnswerFileRoundTrip(w http.ResponseWriter, r *http.Request, input FileRoundTripInput) {}",
+  ],
+  [`${ROOT_API}/documents/artifacts.go`]: [
+    "package documents",
+    "type ApprovalRequestInput struct{}",
+    "func (s *Server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *documentkit.ArtifactUploadPreparation) (documentkit.ArtifactUploadInput, bool) { return documentkit.ArtifactUploadInput{}, false }",
+    "func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) {}",
+  ],
+  "internal/dispatch/asks/routes/list.go": [
+    "package routes",
+    'func ListState(r *http.Request) (string, error) { return "all", nil }',
+  ],
+  "internal/dispatch/docs/position.go": [
+    "package docs",
+    "func PositionOf(ctx context.Context, documents API, anchor *model.Anchor, place string, undated bool) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }",
+  ],
+};
+
+test("the parser plan opens api/documents once api/core gave the documents their own package", () => {
+  const module = plantedEnvoyModule({ ...DOCS_LAYOUT, ...KITS_LAYOUT }, fresh());
+  const { replace } = dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh());
+  const placed = (at: string) => replace[path.join(module, at)];
+  const root = placed(`${ROOT_API}/skill_scenarios_glue.go`);
+  const documents = placed(`${ROOT_API}/documents/skill_scenarios_blocks.go`);
+  expect(path.basename(root)).toBe("dispatch-blocks-api-split-kits.go");
+  expect(readFileSync(root, "utf8")).toMatch(/^package api$/m);
+  expect(readFileSync(documents, "utf8")).toMatch(/^package documents$/m);
+  const documentkit = placed(`${CORE_API}/documentkit/skill_scenarios_blocks.go`);
+  expect(readFileSync(documentkit, "utf8")).toMatch(/^package documentkit$/m);
+  expect(path.basename(placed(`${ROOT_API}/skill_scenarios_upload_recovery.go`))).toBe(
+    "dispatch-blocks-api-kits-with-upload-recovery.go"
+  );
+  expect(placed(`${CORE_API}/skill_scenarios_blocks.go`)).toBeUndefined();
+  expect(placed(`${ROOT_API}/skill_scenarios_subject_inputs.go`)).toBeUndefined();
+  expect(parserDeclarations(module)).toMatchObject({
+    fileUnderRoleNameRefusal: true,
+    uploadPrecondition: true,
+  });
+});
+
+test("the parser plan refuses a document package that lacks a name of its glue", () => {
+  const kept = `${CORE_API}/documentkit/artifacts.go`;
+  const lines = KITS_LAYOUT[kept].filter((line) => !line.includes("ReplaceFieldsRefusal"));
+  const module = plantedEnvoyModule({ ...DOCS_LAYOUT, ...KITS_LAYOUT, [kept]: lines }, fresh());
+  expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).toThrow(
+    /glue of the packages below the split API.*ReplaceFieldsRefusal/
+  );
+});
+
+test("the parser plan refuses split inputs that no API package declares", () => {
+  const module = apiLayout(true, undefined, "none");
+  expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).toThrow(
+    /api\/issues does not declare ClaimIssueInput as one struct: it declares none/
+  );
 });
 
 test("the parser plan keeps the old request and input overlays with an unrelated core package", () => {
@@ -114,9 +253,12 @@ test("the parser plan keeps the old request and input overlays with an unrelated
   expect(path.basename(replace[path.join(module, ROOT_API, "skill_scenarios_inputs.go")])).toBe(
     "dispatch-blocks-api-with-input-types.go"
   );
-  expect(Object.keys(replace).some((file) => path.dirname(file) === path.join(module, CORE_API))).toBe(
-    false
-  );
+  expect(replace).not.toHaveProperty([
+    path.join(module, ROOT_API, "skill_scenarios_upload_recovery.go"),
+  ]);
+  expect(
+    Object.keys(replace).some((file) => path.dirname(file) === path.join(module, CORE_API))
+  ).toBe(false);
 });
 
 test("the parser plan refuses split inputs with a core type declared only in a comment", () => {
@@ -124,6 +266,43 @@ test("the parser plan refuses split inputs with a core type declared only in a c
   expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).toThrow(
     /input glue.*EditArtifactInput/
   );
+});
+
+test("the parser refuses partial or mixed ask-route ownership", () => {
+  const list = 'func ParseAskListState(r *http.Request) (string, error) { return "all", nil }';
+  const anchor =
+    "func (s *Server) AnchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }";
+  const extractedList = 'func ListState(r *http.Request) (string, error) { return "all", nil }';
+  const extractedAnchor =
+    "func PositionOf(ctx context.Context, documents API, anchor *model.Anchor, place string, undated bool) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }";
+  for (const declarations of [[list], [anchor], [], [list, list, anchor]]) {
+    const module = apiLayout(true);
+    const source = path.join(module, CORE_API, "server.go");
+    const before = readFileSync(source, "utf8");
+    writeFileSync(
+      source,
+      before.replace(`${list}\n`, "").replace(`${anchor}\n`, "") + declarations.join("\n")
+    );
+    expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).toThrow(/ask-route glue/);
+  }
+  for (const declarations of [
+    [extractedList],
+    [extractedAnchor],
+    [extractedList, extractedAnchor],
+  ]) {
+    const module = apiLayout(true);
+    const routes = path.join(module, "internal/dispatch/asks/routes");
+    mkdirSync(routes, { recursive: true });
+    writeFileSync(
+      path.join(routes, "list.go"),
+      ["package routes", ...declarations.filter((line) => line === extractedList)].join("\n")
+    );
+    writeFileSync(
+      path.join(module, "internal/dispatch/docs/position.go"),
+      ["package docs", ...declarations.filter((line) => line === extractedAnchor)].join("\n")
+    );
+    expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).toThrow(/ask-route glue/);
+  }
 });
 
 for (const layout of ["nested", "root"] as const) {
@@ -190,7 +369,7 @@ const ORACLE_LAYOUTS = [
 ] as const;
 
 for (const layout of ORACLE_LAYOUTS) {
-  for (const form of ["attributes", "nodes"] as const) {
+  for (const form of ["attributes", "ownType"] as const) {
     test(`ask-oracle overlays compile the selected ${layout.name} with ${form}`, () => {
       const root = fresh();
       const envoy = path.join(root, "packages/envoy");
@@ -208,13 +387,14 @@ for (const layout of ORACLE_LAYOUTS) {
             "func (node *Node) ID() string { return node.Attrs[BlockIDAttr].(string) }",
           ],
           "internal/dispatch/model/oracle.go": ["package model", "type Ask struct{ State string }"],
+          "internal/dispatch/asks/oracle.go": ["package asks", "type Ask struct{ State string }"],
           "internal/dispatch/docs/oracle.go": [
             "package docs",
             "",
-            `import (\n\t"${dispatch}/model"\n\t"${dispatch}/pmdoc"\n)`,
-            ...(form === "nodes"
+            `import (\n\t"${dispatch}/${form === "ownType" ? "asks" : "model"}"\n\t"${dispatch}/pmdoc"\n)`,
+            ...(form === "ownType"
               ? [
-                  "func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {",
+                  "func keptAskState(ask asks.Ask, copied string) func(*pmdoc.Node) bool {",
                   '\treturn func(node *pmdoc.Node) bool { node.Attrs["state"] = ask.State + "|" + copied; return true }',
                   "}",
                   "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {",
@@ -267,7 +447,7 @@ for (const layout of ORACLE_LAYOUTS) {
         const answer = JSON.parse(called.stdout.toString());
         expect(answer.markdown).toBe(`${layout.name}/${form}:ask:selected tree|answered|source.md`);
         expect(answer.blocks).toEqual(["ask"]);
-        if (form === "nodes")
+        if (form === "ownType")
           expect(answer.read.markdown).toBe(
             `${layout.name}/${form}:served:selected tree|answered|source.md`
           );
@@ -284,10 +464,10 @@ for (const layout of ORACLE_LAYOUTS) {
           buildAskOracle(
             envoy,
             path.join(fresh(), "wrong-ask-oracle"),
-            form === "nodes" ? "attributes" : "nodes"
+            form === "attributes" ? "ownType" : "attributes"
           )
         ).toThrow(
-          form === "nodes" ? "undefined: setAskServerAttributes" : "undefined: keptAskState"
+          form === "attributes" ? "undefined: keptAskState" : "undefined: setAskServerAttributes"
         );
       } finally {
         restore();
