@@ -415,7 +415,7 @@ func TestAnAmbiguousQuoteNamesItsPlacesLikeFrozenContext16(t *testing.T) {
 					Context: frozenContext16(value, max(0, match.textFrom-40), min(text.Units16(value), match.textTo+40)),
 				})
 			}
-			_, err = finder.Find(quote, nil, nil)
+			_, err = finder.Find(quote, nil)
 			var ambiguous *ErrTargetAmbiguous
 			if !errors.As(err, &ambiguous) || !slices.Equal(ambiguous.Candidates, want) {
 				t.Fatalf("%q in %q answers %#v, want the places %#v", quote, value, err, want)
