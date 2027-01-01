@@ -33,32 +33,34 @@ const reachTimeout = 2 * time.Second
 
 var jobServers = []string{"127.0.0.1:5432", "127.0.0.1:9092"}
 
-var diagCounters = []string{"OutMsgs", "OutDestUnreachs", "OutRateLimitGlobal", "OutRateLimitHost", "InDestUnreachs"}
+var diagCounters = []string{"OutMsgs", "OutDestUnreachs", "OutRateLimitGlobal", "OutRateLimitHost", "InDestUnreachs", "LockDroppedIcmps", "OutOfWindowIcmps"}
 
 func icmpStat() map[string]int64 {
 	values := map[string]int64{}
-	data, err := os.ReadFile("/proc/net/snmp")
-	if err != nil {
-		return values
-	}
-	var header []string
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || fields[0] != "Icmp:" {
+	for _, source := range [][2]string{{"/proc/net/snmp", "Icmp:"}, {"/proc/net/netstat", "TcpExt:"}} {
+		data, err := os.ReadFile(source[0])
+		if err != nil {
 			continue
 		}
-		if header == nil {
-			header = fields[1:]
-			continue
-		}
-		for i, field := range fields[1:] {
-			if i < len(header) {
-				var v int64
-				_, _ = fmt.Sscan(field, &v)
-				values[header[i]] = v
+		var header []string
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 || fields[0] != source[1] {
+				continue
 			}
+			if header == nil {
+				header = fields[1:]
+				continue
+			}
+			for i, field := range fields[1:] {
+				if i < len(header) {
+					var v int64
+					_, _ = fmt.Sscan(field, &v)
+					values[header[i]] = v
+				}
+			}
+			break
 		}
-		break
 	}
 	return values
 }
@@ -331,9 +333,9 @@ func TestAContainerReachesNothingOutside(t *testing.T) {
 	}
 	gateway := "$(ip route | awk '/^default/ { print $3 }'):5432"
 	for _, address := range []string{"1.1.1.1:443", gateway} {
-		before, began := icmpStat(), time.Now()
+		ctrBefore, before, began := ctrNetstat(t, started), icmpStat(), time.Now()
 		failure := refusedIn(run, address)
-		t.Logf("DIAG %s %s: %q after %v; icmp %s", diagNow(), address, failure, time.Since(began), icmpDelta(before, icmpStat()))
+		t.Logf("DIAG %s %s: %q after %v; icmp %s; container %s", diagNow(), address, failure, time.Since(began), icmpDelta(before, icmpStat()), icmpDelta(ctrBefore, ctrNetstat(t, started)))
 		if failure != "" {
 			diagDump(t, started, "ip addr; ip route; cat /proc/net/arp; ip neigh 2>&1; cat /etc/resolv.conf")
 			t.Errorf("%s from the container: a container of this test must reach nothing outside its own networks, and be told so at once", failure)
@@ -363,6 +365,35 @@ func TestAHostNetworkContainerReachesNothingOutside(t *testing.T) {
 			t.Errorf("%s from a container on the runner's network: its result must be no function of what it reached, and it must be told so at once", failure)
 		}
 	}
+}
+
+func ctrNetstat(t *testing.T, started testcontainers.Container) map[string]int64 {
+	values := map[string]int64{}
+	_, reader, err := started.Exec(t.Context(), []string{"cat", "/proc/net/netstat", "/proc/net/snmp"}, tcexec.Multiplexed())
+	if err != nil {
+		return values
+	}
+	output, _ := io.ReadAll(reader)
+	headers := map[string][]string{}
+	for _, line := range strings.Split(string(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || (fields[0] != "TcpExt:" && fields[0] != "Icmp:") {
+			continue
+		}
+		header, seen := headers[fields[0]]
+		if !seen {
+			headers[fields[0]] = fields[1:]
+			continue
+		}
+		for i, field := range fields[1:] {
+			if i < len(header) {
+				var v int64
+				_, _ = fmt.Sscan(field, &v)
+				values[header[i]] = v
+			}
+		}
+	}
+	return values
 }
 
 func diagDump(t *testing.T, started testcontainers.Container, script string) {
