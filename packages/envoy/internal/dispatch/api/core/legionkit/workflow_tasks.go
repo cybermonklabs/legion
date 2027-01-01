@@ -197,8 +197,8 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 // review commits, held retros) and ReportCustody's rule that every current non-testing checker
 // names the commit bound to its launch. The recorded checks decide a testing task, whatever verdict
 // its report states. A live report that names no commit is judged at its pull request's head now.
-func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
-	task := workflowstore.PlanTask(a.Definition)
+func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, launch int64, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
+	task := workflow.TaskForLaunch(a, launch)
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -230,7 +230,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		}
 		return core.TaskDecision{Decision: report.TaskDecision(facts.Verdict)}, nil
 	}
-	reviewing := report.IsReviewTaskRole(task.Role, task.Type)
+	reviewing := task.ReviewsWork()
 	if reviewing && placement.Revision != "" && facts.Commit == "" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
 	}

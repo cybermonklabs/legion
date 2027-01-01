@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch uses the role recorded at launch to judge reports and merge evidence for tasks whose role is defined only in the repository. These implementation tasks require an independent pass, and their own reports cannot count as a check of another task.
+time: 2027-01-01T02:34:42Z
+custom:
+    Issue: INFRA-3570

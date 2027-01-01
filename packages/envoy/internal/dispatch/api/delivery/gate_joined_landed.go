@@ -132,7 +132,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	}
 	current := held.Pull(pull.Repository, pull.Number)
 	work := held.Attempt(source.ID)
-	if !current.Protected || !workflowstore.PlanTask(work.Definition).ProducesWork() || work.Report == nil {
+	if !current.Protected || !held.AttemptTask(work).ProducesWork() || work.Report == nil {
 		return core.ErrReportStale
 	}
 	if !held.JoinedDeliveryOwed(current, work.Report) {

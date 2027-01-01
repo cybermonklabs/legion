@@ -24,6 +24,7 @@ import (
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -1068,6 +1069,134 @@ func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T)
 	}
 }
 
+func TestTaskMergeEvidenceUsesTheRecordedLaunchKind(t *testing.T) {
+	const head = apitest.TaskWorkflowHead
+	for _, tc := range []struct {
+		name, builderKind, checker, checkerKind string
+		retypeTask                              string
+		previousWriter, hold                    bool
+	}{
+		{name: "repository implementer without a check", builderKind: "implementation", hold: true},
+		{name: "repository implementer with a built-in review", builderKind: "implementation", checker: "reviewer"},
+		{name: "repository implementer cannot check the work of another", builderKind: "implementation", checker: "repo-auditor", checkerKind: "implementation", hold: true},
+		{name: "repository reviewer can check the work", builderKind: "implementation", checker: "repo-auditor", checkerKind: "review"},
+		{name: "reselecting the check as review keeps its implementation launch", builderKind: "implementation",
+			checker: "repo-auditor", checkerKind: "implementation", retypeTask: "check", hold: true},
+		{name: "reselecting another task keeps the review launch", builderKind: "implementation",
+			checker: "repo-auditor", checkerKind: "review", retypeTask: "work"},
+		{name: "previous writer recorded the implementer", builderKind: "implementation", previousWriter: true, hold: true},
+		{name: "previous writer recorded the wrong checker", builderKind: "implementation", checker: "repo-auditor", checkerKind: "implementation", previousWriter: true, hold: true},
+		{name: "previous writer recorded the reviewer", builderKind: "implementation", checker: "repo-auditor", checkerKind: "review", previousWriter: true},
+		{name: "unknown role without a recorded kind can attest", builderKind: "implementation", checker: "repo-auditor"},
+		{name: "unknown role without a recorded kind does not produce work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := testserver.NewTaskSettlementFixture(t)
+			apitest.SeedExec(t, f.Database, "attribute the pull request to this issue", `
+				update pull_request_heads set attribution_complete = true, head_ref = 'legion/' || issue_key
+				where repo = $1 and number = $2 and issue_key = $3`,
+				apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
+			tasks := []map[string]any{{"id": "work", "role": "repo-builder", "merges": true}}
+			doc := ":::plan_task{#work}\nBuild the widget.\n:::\n"
+			if tc.checker != "" {
+				tasks = append(tasks, map[string]any{"id": "check", "role": tc.checker, "attests": []string{"work"}})
+				doc += "\n:::plan_task{#check}\nCheck the widget.\n:::\n"
+			}
+			if tc.retypeTask != "" {
+				doc = "Widget plan.\n\n" + doc
+			}
+			artifact := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md", doc)
+			testserver.ActivateTaskTeamRun(t, f.TaskWorkflowRig, f.Team)
+			architect := f.Worker(t, "session-architect")
+			planID := uuid.NewString()
+			selectPlan := func(version int) {
+				t.Helper()
+				apitest.WantStatus(t, "select the plan", f.Call(t, http.MethodPut, "/plans/"+planID, architect,
+					map[string]any{"source": "owner", "generation": 1, "artifact_id": artifact, "version": version, "tasks": tasks}), http.StatusOK)
+			}
+			selectPlan(1)
+
+			run := func(slug, kind string, facts report.Facts) string {
+				t.Helper()
+				attempt := testserver.TakeDispositionTask(t, f.TaskWorkflowRig, apitest.TaskSlotIn(t, f.Workflow(t), slug), f.Team)
+				worker := f.Worker(t, "session-launch-kind-"+slug)
+				binding := uuid.NewString()
+				submittedKind := kind
+				if tc.previousWriter {
+					submittedKind = ""
+				}
+				apitest.WantStatus(t, "confirm the launch", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind,
+					f.Daemon, map[string]any{"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+						"role_type": submittedKind, "repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull,
+						"revision": head, "readiness_revision": f.LaunchRevision(t, attempt)}), http.StatusOK)
+				f.ReportFor(t, attempt, binding, worker, facts)
+				if tc.previousWriter && kind != "" {
+					apitest.SeedExec(t, f.Database, "restore the launch metadata written by the previous writer", `
+						update workflow_task_attempts
+						set task = jsonb_set(task, '{launch_role_types}', jsonb_build_object('1', $3::text))
+						where issue_key = $1 and id = $2`, f.Issue.Key, attempt, kind)
+				}
+				if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); got.Definition.Type != "" || got.LatestLaunch().RoleType != kind {
+					t.Fatalf("launch kind was not recorded separately from the plan: %+v", got)
+				}
+				return attempt
+			}
+			run("work", tc.builderKind, report.Facts{Summary: "Build the widget", Commit: head,
+				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}})
+			work := apitest.TaskSlotIn(t, f.Workflow(t), "work").Key
+			if tc.checker != "" {
+				facts := report.Facts{Summary: "Checked the widget", Verdict: "pass", Commit: head}
+				if tc.checker == "reviewer" {
+					facts.Body = "{}"
+				}
+				check := run("check", tc.checkerKind, facts)
+				if tc.retypeTask != "" {
+					for _, task := range tasks {
+						if task["id"] == tc.retypeTask {
+							task["type"] = "review"
+						}
+					}
+					edit := core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+						Method: http.MethodPost, Pattern: "/api/v1/artifacts/" + artifact + "/edits",
+					}})
+					apitest.WantStatus(t, "the current architect edits the plan", f.Serve(f.Request(t, *edit, testserver.TourRequest{
+						As: architect,
+						Body: map[string]any{"ops": []map[string]string{
+							{"op": "replace", "find": "Widget plan.", "with": "Plan for the example widget."},
+						}},
+					}, "")), http.StatusOK)
+					selectPlan(2)
+				}
+				observed := apitest.TaskAttemptIn(t, f.Workflow(t), check)
+				if observed.Report == nil || observed.LatestLaunch().RoleType != tc.checkerKind {
+					t.Fatalf("the active result no longer has the original check launch: %+v", observed)
+				}
+				if got := slices.Contains(observed.Independent, work); got == tc.hold {
+					t.Errorf("the check's independent inputs are %v, want it to attest %q: %t", observed.Independent, work, !tc.hold)
+				}
+			}
+			gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+			result, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, apitest.SettlementRepo, "", apitest.SettlementPull)
+			if err != nil || !result.Read {
+				t.Fatalf("merge evidence was unreadable: %+v, %v", result, err)
+			}
+			readiness := convertedGateReadiness(f.Issue.Key, head, apitest.SettlementPull, result)
+			t.Logf("merge readiness: %+v, evidence: %+v", readiness, result)
+			if tc.hold {
+				missing := slices.ContainsFunc(result.MissingEvidence, func(item workflowstore.MissingEvidence) bool {
+					return item.Kind == "independent_pass" && item.Task == work && item.Input == work && item.Slug == "work" && item.Expected == head
+				})
+				if !missing || readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed ||
+					!slices.Contains(result.Failing, "independent_pass:work") {
+					t.Fatalf("want merge held for an independent pass on %s at %s, got %+v", work, head, result)
+				}
+			} else if !readiness.Ready || len(result.Failing) != 0 || len(result.MissingEvidence) != 0 {
+				t.Fatalf("want a passing merge gate, got %+v", result)
+			}
+		})
+	}
+}
+
 func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t)
 	doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md",
@@ -1127,7 +1256,13 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 	}
 	retro := testserver.TakeGeneratedRolesTask(t, f, slots[index])
 	worker := f.Worker(t, "session-gate-retro")
-	f.ReportFor(t, retro, f.ConfirmAt(t, retro, worker, apitest.TaskWorkflowHead), worker, report.Facts{Summary: "Retro complete"})
+	retroBinding := uuid.NewString()
+	apitest.WantStatus(t, "confirm the daemon's generated retro launch",
+		f.Call(t, http.MethodPut, "/runs/"+retro+"/launches/1"+apitest.DurableReportBind,
+			f.Daemon, map[string]any{"team_run": f.Team, "session": worker.Token, "binding_id": retroBinding, "agent_key": worker.Token,
+				"role_type": "review", "repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull,
+				"revision": apitest.TaskWorkflowHead, "readiness_revision": f.LaunchRevision(t, retro)}), http.StatusOK)
+	f.ReportFor(t, retro, retroBinding, worker, report.Facts{Summary: "Retro complete"})
 	requireGatePass("after retro")
 
 	requireBindingRefusal := func(stage string) {

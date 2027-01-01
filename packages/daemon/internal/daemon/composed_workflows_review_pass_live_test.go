@@ -454,6 +454,7 @@ func composedReviewGitHub(t *testing.T, w http.ResponseWriter, req *http.Request
 			g.reviewNodes[review["id"].(string)] = node
 		}
 		fields := map[string]any{"state": state, "updatedAt": pull["updated_at"], "reviewDecision": decision, "reviews": nil,
+			"body": pull["body"], "title": pull["title"],
 			"fullDatabaseId": pull["id"], "repository": map[string]any{"fullDatabaseId": base["repo"].(map[string]any)["id"]},
 			"baseRefOid": g.base, "baseRef": map[string]any{"target": map[string]string{"oid": g.base}},
 			"reviewRequests":           map[string]int{"totalCount": 0},

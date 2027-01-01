@@ -102,7 +102,7 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 	}
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
-		if !workflowstore.PlanTask(a.Definition).ProducesWork() || !slices.Contains(keys, a.TaskKey) {
+		if !workflow.AttemptTask(a).ProducesWork() || !slices.Contains(keys, a.TaskKey) {
 			continue
 		}
 		slot := workflow.Slot(a.TaskKey)

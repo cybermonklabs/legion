@@ -108,7 +108,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 		var reported *workflowstore.TaskAttempt
 		for i := len(workflow.Attempts) - 1; i >= 0; i-- {
 			a := &workflow.Attempts[i]
-			if a.TaskKey == slot.Key && workflowstore.PlanTask(a.Definition).ProducesWork() && a.Report != nil && a.Report.Commit != "" {
+			if a.TaskKey == slot.Key && workflow.AttemptTask(a).ProducesWork() && a.Report != nil && a.Report.Commit != "" {
 				reported = a
 				break
 			}
@@ -135,7 +135,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 		// A prior report does not account for work a newer attempt has pushed.
 		var launch *workflowstore.AttemptLaunch
 		if producer := workflow.Attempt(slot.Attempt); producer != nil && producer.TaskKey == slot.Key &&
-			workflowstore.PlanTask(producer.Definition).ProducesWork() && producer.Report == nil {
+			workflow.AttemptTask(producer).ProducesWork() && producer.Report == nil {
 			launch = producer.LatestLaunch()
 		}
 		switch {

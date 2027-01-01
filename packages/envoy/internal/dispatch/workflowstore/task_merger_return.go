@@ -72,8 +72,9 @@ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 // attest it and merge it (workMergers). That work has no implementer of its own: a CI failure at
 // its head goes to the checker, and only the checker's report names the work that returns (R7a).
 func (w *TaskWorkflow) checkerDelivers(source *TaskAttempt) bool {
-	task := w.Plan.TaskByKey(source.TaskKey)
-	return task != nil && !w.SeparatelyMerges(*task) && w.workMergers(*task, map[string]workMerger{}) == mergedByAttester
+	plan := w.MergePlan()
+	task := plan.TaskByKey(source.TaskKey)
+	return task != nil && !plan.SeparatelyMerges(*task) && plan.workMergers(*task, map[string]workMerger{}) == mergedByAttester
 }
 
 // workMerger names the kind of task that merges a task's work to main.
@@ -93,23 +94,23 @@ const (
 // passes it on, as MergeContributors does. A checking task returns only the work it attests
 // (TaskFailureTargets), so one that merges the work through its needs alone counts as another
 // merger. A plan has no cycle of needs or attests, and known keeps the walk linear.
-func (w *TaskWorkflow) workMergers(task PlanTask, known map[string]workMerger) workMerger {
+func (p *Plan) workMergers(task PlanTask, known map[string]workMerger) workMerger {
 	if merger, found := known[task.ID]; found {
 		return merger
 	}
 	merger := mergedByNone
-	for _, carrier := range w.Plan.Tasks {
+	for _, carrier := range p.Tasks {
 		if carrier.ChildIssue != "" || !slices.Contains(taskNeeds(carrier), task.ID) && !slices.Contains(carrier.Attests, task.ID) &&
-			!slices.ContainsFunc(carrier.QualifiedNeeds, func(need TaskNeed) bool { return need.Issue == w.Plan.Issue && need.TaskKey == task.TaskKey() }) {
+			!slices.ContainsFunc(carrier.QualifiedNeeds, func(need TaskNeed) bool { return need.Issue == p.Issue && need.TaskKey == task.TaskKey() }) {
 			continue
 		}
 		switch {
-		case w.SeparatelyMerges(carrier) && !carrier.ProducesWork() && slices.Contains(carrier.Attests, task.ID):
+		case p.SeparatelyMerges(carrier) && !carrier.ProducesWork() && slices.Contains(carrier.Attests, task.ID):
 			merger = max(merger, mergedByAttester)
-		case w.SeparatelyMerges(carrier):
+		case p.SeparatelyMerges(carrier):
 			merger = mergedByOther
 		case carrier.ProducesWork():
-			merger = max(merger, w.workMergers(carrier, known))
+			merger = max(merger, p.workMergers(carrier, known))
 		}
 	}
 	known[task.ID] = merger
@@ -194,7 +195,7 @@ func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *T
 // attempt and records no CI fix (R7a).
 func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger *TaskAttempt) error {
 	source, pull, failed := w.mergerReturnChecks(merger)
-	if len(failed) == 0 || !PlanTask(source.Definition).ProducesWork() {
+	if len(failed) == 0 || !w.AttemptTask(source).ProducesWork() {
 		return nil
 	}
 	slot := w.Slot(source.TaskKey)
