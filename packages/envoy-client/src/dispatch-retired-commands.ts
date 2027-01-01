@@ -32,6 +32,9 @@ const LOCK = "The migration locks the table for minutes.";
 const MOVE_RULE =
   "Only a person or the node's author can move a node into or out of proposed or settled.";
 
+const GONE_RULE =
+  "Only a person can move a lens, finding, risk or constraint to gone; its author can mark it overtaken instead.";
+
 const RETIRED_COMMANDS: readonly RetiredCommand[] = [
   {
     name: "lens",
@@ -79,7 +82,7 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
     method: "PUT",
     path: `${nodePath(`${SPEC}#b-r-cache`)}/state`,
     body: { state: "proposed" },
-    rule: MOVE_RULE,
+    rule: `${MOVE_RULE} ${GONE_RULE}`,
   },
   {
     name: "settle",
