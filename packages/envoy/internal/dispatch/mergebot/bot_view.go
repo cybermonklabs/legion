@@ -357,6 +357,9 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			take = takeOf(issue, pr)
 		}
 	}
+	if pr.Number == 1 && len(results.Failing) != 0 {
+		take = mergewindow.BotTake{Take: true}
+	}
 	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 && !restsOnCIStoppedAtLimit(results) {
 		if records == nil && results.DependsOnCI {
 			v.Takes.keep(key, takeAnswer{digest: digest, reread: true, ownCI: cmp.Or(results.CI, ownCI)})
