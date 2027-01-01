@@ -376,9 +376,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   }
 
   const goesBackUnseen = (name: WriteName | undefined): boolean => {
-    if (name?.isRecorded !== true || unseenPrompts.has(name.key)) return false
-    unseenPrompts.add(name.key)
-    return true
+    return name !== undefined && unseenPrompts.has(name.key)
   }
 
   const awaitRow = (
@@ -527,11 +525,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const held = [...watched].filter(([, { isHeld, isOpen }]) => isHeld && isOpen)
     for (const [key] of held) watched.delete(key)
     const rows = held.map(([, row]) => row)
-    giveBack(rows.filter(({ mayStand }) => mayStand !== true))
-    giveBack(
-      rows.filter(({ mayStand }) => mayStand === true),
-      true,
-    )
+    giveBack(rows)
   }
 
   const isUnquoted = ({ quote, wakes = 0 }: WatchedRow, isAgain: boolean): boolean =>
@@ -1580,7 +1574,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           ...storedPrompts.values(),
         ]
         if (hasRow || enteredPrompts.has(key) || followed.some(isNamed)) return "seen"
-        underWay.get(key)?.(new Error("Claude Code gave this message's write no answer"))
         return "not-known"
       }
       const waiting = [...unwritten].find(isNamed)

@@ -256,14 +256,12 @@ export function createRecordedUserTurns<Effort>(
       else runtime.mayHaveShown(identity)
       throw error
     }
-    const endsUnanswered = async (error: ModRequestUnansweredError): Promise<MessageEnd> =>
-      (await comesLate()) ? "taken" : endsUnsure(error)
     const savesRefusal = async (end: Promise<MessageEnd>): Promise<MessageEnd> => {
       try {
         return await end
       } catch (error) {
         if (error instanceof NoteRefused && attempted) await runtime.attemptRefused(identity)
-        if (error instanceof ModRequestUnansweredError) return endsUnsure(error)
+        if (error instanceof ModRequestGoneError) return endsUnsure(error)
         throw error
       }
     }
@@ -314,9 +312,7 @@ export function createRecordedUserTurns<Effort>(
       } catch (error) {
         if (error instanceof MessageWithdrawn) return { as: "withdrawn", reason: error.message }
         if (error instanceof ModRequestUnansweredError) {
-          const end = endsUnanswered(error)
-          end.catch(() => undefined)
-          return { as: "taken", end }
+          return { as: "taken" }
         }
         if (error instanceof ComposerSendUnsure) return { as: "not-known", reason: error.message }
         if (mod.turnRefused(error) || error instanceof PromptDropped) {
