@@ -282,6 +282,7 @@ var plainTextFields = []plainTextField{
 	{report.Facts{}, "RatingReason", plainUndrawn},
 	{report.StepRecord{}, "RatingReason", plainUndrawn},
 	{report.SavedTaskText{}, "Text", plainUndrawn},
+	{report.AgentTask{}, "Text", plainUndrawn},
 	{model.PlanRating{}, "Reason", plainUndrawn},
 	{report.Facts{}, "Verdict", plainFixedWord},
 	{report.ReviewCheckReadiness{}, "Reason", plainProgramWords},
@@ -302,8 +303,9 @@ var plainTextFields = []plainTextField{
 	{core.LegionBoardWaitingForTest{}, "Reason", plainProgramWords},
 	{delivery.MergeBotShadowDifferenceV2ForTest{}, "Reason", plainProgramWords},
 	{delivery.MergeBotJournalEntryV2ForTest{}, "RefusedReason", plainProgramWords},
+	{delivery.MergeBotBuildJobV2ForTest{}, "LostReason", plainProgramWords},
+	{delivery.MergeBotBuildResultV2ForTest{}, "Reason", plainProgramWords},
 	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
-	{delivery.MergeBotTreeCheckV2ForTest{}, "Verdict", plainFixedWord},
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},
@@ -325,6 +327,9 @@ var plainTextFields = []plainTextField{
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
+	{api.CheckInViewForTest{}, "Prompt", plainUndrawn},
+	{api.CheckInReminderViewForTest{}, "Text", plainUndrawn},
+	{api.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {

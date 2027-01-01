@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -32,8 +31,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+const migrationHoldLimit = 3 * time.Second
+
 func migrationOptions() []store.OpenOption {
-	return []store.OpenOption{store.WithIndexBuildBudget(store.SmallIndexBuildBudget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real()})}
+	return []store.OpenOption{store.WithIndexBuildBudget(store.SmallIndexBuildBudget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real(), HoldLimit: migrationHoldLimit})}
 }
 
 func storeOpenOptions(boot bootConfig) []store.OpenOption {
@@ -138,21 +139,16 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
+	mergeWindow := boot.MergeWindowRepos
 	if (appCfg == nil || appCfg.PEM == "") && boot.ResultsGitHubTokenSource == nil {
-		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
+		mergeWindow = nil
 	}
 	if err := delivery.ConfigureTaskReadinessRepositories(ctx, database.Pool, mergeWindow); err != nil {
 		slog.Error("dispatch: record the repositories GitHub readiness watches", "error", err)
 		startup.exitBoot()
 	}
-	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
-	if err != nil {
-		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
-		startup.exitBoot()
-	}
-	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).
+		WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	releaseEnv := releasePassEnv{
 		Database: database, Build: release.ReleaseBuild, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
@@ -162,9 +158,6 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
-			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
-			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
-			{personAnswersReleasePass, "dispatch: fill person_answers for the answers and replies stored before this release"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
 		} {
@@ -205,8 +198,6 @@ func (startup *startupState) openDatabase() {
 	}
 	startup.database = database
 	startup.mergeWindow = mergeWindow
-	startup.approvalCheck = approvalCheck
-	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
 	startup.webDistDir = webDistDir
 	startup.release = release

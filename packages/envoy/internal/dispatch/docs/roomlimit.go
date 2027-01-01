@@ -28,7 +28,10 @@ const (
 	roomHeapPerTextByte = 3
 )
 
-const loadWait = 20 * time.Second
+const (
+	loadWait       = 20 * time.Second
+	admissionBound = 20 * time.Second
+)
 
 // OpenDocumentsShare is the part of the process's memory limit that open documents may take, as a
 // divisor. The Go heap grows to about twice what is live before a collection, and the caches need
@@ -67,54 +70,65 @@ func (s *Service) takeSpace(ctx context.Context, room string, charge int64) (fit
 	if fits, _ := s.takeSocket(room, charge); fits {
 		return true, nil
 	}
-	waited := s.clock.NewTimer(loadWait)
-	defer waited.Stop()
+	search, end := s.clock.WithTimeout(ctx, loadWait)
+	defer end()
 	for {
-		fits, loads, err := s.makeSpace(ctx, room, charge)
-		if fits || loads == nil || err != nil {
-			return fits, err
-		}
-		if s.stopping.Load() {
+		last := search.Err() != nil
+		fits, loads := s.makeSpace(ctx, search.Done(), room, charge)
+		switch {
+		case fits:
+			return true, nil
+		case ctx.Err() != nil:
+			return false, ctx.Err()
+		case last || loads == nil:
+			return false, nil
+		case s.stopping.Load():
 			return false, ErrServiceUnavailable
 		}
 		s.serviceSeams.runAwaitingLoads(room)
 		select {
 		case <-loads:
-		case <-waited.C():
-			fits, _, err := s.makeSpace(ctx, room, charge)
-			return fits, err
-		case <-ctx.Done():
-			return false, ctx.Err()
+		case <-search.Done():
 		}
 	}
 }
 
-func (s *Service) makeSpace(ctx context.Context, room string, charge int64) (fits bool, loads <-chan struct{}, err error) {
+func (s *Service) makeSpace(ctx context.Context, ended <-chan struct{}, room string, charge int64) (fits bool, loads <-chan struct{}) {
 	select {
 	case s.limitTurn <- struct{}{}:
-	case <-ctx.Done():
-		return false, nil, ctx.Err()
+	default:
+		select {
+		case s.limitTurn <- struct{}{}:
+		case <-ended:
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			return s.takeSocket(room, charge)
+		}
 	}
 	defer func() { <-s.limitTurn }()
-	for {
+	for ctx.Err() == nil {
 		if fits, _ := s.takeSocket(room, charge); fits {
-			return true, nil, nil
-		}
-		if ctx.Err() != nil {
-			return false, nil, ctx.Err()
+			return true, nil
 		}
 		if s.closeUnusedRoom() {
 			continue
 		}
 		closing, retiring := s.closingRoom()
 		if retiring == nil {
-			fits, loads = s.takeSocket(room, charge)
-			return fits, loads, nil
+			return s.takeSocket(room, charge)
 		}
-		if err := s.awaitRetirement(ctx, closing, retiring); err != nil {
-			return false, nil, err
+		s.serviceSeams.runAwaitingRetirement(closing)
+		select {
+		case <-retiring.done:
+		case <-ended:
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			return s.takeSocket(room, charge)
 		}
 	}
+	return false, nil
 }
 
 func (s *Service) closingRoom() (room string, retiring *retirement) {

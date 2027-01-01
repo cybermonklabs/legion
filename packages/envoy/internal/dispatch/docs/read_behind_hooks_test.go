@@ -224,8 +224,8 @@ func TestAReadWaitsForTheCommitOfTheBlockIDsThatItCopied(t *testing.T) {
 			live := reader.srv.GetDoc(artifactID)
 			cursor := reader.cursorOf(live)
 			failure := armCommitFailure(t, database, artifactID)
-			stamped := make(chan BlockIDBackfill, 1)
-			go func() { stamped <- reader.backfillBlockIDs(context.Background(), artifactID) }()
+			saved := make(chan settleOutcome, 1)
+			go func() { saved <- settleAtOnce(context.Background(), reader.Service, artifactID) }()
 			failure.awaitWaitingCommit(t)
 
 			type answer struct {
@@ -246,8 +246,8 @@ func TestAReadWaitsForTheCommitOfTheBlockIDsThatItCopied(t *testing.T) {
 				failure.freeLock(t)
 			}
 			got := testwait.Receive(t, "the read to answer", answers)
-			if report := testwait.Receive(t, "the block ids to be stored or given up", stamped); report.Stamped == 0 {
-				t.Fatalf("the backfill gave no block an id, so nothing here is tested: %+v", report)
+			if outcome := testwait.Receive(t, "the save of the block ids to end", saved); (outcome.err != nil) != refused {
+				t.Fatalf("the save that gives the blocks their ids = %v, want an error: %t", outcome.err, refused)
 			}
 			if got.err != nil {
 				t.Fatalf("read the document while it is given block ids: %v", got.err)

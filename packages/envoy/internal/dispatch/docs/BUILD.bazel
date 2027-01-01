@@ -23,6 +23,7 @@ go_library(
         "approval_carry_cases.go",
         "approval_review.go",
         "ask_authors.go",
+        "ask_block_in_step.go",
         "ask_block_text.go",
         "ask_blocks.go",
         "ask_inline_code.go",
@@ -44,6 +45,7 @@ go_library(
         "block_index_pass.go",
         "block_index_roll.go",
         "block_index_testhooks.go",
+        "block_pointer_checks.go",
         "caller_content.go",
         "check_branches.go",
         "ci_check.go",
@@ -61,7 +63,11 @@ go_library(
         "decision_blocks.go",
         "deleted_room_close.go",
         "deleted_socket.go",
+        "document_reads.go",
+        "dropped_asks.go",
+        "edit_batches.go",
         "edit_notices.go",
+        "edit_previews.go",
         "edits.go",
         "flush.go",
         "fold.go",
@@ -173,9 +179,14 @@ go_library(
         "upload_alike.go",
         "upload_anchors.go",
         "upload_rebuild.go",
+        "version_authors.go",
+        "version_captures.go",
         "version_document.go",
+        "version_reads.go",
         "version_task_identities.go",
+        "version_writes.go",
         "websocket.go",
+        "whole_text_writes.go",
         "window_membership_repair.go",
         "window_source.go",
         "write_pauses.go",
@@ -191,7 +202,6 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
@@ -204,9 +214,11 @@ go_library(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
@@ -274,7 +286,6 @@ _SETTLEMENT_ITEM_LIMIT = ["TestASettlementLeavesADocumentAtTheItemLimitLoadable"
 _RENDER_STORMS = [
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
-    "TestGeneratedRowInsertsReadBackAsTheLiveDocument",
 ]
 
 # keep
@@ -298,6 +309,7 @@ _FOLD_HEAP = [
 _EDIT_REBUILD = [
     "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
     "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
+    "TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark",
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
     "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
 ]
@@ -309,7 +321,7 @@ _EDIT_REBUILD_REFUSALS = [
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
 
-# These time work that the race detector makes many times slower.
+# The race detector makes these many times slower.
 # keep
 _LARGE_TEXTS = [
     "TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks",
@@ -421,6 +433,9 @@ _FIFTY_REWRITES_BY_PARAGRAPHS = ["TestFiftyRewritesByParagraphsKeepTheHistorySma
 # keep
 _FIFTY_REWRITES_WITH_PAGES = ["TestPagesKeepTheirTextAfterFiftyRewrites"]
 
+# keep
+_LARGE_REUPLOADS = ["TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks"]
+
 go_test(
     name = "docs_test",
     size = "medium",  # keep
@@ -466,6 +481,7 @@ go_test(
         "ask_text_hooks_test.go",
         "ask_text_test.go",
         "asked_text_resident_test.go",
+        "attribute_history_hooks_test.go",
         "attribute_history_test.go",
         "authors_hooks_test.go",
         "authors_test.go",
@@ -481,7 +497,6 @@ go_test(
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
         "awareness_seal_test.go",
-        "backfill_order_test.go",
         "batch_cost_hooks_test.go",
         "batch_generated_test.go",
         "batch_table_read_back_test.go",
@@ -963,6 +978,7 @@ go_test(
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
         "stored_before_release_test.go",
+        "stored_reading_hooks_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_proof_test.go",
         "stored_text_read_test.go",
@@ -1045,7 +1061,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1072,7 +1088,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 63,  # keep
+    shards = 62,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
@@ -1101,6 +1117,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/writequeue",
@@ -1433,6 +1450,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_FIFTY_REWRITES_WITH_PAGES),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_large_reuploads_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_LARGE_REUPLOADS),
         "-test.v",
     ],
     deadline = 60,

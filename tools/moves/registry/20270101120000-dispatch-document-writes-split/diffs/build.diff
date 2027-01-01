@@ -1,0 +1,47 @@
+diff --git a/packages/envoy/internal/dispatch/docs/BUILD.bazel b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+index 96a2c49ef2176b647e27abd86407a664de383e7c..3f29e53ac7480d65eed88c7be1ab9956bf79a927 100644
+--- a/packages/envoy/internal/dispatch/docs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+@@ -23,6 +23,7 @@ go_library(
+         "approval_carry_cases.go",
+         "approval_review.go",
+         "ask_authors.go",
++        "ask_block_in_step.go",
+         "ask_block_text.go",
+         "ask_blocks.go",
+         "ask_inline_code.go",
+@@ -44,6 +45,7 @@ go_library(
+         "block_index_pass.go",
+         "block_index_roll.go",
+         "block_index_testhooks.go",
++        "block_pointer_checks.go",
+         "caller_content.go",
+         "check_branches.go",
+         "ci_check.go",
+@@ -61,7 +63,11 @@ go_library(
+         "decision_blocks.go",
+         "deleted_room_close.go",
+         "deleted_socket.go",
++        "document_reads.go",
++        "dropped_asks.go",
++        "edit_batches.go",
+         "edit_notices.go",
++        "edit_previews.go",
+         "edits.go",
+         "flush.go",
+         "fold.go",
+@@ -172,9 +178,14 @@ go_library(
+         "upload_alike.go",
+         "upload_anchors.go",
+         "upload_rebuild.go",
++        "version_authors.go",
++        "version_captures.go",
+         "version_document.go",
++        "version_reads.go",
+         "version_task_identities.go",
++        "version_writes.go",
+         "websocket.go",
++        "whole_text_writes.go",
+         "window_membership_repair.go",
+         "window_source.go",
+         "write_pauses.go",
