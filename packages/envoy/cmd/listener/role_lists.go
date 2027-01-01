@@ -32,13 +32,17 @@ type roleLists struct {
 	mu      sync.Mutex
 	kept    *roleListRead
 	reading *roleListRead
+	last    map[string][]string
+	passes  int
+	began   time.Time
 }
 
 type roleListRead struct {
-	asked time.Time
-	done  chan struct{}
-	held  map[string][]string
-	err   error
+	asked  time.Time
+	passes int
+	done   chan struct{}
+	held   map[string][]string
+	err    error
 }
 
 func newRoleLists(registry *store.Registry, sides *roleSides) *roleLists {
@@ -131,6 +135,26 @@ func (l *roleLists) forget() {
 	l.kept, l.reading = nil, nil
 }
 
+// passed is called after each claim and each release that went to the role service, with the session that holds role
+// now, or none where that is not known.
+func (l *roleLists) passed(role contracts.RoleClaimName, holder string) {
+	l.forget()
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.passes++
+	key, last := contracts.RoleClaimKey(role.Project, role.Role), map[string][]string{}
+	for sessionID, named := range l.last {
+		last[sessionID] = slices.DeleteFunc(slices.Clone(named), func(other string) bool { return other == key })
+	}
+	if holder != "" {
+		last[holder] = append(last[holder], key)
+	}
+	l.last = last
+}
+
 func (l *roleLists) joined(ctx context.Context) (map[string][]string, error) {
 	l.mu.Lock()
 	if kept := l.kept; kept != nil && l.sides.clk.Now().Sub(kept.asked) < roleListServes {
@@ -139,9 +163,7 @@ func (l *roleLists) joined(ctx context.Context) (map[string][]string, error) {
 	}
 	read := l.reading
 	if read == nil {
-		read = &roleListRead{asked: l.sides.clk.Now(), done: make(chan struct{})}
-		l.reading = read
-		go l.run(read)
+		read = l.begin()
 	}
 	l.mu.Unlock()
 	select {
@@ -152,11 +174,41 @@ func (l *roleLists) joined(ctx context.Context) (map[string][]string, error) {
 	}
 }
 
+func (l *roleLists) begin() *roleListRead {
+	read := &roleListRead{asked: l.sides.clk.Now(), passes: l.passes, done: make(chan struct{})}
+	l.reading, l.began = read, read.asked
+	go l.run(read)
+	return read
+}
+
+// elsewhere names the roles of a session that the listener does not serve, by the newest list that was read,
+// however old. It waits for none, and has one read beside it at most every ten seconds.
+func (l *roleLists) elsewhere(sessionID string) []string {
+	if l == nil || l.sides.listenerServesAll() {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.reading == nil && l.sides.clk.Now().Sub(l.began) >= roleListServes {
+		l.begin()
+	}
+	var named []string
+	for _, role := range l.last[sessionID] {
+		if l.sides.serves(role) != nil {
+			named = append(named, role)
+		}
+	}
+	return named
+}
+
 func (l *roleLists) run(read *roleListRead) {
 	ctx, cancel := clock.WithShownTimeout(l.sides.clk, context.Background(), roleListReadWait)
 	defer cancel()
 	read.held, read.err = l.read(ctx)
 	l.mu.Lock()
+	if read.err == nil && read.passes == l.passes {
+		l.last = read.held
+	}
 	if l.reading == read {
 		l.reading = nil
 		if read.err == nil {
