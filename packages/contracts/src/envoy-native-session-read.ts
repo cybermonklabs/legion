@@ -39,8 +39,8 @@ export const CI_REFERENCE_SUBJECT_PATTERN =
 export const CI_REFERENCE_REPOSITORY_PATTERN = /^[^/]+\/[^/]+$/;
 
 /**
- * What the reference of a CI event says of it. `repository` has its owner, and is the repository's name of now,
- * also on a subject that has its former one. `kind` is GitHub's name of the event, also one of a later release.
+ * What the reference of a CI event says of it. `repository` has its owner, and is the repository's name when the
+ * event came, also on a subject that has a former one. `kind` is GitHub's name of the event, also one of a later release.
  * `action` is GitHub's action, or the state of a `status`. `context` is the name of a check, which only a `status`
  * has. `object_id` is GitHub's id of the check run, suite, job or run, and the number of a `pull_request`.
  */
