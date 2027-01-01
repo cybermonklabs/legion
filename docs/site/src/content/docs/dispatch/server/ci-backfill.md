@@ -58,7 +58,7 @@ Run it again.
 
 These do not prevent it, and the run names each commit:
 
-- GitHub answers 404 for the repository or the commit (`ci-backfill: GitHub answers 404: <owner/name> <sha>: …`);
+- GitHub answers 404 for the repository or the commit, or 422 with `No commit found for SHA` for the commit (`ci-backfill: GitHub answers not found: <owner/name> <sha>: …`); any other 422 is a read that failed;
 
 - the head is still not whole after the read (`ci-backfill: head still not whole: <owner/name> <sha>`);
 
@@ -174,19 +174,28 @@ It writes nothing to the database, to NATS or to GitHub.
 It takes no other flag, needs no activation, and starts as a Job as [Starting a run](#starting-a-run) says.
 
 It takes the head of every open pull request, whole or not, in every repository that Dispatch stores one of.
-It asks GitHub for the check runs and the commit statuses of each head with GraphQL, 20 heads to a query, and reads every further page of a head with more than 100.
+It asks GitHub for the check runs, the commit statuses and the first 100 check suites of each head with GraphQL, 20 heads to a query, and reads every further page of a head with more than 100 check runs and statuses.
 Of GitHub's GraphQL time it uses at most 10 seconds a minute, and it waits once for a rate limit that it meets.
 
-It compares the newest check run of each suite and name, by status and conclusion, and the newest status of each context.
+It compares the newest check run of each suite and name, by its id, status and conclusion, and the newest status of each context, by its state.
+So a rerun that the record lacks is a difference, also where it ended as the run before it.
 A result that only one side has is a difference too.
 So is a result that the record does not know for certain: the line then names the gap, such as `unresolved` or `suite_short`, or `unread` for a head of which the record holds no check.
-A suite that is still running at GitHub too is no difference.
+A suite that is still running at GitHub too is no difference, also where it has no check run yet, such as that of a workflow that waits for an approval.
 The run reads each head that differs once more a minute later, from both sides, because its event can still be on the way, and prints only what differs then:
 
 ```
-ci-backfill: difference: <owner/name> #<number> <sha> check "<name>" of suite <id>: GitHub <status>/<conclusion>, record <status>/<conclusion>
+ci-backfill: difference: <owner/name> #<number> <sha> check "<name>" of suite <id>: GitHub run <id> <status>/<conclusion>, record run <id> <status>/<conclusion>
 ci-backfill: difference: <owner/name> #<number> <sha> status "<context>": GitHub <state>, record nothing
 ci-backfill: head not read: <owner/name> #<number> <sha>: <why>
+```
+
+A head is not read if GitHub does not answer for it.
+The same holds if GitHub's list is not whole: it holds more or fewer results than GitHub counts for the head, or one of them twice.
+CI that goes on can change the list between two pages, so the run reads such a head once more from its first page before it says so:
+
+```
+ci-backfill: head not read: <owner/name> #<number> <sha>: GitHub's list is not whole: <n> results listed, <m> counted
 ```
 
 Then it prints what the delivery receipts say was lost since the latest activation, at any commit, each with its age:
@@ -196,6 +205,8 @@ Then it prints what the delivery receipts say was lost since the latest activati
 - every open gap of the CI lane (`ci-backfill: open gap: …`);
 
 - whether the reader of the receipts, `dispatch-ci-receipts`, has been behind for over 10 minutes (`ci-backfill: dispatch-ci-receipts has not read every receipt for <time>`).
+  It is behind if it stands still, if it reads receipts that are that old, or if one receipt holds it up.
+  A reader that keeps up is not behind, also where new receipts come so often that it is never at rest.
 
 The last line counts the heads:
 
@@ -203,7 +214,7 @@ The last line counts the heads:
 ci-backfill: compared: <n> heads read, <e> heads equal, <r> of them with a suite running now, <d> heads different, <u> heads GitHub did not answer, <c> GitHub calls
 ```
 
-A head that GitHub did not answer is named, and never counts as equal.
+A head that was not read is named, counts among the heads that GitHub did not answer, and never counts as equal.
 The command exits 1 if a head differs or was not read, or if it named a loss.
 
 Some differences are right and stay.
