@@ -3353,7 +3353,7 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 		return nil
 	}
 	for _, pull := range snapshot.PullRequests {
-		if pull.State != "open" || taskMergeOrRetroRuns(snapshot, pull) {
+		if pull.State != "open" || taskMergerRuns(snapshot, pull) {
 			continue
 		}
 		for _, set := range snapshot.Checks {
@@ -3373,32 +3373,26 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	return nil
 }
 
-// taskMergeOrRetroRuns reports whether a launched retro, or a running merger of the pull request, decides the response
-// to a CI failure on it. A merger holds the failure while Dispatch names the work it holds (held_work, the answer of
-// Dispatch's one hold rule), that work is on this pull request (taskHeldWorkOnPull), and its latest launch has a
-// session, is not retired and is placed on this pull request. Dispatch decides when the hold ends: it lasts after a
-// release closed the merger's task, and it ends at a failing report, at the retirement, or at the recorded end of a
-// launch whose pass stands or whose task a plan cancelled. A merger for which Dispatch names no held work at all comes
-// from an older Dispatch, and holds as before held_work: while its current attempt has no report and its launch is live.
-func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
+// taskMergerRuns reports whether a running merger of the pull request decides the response to a CI failure on it. A
+// merger holds the failure while Dispatch names the work it holds (held_work, the answer of Dispatch's one hold rule),
+// that work is on this pull request (taskHeldWorkOnPull), and its latest launch has a session, is not retired and is
+// placed on this pull request. Dispatch decides when the hold ends: it lasts after a release closed the merger's task,
+// and it ends at a failing report, at the retirement, or at the recorded end of a launch whose pass stands or whose
+// task a plan cancelled. A merger for which Dispatch names no held work at all comes from an older Dispatch, and holds
+// as before held_work: while its current attempt has no report and its launch is live.
+func taskMergerRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
-		if len(attempt.Launches) == 0 {
+		if len(attempt.Launches) == 0 || claim.Role(attempt.Definition.Role) != claim.RoleMerger {
 			return false
 		}
 		launch := attempt.Launches[len(attempt.Launches)-1]
-		switch claim.Role(attempt.Definition.Role) {
-		case claim.RoleRetro:
-			return attempt.Report == nil && attempt.Current
-		case claim.RoleMerger:
-			if launch.Retired || launch.Session == "" || !taskPlacementOnPull(launch.Placement, pull) {
-				return false
-			}
-			if attempt.HeldWork == nil {
-				return attempt.Current && attempt.Report == nil
-			}
-			return *attempt.HeldWork != "" && taskHeldWorkOnPull(snapshot, *attempt.HeldWork, pull)
+		if launch.Retired || launch.Session == "" || !taskPlacementOnPull(launch.Placement, pull) {
+			return false
 		}
-		return false
+		if attempt.HeldWork == nil {
+			return attempt.Current && attempt.Report == nil
+		}
+		return *attempt.HeldWork != "" && taskHeldWorkOnPull(snapshot, *attempt.HeldWork, pull)
 	})
 }
 

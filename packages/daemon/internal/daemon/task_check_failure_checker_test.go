@@ -349,7 +349,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 				s.Attempts[1].Report = &report.Receipt{Facts: report.Facts{Summary: "The converted merger finished its work."}}
 			}), false},
 		} {
-			if taskMergeOrRetroRuns(c.snap, pull) != c.holding {
+			if taskMergerRuns(c.snap, pull) != c.holding {
 				t.Errorf("a merger %s holds the notice %t, want %t", c.name, !c.holding, c.holding)
 			}
 		}

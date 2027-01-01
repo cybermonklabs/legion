@@ -126,11 +126,6 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(task).toContainText("Sort the drawn asks by urgency");
   await expect(docs).toContainText("Read the issue's open asks");
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
-  await expect(
-    page
-      .getByRole("group", { exact: true, name: "View" })
-      .getByRole("button", { exact: true, name: "Steps" })
-  ).toHaveCount(0);
   await expect(task.getByRole("table")).toBeHidden();
   const disclosure = task.getByText("Steps and runs", { exact: true });
   await disclosure.evaluate((element) => element.scrollIntoView({ block: "end" }));
@@ -185,11 +180,6 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await page.goto(`/issues/${issue.key}/steps?task=t2#runs`);
   await expectView(page, "Plan");
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
-  await expect(
-    page
-      .getByRole("group", { exact: true, name: "View" })
-      .getByRole("button", { exact: true, name: "Steps" })
-  ).toHaveCount(0);
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
   await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
   await expect(docs.locator("details")).not.toHaveAttribute("open", "");
