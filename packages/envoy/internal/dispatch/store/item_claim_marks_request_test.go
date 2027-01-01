@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -178,6 +179,105 @@ func TestItemClaimMarksRequestBoundariesSettleOnlyTheirCommittedWrites(t *testin
 				t.Fatal(err)
 			}
 			b.requireMarks(t, 0, 1, mode.settled)
+		})
+	}
+}
+
+const marksThenDeadlock = `update issues set title = 'deadlock' where key = 'KEYCASE-2'`
+
+// attemptWrites are the ways of a request's write, each with what a run of it that is stored leaves on its attempt.
+var attemptWrites = []struct {
+	name, stored string
+	write        func(ctx context.Context, b itemMarkBoundary, statements ...string) error
+}{
+	{"batch", "a batch on the pool itself wrote", func(ctx context.Context, b itemMarkBoundary, statements ...string) error {
+		b.ctx = ctx
+		return b.batch(statements...)
+	}},
+	{"transaction", "a transaction that wrote committed", func(ctx context.Context, b itemMarkBoundary, statements ...string) error {
+		return pgx.BeginFunc(ctx, b.requests, func(tx pgx.Tx) error {
+			for _, sql := range statements {
+				if _, err := tx.Exec(ctx, sql); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}},
+}
+
+// TestAWriteThatRanAgainSettlesTheMarksOfItsLastRunBesideItsAttempt: a deadlock ends the first run of a request's write after
+// it had left a mark, and the second run is stored. One settlement takes the mark, which is the second run's. The attempt
+// counts the stored write alone.
+func TestAWriteThatRanAgainSettlesTheMarksOfItsLastRunBesideItsAttempt(t *testing.T) {
+	t.Parallel()
+	for _, mode := range attemptWrites {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			b := newItemMarkBoundary(t)
+			b.hideAProject(t)
+			changeRow(t, b.database, `create table settled_marks (writer xid8 not null, settlement xid8 not null)`)
+			changeRow(t, b.database, `create function record_settled_mark() returns trigger language plpgsql security definer
+				set search_path = public, pg_temp as $$ begin
+				insert into settled_marks values (old.writer_xid, pg_current_xact_id()); return null; end $$;
+				create trigger record_settled_mark after delete on pull_request_item_claim_marks for each row execute function record_settled_mark()`)
+			changeRow(t, b.database, `create function deadlock_by_title() returns trigger language plpgsql as $$ begin
+				raise exception 'deadlock detected' using errcode = 'deadlock_detected'; end $$;
+				create trigger deadlock_by_title before update on issues for each row when (new.title = 'deadlock') execute function deadlock_by_title()`)
+
+			ctx, first := WithAttempt(b.ctx)
+			if err := mode.write(ctx, b, marksFirstItem, marksThenDeadlock); !ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+				t.Fatalf("the first run ended with %v, want a deadlock", err)
+			}
+			b.requireMarks(t, 0, 1, 0)
+			ctx, second := WithAttempt(b.ctx)
+			if err := mode.write(ctx, b, marksFirstItem); err != nil {
+				t.Fatal(err)
+			}
+			b.requireMarks(t, 0, 1, 1)
+			if refused, stored := first.Refusals(), first.Durable(); len(refused) != 1 || len(stored) != 0 {
+				t.Errorf("the first run met %v and stored %q, want one deadlock and nothing stored", refused, stored)
+			}
+			if refused, stored := second.Refusals(), second.Durable(); len(refused) != 0 || !slices.Equal(stored, []string{mode.stored}) {
+				t.Errorf("the second run met %v and stored %q, want only %q", refused, stored, mode.stored)
+			}
+			var writers, settlements int
+			if err := b.database.Pool.QueryRow(t.Context(), `select count(distinct writer), count(distinct settlement) from settled_marks`).Scan(&writers, &settlements); err != nil {
+				t.Fatal(err)
+			}
+			if writers != 1 || settlements != 1 {
+				t.Errorf("%d settlements took the marks of %d writers, want one settlement of the second run's", settlements, writers)
+			}
+		})
+	}
+}
+
+// TestADeadlockOfASettlementIsNoneOfItsWrite: the settlement after a request's stored write ends in a deadlock. The write
+// answers as stored, and its mark waits for the worker. On the write's attempt, the deadlock would be one of the write.
+func TestADeadlockOfASettlementIsNoneOfItsWrite(t *testing.T) {
+	t.Parallel()
+	for _, mode := range attemptWrites {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			b := newItemMarkBoundary(t)
+			b.hideAProject(t)
+			changeRow(t, b.database, `create sequence settlements_refused; create function deadlock_settlement() returns trigger
+				language plpgsql security definer set search_path = public, pg_temp as $$ begin
+				perform nextval('settlements_refused'); raise exception 'deadlock detected' using errcode = 'deadlock_detected'; end $$;
+				create trigger deadlock_settlement before delete on pull_request_item_claim_marks for each row execute function deadlock_settlement()`)
+
+			ctx, attempt := WithAttempt(b.ctx)
+			if err := mode.write(ctx, b, marksFirstItem); err != nil {
+				t.Fatalf("the write whose settlement met a deadlock: %v, want it stored", err)
+			}
+			b.requireMarks(t, 1, 1, 0)
+			var refused bool
+			if err := b.database.Pool.QueryRow(t.Context(), `select is_called from settlements_refused`).Scan(&refused); err != nil || !refused {
+				t.Fatalf("a settlement met the deadlock: %t (%v), want one", refused, err)
+			}
+			if refused, stored := attempt.Refusals(), attempt.Durable(); len(refused) != 0 || !slices.Equal(stored, []string{mode.stored}) {
+				t.Errorf("the write met %v and stored %q, want only %q", refused, stored, mode.stored)
+			}
 		})
 	}
 }

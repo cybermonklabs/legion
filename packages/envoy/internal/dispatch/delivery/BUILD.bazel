@@ -6,7 +6,6 @@ WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
-    "TestAnEventSurvivesEachDatabaseFailure",
     "TestTheDeliveryWritersLocksWaitPastTheRolesDefault",
 ]
 
@@ -15,6 +14,9 @@ WINDOW_CENSUS = ["TestGitHubReadinessCensusFitsItsBudget"]
 
 # keep
 PEERS_EVENT = ["TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt"]
+
+# keep
+EVENT_FAILURES = ["TestAnEventSurvivesEachDatabaseFailure"]
 
 # gazelle:build_tags testhooks
 
@@ -489,7 +491,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT),
+        anchored(WINDOW_UNREAD + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT + EVENT_FAILURES),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -655,6 +657,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(PEERS_EVENT),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_event_failures_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_FAILURES),
     ],
     deadline = 60,
     shared = True,

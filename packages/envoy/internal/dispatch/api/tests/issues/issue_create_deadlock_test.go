@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -159,82 +158,5 @@ func TestASaveOfLinksThatEndsInADeadlockRunsAgain(t *testing.T) {
 	}
 	if stored != len(links) || events != 1 {
 		t.Errorf("after the save %s holds %d links and %d events of the change, want %d and 1", issue, stored, events, len(links))
-	}
-}
-
-const storedOnce = "a transaction that wrote committed"
-
-// TestASaveThatRanAgainSettlesTheClaimsOfItsLastRun: a deadlock ends a save at its event, after its link had marked the pull
-// request. The next run is stored, and one settlement takes the marks of that run alone. It is no stored work of the run:
-// with it on the attempt, the attempt records two commits.
-func TestASaveThatRanAgainSettlesTheClaimsOfItsLastRun(t *testing.T) {
-	t.Parallel()
-	apitest.ExpectConflict(t)
-	ctx := testwait.Context(t)
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{TestHooks: true})
-	issue := f.Project(t, "MEET")
-	f.SettleClaims(t)
-	apitest.SeedExec(t, f.Database, "record each settled mark", `
-		create table settled_marks (writer xid8 not null, settlement xid8 not null);
-		create function record_settled_mark() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
-		begin
-			insert into settled_marks values (old.writer_xid, pg_current_xact_id());
-			return null;
-		end $$;
-		create trigger record_settled_mark after delete on pull_request_item_claim_marks for each row execute function record_settled_mark()`)
-	tries := deadlockInserts(t, ctx, f.Database, "events", 1)
-	path := "/api/v1/issues/" + issue
-
-	saved := f.Send(t, http.MethodPatch, path, map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/twice/pull/91"}}}, apitest.AccessOwner)
-	if saved.Code != http.StatusOK {
-		t.Fatalf("the save that met a deadlock: status=%d body=%s, want 200", saved.Code, saved.Body.String())
-	}
-	if made := tries(); made < 2 {
-		t.Fatalf("the save stored its event %d times, want a second time after the deadlock", made)
-	}
-	attempts := testserver.AttemptsOf(t, f.Handler, http.MethodPatch, path)
-	if len(attempts) != 2 || len(attempts[0].Refusals) != 1 || len(attempts[0].Durable) != 0 || len(attempts[1].Refusals) != 0 || !slices.Equal(attempts[1].Durable, []string{storedOnce}) {
-		t.Errorf("the save's attempts are %+v, want one that a deadlock ended and one that stored once", attempts)
-	}
-	var writers, settlements int
-	if err := f.Database.Pool.QueryRow(ctx, `select count(distinct writer), count(distinct settlement) from settled_marks`).Scan(&writers, &settlements); err != nil {
-		t.Fatal(err)
-	}
-	if left := itemClaimMarksLeft(t, f.Database); writers != 1 || settlements != 1 || left != 0 {
-		t.Errorf("%d settlements took the marks of %d writers and left %d, want one settlement of the last run's marks", settlements, writers, left)
-	}
-}
-
-// TestADeadlockOfASettlementChangesNothingForItsSave: the settlement that follows a stored save ends in a deadlock. The save
-// is answered as stored and runs once, and its marks wait for the worker. Recorded on the save's attempt, the deadlock would
-// count as one of the save.
-func TestADeadlockOfASettlementChangesNothingForItsSave(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{TestHooks: true})
-	issue := f.Project(t, "MEET")
-	f.SettleClaims(t)
-	apitest.SeedExec(t, f.Database, "end each settlement in a deadlock", `
-		create function deadlock_settlement() returns trigger language plpgsql as $$
-		begin
-			raise exception 'deadlock detected' using errcode = 'deadlock_detected';
-		end $$;
-		create trigger deadlock_settlement before delete on pull_request_item_claim_marks for each row execute function deadlock_settlement()`)
-	path := "/api/v1/issues/" + issue
-
-	saved := f.Send(t, http.MethodPatch, path, map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/twice/pull/91"}}}, apitest.AccessOwner)
-	if saved.Code != http.StatusOK {
-		t.Fatalf("the save whose settlement met a deadlock: status=%d body=%s, want 200", saved.Code, saved.Body.String())
-	}
-	attempts := testserver.AttemptsOf(t, f.Handler, http.MethodPatch, path)
-	if len(attempts) != 1 || len(attempts[0].Refusals) != 0 || !slices.Equal(attempts[0].Durable, []string{storedOnce}) {
-		t.Errorf("the save's attempts are %+v, want one that stored once and met no conflict", attempts)
-	}
-	var events int
-	if err := f.Database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and type = 'issue.updated'`, issue).Scan(&events); err != nil {
-		t.Fatal(err)
-	}
-	if left := itemClaimMarksLeft(t, f.Database); events != 1 || left == 0 {
-		t.Errorf("after the save %s has %d events of the change and %d marks, want one event and the marks kept for the worker", issue, events, left)
 	}
 }
