@@ -27,7 +27,7 @@ func TestEachCallerListsHandoffsAtBothAddressesAlike(t *testing.T) {
 			w.privatize(t)
 			target := callerTarget{project: project, projects: []string{project}, session: w.session}
 			listed := map[string]bool{}
-			for _, kind := range capturedCallers {
+			for _, kind := range capturedCallers() {
 				if kind.only != nil {
 					continue
 				}
