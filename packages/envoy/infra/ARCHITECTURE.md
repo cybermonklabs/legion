@@ -91,9 +91,19 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 
 ## NATS authorization
 
-- The GCP hub assembly refuses static users whose rules admit a protected subject, a stream barrier or a flow-control subject.
-  `core`'s generic authorization validation leaves that check to the hub, and the ECS NATS service renders the rules in its deployment.
-  A custom static grant passes the hub check when its denies cover what its allow admits.
+- The AWS and Google hub assemblies build static grants in `core.HubAuthorization` and refuse static users whose publish rules admit a protected stream barrier or flow-control subject.
+  A custom grant passes when its denies cover the protected subjects its allow entries admit.
+  The AWS component adapts Pulumi inputs and `envoy-infra` decodes authorization JSON.
+  Both call the same grant builder in `core`.
+
+- The AWS message cluster runs one Fargate service per member.
+  Each service owns its own data directory, task definition, route identity and Cloud Map entry.
+  New services use three members.
+  The original service and its data directory carry a standalone store during a compatible upgrade.
+
+- AWS CloudWatch and Google Cloud Monitoring use the same listener log conditions in `core`.
+  AWS scopes filters to the service log group.
+  Google scopes them to a cluster, namespace, deployment and container, with the labels that the deployment writes.
 
 - One function reads a hub's `auth.conf` that the caller did not render itself, for the deny digest, the barrier reads and the login level alike.
   It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes and the entry `envoy-file` that the component adds, because nats-server has other names for some keys and keeps one of two equal ones.

@@ -1,0 +1,18 @@
+# nats-loss-lost-list-becomes-empty: a trade whose person lost its projects goes on without a project in place of a refusal.
+# package: ./internal/cipher/oauth/
+# must fail: TestAnAnswerFromBeforeTheLossGivesNothingBack/a_machine_login
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -380,7 +380,11 @@
+ 	}
+ 	expectProjects(ctx, decided.Projects)
+ 	held := p.heldRefusal(ctx, decided.Person)
+-	if err := p.projectAccess(ctx, subjectTokenType, session.Principal, decided); err != nil {
++	err = p.projectAccess(ctx, subjectTokenType, session.Principal, decided)
++	if errors.Is(err, projectaccess.ErrNotVisible) {
++		decided.Projects, err = []string{}, nil
++	}
++	if err != nil {
+ 		p.writeError(ctx, w, request, err)
+ 		return
+ 	}

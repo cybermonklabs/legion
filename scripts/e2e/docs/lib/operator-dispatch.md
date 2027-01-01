@@ -16,6 +16,6 @@ when nothing configures Dispatch or a file turns it off, the URL and bearer are 
 A relative path the rule would use, a file that cannot be read, or a URL or token that does not resolve fails the call through the caller's `fail`, naming it and never the token.
 A checkout's `.opencode/envoy.json`, which is not read, is named on stderr with its rename while the working directory has no `.envoy/envoy.json`.
 The TypeScript entry never prints the bearer, so an agent that runs it directly puts none in its transcript:
-it prints `{"file","url"}` and writes the bearer to `<bearer file>`, which it creates owner-only (0600) and never over a file already there, and `operator_dispatch` passes a path in a private directory it makes with `mktemp -d`, reads the bearer from there and removes the directory.
+it prints `{"file","url"}` and writes the bearer to `<bearer file>`, which it creates owner-only (0600) and never over a file already there, and `operator_dispatch` passes a path in a private directory it makes with `mktemp -d` in `/dev/shm`, which is memory, reads the bearer from there and removes the directory.
 The bearer then stays in the caller's unexported variable, so it reaches no argv and no process's environment.
 The entry imports the checkout's `packages/envoy-client`, so the checkout's dependencies must be installed (`bun install`).
