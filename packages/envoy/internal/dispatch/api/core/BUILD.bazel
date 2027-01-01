@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # keep
 exports_files(
     [
-        "handler_errors.go",
         "legion_fence.go",
         "route_callers.go",
         "server.go",
