@@ -34,6 +34,7 @@ go_library(
         "goal_check.go",
         "handoff.go",
         "label_setter.go",
+        "own_reading.go",
         "own_write_ahead.go",
         "own_write_order.go",
         "owners.go",
@@ -186,6 +187,7 @@ go_test(
         "resolved_decode_test.go",
         "review_kind_test.go",
         "scoped_intake_test.go",
+        "scoped_position_test.go",
         "scoped_read_test.go",
         "status_change_test.go",
         "status_changed_test.go",
@@ -255,6 +257,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/typedsource",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/clock",
@@ -279,7 +282,6 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@org_golang_x_sync//errgroup",
-        "@org_golang_x_tools//go/packages",
     ],
 )
 
@@ -329,7 +331,7 @@ go_test_part(
         ":intake_source_exports",
     ],
     deadline = 60,
-    env = {"INTAKE_SOURCE_EXPORTS": "$(rlocationpath :intake_source_exports)"},
+    env = {"GO_EXPORT_DATA": "$(rlocationpath :intake_source_exports)"},
     services = [],
     tags = [],
 )

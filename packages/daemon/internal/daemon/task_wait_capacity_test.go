@@ -258,10 +258,10 @@ func testFreshGrantAfterDispatchChange(t *testing.T, probe freshGrantCase) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Changed grant dependency"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]string{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
+		map[string]string{"default_repository": "acme/widgets"}, nil)
 	blocker := createBlockersIssue(t, board.base, cfg.Project, "An issue dependency", "", nil)
 	setDispatchStatus(t, board.base, blocker, "done")
 	dependencies := []string{blocker}
@@ -498,10 +498,10 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Returned task capacity"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]string{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
+		map[string]string{"default_repository": "acme/widgets"}, nil)
 	create := func(title, parent, status string) string {
 		t.Helper()
 		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}}
@@ -779,7 +779,7 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	var intercepted atomic.Bool
 	changeIssue := func(ctx context.Context) error {
 		change, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v1/issues/"+changeKey, strings.NewReader(edit))
@@ -862,10 +862,10 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	t.Cleanup(envoy.Close)
 	cfg.EnvoyURL = envoy.URL
 
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Task wait capacity"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]string{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
+		map[string]string{"default_repository": "acme/widgets"}, nil)
 	var issue scratchIssue
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": cfg.Project, "title": "Run independent checks", "labels": []string{"legion"}}, &issue)

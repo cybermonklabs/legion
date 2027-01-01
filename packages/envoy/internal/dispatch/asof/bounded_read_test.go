@@ -48,7 +48,7 @@ func TestABoundedReadRunsReadOnlyUnderItsBoundAtThePresentAndAtACut(t *testing.T
 				at.name, readOnly, timeout, projects, at.projects)
 		}
 
-		for _, connection := range db.Pool.AcquireAllIdle(ctx) {
+		for _, connection := range storetest.IdleConnections(t, ctx, db.Pool) {
 			var after int
 			if err := connection.QueryRow(ctx, query, "CUTP").Scan(&readOnly, &timeout, &after, &projects); err != nil {
 				t.Fatal(err)

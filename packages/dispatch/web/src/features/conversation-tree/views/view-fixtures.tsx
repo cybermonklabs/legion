@@ -205,6 +205,7 @@ export interface DrawnView {
   readonly container: HTMLElement;
   readonly opened: readonly string[];
   readonly openedSteps: readonly string[];
+  readonly redraw: (nodes: ConversationNode[]) => void;
   readonly unmount: () => void;
   readonly part: (attribute: string, id: string) => HTMLElement;
   readonly ids: (attribute: string, within?: HTMLElement) => readonly string[];
@@ -250,7 +251,7 @@ export function drawView(
   const opened: string[] = [];
   const openedSteps: string[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const drawn = render(
+  const viewOf = (held: ConversationNode[]) => (
     <QueryClientProvider client={client}>
       <TreeView
         hrefOf={hrefOf}
@@ -262,11 +263,12 @@ export function drawView(
             ? undefined
             : { hrefOf: stepHref, onOpen: (id) => openedSteps.push(id), steps }
         }
-        tree={assembleTree(nodes)}
+        tree={assembleTree(held)}
         view={view}
       />
     </QueryClientProvider>
   );
+  const drawn = render(viewOf(nodes));
   const part = (attribute: string, id: string): HTMLElement => {
     const found = drawn.container.querySelector<HTMLElement>(`[${attribute}="${id}"]`);
     if (found === null) throw new Error(`the ${view} view draws no ${attribute} for ${id}`);
@@ -282,6 +284,7 @@ export function drawView(
     opened,
     openedSteps,
     part,
+    redraw: (held) => drawn.rerender(viewOf(held)),
     unmount: drawn.unmount,
   };
 }
