@@ -70,13 +70,9 @@ type ErrQuoteNotFound struct {
 
 func (e *ErrQuoteNotFound) Error() string {
 	if e.Matches > 0 {
-		places := "places"
-		if e.Matches == 1 {
-			places = "place"
-		}
 		return fmt.Sprintf(
 			"%squote %q matches %d %s, so that occurrence is out of range; occurrence is zero-based; nearest blocks: %s",
-			e.prefix(), e.Quote, e.Matches, places, pmdoc.QuoteBlocks(e.Nearest),
+			e.prefix(), e.Quote, e.Matches, plural(e.Matches, "place"), pmdoc.QuoteBlocks(e.Nearest),
 		)
 	}
 	if len(e.Cells) > 0 {
@@ -847,9 +843,8 @@ func checkBlocks(blocks []model.EditBlockPrecondition, current map[string]string
 			continue
 		}
 		if expected.Token != token {
-			currentToken := token
 			mismatches = append(mismatches, model.EditPreconditionMismatch{
-				Scope: "block", BlockID: expected.ID, Expected: expected.Token, Current: &currentToken,
+				Scope: "block", BlockID: expected.ID, Expected: expected.Token, Current: &token,
 			})
 		}
 	}
@@ -1054,23 +1049,11 @@ func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []s
 	}
 }
 
-func removalPreconditionBlocks(tree *batchTree, id string, held map[string]struct{}) ([]int, error) {
-	valid, err := tree.validated("BlockRemoval")
-	if err != nil {
-		return nil, err
-	}
-	return valid.BlockRemoval(id, held)
-}
-
 func deletePreconditionBlocks(tree *batchTree, target deleteTarget) ([]int, error) {
 	if target.block != "" {
-		return removalPreconditionBlocks(tree, target.block, target.held)
+		return tree.valid.BlockRemoval(target.block, target.held)
 	}
-	valid, err := tree.validated("TextblockRemoval")
-	if err != nil {
-		return nil, invalidSchemaOp("find", err)
-	}
-	removed, err := valid.TextblockRemoval(target.text)
+	removed, err := tree.valid.TextblockRemoval(target.text)
 	if err != nil {
 		return nil, invalidSchemaOp("find", err)
 	}
@@ -1102,7 +1085,7 @@ func anchoredPreconditionBlocks(tree *batchTree, op model.EditOp) (required []st
 			return nil, nil, err
 		}
 		required = append(required, op.Block)
-		if taken, err = removalPreconditionBlocks(tree, op.Block, nil); err != nil {
+		if taken, err = tree.valid.BlockRemoval(op.Block, nil); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1403,10 +1386,8 @@ func nestedBlockParents(tree *pmdoc.Node, wanted map[string]struct{}) map[string
 			walk(child)
 		}
 	}
-	if tree != nil {
-		for _, child := range tree.Children {
-			walk(child)
-		}
+	for _, child := range tree.Children {
+		walk(child)
 	}
 	return parents
 }
@@ -1422,7 +1403,7 @@ func lastChildWithID(parent *pmdoc.Node, id string) *pmdoc.Node {
 }
 
 func movesBelowTheRoot(before, written *pmdoc.Node, moveBlocks map[string]bool) map[string][]readBackEntry {
-	if len(moveBlocks) == 0 || written == nil {
+	if len(moveBlocks) == 0 {
 		return nil
 	}
 	wanted := make(map[string]struct{}, len(moveBlocks))
@@ -1465,9 +1446,6 @@ type readBackEntry struct {
 }
 
 func documentBlockNodes(tree *pmdoc.Node) []documentBlock {
-	if tree == nil {
-		return nil
-	}
 	blocks := make([]documentBlock, 0, len(tree.Children))
 	for _, child := range tree.Children {
 		if id := child.ID(); id != "" {
@@ -2051,7 +2029,6 @@ type tableAnchorSnapshot struct {
 	signature string
 	axis      string
 	index     int
-	markIDs   []string
 }
 
 func tableRowMarks(tree *batchTree, blockID string, index int) ([]pmdoc.MarkRef, error) {
@@ -2103,21 +2080,14 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 		return tableAnchorSnapshot{}, nil, true, invalidTableIndexOp(err)
 	}
 	refs := make([]string, len(marks))
-	markIDs := make([]string, 0, len(marks))
 	for index, mark := range marks {
 		refs[index] = mark.Type + ":" + mark.ID
-		switch mark.Type {
-		case string(MarkAsk), string(MarkComment), string(MarkSuggestion):
-			markIDs = append(markIDs, mark.ID)
-		}
 	}
 	sort.Strings(refs)
-	sort.Strings(markIDs)
 	return tableAnchorSnapshot{
 		signature: axis + ":" + op.Block + ":" + strconv.Itoa(index) + ":" + strings.Join(refs, ", "),
 		axis:      axis,
 		index:     index,
-		markIDs:   markIDs,
 	}, marks, true, nil
 }
 
@@ -2238,38 +2208,11 @@ func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *
 }
 
 func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {
-	var (
-		axis  string
-		index int
-		marks []pmdoc.MarkRef
-		err   error
-	)
-	switch op.Op {
-	case "delete_row":
-		if op.Block == "" {
-			return nil
-		}
-		index, err = tableIndex(tree.node, op.Block, "row", op.Index)
-		if err == nil {
-			marks, err = tableRowMarks(tree, op.Block, index)
-		}
-		axis = "row"
-	case "delete_column":
-		if op.Block == "" {
-			return nil
-		}
-		index, err = tableIndex(tree.node, op.Block, "column", op.Index)
-		if err == nil {
-			marks, err = tableColumnMarks(tree, op.Block, index)
-		}
-		axis = "column"
-	default:
-		return nil
+	snapshot, marks, table, err := tableAnchorCheck(tree, op)
+	if err != nil || !table {
+		return err
 	}
-	if err != nil {
-		return invalidTableIndexOp(err)
-	}
-	return s.rejectLiveTableAnchors(ctx, artifactID, axis, index, marks)
+	return s.rejectLiveTableAnchors(ctx, artifactID, snapshot.axis, snapshot.index, marks)
 }
 
 var activeTableAnchorsQuery = `
