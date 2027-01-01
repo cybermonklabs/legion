@@ -1,14 +1,20 @@
 import { modelRequests } from "./fake-model-helpers";
-import type { Locator, Page } from "./test";
+import { expect, type Locator, type Page } from "./test";
 
 export const CARD_ASKED = "You answer one question from the items";
 
 export const WRITER_ASKED = "You answer a person's question about the work in Dispatch";
 
+export const NOT_WORDS = /[{}[\]<>]|"\w+"\s*:|\b[a-z]+_[a-z_]+\b|\/api\/|\b[1-5]\d\d\b/u;
+
 export interface RunBody {
   readonly context?: { readonly issue?: string; readonly path?: string; readonly project?: string };
   readonly line?: string;
   readonly words?: string;
+}
+
+export async function familyOf(what: Locator): Promise<string> {
+  return what.evaluate((node) => getComputedStyle(node).fontFamily.replaceAll('"', ""));
 }
 
 export function panel(page: Page): Locator {
@@ -36,4 +42,18 @@ export async function writerCalls(words: string): Promise<string[]> {
 
 export function cardReply(answer: string): string {
   return JSON.stringify({ answer, block: { kind: "none" } });
+}
+
+export async function openedSteps(run: Locator): Promise<string> {
+  const steps = run.locator("[data-plan-steps]");
+  const fold = steps.getByRole("button").first();
+  await expect(fold, "the steps, folded once the run has its answer").toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
+  await fold.click();
+  await expect(fold, "the steps after a click").toHaveAttribute("aria-expanded", "true");
+  const list = steps.locator("[data-plan-done-steps]");
+  await expect(list.locator("li").first(), "a step, opened again").toBeVisible();
+  return list.innerText();
 }

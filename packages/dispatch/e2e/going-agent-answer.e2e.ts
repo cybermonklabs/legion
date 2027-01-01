@@ -3,22 +3,46 @@
 import { createIssue, createProject, patchIssue } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
-import { CARD_ASKED, cardReply, panel, startedRuns, writerCalls } from "./going-agent-helpers";
+import {
+  CARD_ASKED,
+  cardReply,
+  familyOf,
+  NOT_WORDS,
+  openedSteps,
+  panel,
+  startedRuns,
+  writerCalls,
+} from "./going-agent-helpers";
 import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
 import { sql } from "./psql";
 import { searchable } from "./search";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-async function toPanel(page: Page, words: string, how: "Open in panel" | "Enter on Ask") {
+async function toPanel(
+  page: Page,
+  words: string,
+  how: "Open in panel" | "Enter on Ask",
+  pageFont?: string
+) {
   await openBar(page);
   await box(page).fill(words);
+  if (pageFont !== undefined) {
+    expect(await familyOf(box(page)), "the font of the box").toBe(pageFont);
+    const inTheBox = await widthsIn(box(page));
+    expect(inTheBox.narrow, "“iiiiii” in the box's font, against “MMMMMM”").toBeLessThan(
+      inTheBox.wide
+    );
+  }
   if (how === "Open in panel") {
     const card = bar(page).getByTestId("going-answer");
     await expect(card, "the card's answer").toHaveAttribute("data-state", "ended", {
       timeout: 8000,
     });
+    if (pageFont !== undefined) {
+      expect(await familyOf(card), "the font of the answer card").toBe(pageFont);
+    }
     await card.getByRole("button", { name: "Open in panel" }).click();
   } else {
     await expect(bar(page).getByRole("option").first(), "the Ask row on top").toHaveId(
@@ -32,10 +56,13 @@ async function toPanel(page: Page, words: string, how: "Open in panel" | "Enter 
   }
   await expect(bar(page), `the bar after ${how}`).toBeHidden();
   await expect(panel(page), "the conversation at the side").toBeVisible();
+  if (pageFont !== undefined) {
+    expect(await familyOf(panel(page)), "the font of the panel").toBe(pageFont);
+  }
 }
 
 for (const how of ["Open in panel", "Enter on Ask"] as const) {
-  test(`${how} starts one run in the panel, whose steps show while it works and whose long answer links what it read and ends whole`, async ({
+  test(`${how} starts one run in the panel, in the page's font, whose steps are words while it works and whose long answer grows without taking back its words, links what it read once and ends whole`, async ({
     page,
   }) => {
     needsStandIns();
@@ -49,20 +76,37 @@ for (const how of ["Open in panel", "Enter on Ask"] as const) {
       {
         contains: `Question: ${words}\n`,
         reply: {
+          chunkMs: 10,
           held: true,
           text: `${"The quasar log is ready. ".repeat(24)}[${quasar}](1) holds the final entry.`,
         },
       },
     ]);
+    await page.addInitScript(() => {
+      const seen: string[] = [];
+      Reflect.set(window, "answerTexts", seen);
+      new MutationObserver(() => {
+        for (const words of document.querySelectorAll("[data-plan-words]")) {
+          const copy = words.cloneNode(true) as Element;
+          for (const link of copy.querySelectorAll("a")) link.remove();
+          const text = (copy.textContent ?? "").replace(/\s+/gu, " ").trim();
+          if (text !== "" && seen.at(-1) !== text) seen.push(text);
+        }
+      }).observe(document, { characterData: true, childList: true, subtree: true });
+    });
     const started = startedRuns(page);
     await page.goto("/projects/CORE/issues");
     await expect(page.getByRole("link", { name: /Quasar sightings log/u })).toBeVisible();
 
-    await toPanel(page, words, how);
+    await toPanel(page, words, how, await familyOf(page.getByRole("main")));
     const run = panel(page).getByTestId("plan-run");
     await expect(run, "a step of the run while it works").toContainText(
       `Searched Dispatch for “${words}”`
     );
+    expect(
+      await run.locator("[data-plan-steps]").innerText(),
+      "the live steps, in words"
+    ).not.toMatch(NOT_WORDS);
     await expect(run, "the run before its writer answers").not.toContainText(
       "holds the final entry"
     );
@@ -77,9 +121,21 @@ for (const how of ["Open in panel", "Enter on Ask"] as const) {
       "the sentences of the long answer, none cut"
     ).toBe(24);
     await expect(
-      drawn.getByRole("link", { name: new RegExp(quasar, "u") }).first(),
-      "the link to the item the answer read"
-    ).toBeVisible();
+      drawn.getByRole("link", { name: new RegExp(quasar, "u") }),
+      "the one link to the item the answer read"
+    ).toHaveCount(1);
+    expect(
+      ((await drawn.textContent()) ?? "").split("Quasar sightings log").length - 1,
+      "the item's title, drawn once at most"
+    ).toBeLessThanOrEqual(1);
+    const texts = (await page.evaluate(() => Reflect.get(window, "answerTexts"))) as string[];
+    const whole = texts.at(-1) ?? "";
+    expect(texts.length, "the answer, drawn in more than one piece").toBeGreaterThan(1);
+    expect(
+      texts.filter((text) => !whole.startsWith(text.slice(0, Math.max(0, text.length - 20)))),
+      "a drawn answer whose words a later one took back"
+    ).toEqual([]);
+    expect(await openedSteps(run), "the answer run's steps, in words").not.toMatch(NOT_WORDS);
     await expect(bar(page), "the bar after the answer").toBeHidden();
     expect(started, "the runs the bar started").toHaveLength(1);
     expect(started[0], "the run's line and words").toMatchObject({ line: "ask", words });
@@ -220,3 +276,119 @@ for (const [name, text] of [
     }
   });
 }
+
+async function widthsIn(what: Locator): Promise<{ narrow: number; wide: number }> {
+  return what.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const pen = document.createElement("canvas").getContext("2d");
+    if (pen === null) throw new Error("the page gave no canvas to measure text on");
+    pen.font = `${style.fontSize} ${style.fontFamily}`;
+    return { narrow: pen.measureText("iiiiii").width, wide: pen.measureText("MMMMMM").width };
+  });
+}
+
+test("a chart of the project's issues by status draws with its answer in the panel, and its steps are words", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  for (const title of ["Hull plating survey", "Sextant calibration"]) {
+    await createIssue({ project: "CORE", title });
+  }
+  const varnish = (await createIssue({ project: "CORE", title: "Mast varnish" })).key;
+  await patchIssue(varnish, { status: "done" });
+  const words = "chart the issues by status";
+  await setDecisions({
+    picks: { group: "status", shape: "chart", span: "none", status: "any" },
+    yes: ["asks", "chart"],
+  });
+  await setModelRules([
+    { contains: CARD_ASKED, reply: { text: cardReply("Most of the issues are still open.") } },
+    { contains: `Question: ${words}\n`, reply: { text: "Most of the issues are still open." } },
+  ]);
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
+
+  await toPanel(page, words, "Open in panel");
+  const run = panel(page).getByTestId("plan-run");
+  const chart = run.locator('[data-testid="going-block"][data-kind="chart"]');
+  await expect(chart, "the chart in the panel's run").toBeVisible();
+  const marks = chart.getByTestId("going-block-chart-mark");
+  await expect
+    .poll(
+      async () =>
+        (await marks.evaluateAll((all) => all.map((mark) => mark.getAttribute("aria-label"))))
+          .map((label) => /: (\d+)$/u.exec(label ?? "")?.[1])
+          .filter((count) => count !== undefined && count !== "0")
+          .sort(),
+      { message: "the counts of the statuses that hold issues" }
+    )
+    .toEqual(["1", "2"]);
+  await expect(run.locator("[data-plan-answer]"), "the chart's answer").toHaveText(/\S/u);
+  expect(await openedSteps(run), "the chart run's steps, in words").not.toMatch(NOT_WORDS);
+});
+
+test("a change of an issue's labels and priority asked in the panel is planned there, with its labels as chips, P3 → P2 and Approve", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  await createIssue({ labels: ["frontend"], project: "CORE", title: "Chart tooltips" });
+  const rigging = (
+    await createIssue({
+      labels: ["backend"],
+      priority: 3,
+      project: "CORE",
+      title: "Rigging inspection",
+    })
+  ).key;
+  const question = "what does the rigging need";
+  await setDecisions({ picks: {}, yes: ["asks"] });
+  await setModelRules([
+    { contains: CARD_ASKED, reply: { text: cardReply("The rigging needs an inspection.") } },
+    { contains: `Question: ${question}\n`, reply: { text: "The rigging needs an inspection." } },
+  ]);
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Rigging inspection/u })).toBeVisible();
+  await toPanel(page, question, "Enter on Ask");
+  await expect(
+    panel(page).getByTestId("plan-run").last().locator("[data-plan-answer]"),
+    "the answer to the first question"
+  ).toContainText("needs an inspection");
+
+  await setDecisions({
+    picks: { [`add:${rigging}`]: "frontend", [`priority:${rigging}`]: "2" },
+    yes: ["op:label_add", "op:priority"],
+  });
+  const follow = panel(page).getByRole("textbox", { name: "Ask the command bar" });
+  await follow.fill(`label ${rigging} frontend and make it P2`);
+  await follow.press("Enter");
+  const plan = panel(page).getByRole("region", { name: "Plan" }).last();
+  await expect(plan.getByRole("checkbox"), "a row for each change").toHaveCount(2);
+  const priority = plan.locator("[data-plan-row]").filter({ hasText: "Priority" });
+  await expect(priority, "the priority row, now and after").toContainText(/P3\s*→\s*P2/u);
+  const labels = plan.locator("[data-plan-row]").filter({ hasText: "Labels" });
+  await expect(labels, "the labels row's field").toContainText("Labels");
+  await expect(labels, "the label it holds now").toContainText("backend");
+  await expect(labels.locator('[data-plan-part-mark="added"]'), "the label to add").toContainText(
+    "frontend"
+  );
+  for (const name of ["backend", "frontend"]) {
+    const chip = labels.getByText(name, { exact: true }).first();
+    expect(
+      await chip.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return {
+          filled: style.backgroundColor !== "rgba(0, 0, 0, 0)",
+          round: style.borderTopLeftRadius !== "0px",
+        };
+      }),
+      `the label “${name}”, drawn as a chip`
+    ).toEqual({ filled: true, round: true });
+  }
+  await expect(plan.getByRole("button", { name: "Approve 2 changes" })).toBeEnabled();
+  expect(
+    await openedSteps(panel(page).getByTestId("plan-run").last()),
+    "the plan run's steps, in words"
+  ).not.toMatch(NOT_WORDS);
+});
