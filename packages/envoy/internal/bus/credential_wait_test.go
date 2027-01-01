@@ -39,6 +39,7 @@ func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 	t.Parallel()
 	refusal := fmt.Errorf("dial: %w", nats.ErrAuthorization)
 	denied := fmt.Errorf("ensure stream: %w: nats: Permissions Violation for Publish to \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\"", ErrPublishDenied)
+	uncertain := fmt.Errorf("ensure stream: %w", uncertainRefusalOf("$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"))
 	other := errors.New("nats: no servers available for connection")
 	repeat := func(n int, try scriptedTry) []scriptedTry { return slices.Repeat([]scriptedTry{try}, n) }
 	second := time.Second
@@ -76,6 +77,13 @@ func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 			wantSlept:   []time.Duration{second, 2 * second},
 			wantTries:   3,
 			wantRefused: 2,
+		},
+		{
+			name:      "a refusal of the stream's ensure that can be another send's is no refusal of the credential",
+			bound:     30 * time.Second,
+			tries:     []scriptedTry{{err: uncertain}, {}},
+			wantSlept: []time.Duration{second},
+			wantTries: 2,
 		},
 		{
 			name:      "other errors end the start after ten in a row",
@@ -177,6 +185,26 @@ func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 				t.Fatalf("the start returned a client (%t) and %v; want the client its last try made", client != nil, err)
 			case row.wantErr != nil && (err == nil || !errors.Is(err, row.wantErr)):
 				t.Fatalf("the start returned a client (%t) and %v; want no client and an error wrapping %v", client != nil, err, row.wantErr)
+			}
+		})
+	}
+}
+
+func TestAnUncertainRefusalAtTheStartCheckIsNoRefusalOfTheCredential(t *testing.T) {
+	t.Parallel()
+	const ensure = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
+	for _, row := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{"control: a definite refusal of the ensure", fmt.Errorf("ensure stream: %w", grantRefusalOf(ensure)), true},
+		{"a refusal that can be another send's", fmt.Errorf("ensure stream: %w", uncertainRefusalOf(ensure)), false},
+		{"a refusal that can be another send's, beside the timeout it ended on", fmt.Errorf("ensure stream: %w: %w", uncertainRefusalOf(ensure), nats.ErrTimeout), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := startRefusal(stepCheck, row.err); got != row.refused {
+				t.Errorf("startRefusal of the start check's %v = %t, want %t: only a definite refusal waits out the credential", row.err, got, row.refused)
 			}
 		})
 	}

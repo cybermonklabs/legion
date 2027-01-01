@@ -84,6 +84,10 @@ func grantRefusalOf(subject string) error {
 	return deniedPublishError(subject, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
 }
 
+func uncertainRefusalOf(subject string) error {
+	return &publishUncertain{subject: subject, violation: fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)}
+}
+
 var (
 	notEnabledAnswer   = &nats.APIError{Code: 503, ErrorCode: 10039, Description: "jetstream not enabled for account"}
 	insufficientAnswer = &nats.APIError{Code: 500, ErrorCode: nats.JSErrCodeInsufficientResourcesErr, Description: "insufficient resources"}
@@ -285,5 +289,32 @@ func TestAnUpdateRefusalEndsOnlyAtAnAnsweredUpdate(t *testing.T) {
 	r.want("on the pass after the raise", keeperState{reads: 7, updates: 3, refusals: 1, covers: 1, raises: 1})
 	if got := r.reads(granted); got != 9 {
 		t.Fatalf("reads of the granted bucket over nine passes = %d, want 9", got)
+	}
+}
+
+func TestAnUncertainRefusalOfABucketsReadStartsNoKeeperBackoff(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_uncertain"
+	for _, row := range []struct {
+		name      string
+		refusal   error
+		want      keeperState
+		backedOff bool
+	}{
+		{"control: a definite refusal of the read", readRefusal(bucket), keeperState{reads: 1, refusals: 1}, true},
+		{"a refusal that can be another send's", uncertainRefusalOf(openSubject(bucket)), keeperState{reads: 4, failures: 4}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newKeeperPassRow(t, bucket, bucket)
+			r.js.set(r.stream, 0, row.refusal, nil)
+			for range 4 {
+				r.pass()
+			}
+			r.want("over four passes", row.want)
+			if wait := r.client.bucketGrantWait(bucketRequestKey{bucket, bucketStreamInfo}); (wait > 0) != row.backedOff {
+				t.Fatalf("the backoff of the bucket's read after four passes = %s, want one: %t", wait, row.backedOff)
+			}
+		})
 	}
 }

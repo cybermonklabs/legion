@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -689,5 +690,41 @@ func TestAFirstFailureLateInALongTermWaitsItsOwnAlarmBound(t *testing.T) {
 	}
 	if !strings.Contains(fmt.Sprint(alarm["reason"]), errEndedHandlerWait.Error()) {
 		t.Fatalf("the late-term alarm = %v, want reason %q", alarm, errEndedHandlerWait)
+	}
+}
+
+func TestARefusalAnotherSendCouldHaveDrawnCountsTowardTheDurablesAlarmBoundAndADeniedOneDoesNot(t *testing.T) {
+	t.Parallel()
+	read := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.ListenerDurable("box-uncertain-read")
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishUncertain, read, bus.ErrPublishUnconfirmed, read)
+	for _, row := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{name: "a read whose refusal another send could have drawn ran out of time", err: fmt.Errorf("read the durable consumer: %w: %w", uncertain, natsgo.ErrTimeout)},
+		{name: "a subscribe whose claim's refusal another send could have drawn", err: fmt.Errorf("subscribe to the durable's deliver subject: %w", uncertain)},
+		{name: "a refusal of the read itself", err: fmt.Errorf("read the durable consumer: bus: %w to %q: %w", bus.ErrPublishDenied, read, natsgo.ErrPermissionViolation), refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &cmdtest.LockedBuffer{}
+			r := &durableReceiver{durableReceiverOptions: durableReceiverOptions{
+				lease:  &lease{},
+				logger: logging.NewWithWriter("test", logs),
+				timing: receiveConfig{alarmAfter: time.Second, alarmEvery: time.Hour},
+			}}
+			if got := grantRefused(row.err); got != row.refused {
+				t.Fatalf("grantRefused(%v) = %t, want %t", row.err, got, row.refused)
+			}
+			gaveUp := r.failed(time.Now().Add(-2*time.Second), row.err)
+			r.mu.Lock()
+			refused := r.failingRefused
+			r.mu.Unlock()
+			if refused != row.refused || gaveUp == row.refused || durableAlarms(logs) != 1 {
+				t.Fatalf("a failure two seconds into a one-second alarm bound, %v, reported refused %t, gave the lease up %t and alarmed %d times; want refused %t, the lease given up %t and one alarm",
+					row.err, refused, gaveUp, durableAlarms(logs), row.refused, !row.refused)
+			}
+		})
 	}
 }

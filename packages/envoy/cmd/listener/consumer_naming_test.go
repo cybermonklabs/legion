@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -104,5 +107,49 @@ func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
 	}
 	if err := guardFixedNaming(ctx, config.Service{NoSessionConsumerGrant: true}, sessionGated(consumers), logger, time.Second, converted); err != nil {
 		t.Fatalf("the guard of a listener whose user holds no session-consumer grant = %v, want the start to go on with no marker read", err)
+	}
+}
+
+type markerReadsInTurn struct {
+	answers []error
+	reads   int
+}
+
+func (m *markerReadsInTurn) GateOnMarker(func(error)) {}
+
+func (m *markerReadsInTurn) ReadMarker(context.Context) error {
+	m.reads++
+	return m.answers[min(m.reads, len(m.answers))-1]
+}
+
+func TestAFixedModeStartWhoseMarkerReadDrewARefusalAnotherSendCouldHaveDrawnReadsAgain(t *testing.T) {
+	t.Parallel()
+	const (
+		waits   = "the fixed naming mode waits to read the session consumers' selection bucket before it runs today's names"
+		refused = "the NATS user may not read the session consumers' selection bucket; the fixed naming mode runs, as on a hub that holds no converted bucket"
+	)
+	read := "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishUncertain, read, bus.ErrPublishUnconfirmed, read)
+	for _, row := range []struct {
+		name    string
+		answers []error
+		reads   int
+		line    string
+		not     string
+	}{
+		{name: "a read whose refusal another send could have drawn ran out of time", answers: []error{fmt.Errorf("%w: %w: %w", bus.ErrMarkerRead, uncertain, context.DeadlineExceeded), nil}, reads: 2, line: waits, not: refused},
+		{name: "a refusal of the read itself", answers: []error{fmt.Errorf("%w: bus: %w to %q", bus.ErrConsumerNotGranted, bus.ErrPublishDenied, read)}, reads: 1, line: refused, not: waits},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &cmdtest.LockedBuffer{}
+			marker := &markerReadsInTurn{answers: row.answers}
+			if err := awaitFixedNaming(testwait.Context(t), gatedConnection{name: "session consumers", connection: marker}, logging.NewWithWriter("test", logs), time.Millisecond); err != nil {
+				t.Fatalf("the fixed-mode start = %v, want it to go on", err)
+			}
+			if output := logs.String(); marker.reads != row.reads || !strings.Contains(output, row.line) || strings.Contains(output, row.not) {
+				t.Fatalf("the fixed-mode start read the marker %d times and logged:\n%s\nwant %d reads, %q and not %q", marker.reads, output, row.reads, row.line, row.not)
+			}
+		})
 	}
 }

@@ -645,6 +645,45 @@ func TestARefusedSendStopsWhenTheNextWouldNotFitTheWait(t *testing.T) {
 	})
 }
 
+func TestAReadWhoseRefusalAnotherSendCouldHaveDrawnEndsAtOnceWhereADenialWaitsForTheGrant(t *testing.T) {
+	t.Parallel()
+	subject := "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket
+	denied := fmt.Errorf("bus: %w to %q: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishDenied, subject, subject)
+	uncertain := fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), context.DeadlineExceeded)
+	for _, row := range []struct {
+		name    string
+		refusal error
+		sends   []time.Duration
+		waits   bool
+	}{
+		{"a denial", denied, []time.Duration{0, refusalRetry, 2 * refusalRetry}, true},
+		{"a refusal another send could have drawn", uncertain, []time.Duration{0}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				stderr := &syncBuffer{}
+				var sends []time.Duration
+				_, err := untilGranted(t.Context(), clock.Real(), stderr, start.Add(3*refusalRetry), "read KV_"+bus.KnownSessionBucket, func() (struct{}, error) {
+					sends = append(sends, time.Since(start))
+					return struct{}{}, row.refusal
+				})
+				if !errors.Is(err, row.refusal) {
+					t.Fatalf("the read ended with %v, want its own refusal %v", err, row.refusal)
+				}
+				if !slices.Equal(sends, row.sends) {
+					t.Fatalf("send times = %v, want %v", sends, row.sends)
+				}
+				if waits := strings.Contains(stderr.String(), "refused under this user's grant"); waits != row.waits {
+					t.Fatalf("the read said it waits for the grant: %t, want %t\nstderr: %s", waits, row.waits, stderr)
+				}
+			})
+		})
+	}
+}
+
 func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	t.Parallel()
 	_, uri, seed := listenerUserServer(t)

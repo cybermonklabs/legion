@@ -322,3 +322,54 @@ func TestRefusedPresenceCallsLogOneLineForEachConnection(t *testing.T) {
 		t.Fatalf("the client logged %d ERROR lines, want the %d of another bucket's puts alone:\n%s", errs, marks, logs.String())
 	}
 }
+
+func TestAnUncertainRefusalOfACopiedBucketsReadStartsNoBucketBackoff(t *testing.T) {
+	t.Parallel()
+	info := bucketOpenSubject(KnownSessionBucket)
+	infoKey := bucketRequestKey{KnownSessionBucket, bucketStreamInfo}
+	for _, row := range []struct {
+		name      string
+		outcome   error
+		backedOff bool
+	}{
+		{"control: a definite refusal of the read", grantRefusalOf(info), true},
+		{"a refusal that can be another send's", uncertainRefusalOf(info), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			c := &Client{reconnectErrClock: keeperTestClock().Now}
+			c.backOffBucketRefusal(row.outcome)
+			if wait := c.bucketGrantWait(infoKey); (wait > 0) != row.backedOff || (row.backedOff && wait != CopiedBucketNoGrantBackoff) {
+				t.Errorf("the backoff of %s after %v = %s, want the bucket backoff: %t", info, row.outcome, wait, row.backedOff)
+			}
+		})
+	}
+}
+
+func TestASyncAfterAnUncertainRefusalOfThePrivateProjectsOpenAsksTheBucketAgain(t *testing.T) {
+	t.Parallel()
+	open := bucketOpenSubject(PrivateProjectsBucket)
+	for _, row := range []struct {
+		name      string
+		outcome   error
+		backedOff bool
+	}{
+		{"control: a definite refusal of the open", grantRefusalOf(open), true},
+		{"a refusal that can be another send's", uncertainRefusalOf(open), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, uri := testnats.Start(t)
+			projects, err := ConnectPrivateProjects([]string{uri}, answered(t)...)
+			if err != nil {
+				t.Fatalf("connect the private projects writer: %v", err)
+			}
+			t.Cleanup(projects.Close)
+			projects.client.backOffBucketRefusal(row.outcome)
+			_, err = projects.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]ProjectPrivacy, error) {
+				return nil, errors.New("this test reads no database")
+			})
+			if errors.Is(err, ErrCopiedBucketGrantBackoff) != row.backedOff || errors.Is(err, ErrPublishDenied) != row.backedOff {
+				t.Fatalf("Sync after %v answered %v; want the refusal of the bucket's open and its backoff: %t", row.outcome, err, row.backedOff)
+			}
+		})
+	}
+}

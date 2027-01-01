@@ -516,6 +516,9 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 	const steer = `{"delivery":{"attempt":1,"mode":"steer"}}`
 	unsent := fmt.Errorf("forward the message: %w", natsgo.ErrNoResponders)
 	refused := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
+	uncertainSubject := contracts.LegacyAgentSubject("ses_maybe_first")
+	uncertain := fmt.Errorf("%w: %w", bus.ErrForwardNotStored, fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, uncertainSubject, bus.ErrPublishUnconfirmed, uncertainSubject))
 	release := func(rig *knownSessionRig, first, _, role string) error {
 		_, err := rig.deps.registry.Remove(testwait.Context(t), first, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil)
 		return err
@@ -553,6 +556,7 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 			{"unacknowledged", fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged), true},
 			{"in process", fmt.Errorf("forward the message: %w", errEarlierAttemptInProcess), true},
 			{"denied while an earlier attempt was in process", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, refused), true},
+			{"refused where another send could have drawn the refusal", uncertain, true},
 			{"never sent", unsent, false},
 		} {
 			if errors.Is(earlier.err, errEarlierAttemptInProcess) && !exit.both {

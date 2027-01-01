@@ -205,6 +205,9 @@ func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *tes
 	denied := fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject,
 		fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
 	unreachable := fmt.Errorf("bus: publish to %q: %w", subject, nats.ErrConnectionClosed)
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject)
+	stored := fmt.Errorf("bus: publish to %q: %w: %w", subject, bus.ErrUnacknowledged, uncertain)
 
 	for _, route := range []struct {
 		name    string
@@ -237,6 +240,22 @@ func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *tes
 				wantStatus:  http.StatusServiceUnavailable,
 				wantRetry:   "1",
 				wantBody:    busUnansweredPrefix + ": " + unreachable.Error(),
+				wantOutcome: "bus_unavailable",
+			},
+			{
+				name:        "a publish whose refusal another send could have drawn",
+				err:         uncertain,
+				wantStatus:  http.StatusServiceUnavailable,
+				wantRetry:   "1",
+				wantBody:    busUnansweredPrefix + ": " + uncertain.Error(),
+				wantOutcome: "bus_unavailable",
+			},
+			{
+				name:        "a stored send whose refusal another send could have drawn",
+				err:         stored,
+				wantStatus:  http.StatusServiceUnavailable,
+				wantRetry:   "1",
+				wantBody:    busUnansweredPrefix + ": " + stored.Error(),
 				wantOutcome: "bus_unavailable",
 			},
 		} {

@@ -2612,7 +2612,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 				}
 				listed, err := refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) { return named(c.JS(), readCtx) })
 				return answeredDefinitely(readCtx, c, listed, err, func(ctx context.Context, nc *nats.Conn) (bool, error) {
-					js, err := jetStreamLike(c.JS(), nc)
+					js, err := c.jetStreamOn(nc)
 					if err != nil {
 						return false, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 					}

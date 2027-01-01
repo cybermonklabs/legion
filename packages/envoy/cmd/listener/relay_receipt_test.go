@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -621,6 +624,56 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			}
 			if notice.msg.Reply == whole.msg.Reply {
 				t.Fatalf("the notice went out under the whole frame's reply subject %s, so no done can say which form it answers", whole.msg.Reply)
+			}
+		})
+	}
+}
+
+func TestAReceiptRefusedWhereAnotherSendCouldHaveDrawnTheRefusalIsSentAgainOrCountedNotStored(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_uncertain_receipt", "uncertain-receipt", "legion-outbox:33"
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, receiptReports, bus.ErrPublishUnconfirmed, receiptReports)
+	stored := fmt.Errorf("bus: publish to %q: %w: %w", receiptReports, bus.ErrUnacknowledged, uncertain)
+	denied := fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, receiptReports, natsgo.ErrPermissionViolation)
+	for _, row := range []struct {
+		name       string
+		err        error
+		delivered  uint64
+		line       string
+		level      string
+		counted    []string
+		acks, naks int32
+	}{
+		{"a refusal another send could have drawn before the last delivery", stored, 1, roleReceiptAgainLine, "WARN", nil, 0, 1},
+		{"a refusal another send could have drawn at the last delivery", stored, relayReceiptDeliveries, roleReceiptNotStoredLine, "WARN", []string{"not_stored"}, 1, 0},
+		{"control: a receipt the grant denies", denied, 1, roleReceiptRefusedLine, "ERROR", []string{"refused"}, 1, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &lockedBuffer{}
+			m := &sessionRelays{nakDelay: relayNakDelay, logger: logging.NewWithWriter("test", logs)}
+			m.cfg.roleReceipts = metrics.New().NewCounter("test_role_receipts", "test")
+			m.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return row.err }
+			item, _, receiptID := owedFrame(role, receiptDaemon, holder, key, true)
+			acker := &countingAcker{}
+			frame := &relayFrame{run: &relayRun{sessionID: holder}, acker: acker, delivered: row.delivered, storedAt: time.Now(), item: item,
+				receipt: bus.KeptReceipt{ID: receiptID, Key: key, Role: role}}
+			m.settleOwedReceipt(t.Context(), frame)
+			if acker.acks.Load() != row.acks || acker.naks.Load() != row.naks {
+				t.Fatalf("the receipt that failed with %v acked the frame %d times and gave it back %d times, want %d and %d", row.err, acker.acks.Load(), acker.naks.Load(), row.acks, row.naks)
+			}
+			if lines := linesIn(logs.String(), row.line, map[string]any{"level": row.level, "receipt": receiptID}); len(lines) != 1 {
+				t.Fatalf("the receipt that failed with %v logged %d lines %q at %s, want 1:\n%s", row.err, len(lines), row.line, row.level, logs.String())
+			}
+			var counted []string
+			for _, sample := range m.cfg.roleReceipts.Samples() {
+				if sample.Value != 0 {
+					counted = append(counted, sample.Labels[0][1])
+				}
+			}
+			if !slices.Equal(counted, row.counted) {
+				t.Fatalf("the receipt that failed with %v counted results %v, want %v", row.err, counted, row.counted)
 			}
 		})
 	}

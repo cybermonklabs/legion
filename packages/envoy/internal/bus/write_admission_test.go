@@ -84,3 +84,27 @@ func TestAnAbandonedWriteCannotPublishAfterItsLastLiveContextCheck(t *testing.T)
 		t.Fatalf("the abandoned callback changed the stored preimage: %v, %v; want original at %d", entry, err, seed)
 	}
 }
+
+func TestAnUncertainRefusalOfAnAdmittedWriteLeavesItSentAndUnsettled(t *testing.T) {
+	t.Parallel()
+	const put = "$KV.kv_admission_refused.terminal.admission"
+	for _, row := range []struct {
+		name    string
+		refusal error
+		want    WriteDisposition
+	}{
+		{"control: a definite refusal of the write", grantRefusalOf(put), WriteExplicitlyRefused},
+		{"a refusal that can be another send's", uncertainRefusalOf(put), WriteSentUnsettled},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, answered, disposition, err := BoundedWriteOn(testwait.Context(t), KeyValue{}, func(ctx context.Context) (uint64, error) {
+				return admittedWrite(ctx, func() (uint64, error) { return 0, row.refusal })
+			})
+			var notApplied *GuardedWriteNotAppliedError
+			if !answered || disposition != row.want || !errors.Is(err, row.refusal) || errors.As(err, &notApplied) != (row.want == WriteExplicitlyRefused) {
+				t.Fatalf("the admitted write refused with %v answered %t, disposition %d, %v; want disposition %d, and a known nonwrite only for a definite refusal", row.refusal, answered, disposition, err, row.want)
+			}
+		})
+	}
+}

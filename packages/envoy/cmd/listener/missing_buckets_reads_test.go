@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -125,5 +127,24 @@ func TestTheBucketReadsRunTogetherAndEndWithTheirContext(t *testing.T) {
 	}
 	if names := missing.list(); !slices.Equal(names, []string{bus.SessionBucket}) {
 		t.Fatalf("after a tick its stop cut, missing = %v, want [%s] as it was", names, bus.SessionBucket)
+	}
+}
+
+func TestABucketReadRefusedWhereAnotherSendCouldHaveDrawnTheRefusalIsReportedAsAFailedRead(t *testing.T) {
+	t.Parallel()
+	subject := "$JS.API.STREAM.INFO.KV_" + bus.SessionBucket
+	for _, row := range []struct {
+		name     string
+		err      error
+		reported bool
+	}{
+		{"a read refused where another send could have drawn the refusal", fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+			bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), context.DeadlineExceeded), true},
+		{"control: a read the grant denies", fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, natsgo.ErrPermissionViolation), false},
+	} {
+		err := bucketReads{unread: map[string]error{bus.SessionBucket: row.err}}.err()
+		if errors.Is(err, row.err) != row.reported || (err == nil) == row.reported {
+			t.Errorf("%s: the reads of the buckets failed with %v, want the failure reported: %t", row.name, err, row.reported)
+		}
 	}
 }

@@ -1764,3 +1764,32 @@ func TestTheKeeperWaitsLongerAfterEachPassUpToItsCap(t *testing.T) {
 		fake.Set(at)
 	}
 }
+
+func TestAReportRefusedWhereAnotherSendCouldHaveDrawnTheRefusalIsKeptAndNotDropped(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.envoy.exception.ses_uncertain_report"
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject)
+	for _, row := range []struct {
+		name    string
+		err     error
+		waits   bool
+		dropped map[string]int64
+	}{
+		{"a stored send refused where another send could have drawn the refusal", fmt.Errorf("publish delivery exception: %w", fmt.Errorf("bus: publish to %q: %w: %w", subject, bus.ErrUnacknowledged, uncertain)), true, map[string]int64{}},
+		{"control: a publish the grant denies", fmt.Errorf("publish delivery exception: %w", fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, natsgo.ErrPermissionViolation)), false, map[string]int64{reportKindDelivery + "/" + reportDroppedRefused: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			keeper := newTestReportKeeper(t, clocktest.New(time.Unix(0, 0)))
+			report := &listenerReport{kind: reportKindDelivery, key: id.New(), logger: logging.NewWithWriter("test", io.Discard), send: func(context.Context) error { return row.err }}
+			if waits := keeper.send(t.Context(), report); waits != row.waits {
+				t.Fatalf("the first try of a report that failed with %v waits %t, want %t", row.err, waits, row.waits)
+			}
+			if kept := len(keptReports(keeper)) == 1; kept != row.waits {
+				t.Fatalf("the keeper keeps the report that failed with %v: %t, want %t", row.err, kept, row.waits)
+			}
+			requireDropped(t, keeper, row.dropped)
+		})
+	}
+}

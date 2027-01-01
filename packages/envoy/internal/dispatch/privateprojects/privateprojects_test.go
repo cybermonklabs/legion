@@ -5,6 +5,7 @@ package privateprojects
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -595,6 +597,9 @@ func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 
 func TestTheWriterNamesAMissingBucketAgainEachMinute(t *testing.T) {
 	t.Parallel()
+	subject := "$KV." + topology.PrivateProjectsBucket + ".PRIV"
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject)
 	for _, row := range []struct {
 		name  string
 		cause error
@@ -603,6 +608,7 @@ func TestTheWriterNamesAMissingBucketAgainEachMinute(t *testing.T) {
 	}{
 		{"a missing bucket", nats.ErrBucketNotFound, "waits for topology provisioning", []time.Duration{0, time.Minute, 2 * time.Minute}},
 		{"a refused bucket, which is not missing", envoybus.ErrRefused, "refuses Dispatch the private-projects bucket", []time.Duration{0}},
+		{"a write whose refusal another send could have drawn, which is neither refused nor missing", uncertain, "was not brought up to date; the next pass tries again", []time.Duration{0}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

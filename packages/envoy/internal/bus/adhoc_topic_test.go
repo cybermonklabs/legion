@@ -193,7 +193,9 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 	}
 }
 
-func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
+// A core publish has no message id, so the bus cannot send it again on a connection of its own: a
+// refusal of its subject while it is open leaves it uncertain, never denied (INFRA-10477).
+func TestAnAdHocPublishNATSRefusesIsUncertainAndNotDenied(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedTopic, "_INBOX.>").URL
@@ -216,11 +218,14 @@ func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 	}
 	started := time.Now()
 	err = client.Publish(envelope)
-	if !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("denied ad-hoc publish returned %v, want ErrPublishDenied", err)
+	if !errors.Is(err, ErrPublishUncertain) || !errors.Is(err, ErrPublishUnconfirmed) || errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("refused ad-hoc publish returned %v, want ErrPublishUncertain and not ErrPublishDenied", err)
+	}
+	if !strings.Contains(err.Error(), `Permissions Violation for Publish to "notifications.lxspec.denied"`) {
+		t.Fatalf("refused ad-hoc publish error %q does not carry the server's violation", err)
 	}
 	if elapsed := time.Since(started); elapsed >= 5*time.Second {
-		t.Fatalf("denied ad-hoc publish waited %s", elapsed)
+		t.Fatalf("refused ad-hoc publish waited %s", elapsed)
 	}
 	envelope.Topic = grantedTopic
 	if err := client.Publish(envelope); err != nil {

@@ -254,3 +254,49 @@ func TestABoundCreateByACancelledCallerWritesNothing(t *testing.T) {
 		t.Fatalf("read %s after a cancelled caller's Create = %v, %v; want it absent: the first write went out after the caller cancelled", key, entry, err)
 	}
 }
+
+type wrongLastUpdates struct {
+	nats.KeyValue
+	bucket  string
+	updates int
+}
+
+func (kv *wrongLastUpdates) Bucket() string { return kv.bucket }
+
+func (kv *wrongLastUpdates) Update(string, []byte, uint64) (uint64, error) {
+	kv.updates++
+	return 0, &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 7"}
+}
+
+type refusedLastMessage struct {
+	nats.JetStreamContext
+	err error
+}
+
+func (js refusedLastMessage) GetLastMsg(string, string, ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	return nil, js.err
+}
+
+func TestACreateWhoseMarkerReadIsUncertainAnswersTheKeyExists(t *testing.T) {
+	t.Parallel()
+	const bucket, key = "kv_message_reads_refused", "ses_live"
+	read := jsAPI("STREAM.MSG.GET", "KV_"+bucket)
+	for _, row := range []struct {
+		name string
+		read error
+		want error
+	}{
+		{"control: a definite refusal of the marker's read", grantRefusalOf(read), ErrPublishDenied},
+		{"a refusal that can be another send's", uncertainRefusalOf(read), nats.ErrKeyExists},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			updates := &wrongLastUpdates{bucket: bucket}
+			reads := streamMessageReads{KeyValue: updates, js: refusedLastMessage{err: row.read}}
+			revision, err := reads.Create(key, []byte("live"))
+			if revision != 0 || !errors.Is(err, row.want) || errors.Is(err, ErrPublishDenied) != errors.Is(row.want, ErrPublishDenied) || updates.updates != 1 {
+				t.Fatalf("a Create whose marker read answered %v = revision %d, %v after %d updates; want %v after its one update", row.read, revision, err, updates.updates, row.want)
+			}
+		})
+	}
+}

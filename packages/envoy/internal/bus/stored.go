@@ -1185,6 +1185,15 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
+		if errors.Is(err, ErrPublishUncertain) {
+			// The flush read a refusal of the subject: the request ends on it as it arrives, unless its
+			// reply came first.
+			if reply, refused := readyReply(replies); reply != nil || refused != nil {
+				replied = reply != nil
+				return reply, refused
+			}
+			return nil, err
+		}
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if heard := uncertainThatEnded(ctx); waitErr != nil && heard != nil {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {

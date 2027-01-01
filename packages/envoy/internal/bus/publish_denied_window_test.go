@@ -141,8 +141,11 @@ func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
 	}
 }
 
+// A frame of a fast batch carries Nats-Batch- headers, so the bus never sends it twice: a refusal of
+// its subject stops the batch as uncertain, never denied (INFRA-10477).
+//
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
-func TestAFastBatchWhoseSendIsDeniedStops(t *testing.T) {
+func TestAFastBatchWhoseSendIsRefusedStopsUncertain(t *testing.T) {
 	client := jetStreamGrantedClient(t, "notifications.dispatch.issue.ACME-8.>")
 	bustest.SetStreamAllowsBatches(t, client.Conn, true)
 	items := make([]contracts.Envelope, 4)
@@ -150,9 +153,9 @@ func TestAFastBatchWhoseSendIsDeniedStops(t *testing.T) {
 		items[i] = batchEnvelope("notifications.dispatch.issue.ACME-8.message.created", fmt.Sprint("granted-", i))
 	}
 	items[3] = batchEnvelope(deniedIssueTopic, "denied")
-	outcome := testwait.Receive(t, "the batch whose last send is denied", client.WindowUntil(nil).PublishBatchAsync(t.Context(), bus.AsPublished(items)).Outcome)
+	outcome := testwait.Receive(t, "the batch whose last send is refused", client.WindowUntil(nil).PublishBatchAsync(t.Context(), bus.AsPublished(items)).Outcome)
 	var stopped *bus.BatchStopError
-	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, bus.ErrPublishDenied) {
-		t.Fatalf("the batch whose last send is denied = %+v, want a stop caused by the denial", outcome)
+	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, bus.ErrPublishUncertain) || errors.Is(stopped.Cause, bus.ErrPublishDenied) {
+		t.Fatalf("the batch whose last send is refused = %+v, want a stop caused by the uncertain refusal and not a denial", outcome)
 	}
 }

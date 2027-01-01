@@ -57,3 +57,27 @@ func TestAForwardMayHaveStoredOnlyWhereItWasSent(t *testing.T) {
 		}
 	}
 }
+
+func TestAForwardWhoseRefusalAnotherSendCouldHaveDrawnIsUnsettledAndNotRefused(t *testing.T) {
+	t.Parallel()
+	const subject = "envoy.agent.ses_uncertain_forward"
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject)
+	for _, row := range []struct {
+		name               string
+		err                error
+		refused, unsettled bool
+	}{
+		{"a role forward the stream did not store", fmt.Errorf("%w: %w", bus.ErrForwardNotStored, uncertain), false, true},
+		{"a stored send the stream did not acknowledge", fmt.Errorf("bus: publish to %q: %w: %w", subject, bus.ErrUnacknowledged, uncertain), false, true},
+		{"a window send NATS did not acknowledge", fmt.Errorf("bus: request to %q: %w: %w", subject, bus.ErrNotAcknowledged, uncertain), false, true},
+		{"control: a forward the grant denies", fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, natsgo.ErrPermissionViolation), true, false},
+	} {
+		if got := forwardRefused(row.err); got != row.refused {
+			t.Errorf("%s: forwardRefused(%v) = %t, want %t", row.name, row.err, got, row.refused)
+		}
+		if got := forwardUnsettled(row.err); got != row.unsettled {
+			t.Errorf("%s: forwardUnsettled(%v) = %t, want %t", row.name, row.err, got, row.unsettled)
+		}
+	}
+}

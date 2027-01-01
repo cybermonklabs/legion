@@ -217,7 +217,9 @@ func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
 		{name: "the server ended the handshake at its auth timeout", err: serverProtocolError("Authentication Timeout"), retry: true},
 		{name: "the version read found the connection closed", err: closedVersion, retry: true},
 		{name: "a request sent while nats.go reconnects", err: fmt.Errorf("open envoy_listener KV bucket: KV_envoy_listener STREAM.INFO: bus: %w: %w", bus.ErrReconnecting, bus.ErrNoServerVersion), retry: true},
+		{name: "a refusal another send could have drawn", err: fmt.Errorf("open bucket: %w: %w", bus.ErrPublishUncertain, bus.ErrPublishUnconfirmed), retry: true},
 		{name: "a refused credential", err: natsgo.ErrAuthorization},
+		{name: "a refusal of the start's own send", err: fmt.Errorf("open bucket: %w", bus.ErrPublishDenied)},
 		{name: "a remote NATS refused", err: fmt.Errorf("%w: nats.example.test", bus.ErrRemoteNATS)},
 		{name: "a JetStream refusal", err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}},
 	} {

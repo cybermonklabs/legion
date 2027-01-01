@@ -407,3 +407,66 @@ func TestARepairedDroppedRunPlacesItsJobPastAnUnreadRecord(t *testing.T) {
 		t.Errorf("once the record is readable the answer was settled as %+v, with the run and its attempt in that record %t; want it acknowledged, and there", got, placed(unreadNumber))
 	}
 }
+
+type refusedCIBind struct {
+	ciRepairsClient
+	err   error
+	binds chan struct{}
+}
+
+func (c refusedCIBind) CIConsumerInfo(context.Context, string) (bus.CIConsumerState, error) {
+	select {
+	case c.binds <- struct{}{}:
+	default:
+	}
+	return bus.CIConsumerState{}, c.err
+}
+
+func TestARepairsBindRefusedWhereAnotherSendCouldHaveDrawnTheRefusalIsTriedAgainAndNotLoggedAsDenied(t *testing.T) {
+	t.Parallel()
+	const (
+		deniedLine  = "listener ci repairs: NATS denies the durable's calls to the listener's user; Dispatch's repair answers are not folded"
+		unboundLine = "listener ci repairs: the durable was not bound; it is tried again"
+	)
+	subject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.ListenerCIRepairsDurable
+	for _, row := range []struct {
+		name  string
+		err   error
+		line  string
+		level string
+		other string
+		binds int
+	}{
+		{"a bind refused where another send could have drawn the refusal", fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+			bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), natsgo.ErrTimeout), unboundLine, "WARN", deniedLine, 2},
+		{"control: a bind the grant denies", fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, natsgo.ErrPermissionViolation), deniedLine, "ERROR", unboundLine, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &lockedBuffer{}
+			client := refusedCIBind{err: row.err, binds: make(chan struct{}, 2)}
+			r := &ciRepairs{client: client, logger: slog.New(slog.NewJSONHandler(logs, nil)), retry: time.Millisecond}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				r.run(ctx)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				testwait.Receive(t, "the repairs loop to stop", done)
+			})
+			for range row.binds {
+				testwait.Receive(t, "the repairs loop to bind its durable", client.binds)
+			}
+			lines := testwait.Until(t, "the repairs loop to log "+row.line, func() ([]map[string]any, bool) {
+				lines := linesIn(logs.String(), row.line, map[string]any{"level": row.level})
+				return lines, len(lines) > 0
+			})
+			assertRecordErrorCarries(t, lines[0], row.err.Error())
+			if other := linesIn(logs.String(), row.other, nil); len(other) != 0 {
+				t.Fatalf("the bind that failed with %v logged %q too:\n%s", row.err, row.other, logs.String())
+			}
+		})
+	}
+}

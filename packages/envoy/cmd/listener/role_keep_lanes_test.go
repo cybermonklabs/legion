@@ -485,3 +485,102 @@ func TestAKeptLaneLookupLostUntilItsWindowEndsEndsAtTheWindow(t *testing.T) {
 		t.Fatalf("lookup at window = %v, %v; want default lane and deadline error", result.lanes, result.err)
 	}
 }
+
+func TestALaneFailureAtShutdownThatMayBeARefusalIsKept(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		own  bool
+	}{
+		{name: "the shutdown's cancel", err: fmt.Errorf("drain: %w", context.Canceled), own: true},
+		{name: "a publish the shutdown left unconfirmed", err: fmt.Errorf("drain: %w", bus.ErrPublishUnconfirmed), own: true},
+		{name: "a refusal another send could have drawn", err: fmt.Errorf("drain: %w: %w: %w", bus.ErrPublishUncertain, bus.ErrPublishUnconfirmed, context.Canceled)},
+		{name: "a refusal of the lane's own send", err: fmt.Errorf("drain: %w: %w", bus.ErrPublishDenied, context.Canceled)},
+		{name: "a request the reconnect lost", err: fmt.Errorf("drain: %w: %w", bus.ErrRequestLostWithConnection, context.Canceled)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shutdownOwnFailure(tc.err); got != tc.own {
+				t.Fatalf("shutdownOwnFailure(%v) = %t, want %t", tc.err, got, tc.own)
+			}
+		})
+	}
+}
+
+func TestALaneReadRefusedWhereAnotherSendCouldHaveDrawnTheRefusalIsReadAgainAfterAPause(t *testing.T) {
+	t.Parallel()
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+	const role, holder = "kept-lane-read-uncertain", "ses_kept_lane_read_uncertain"
+	claimRoleWith(t, harness, holder, role, liveRoleActEntry)
+	subject := "$JS.API.STREAM.MSG.GET." + bus.Stream
+	for _, row := range []struct {
+		name  string
+		cause error
+		again bool
+		pause time.Duration
+	}{
+		{"a read refused where another send could have drawn the refusal", fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+			bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), context.DeadlineExceeded), true, roleKeepDrainRetryPause},
+		{"control: a read the grant denies", fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, natsgo.ErrPermissionViolation), false, 0},
+	} {
+		cfg := harness.config
+		s := &keptLaneHandover{lane: keptLane{role: role}, cfg: &cfg, now: time.Now, guard: &keptRoleGuard{held: true, release: func() {}}}
+		again := s.retry(testwait.Context(t), "listener kept role message could not read the role's kept lane", keptLaneHeadReadBound(), row.cause)
+		if again != row.again || !errors.Is(s.readErr, row.cause) || s.pause != row.pause {
+			t.Errorf("%s: the handover reads the lane again: %t, keeps the failure %v, pauses %s; want %t, %v, %s", row.name, again, s.readErr, s.pause, row.again, row.cause, row.pause)
+		}
+	}
+}
+
+func TestAHandoverPausesAtAForwardRefusedWhereAnotherSendCouldHaveDrawnTheRefusal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, role, holder string
+		refusal            func(subject string) error
+		denied             bool
+	}{
+		{"a forward refused where another send could have drawn the refusal", "kept-handover-uncertain", "ses_kept_handover_uncertain", func(subject string) error {
+			return fmt.Errorf("%w: %w", bus.ErrForwardNotStored, fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+				bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject))
+		}, false},
+		{"control: a forward the grant denies", "kept-handover-uncertain-denied", "ses_kept_handover_uncertain_denied", func(subject string) error {
+			return fmt.Errorf("bus: %w to %q: nats: permissions violation", bus.ErrPublishDenied, subject)
+		}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+row.role, row.role+"-00")
+			if _, err := keepRoleMessage(harness.config, row.role, item, bus.Keep{}); err != nil {
+				t.Fatalf("keep the copy: %v; the listener log says why:\n%s", err, harness.logs.String())
+			}
+			claimRoleWith(t, harness, row.holder, row.role, liveRoleActEntry)
+			var mu sync.Mutex
+			forwards := 0
+			clk := clocktest.New(time.Now())
+			cfg := harness.config
+			cfg.clock = clk
+			cfg.forwardRole = inlineForward(func(subject string, _ contracts.Envelope, _ string, _ time.Duration) error {
+				mu.Lock()
+				defer mu.Unlock()
+				forwards++
+				return row.refusal(subject)
+			})
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			end := endedOrPaused(t, clk, roleKeepDrainRetryPause, startDrain(ctx, cfg, row.role, time.Now))
+			if row.denied && (end.paused || !errors.Is(end.err, bus.ErrPublishDenied)) {
+				t.Fatalf("the handover whose forward the grant denies paused: %t, ended with %v; want it ended at the refusal", end.paused, end.err)
+			}
+			if !row.denied && !end.paused {
+				t.Fatalf("the handover whose forward another send could have drawn the refusal for ended with %v (its clock held %v); want its pause of %s before it walks the lane again:\n%s",
+					end.err, end.armed, roleKeepDrainRetryPause, harness.logs.String())
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if forwards != 1 {
+				t.Fatalf("the handover forwarded %d times, want 1", forwards)
+			}
+		})
+	}
+}

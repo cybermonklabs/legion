@@ -486,6 +486,8 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 			{name: "cancelled", claimWriteHeld: true, quiet: true},
 			{name: "cancelled_after_a_lost_lane_read", claimWriteHeld: true, quiet: true, lostRead: true},
 			{name: "publish_unconfirmed", err: disconnectedPublish("envoy.agent.ses_kept-report-active-walk"), quiet: true},
+			{name: "refused_where_another_send_could_have_drawn_it", err: fmt.Errorf("%w: %w", bus.ErrForwardNotStored, fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+				bus.ErrPublishUncertain, "envoy.agent.ses_kept-report-active-walk", bus.ErrPublishUnconfirmed, "envoy.agent.ses_kept-report-active-walk"))},
 			{name: "publish_unconfirmed_while_reconnecting", err: errors.Join(bus.ErrReconnecting, disconnectedPublish("envoy.agent.ses_kept-report-active-walk")), connection: true},
 			{name: "reconnecting_with_cancellation", err: errors.Join(bus.ErrReconnecting, context.Canceled), connection: true},
 			{name: "grant_refused_with_cancellation", err: errors.Join(bus.ErrPublishDenied, context.Canceled)},

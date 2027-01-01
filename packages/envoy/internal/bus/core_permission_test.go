@@ -52,8 +52,11 @@ func roleEnvelope(topic string) contracts.Envelope {
 	}
 }
 
+// A core publish has no message id, so a refusal of its subject while it is open leaves it
+// uncertain: the bus cannot send it again to learn whose refusal it was (INFRA-10477).
+//
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
-func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
+func TestPublishReportsACorePublishNATSRefusesAsUncertain(t *testing.T) {
 	client, subscriber := grantedClient(t)
 	received, err := subscriber.SubscribeSync(grantedRole)
 	if err != nil {
@@ -64,11 +67,11 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	}
 
 	err = client.Publish(roleEnvelope(deniedRole))
-	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
-		t.Fatalf("denied publish returned %v, want ErrPublishDenied wrapping the permissions violation", err)
+	if !errors.Is(err, bus.ErrPublishUncertain) || errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("refused publish returned %v, want ErrPublishUncertain and not ErrPublishDenied", err)
 	}
 	if !strings.Contains(err.Error(), `Permissions Violation for Publish to "`+deniedRole+`"`) {
-		t.Fatalf("denied publish error %q does not carry the server's violation for %s", err, deniedRole)
+		t.Fatalf("refused publish error %q does not carry the server's violation for %s", err, deniedRole)
 	}
 
 	if err := client.Publish(roleEnvelope(grantedRole)); err != nil {
@@ -128,7 +131,12 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
 	client, _ := grantedClient(t)
 	started := time.Now()
-	_, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), 2*time.Second, bus.Keep{})
+	forward, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), 2*time.Second, bus.Keep{})
+	if err == nil {
+		// A refusal heard on the shared connection leaves the start uncertain; the forward's wait sends
+		// it again, under its message id, on a connection of its own.
+		_, err = forward.Wait()
+	}
 	if !errors.Is(err, bus.ErrPublishDenied) {
 		t.Fatalf("denied forward returned %v, want ErrPublishDenied", err)
 	}
@@ -150,15 +158,18 @@ func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
 	}
 }
 
+// A core request has no message id, so a refusal of its subject while it is open ends it at once as
+// uncertain (INFRA-10477).
+//
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
-func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
+func TestARequestCoreNATSRefusesAnswersUncertainAtOnce(t *testing.T) {
 	client, _ := grantedClient(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	started := time.Now()
 	_, err := client.RequestCore(ctx, deniedRole, natsgo.NewInbox(), natsgo.Header{"Envoy-Probe": []string{"1"}})
-	if !errors.Is(err, bus.ErrPublishDenied) {
-		t.Fatalf("denied request answered %v, want ErrPublishDenied", err)
+	if !errors.Is(err, bus.ErrPublishUncertain) || errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("refused request answered %v, want ErrPublishUncertain and not ErrPublishDenied", err)
 	}
 	if elapsed := time.Since(started); elapsed >= 2*time.Second {
 		t.Fatalf("denied request waited %s, the whole deadline", elapsed)

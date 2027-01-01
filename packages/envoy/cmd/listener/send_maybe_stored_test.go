@@ -251,6 +251,8 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		return err
 	}
 	denied := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, "notifications.team.uncertain", bus.ErrPublishUnconfirmed, "notifications.team.uncertain")
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 7, Subject: "notifications.team.another-topic"}}
@@ -270,8 +272,10 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		{"a resend the stream answered a duplicate whose copy could not be read", unread(true), listenerwire.CodeMaybeStored},
 		{"a kept role-route send denied after a try that went unacknowledged", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, denied)), listenerwire.CodeMaybeStored},
 		{"a publish denied while an earlier attempt was in process", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, denied), listenerwire.CodeMaybeStored},
+		{"a stored send refused where another send could have drawn the refusal", fmt.Errorf("bus: publish to %q: %w: %w", "notifications.team.uncertain", bus.ErrUnacknowledged, uncertain), listenerwire.CodeMaybeStored},
 		{"control: a full stream that sent nothing", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), listenerwire.CodeStreamFull},
 		{"control: a keep that stored nothing", fmt.Errorf("keep the message for role r's next holder: %w", errors.New("nats: no responders")), listenerwire.CodeBusUnanswered},
+		{"control: a confirmed publish whose refusal another send could have drawn", uncertain, listenerwire.CodeBusUnanswered},
 		{"a kept role-route send denied after the stream knew the message", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", errStoredCopyUnread, denied)), listenerwire.CodeStoredCopyUnread},
 		{"a keep in process until its request ended, after the stream knew the message", fmt.Errorf("%w: %w", errStoredCopyUnread, errEarlierAttemptInProcess), listenerwire.CodeMaybeStored},
 		{"control: a first send's duplicate whose copy could not be read", unread(false), listenerwire.CodeStoredCopyUnread},

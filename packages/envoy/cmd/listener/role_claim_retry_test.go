@@ -893,6 +893,9 @@ func failRoleClaimSequence(t *testing.T, registry *store.Registry, role string, 
 func TestARoleClaimAnswersItsPrimaryFailureWithoutTakingItsCleanupStatus(t *testing.T) {
 	t.Parallel()
 	_, equivalentCAS := bustest.LegacyNamed(0, jetstream.ErrKeyExists)
+	guardSubject := "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
+	uncertainRead := fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, guardSubject, bus.ErrPublishUnconfirmed, guardSubject), natsgo.ErrTimeout)
 	for _, tc := range []struct {
 		name             string
 		instanceBytes    int
@@ -904,6 +907,7 @@ func TestARoleClaimAnswersItsPrimaryFailureWithoutTakingItsCleanupStatus(t *test
 		{"payload refused and cleanup unavailable", 2 << 20, nil, errors.New("cleanup unavailable"), http.StatusRequestEntityTooLarge, 1},
 		{"guard unavailable and cleanup refused", 32, errors.New("guard unavailable"), bus.ErrTooLarge, http.StatusServiceUnavailable, 1},
 		{"publish denied and cleanup unavailable", 32, bus.ErrPublishDenied, errors.New("cleanup unavailable"), http.StatusForbidden, 1},
+		{"a guard read whose refusal another send could have drawn and cleanup unavailable", 32, uncertainRead, errors.New("cleanup unavailable"), http.StatusServiceUnavailable, 1},
 		{"guard unavailable and cleanup denied", 32, errors.New("guard unavailable"), bus.ErrPublishDenied, http.StatusServiceUnavailable, 1},
 		{"ordinary refusal and cleanup denied", 32, errors.Join(errors.New("primary invalid request"), bus.ErrRefused), bus.ErrPublishDenied, http.StatusBadRequest, 1},
 		{"publish denial precedes payload refusal", 32, errors.Join(bus.ErrTooLarge, bus.ErrPublishDenied), errors.New("cleanup unavailable"), http.StatusForbidden, 1},

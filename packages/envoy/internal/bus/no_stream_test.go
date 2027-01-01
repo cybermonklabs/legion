@@ -285,6 +285,13 @@ func (s streamReadFunc) Stream(ctx context.Context, name string) (jetstream.Stre
 	return s.stream(ctx, name)
 }
 
+func (s streamReadFunc) Conn() *nats.Conn {
+	if s.JetStream == nil {
+		return nil
+	}
+	return s.JetStream.Conn()
+}
+
 func TestABoundedOnWriteWhoseCallerEndsAfterNoStreamIsNotSentAgainAndLandsNothingLater(t *testing.T) {
 	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_bounded_no_stream_caller")
@@ -830,6 +837,33 @@ func TestStoredNotificationRejectsWrongStreamOrZeroSequence(t *testing.T) {
 				}
 			} else if !errors.Is(err, ErrUnacknowledged) || sequence != 0 || reported {
 				t.Fatalf("invalid acknowledgement returned %d, %v, reported=%t", sequence, err, reported)
+			}
+		})
+	}
+}
+
+func TestAnUncertainRefusalOfTheStreamListLogsNoRefusal(t *testing.T) {
+	t.Parallel()
+	listing := jsAPI("STREAM.NAMES")
+	for _, row := range []struct {
+		name    string
+		refusal error
+		logged  bool
+	}{
+		{"control: a definite refusal of the list", grantRefusalOf(listing), true},
+		{"a refusal that can be another send's", uncertainRefusalOf(listing), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := captureLogs()
+			owner := &Client{logger: logs.logger}
+			ctx := rowWait(t)
+			if streamAssigned(ctx, readLimitOf(ctx), owner, func(context.Context) (bool, error) { return true, row.refusal }) {
+				t.Fatalf("a stream list refused with %v reads the stream assigned; want it unassigned", row.refusal)
+			}
+			warned := streamNamesRefusalWarnings(t, logs)
+			if owner.streamNamesRefusalLogged.Load() != row.logged || (warned == 1) != row.logged {
+				t.Fatalf("a stream list refused with %v logged its refusal %d times; want the refusal logged only when it is definite:\n%s", row.refusal, warned, logs.String())
 			}
 		})
 	}

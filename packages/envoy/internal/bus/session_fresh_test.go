@@ -971,3 +971,29 @@ func TestAFreshKeepReportsTheCurrentItKeptAndTheStreamsLastSequence(t *testing.T
 		t.Fatalf("KeepListed of the fresh current = %+v, %t, %v; want %+v kept", keptListed, ok, err, wantListed)
 	}
 }
+
+func TestAFreshAnswerOfAnUncertainRefusalIsNoMissingGrant(t *testing.T) {
+	t.Parallel()
+	const session = "ses_fresh_uncertain"
+	put := "$KV." + consumernames.SessionBucket + "." + session
+	for _, row := range []struct {
+		name       string
+		refusal    error
+		notGranted bool
+	}{
+		{"control: a definite refusal of the selection's send", grantRefusalOf(put), true},
+		{"a refusal that can be another send's", uncertainRefusalOf(put), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			consumers := &SessionConsumers{fresh: &freshSessions{}}
+			got := consumers.freshAnswer(session, row.refusal)
+			if !errors.Is(got, row.refusal) || errors.Is(got, ErrConsumerNotGranted) != row.notGranted || errors.Is(got, ErrPublishUncertain) == row.notGranted {
+				t.Fatalf("the fresh answer of %v = %v; want ErrConsumerNotGranted only for a definite refusal", row.refusal, got)
+			}
+			if key := consumers.fresh.key.Load(); key != nil {
+				t.Fatalf("the fresh answer of %v stored the key refusal %+v; want none, since a refusal of a send says nothing of the session's record", row.refusal, key)
+			}
+		})
+	}
+}

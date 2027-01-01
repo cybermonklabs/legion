@@ -88,6 +88,10 @@ func TestTheAnswerOfARoleClaimsUnwrittenRecordNamesNoSession(t *testing.T) {
 	const role, claimant = "lead-reviewer", "ses_fault_claimant"
 	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject(role, privOwner, "attempt1"), bus.ErrStreamFull)}
 	unanswered := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: nothing answered", bus.TakeoverSubject(role, privOwner, "attempt2"))}
+	deniedSubject, uncertainSubject := bus.TakeoverSubject(role, privOwner, "attempt3"), bus.TakeoverSubject(role, privOwner, "attempt4")
+	denied := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("bus: write the takeover record %s: %w", deniedSubject, bus.ErrPublishDenied)}
+	uncertain := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("bus: write the takeover record %s: %w: %w", uncertainSubject, bus.ErrUnacknowledged,
+		fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishUncertain, uncertainSubject, bus.ErrPublishUnconfirmed, uncertainSubject))}
 	contended := fmt.Errorf("%w: role %s", store.ErrRoleClaimContended, role)
 	inRole := " (role " + role + ")"
 	for _, row := range []struct {
@@ -97,6 +101,8 @@ func TestTheAnswerOfARoleClaimsUnwrittenRecordNamesNoSession(t *testing.T) {
 	}{
 		{"a refused takeover record", takeoverRefusalText(refused, role), errTakeoverUnrecorded.Error() + inRole},
 		{"an unanswered takeover record", takeoverRefusalText(unanswered, role), busUnansweredPrefix + ": " + errTakeoverUnrecorded.Error() + inRole},
+		{"a takeover record the grant denies", takeoverRefusalText(denied, role), errTakeoverUnrecorded.Error() + inRole},
+		{"a takeover record refused where another send could have drawn the refusal", takeoverRefusalText(uncertain, role), busUnansweredPrefix + ": " + errTakeoverUnrecorded.Error() + inRole},
 		{"a contended claim (control)", takeoverRefusalText(contended, role), contended.Error()},
 		{"an unwritten handover record", handoverRefusalText(fmt.Errorf("%w: write %s", errHandoverUnrecorded, bus.HandoverSubject(role, privOwner, claimant)), role), errHandoverUnrecorded.Error() + inRole},
 		{"a handover whose principals could not be read", handoverRefusalText(fmt.Errorf("%w: read the principal %s last registered as", errHandoverUnjudged, privOwner), role), errHandoverUnjudged.Error() + inRole},

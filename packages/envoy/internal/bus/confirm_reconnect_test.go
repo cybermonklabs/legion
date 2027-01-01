@@ -231,8 +231,8 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 
 	ctx := rowWait(t)
 	err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, answered)
-	if !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("a publish the server denied while it ran returned %v, want ErrPublishDenied", err)
+	if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("a publish the server refused while it ran returned %v, want ErrPublishUncertain: the refusal on a shared connection can be another send's", err)
 	}
 }
 

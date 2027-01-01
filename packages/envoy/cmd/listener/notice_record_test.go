@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,9 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 	}{
 		{"unacknowledged", bus.ErrUnacknowledged, false, "", false},
 		{"refused", bus.ErrPublishDenied, true, "", false},
+		{"refused where another send could have drawn the refusal", fmt.Errorf("bus: publish to %q: %w: %w", "notifications.envoy.notice._.ses_notice_claim", bus.ErrUnacknowledged,
+			fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+				bus.ErrPublishUncertain, "notifications.envoy.notice._.ses_notice_claim", bus.ErrPublishUnconfirmed, "notifications.envoy.notice._.ses_notice_claim")), false, "", false},
 		{"unsent retry after an unacknowledged publish", bus.ErrUnacknowledged, false, "unsent", false},
 		{"unacknowledged, for a key that another message of the holder has", bus.ErrUnacknowledged, false, "", true},
 	} {

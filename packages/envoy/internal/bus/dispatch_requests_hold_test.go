@@ -234,6 +234,7 @@ func TestEachErrorOfARoleRequestHasOneKind(t *testing.T) {
 	defer cancelPast()
 	lagging := laggingContext{Context: running, deadline: time.Now().Add(-time.Millisecond)}
 	refusal := deniedPublishError(heldRoleEndpoint, errors.New("the server's words"))
+	uncertain := error(&publishUncertain{subject: heldRoleEndpoint, violation: errors.New("the server's words")})
 	writeTimeout := &net.OpError{Op: "write", Net: "tcp", Err: os.ErrDeadlineExceeded}
 	for _, row := range []struct {
 		what  string
@@ -254,6 +255,7 @@ func TestEachErrorOfARoleRequestHasOneKind(t *testing.T) {
 		{"a flush after the deadline, before ctx's timer ran", lagging, errWindowElapsed(heldRoleEndpoint), nil, context.DeadlineExceeded},
 		{"the deadline", past, past.Err(), nil, context.DeadlineExceeded},
 		{"the caller's cancel, with a refusal that may be another's", cancelled, cancelled.Err(), &refusal, context.Canceled},
+		{"the deadline, with a refusal of the send that can be another send's", past, past.Err(), &uncertain, context.DeadlineExceeded},
 	} {
 		err := roleRequestError(row.ctx, heldRoleEndpoint, row.err, row.doubt)
 		requireRoleKind(t, row.what, err, row.want)
@@ -270,6 +272,7 @@ func TestServerRefusalReadsTheServersWordsAlone(t *testing.T) {
 	defer cancel()
 	denied := deniedPublishError(heldRoleEndpoint, errors.New(words))
 	unconfirmed := fmt.Errorf("bus: %w: another error of the connection", ErrPublishUnconfirmed)
+	uncertain := error(&publishUncertain{subject: heldRoleEndpoint, violation: errors.New(words)})
 	for _, row := range []struct {
 		what string
 		err  error
@@ -279,6 +282,8 @@ func TestServerRefusalReadsTheServersWordsAlone(t *testing.T) {
 		{"a refused reply subscription", &repliesRefused{errors.New(words)}, words},
 		{"the deadline beside a refused send", roleRequestError(past, heldRoleEndpoint, past.Err(), &denied), words},
 		{"the deadline beside an unconfirmed publish", roleRequestError(past, heldRoleEndpoint, past.Err(), &unconfirmed), ""},
+		{"a send's refusal that can be another send's", uncertain, ""},
+		{"the deadline beside a send's refusal that can be another send's", roleRequestError(past, heldRoleEndpoint, past.Err(), &uncertain), ""},
 		{"the deadline alone", roleRequestError(past, heldRoleEndpoint, past.Err(), nil), ""},
 		{"a loss", closedUnsent(), ""},
 	} {

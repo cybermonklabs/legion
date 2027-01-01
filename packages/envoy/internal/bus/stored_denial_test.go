@@ -3,6 +3,7 @@ package bus_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A stored publish under a message id is sent again on a connection of its own, whose refusal is its
+// own: it is denied, and the stream holds nothing. One with no message id cannot be sent again, so a
+// refusal of its subject leaves it uncertain, and the stream may hold it (INFRA-10477).
 func TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.ACME-1.message.created"
@@ -36,16 +40,27 @@ func TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial(t *testing.T) {
 		IssuedAt:      contracts.NowMillis(),
 	}
 
-	testwait.Returns(t, "the denied stored publish to be answered", func() {
-		_, err = client.PublishStoredAck(context.Background(), topic, envelope, "")
-	})
-	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
-		t.Fatalf("denied stored publish returned %v, want ErrPublishDenied wrapping the permissions violation", err)
-	}
-	if errors.Is(err, bus.ErrUnacknowledged) {
-		t.Fatalf("denied stored publish returned %v, which says the stream may hold a message the grant refused", err)
-	}
-	if !strings.Contains(err.Error(), `Permissions Violation for Publish to "`+topic+`"`) {
-		t.Fatalf("denied stored publish error %q does not carry the server's violation for %s", err, topic)
+	for _, row := range []struct {
+		name, msgID string
+		denied      bool
+	}{
+		{name: "a publish under a message id", msgID: "stored-denied", denied: true},
+		{name: "a publish with no message id", msgID: ""},
+	} {
+		testwait.Returns(t, "the refused stored publish to be answered", func() {
+			_, err = client.PublishStoredAck(context.Background(), topic, envelope, row.msgID)
+		})
+		if !strings.Contains(fmt.Sprint(err), `Permissions Violation for Publish to "`+topic+`"`) {
+			t.Fatalf("%s: refused stored publish error %v does not carry the server's violation for %s", row.name, err, topic)
+		}
+		if row.denied {
+			if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) || errors.Is(err, bus.ErrUnacknowledged) {
+				t.Fatalf("%s: denied stored publish returned %v, want ErrPublishDenied wrapping the permissions violation, and not ErrUnacknowledged", row.name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, bus.ErrPublishUncertain) || !errors.Is(err, bus.ErrUnacknowledged) || errors.Is(err, bus.ErrPublishDenied) {
+			t.Fatalf("%s: refused stored publish returned %v, want ErrPublishUncertain and ErrUnacknowledged, and not ErrPublishDenied", row.name, err)
+		}
 	}
 }

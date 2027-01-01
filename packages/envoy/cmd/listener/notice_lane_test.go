@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -432,6 +433,42 @@ func TestAnUnkeptOriginLetterUsesAFreshWriterID(t *testing.T) {
 	b := requireNoticeIdentity(t, second)
 	if a.EventID == b.EventID || a.DedupeKey == b.DedupeKey || first.MsgID == second.MsgID {
 		t.Fatal("two unkept letters reused ids")
+	}
+}
+
+func TestAnOriginLetterRefusedWhereAnotherSendCouldHaveDrawnTheRefusalIsSentAgainAndNotLoggedAsRefused(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.envoy.notice._.ses_notice_origin"
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject)
+	for _, row := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{"a stored send refused where another send could have drawn the refusal", fmt.Errorf("bus: publish to %q: %w: %w", subject, bus.ErrUnacknowledged, uncertain), false},
+		{"control: a dead letter the grant denies", fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, nats.ErrPermissionViolation), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHourRig(t)
+			addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
+			cfg := rig.listeners[0].cfg
+			cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return row.err }
+			item := listenerCopy("notice-origin", "ses_notice_origin", "not quoted")
+			ended := endedOriginCopy{path: originCopyLane, role: "notice-origin", origin: item.Topic, item: item, refusal: errors.New("too large")}
+			err := ended.end(t.Context(), cfg)
+			lines := rig.lines(originCopyTooLargeLine, map[string]any{"event_id": item.EventID, "level": "ERROR"})
+			if row.refused {
+				if err != nil || len(lines) != 1 || lines[0]["dead_letter_refused"] != row.err.Error() {
+					t.Fatalf("the refused dead letter answered %v and logged %v, want nil and one ERROR line naming the refusal", err, lines)
+				}
+				return
+			}
+			if !errors.Is(err, bus.ErrPublishUncertain) || len(lines) != 0 {
+				t.Fatalf("the dead letter whose refusal another send could have drawn answered %v and logged %v, want the uncertain refusal and no line", err, lines)
+			}
+		})
 	}
 }
 

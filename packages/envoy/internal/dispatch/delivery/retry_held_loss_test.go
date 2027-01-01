@@ -3,7 +3,9 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,7 +13,9 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -104,5 +108,72 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	}
 	if _, err := client.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("the durable's read after the step = %v, want nats.ErrConsumerNotFound: the step deleted it", err)
+	}
+}
+
+func TestATakeOverStepWhoseRefusalAnotherSendCouldHaveDrawnIsTriedAgainWhereADenialIsGivenUpAtOnce(t *testing.T) {
+	t.Parallel()
+	const step = "update NATS consumer to take it over"
+	subject := "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable
+	update := fmt.Sprintf("bus: update consumer %s of %s", consumernames.DispatchDeliveryDurable, testnatsstream.NotificationsStream)
+	denied := fmt.Errorf("%s: bus: %w to %q: nats: permissions violation: Permissions Violation for Publish to %q", update, bus.ErrPublishDenied, subject, subject)
+	uncertain := fmt.Errorf("%s: %w", update, fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), context.DeadlineExceeded))
+	for _, row := range []struct {
+		name    string
+		refusal error
+		tries   int
+		retried bool
+	}{
+		{"a denial", denied, 1, false},
+		{"a refusal another send could have drawn", uncertain, 2, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := captureIntakeLogs(t)
+			pool, ctx := deliveryTestPool(t)
+			holdClock := fakeIntakeClock()
+			hold, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), "delivery-test-retry-held-refusal", uuid.New(),
+				duty.HoldOptions{TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Clock: holdClock})
+			if err != nil {
+				t.Fatalf("take the hold the row's step runs under: %v", err)
+			}
+			if hold == nil {
+				t.Fatal("the row's hold is held by another process, though the test's database is its own")
+			}
+			t.Cleanup(func() { _ = hold.Release(context.Background()) })
+			d := &heldDurable{name: consumernames.DispatchDeliveryDurable, tuning: tuningFor(t), hold: hold, holdClock: holdClock}
+
+			tries := 0
+			finish := testwait.Context(t)
+			start := holdClock.Now()
+			answered := make(chan error, 1)
+			go func() {
+				answered <- d.retryHeld(finish, step, func(context.Context) error {
+					tries++
+					if tries == 1 {
+						return row.refusal
+					}
+					return nil
+				})
+			}()
+			if row.retried {
+				holdClock.AwaitArmedAt(t, "the step's wait before it tries again", start.Add(takeOverFirstRetry))
+				holdClock.Advance(takeOverFirstRetry)
+			}
+			err = testwait.Receive(t, "the step's end", answered)
+			if row.retried && err != nil || !row.retried && !errors.Is(err, row.refusal) || tries != row.tries {
+				t.Fatalf("the step ended with %v after %d tries, want %d tries and an end that is tried again: %t", err, tries, row.tries, row.retried)
+			}
+			records := logs()
+			retries := durableLines(records, takeOverStepRetried)
+			gaveUp := durableLines(records, "dispatch delivery: "+step)
+			if row.retried && (len(retries) != 1 || len(gaveUp) != 0 || !strings.Contains(fmt.Sprint(retries[0]["error"]), bus.ErrPublishUncertain.Error())) {
+				t.Fatalf("the uncertain refusal logged %d retries and %d ERRORs, want one retry naming the uncertain refusal and no ERROR: %v", len(retries), len(gaveUp), records)
+			}
+			if !row.retried && (len(retries) != 0 || len(gaveUp) != 1 || gaveUp[0]["level"] != "ERROR") {
+				t.Fatalf("the denial logged %d retries and %d ERRORs, want no retry and one ERROR: %v", len(retries), len(gaveUp), records)
+			}
+		})
 	}
 }

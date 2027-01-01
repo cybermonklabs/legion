@@ -862,6 +862,26 @@ func relayEndRowsBeyondTheTable(t *testing.T) {
 		}
 	})
 
+	t.Run("restartFailed's relayRetry: a refusal another send could have drawn", func(t *testing.T) {
+		t.Parallel()
+		rig := startOutcomeRig(t)
+		const sessionID = "ses_outcome_uncertain_grant"
+		name, _ := bus.SessionConsumerName(sessionID)
+		create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name
+		uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishUncertain, create, bus.ErrPublishUnconfirmed, create)
+		unanswered := fmt.Errorf("the restart's call: %w: %w", uncertain, natsgo.ErrTimeout)
+		if _, pull, outcome := rig.relays.restartFailed(context.Background(), &relayRun{sessionID: sessionID}, unanswered); pull != nil || outcome != relayRetry {
+			t.Fatalf("restartFailed of %v = %v, want relayRetry with no pull", unanswered, outcome)
+		}
+		if rig.relays.delivery.grantRefused() {
+			t.Fatalf("restartFailed of %v began a refusal of the session consumers' grant", unanswered)
+		}
+		refused := fmt.Errorf("the restart's call: bus: %w to %q: %w", bus.ErrPublishDenied, create, natsgo.ErrPermissionViolation)
+		if _, _, outcome := rig.relays.restartFailed(context.Background(), &relayRun{sessionID: sessionID}, refused); outcome != relayEnded || !rig.relays.delivery.grantRefused() {
+			t.Fatalf("control: restartFailed of %v = %v with the grant refused %t, want relayEnded and the grant refused", refused, outcome, rig.relays.delivery.grantRefused())
+		}
+	})
+
 	t.Run("the edge's refused admission", func(t *testing.T) {
 		t.Parallel()
 		var met *metrics.Registry
