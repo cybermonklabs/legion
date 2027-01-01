@@ -171,9 +171,25 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 		expires = pgtype.Timestamptz{Time: entry.Created().Add(maxAge), Valid: true}
 	}
 	repo := st.Owner + "/" + st.Repo
-	owes := seen.see(entry.Key(), st, entry.Created())
-	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll) || owes, entry.Created()); err != nil {
+	owes := recordOwesMark(st, w.markAll) || seen.see(entry.Key(), st, entry.Created())
+	failed := func(err error) error {
 		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
+	}
+	tx, err := w.pool.Begin(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, owes, entry.Created()); err != nil {
+		return failed(err)
+	}
+	if owes {
+		if err := owePullRequestInputs(ctx, tx, repo, []int{number}); err != nil {
+			return failed(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return failed(err)
 	}
 	return nil
 }

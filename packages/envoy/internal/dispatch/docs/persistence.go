@@ -740,6 +740,9 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	}); err != nil {
 		return RebuildReport{}, err
 	}
+	if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}}); err != nil {
+		return RebuildReport{}, err
+	}
 	handRoomSignals(ctx, tx, headSignal(room, current.generation+1, report.Head))
 	ledgerFrom(ctx).replacedHistory(tx, room)
 	if pending != nil {

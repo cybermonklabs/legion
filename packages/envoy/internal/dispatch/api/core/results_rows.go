@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -442,16 +443,22 @@ func MarkCISupersession(ctx context.Context, pool *store.Pool, check *displaymod
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `with marked as (
+	var marked []string
+	err = tx.QueryRow(ctx, `with marked as (
 		update check_results set ci_superseded = $8, ci_superseding_run_id = $9 where `+fallbackSupersessionScope+`
 			and ($9 > ci_superseding_run_id or ($9 = ci_superseding_run_id and
 				(ci_superseded = 0 or (ci_superseded = 1 and $8 in (2, 3)) or (ci_superseded = 3 and $8 = 2))))
 		returning check_issue_key
+	), owed as (
+		select check_states_owe(check_issue_key) from (select distinct check_issue_key from marked) issues
 	)
-	select check_states_owe(check_issue_key) from (select distinct check_issue_key from marked) issues`,
-		check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256, versions, int16(run.outcome), run.Id)
+	select array(select distinct check_issue_key from marked), (select count(*) from owed)`,
+		check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256, versions, int16(run.outcome), run.Id).Scan(&marked, new(int64))
 	if err != nil {
 		return fmt.Errorf("keep the CI authority of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
+	}
+	if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputCIEvidence, Issues: marked}); err != nil {
+		return err
 	}
 	if err := docs.CheckTransactionSchema(ctx); err != nil {
 		return err

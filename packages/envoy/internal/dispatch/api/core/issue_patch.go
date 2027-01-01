@@ -1163,6 +1163,11 @@ func (s *Server) PrepareIssueWrite(
 			if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
 				return IssueWriteResult{}, err
 			}
+			if repoProvided || parentChanged {
+				if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputIssueRepository, Subtrees: []string{key}}); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
 		}
 		if closing || reopening {
 			ledger.IssueOpenChanged(key)

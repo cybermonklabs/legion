@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -254,7 +257,13 @@ func writeCIChecksMap(ctx context.Context, tx pgx.Tx, write *ciChecksMapWrite) (
 	`, write.repo, mapID, commit, write.readSeq); err != nil {
 		return false, false, fmt.Errorf("write the CI checks map head of %s: %w", write.repo, err)
 	}
-	return !sameMap(priorID, mapID), added, nil
+	if sameMap(priorID, mapID) {
+		return false, added, nil
+	}
+	if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputCIChecksMap, RepoWide: []string{strings.ToLower(write.repo)}}); err != nil {
+		return false, false, err
+	}
+	return true, added, nil
 }
 
 func lockCIChecksMapHead(ctx context.Context, tx pgx.Tx, repo string) (*int64, int64, error) {

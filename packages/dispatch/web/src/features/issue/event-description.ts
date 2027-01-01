@@ -26,10 +26,14 @@ import { unsubscribeEventLine } from "./unsubscribe-words";
 
 const CLOSE_INPUT_WORDS: Readonly<Record<string, string>> = {
   branch_answer: "a branch answer",
+  ci_checks_map: "the repository's CI checks map",
   ci_evidence: "CI evidence",
   commit_hold: "whether a commit holds a merge",
   default_repository: "the project's default repository",
+  document: "a document",
   gated_steps: "the project's gated steps",
+  issue_repository: "the issue's repository",
+  pull_request: "a pull request",
 };
 
 // closeInputsText names the close check inputs that an issue.close_inputs_changed event lists.

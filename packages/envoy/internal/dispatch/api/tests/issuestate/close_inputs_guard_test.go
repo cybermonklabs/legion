@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -40,10 +41,16 @@ func TestEveryWriteOfACloseCheckInputOwesTheRefusedCloseAWake(t *testing.T) {
 	if !sites["branch_commits delivery/branch.go:writeBranchCommit"] {
 		t.Fatalf("control: the scan does not see writeBranchCommit call store.OweCloseInputs; it found %v", sites)
 	}
+	t.Logf("the close check's inputs, from the close view: %v", inputs)
 	for _, key := range slices.Sorted(mapKeys(sites)) {
 		_, exempt := closeInputWriteReasons[key]
 		if !sites[key] && !exempt {
 			t.Errorf("%s writes an input of the close check and calls no store.OweCloseInputs: call it in the write's transaction, or name the write in closeInputWriteReasons with the reason it changes no input that a refused close reads", key)
+		}
+	}
+	if t.Failed() {
+		for _, key := range slices.Sorted(mapKeys(sites)) {
+			t.Logf("site %s owes=%t", key, sites[key])
 		}
 	}
 	for _, key := range slices.Sorted(mapKeys(closeInputWriteReasons)) {
@@ -118,9 +125,10 @@ func closeViewTables(t *testing.T) []string {
 }
 
 // closeInputWriteSites scans the Go files of Dispatch under root that a serving build compiles,
-// and returns each write of an input table as "<table> <path>:<declaration>", true where that
-// declaration calls store.OweCloseInputs. A write held in a package-level const or var is a write
-// of each function that names it.
+// and returns each write of an input table as "<table> <path>:<function>", true where that function
+// calls store.OweCloseInputs or a function that calls it. A write held in a package-level const or
+// var, or built by a function that returns only a string, is a write of each function that names
+// it, through any number of such names.
 func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string]bool {
 	t.Helper()
 	type file struct {
@@ -158,8 +166,8 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 	}); err != nil {
 		t.Fatalf("read the Go files under %s: %v", root, err)
 	}
-	writes := func(node ast.Node) []string {
-		var tables []string
+	literalWrites := func(node ast.Node) map[string]bool {
+		tables := map[string]bool{}
 		ast.Inspect(node, func(n ast.Node) bool {
 			lit, ok := n.(*ast.BasicLit)
 			if !ok || lit.Kind != token.STRING {
@@ -171,35 +179,42 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 			}
 			for _, match := range closeWrite.FindAllStringSubmatchIndex(text, -1) {
 				verb, table := strings.ToLower(text[match[2]:match[3]]), strings.ToLower(text[match[4]:match[5]])
-				if !slices.Contains(inputs, table) || verb == "update" && !closeUpdateSet.MatchString(text[match[5]:]) {
-					continue
+				if slices.Contains(inputs, table) && (verb != "update" || closeUpdateSet.MatchString(text[match[5]:])) {
+					tables[table] = true
 				}
-				tables = append(tables, table)
 			}
 			return true
 		})
 		return tables
 	}
-	owes := func(node ast.Node) bool {
-		found := false
-		ast.Inspect(node, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return !found
-			}
-			switch fun := call.Fun.(type) {
-			case *ast.SelectorExpr:
-				found = found || fun.Sel.Name == "OweCloseInputs"
-			case *ast.Ident:
-				found = found || fun.Name == "OweCloseInputs"
-			}
-			return !found
-		})
-		return found
+	// A name a declaration uses is "<package dir>\x00<name>" for a package-level name, resolved through
+	// the file's imports for a qualified one, and "\x00<name>" for a method or field named by a
+	// selector on a value.
+	pkgDirs := map[string]string{}
+	for _, f := range files {
+		pkgDirs[pathpkg.Dir(f.path)] = f.ast.Name.Name
 	}
-	name := func(decl *ast.FuncDecl) string {
+	imported := func(f file) map[string]string {
+		dirs := map[string]string{}
+		for _, spec := range f.ast.Imports {
+			importPath, _ := strconv.Unquote(spec.Path.Value)
+			dir, ok := strings.CutPrefix(importPath, closeInputsModule+"/")
+			if !ok {
+				continue
+			}
+			name, known := pkgDirs[dir]
+			if spec.Name != nil {
+				name, known = spec.Name.Name, true
+			}
+			if known {
+				dirs[name] = dir
+			}
+		}
+		return dirs
+	}
+	funcName := func(decl *ast.FuncDecl) (string, bool) {
 		if decl.Recv == nil || len(decl.Recv.List) == 0 {
-			return decl.Name.Name
+			return decl.Name.Name, false
 		}
 		recv := decl.Recv.List[0].Type
 		if star, ok := recv.(*ast.StarExpr); ok {
@@ -209,60 +224,156 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 			recv = index.X
 		}
 		if ident, ok := recv.(*ast.Ident); ok {
-			return ident.Name + "." + decl.Name.Name
+			return ident.Name + "." + decl.Name.Name, true
 		}
-		return decl.Name.Name
+		return decl.Name.Name, true
 	}
-	sites := map[string]bool{}
-	held := map[string][]string{}
+	builds := func(decl *ast.FuncDecl) bool {
+		results := decl.Type.Results
+		if decl.Recv != nil || results == nil || len(results.List) != 1 || len(results.List[0].Names) > 1 {
+			return false
+		}
+		ident, ok := results.List[0].Type.(*ast.Ident)
+		return ok && ident.Name == "string"
+	}
+	type unit struct {
+		file   string
+		name   string
+		key    string
+		holder bool
+		own    map[string]bool
+		names  map[string]bool
+	}
+	var units []*unit
+	methods := map[string]int{}
 	for _, f := range files {
+		imports := imported(f)
+		dir := pathpkg.Dir(f.path)
 		for _, decl := range f.ast.Decls {
 			switch decl := decl.(type) {
 			case *ast.FuncDecl:
-				for _, table := range writes(decl) {
-					key := table + " " + f.path + ":" + name(decl)
-					sites[key] = sites[key] || owes(decl)
+				if decl.Body == nil {
+					continue
 				}
+				name, method := funcName(decl)
+				key := dir + "\x00" + name
+				if method {
+					key = "\x00" + decl.Name.Name
+					methods[decl.Name.Name]++
+				}
+				units = append(units, &unit{file: f.path, name: name, key: key, holder: builds(decl),
+					own: literalWrites(decl), names: usedNames(dir, imports, decl.Body)})
 			case *ast.GenDecl:
 				for _, spec := range decl.Specs {
 					value, ok := spec.(*ast.ValueSpec)
 					if !ok {
 						continue
 					}
-					for _, table := range writes(value) {
-						for _, ident := range value.Names {
-							held[ident.Name] = append(held[ident.Name], table)
-						}
+					for _, ident := range value.Names {
+						units = append(units, &unit{file: f.path, name: ident.Name, key: dir + "\x00" + ident.Name, holder: true,
+							own: literalWrites(value), names: usedNames(dir, imports, value)})
 					}
 				}
 			}
 		}
 	}
-	for _, f := range files {
-		for _, decl := range f.ast.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok {
+	held := map[string]map[string]bool{}
+	for changed := true; changed; {
+		changed = false
+		for _, u := range units {
+			if !u.holder {
 				continue
 			}
-			ast.Inspect(fn, func(n ast.Node) bool {
-				var named string
-				switch n := n.(type) {
-				case *ast.Ident:
-					named = n.Name
-				case *ast.SelectorExpr:
-					named = n.Sel.Name
-				default:
-					return true
+			tables := held[u.key]
+			if tables == nil {
+				tables = map[string]bool{}
+			}
+			before := len(tables)
+			for table := range u.own {
+				tables[table] = true
+			}
+			for name := range u.names {
+				for table := range held[name] {
+					tables[table] = true
 				}
-				for _, table := range held[named] {
-					key := table + " " + f.path + ":" + name(fn)
-					sites[key] = sites[key] || owes(fn)
+			}
+			held[u.key] = tables
+			changed = changed || len(tables) != before
+		}
+	}
+	// A call owes when it names store.OweCloseInputs, a function that owes, or a method that owes
+	// and whose name no other method has.
+	owing := map[string]bool{"store\x00OweCloseInputs": true}
+	for changed := true; changed; {
+		changed = false
+		for _, u := range units {
+			if u.holder || owing[u.key] {
+				continue
+			}
+			if strings.HasPrefix(u.key, "\x00") && methods[strings.TrimPrefix(u.key, "\x00")] > 1 {
+				continue
+			}
+			for name := range u.names {
+				if owing[name] && name != u.key {
+					owing[u.key], changed = true, true
+					break
 				}
-				return true
-			})
+			}
+		}
+	}
+	sites := map[string]bool{}
+	for _, u := range units {
+		if u.holder {
+			continue
+		}
+		tables := map[string]bool{}
+		for table := range u.own {
+			tables[table] = true
+		}
+		for name := range u.names {
+			for table := range held[name] {
+				tables[table] = true
+			}
+		}
+		owes := false
+		for name := range u.names {
+			owes = owes || owing[name]
+		}
+		for table := range tables {
+			sites[table+" "+u.file+":"+u.name] = owes
 		}
 	}
 	return sites
+}
+
+// closeInputsModule is the import path of the directory that closeInputWriteSites scans.
+const closeInputsModule = "github.com/sjawhar/envoy/internal/dispatch"
+
+// usedNames returns the names node uses, each as closeInputWriteSites keys them: an identifier as a
+// name of package dir, a selector on an imported package as a name of that package, and any other
+// selector as a method or field name of no package.
+func usedNames(dir string, imports map[string]string, node ast.Node) map[string]bool {
+	names := map[string]bool{}
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if x, ok := n.X.(*ast.Ident); ok {
+				if other, ok := imports[x.Name]; ok {
+					names[other+"\x00"+n.Sel.Name] = true
+					return false
+				}
+			}
+			names["\x00"+n.Sel.Name] = true
+			for name := range usedNames(dir, imports, n.X) {
+				names[name] = true
+			}
+			return false
+		case *ast.Ident:
+			names[dir+"\x00"+n.Name] = true
+		}
+		return true
+	})
+	return names
 }
 
 // closeInputWriteReasons names each write of a close check input that calls no

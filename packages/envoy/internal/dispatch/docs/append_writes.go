@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
@@ -213,6 +214,11 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	rewrites, err := landedGuardRewrites(ctx, reads, room, landed)
 	if err != nil {
 		return appendPlan{}, err
+	}
+	if slices.ContainsFunc(updates, func(update BrowserUpdate) bool { return update.ContentChanged }) || len(rewrites) > 0 {
+		if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}}); err != nil {
+			return appendPlan{}, err
+		}
 	}
 	for _, rewrite := range rewrites {
 		plan.add(rewrite)

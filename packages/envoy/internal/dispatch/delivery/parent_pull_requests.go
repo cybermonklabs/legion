@@ -92,7 +92,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 				return limited
 			}
 			counts.failed.Add(1)
-			if stampErr := execDiscoveryWrite(ctx, r.pool, stampPullRequestHeadChecked+`
+			if stampErr := execHeadWrite(ctx, r.pool, row.Repo, row.Number, stampPullRequestHeadChecked+`
 				and read_via is not null and checked_at is not distinct from $6`, row.Repo, row.Number, now, nil, marks, row.CheckedAt); stampErr != nil {
 				err = errors.Join(err, fmt.Errorf("stamp the failed read: %w", stampErr))
 			}
@@ -382,6 +382,11 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {
+			return false, failed(err)
+		}
+	}
+	for _, repo := range []string{row.repo, row.urlRepo} {
+		if err := owePullRequestInputs(ctx, tx, repo, []int{row.number}); err != nil {
 			return false, failed(err)
 		}
 	}

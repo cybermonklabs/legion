@@ -5,7 +5,7 @@ package issuestate_test
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -134,49 +134,32 @@ func TestAGatedStepsWriteWakesTheIssueWhoseCloseItLifts(t *testing.T) {
 	}
 }
 
-// The daemon's request after the wake is a new request, so a transient store failure answers it
-// 503 and the daemon asks again; the repeat of its refused request still answers the refusal.
-func TestTheRequestAfterAWakeIsJudgedAndNotAnsweredFromItsRefusal(t *testing.T) {
-	t.Parallel()
-	rig := newInputsCloseRig(t, "VCIWD", nil)
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
-	rig.Verification(t, gatedAfterMergeCheck)
-	rig.ProtectedMerge(t, 70)
-	person, revision := testserver.TourPerson("alice"), rig.Revision(t)
-	refused := rig.Close(t, person, rig.daemonRequest(revision), revision)
-	testserver.WantCloseRefused(t, refused, apicode.CloseCheckPending, "k1")
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
-	rig.settles(t)
-	unreadable := testserver.ReadingServer(t, rig.Database, apitest.FailingLoadStore{VersionedStore: docs.NewPgVersioned(rig.Database)}, nil)
-	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
-	send := func(id string, at int) *httptest.ResponseRecorder {
-		t.Helper()
-		answer := httptest.NewRecorder()
-		unreadable.ServeHTTP(answer, rig.Request(t, route, testserver.TourRequest{As: person,
-			Body: map[string]any{"request_id": id, "expected_revision": at}}, ""))
-		return answer
-	}
-	moved := rig.Revision(t)
-	testserver.WantCloseError(t, send(rig.daemonRequest(moved), moved), apicode.DocServiceUnavailable)
-	if again := send(rig.daemonRequest(revision), revision); !sameCloseRecord(again, refused) {
-		t.Errorf("the repeat of the refused request answered %d %s, want its refusal %s", again.Code, again.Body, refused.Body)
-	}
-}
-
-// An issue with no repository of its own takes its project's default repository. With neither, a
-// default_branch check cannot be compared, so it holds the close; naming the default repository
-// lifts it.
+// An issue with no repository of its own takes its project's default repository. A default_branch
+// check whose pass is at a merge commit of another repository holds the close; naming that
+// repository as the default lifts it.
 func TestADefaultRepositoryWriteWakesTheIssueWhoseCloseItLifts(t *testing.T) {
 	t.Parallel()
-	rig := newInputsCloseRig(t, "VCIWE", nil)
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
-	rig.ApproveVerification(t, apitest.CloseDocumentCheck)
-	rig.ProtectedMerge(t, 70)
-	rig.Record(t, "d1", "pass", apitest.MergeCommit)
-	apitest.SeedExec(t, rig.Database, "the issue has no repository of its own", `update issues set repo = null where key = $1`, rig.Issue)
-	revision := rig.refusedPending(t, "d1")
-	testserver.SetDefaultRepository(t, rig.Handler, rig.Project, apitest.CloseRepo)
-	rig.wantWoken(t, revision, "default repository")
+	for _, tc := range []struct {
+		name, project string
+		before        any
+	}{
+		{name: "from none", project: "VCIWE", before: nil},
+		{name: "from another repository", project: "VCIWI", before: "acme/elsewhere"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newInputsCloseRig(t, tc.project, nil)
+			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+			rig.ApproveVerification(t, apitest.CloseDocumentCheck)
+			rig.ProtectedMerge(t, 70)
+			rig.Record(t, "d1", "pass", apitest.MergeCommit)
+			apitest.SeedExec(t, rig.Database, "the issue has no repository of its own", `update issues set repo = null where key = $1`, rig.Issue)
+			testserver.SetDefaultRepository(t, rig.Handler, rig.Project, tc.before)
+			revision := rig.refusedForChecks(t)
+			testserver.SetDefaultRepository(t, rig.Handler, rig.Project, apitest.CloseRepo)
+			rig.wantWoken(t, revision, "default repository")
+		})
+	}
 }
 
 // A CI check whose head has no CI evidence holds the close of a merged issue. Its evidence at the
@@ -193,8 +176,9 @@ func TestCIEvidenceOnAMergedHeadWakesTheIssueWhoseCloseItLifts(t *testing.T) {
 	rig.wantWoken(t, revision, "CI evidence")
 }
 
-// A stored no for the merge commit on main holds the close. Once it is older than
-// BranchCommitStaleAfter, another read asks GitHub again and stores its yes, which lifts it.
+// A stored no for the merge commit on main, stored as a writer's read stores it, holds the close.
+// Once it is older than BranchCommitStaleAfter, another read asks GitHub again and stores its yes,
+// which lifts it.
 func TestAStoredBranchAnswerWakesTheIssueWhoseCloseItLifts(t *testing.T) {
 	t.Parallel()
 	rig := newInputsCloseRig(t, "VCIWG", nil)
@@ -203,10 +187,8 @@ func TestAStoredBranchAnswerWakesTheIssueWhoseCloseItLifts(t *testing.T) {
 	rig.ProtectedMerge(t, 70)
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
 	rig.lacksMerge.Store(true)
+	rig.storesBranchAnswer(t, false)
 	revision := rig.refusedPending(t, "d1")
-	if nos := apitest.CountRows(t, rig.Database, `select count(*) from branch_commits where sha = $1 and not on_branch`, apitest.MergeCommit); nos != 1 {
-		t.Fatalf("premise: the refusal stored %d no answers for the merge commit, want one", nos)
-	}
 	rig.lacksMerge.Store(false)
 	rig.agesBranchAnswers(t)
 	apitest.ReadResults(t, rig.Handler, rig.Issue)
@@ -216,8 +198,8 @@ func TestAStoredBranchAnswerWakesTheIssueWhoseCloseItLifts(t *testing.T) {
 	rig.wantWoken(t, revision, "branch answer")
 }
 
-// A branch answer that stays as it was changes no close input: a read that stores the same no
-// again, as a second refused close does, records no event, and the refused closes record none.
+// A branch answer that stays as it was changes no close input: a writer's read that stores the same
+// no again owes no mark, so the refused close records no event.
 func TestTheSameBranchAnswerAgainWakesNoIssue(t *testing.T) {
 	t.Parallel()
 	rig := newInputsCloseRig(t, "VCIWH", nil)
@@ -226,13 +208,45 @@ func TestTheSameBranchAnswerAgainWakesNoIssue(t *testing.T) {
 	rig.ProtectedMerge(t, 70)
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
 	rig.lacksMerge.Store(true)
+	rig.storesBranchAnswer(t, false)
 	revision := rig.refusedPending(t, "d1")
 	rig.agesBranchAnswers(t)
-	apitest.ReadResults(t, rig.Handler, rig.Issue)
+	rig.storesBranchAnswer(t, false)
 	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), revision), apicode.CloseCheckPending, "d1")
 	rig.settles(t)
 	if moved, events := rig.Revision(t), rig.Events(t, closeInputsChanged); moved != revision || events != 0 {
 		t.Errorf("the same no again left %s at revision %d (was %d) with %d %s events, want no event", rig.Issue, moved, revision, events, closeInputsChanged)
+	}
+}
+
+// refusedForChecks closes the issue as the daemon does at its revision and wants a refusal that a
+// change of a close check input can lift. It returns the revision of the
+// refusal.
+func (rig inputsCloseRig) refusedForChecks(t *testing.T) int {
+	t.Helper()
+	revision := rig.Revision(t)
+	response := rig.Close(t, rig.Daemon, rig.daemonRequest(revision), revision)
+	body := apitest.DecodeBody[issues.IssueCloseRefusalBodyForTest](t, response)
+	liftable := []string{apicode.CloseCheckPending.Name(), apicode.CloseCheckFailed.Name(), apicode.CloseDeliveryMissing.Name()}
+	if response.Code != http.StatusConflict || body.Outcome != core.CloseOutcomeRefusedForTest || !slices.Contains(liftable, body.Code) {
+		t.Fatalf("premise: the close answered %d %s, want a refusal with one of %v", response.Code, response.Body.String(), liftable)
+	}
+	if events := rig.Events(t, closeInputsChanged); events != 0 {
+		t.Fatalf("premise: the refused close recorded %d %s events on %s, want none", events, closeInputsChanged, rig.Issue)
+	}
+	return revision
+}
+
+// storesBranchAnswer reads the issue's results as a person who may write, which asks GitHub
+// whether main of the rig's repository carries the merge commit and stores the answer, as a
+// writer's comparison does. It wants one stored row with the answer onBranch.
+func (rig inputsCloseRig) storesBranchAnswer(t *testing.T, onBranch bool) {
+	t.Helper()
+	apitest.ReadResults(t, rig.Handler, rig.Issue)
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	if stored := apitest.CountRows(t, rig.Database, `select count(*) from branch_commits where sha = $1 and on_branch = $2`,
+		apitest.MergeCommit, onBranch); stored != 1 {
+		t.Fatalf("premise: the read stored %d rows that say main carries %s is %v, want one", stored, apitest.MergeCommit, onBranch)
 	}
 }
 

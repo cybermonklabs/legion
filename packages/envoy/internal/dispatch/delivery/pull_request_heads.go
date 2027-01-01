@@ -669,6 +669,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			if _, err := tx.Exec(ctx, leaveHeadUnread, repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
+			if err := owePullRequestInputs(ctx, tx, head.Repo, []int{head.Number}, left); err != nil {
+				return headWritten{}, err
+			}
 			return headWritten{repo: repo, deferred: true}, nil
 		}
 		if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
@@ -752,6 +755,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, err
 		}
+	}
+	if err := owePullRequestInputs(ctx, tx, head.Repo, []int{head.Number}, left); err != nil {
+		return headWritten{}, err
 	}
 	return written, nil
 }
@@ -2198,7 +2204,7 @@ func stampPullRequestHeadCheckedAs(digest string) string {
 // unreadMarks is the number of the newest mark when the read began, 0 where none had been made. A
 // row with a later mark is left unread (UpsertPullRequestHead).
 func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion, unreadMarks); err != nil {
+	if err := execHeadWrite(ctx, pool, repoFull, number, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion, unreadMarks); err != nil {
 		return fmt.Errorf("stamp the head of %s#%d: %w", repoFull, number, err)
 	}
 	return nil
@@ -2207,7 +2213,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 const lateCopyLimit = time.Hour
 
 func settleRefusedAnswer(ctx context.Context, pool *store.Pool, answer PullRequestHead, now time.Time) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadCheckedAs(refusedAnswerDigest)+`
+	if err := execHeadWrite(ctx, pool, answer.Repo, answer.Number, stampPullRequestHeadCheckedAs(refusedAnswerDigest)+`
 		and coalesce(event_at < $3::timestamptz - $6::interval, true)`,
 		answer.Repo, answer.Number, now, AttributionRuleVersion, answer.unreadMarks, lateCopyLimit); err != nil {
 		return fmt.Errorf("settle the head of %s#%d, which refuses GitHub's answer: %w", answer.Repo, answer.Number, err)
@@ -2216,7 +2222,7 @@ func settleRefusedAnswer(ctx context.Context, pool *store.Pool, answer PullReque
 }
 
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
-	err := execDiscoveryWrite(ctx, pool, `
+	err := execHeadWrite(ctx, pool, repoFull, number, `
 		with stamped as (`+stampPullRequestHeadChecked+`
 			returning number, state, issue_key
 		), owed as (
@@ -2283,8 +2289,10 @@ func leaveLinkedHeadUnread(ctx context.Context, pool *store.Pool, repo string, n
 		if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, leaveHeadUnread, repo, number)
-		return err
+		if _, err := tx.Exec(ctx, leaveHeadUnread, repo, number); err != nil {
+			return err
+		}
+		return owePullRequestInputs(ctx, tx, repo, []int{number})
 	})
 }
 
@@ -2315,7 +2323,7 @@ const leaveHeadUnread = `
 // takes the Legion fence's step (store.WithFenceStep), so a daemon whose fence was raised marks
 // nothing.
 func LeaveRefusedHeadUnread(ctx context.Context, pool *store.Pool, issue string, head PullRequestHead) error {
-	if err := execDiscoveryWrite(ctx, pool, `
+	if err := execHeadWrite(ctx, pool, head.Repo, head.Number, `
 		update pull_request_heads h set checked_at = null, unread_marks = nextval('pull_request_unread_marks')
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
 			and h.issue_key = $3
@@ -2422,15 +2430,26 @@ func (a *Attributor) LeaveClosedHeadsUnread(ctx context.Context, pool *store.Poo
 	if merged == 0 && !deleted {
 		return 0, nil
 	}
-	tag, err := pool.Exec(ctx, `
-		update pull_request_heads set checked_at = null, unread_marks = nextval('pull_request_unread_marks')
-		where lower(repo) = lower($1) and state = 'open'
-		  and ((number = $2 and base_ref = $3) or ($4 and head_ref = $3))
-	`, repository, merged, branch, deleted)
+	var left []int
+	err := duty.WriteFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			update pull_request_heads set checked_at = null, unread_marks = nextval('pull_request_unread_marks')
+			where lower(repo) = lower($1) and state = 'open'
+			  and ((number = $2 and base_ref = $3) or ($4 and head_ref = $3))
+			returning number
+		`, repository, merged, branch, deleted)
+		if err != nil {
+			return err
+		}
+		if left, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil || len(left) == 0 {
+			return err
+		}
+		return owePullRequestInputs(ctx, tx, repository, left)
+	})
 	if err != nil {
 		return 0, fmt.Errorf("leave the open heads a push to %s of %s names unread: %w", branch, repository, err)
 	}
-	return tag.RowsAffected(), nil
+	return int64(len(left)), nil
 }
 
 func headInOwnRepository(repoFull, headRepo string) bool {

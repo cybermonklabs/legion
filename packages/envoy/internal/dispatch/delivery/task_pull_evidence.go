@@ -152,6 +152,8 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if _, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)
-	return err
+	if _, err := tx.Exec(ctx, followHeadIssue, repo, number, issue); err != nil {
+		return err
+	}
+	return owePullRequestInputs(ctx, tx, repo, []int{number}, left)
 }

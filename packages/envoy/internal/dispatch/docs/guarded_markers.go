@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -479,6 +480,11 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("rewrite a document blob without its refused part: %w", err)
+			}
+		}
+		if len(writes) > 0 {
+			if err := store.OweCloseInputs(ctx, tx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}}); err != nil {
+				return nil, nil, err
 			}
 		}
 	}

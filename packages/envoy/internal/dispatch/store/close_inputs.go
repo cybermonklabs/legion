@@ -8,13 +8,32 @@ import (
 )
 
 // CloseInputs names a write that changed an input of the close check, and the issues whose close
-// check reads that input: each issue of Projects, and each issue with a pull request or a check
-// result at one of the commits of Repos, where Repos[i] holds Commits[i].
+// check reads that input:
+//   - Projects: each issue of these projects;
+//   - Issues: these issues;
+//   - Subtrees: these issues and each issue under them, which can take its repository from them;
+//   - Artifacts: the issue that holds each of these artifacts;
+//   - Repos and Commits, where Repos[i] holds Commits[i]: each issue with a pull request head, a
+//     merge commit or a check result at one of the commits;
+//   - RepoWide: each issue in one of these repositories, or with a pull request in one;
+//   - PullRepos and PullNumbers, where PullRepos[i] holds PullNumbers[i]: each issue that a pull
+//     request is attributed to, and each issue whose external links name it.
 type CloseInputs struct {
-	Input    string
-	Projects []string
-	Repos    []string
-	Commits  []string
+	Input       string
+	Projects    []string
+	Issues      []string
+	Subtrees    []string
+	Artifacts   []string
+	Repos       []string
+	Commits     []string
+	RepoWide    []string
+	PullRepos   []string
+	PullNumbers []int
+}
+
+func (c CloseInputs) empty() bool {
+	return len(c.Projects) == 0 && len(c.Issues) == 0 && len(c.Subtrees) == 0 && len(c.Artifacts) == 0 &&
+		len(c.Commits) == 0 && len(c.RepoWide) == 0 && len(c.PullNumbers) == 0
 }
 
 type closingIssuesKey struct{}
@@ -46,30 +65,64 @@ func OweCloseInputs(ctx context.Context, tx pgx.Tx, changed CloseInputs) error {
 	if changed.Input == "" {
 		return fmt.Errorf("owe a close-inputs mark: the write names no input")
 	}
-	if len(changed.Repos) != len(changed.Commits) {
-		return fmt.Errorf("owe a close-inputs mark of %s: %d repositories for %d commits", changed.Input, len(changed.Repos), len(changed.Commits))
+	if len(changed.Repos) != len(changed.Commits) || len(changed.PullRepos) != len(changed.PullNumbers) {
+		return fmt.Errorf("owe a close-inputs mark of %s: %d repositories for %d commits and %d for %d pull requests",
+			changed.Input, len(changed.Repos), len(changed.Commits), len(changed.PullRepos), len(changed.PullNumbers))
 	}
-	if len(changed.Projects) == 0 && len(changed.Commits) == 0 {
+	if changed.empty() {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `
-		with at (repo, sha) as (select lower(repo), sha from unnest($4::text[], $5::text[]) as given (repo, sha)),
-		marked as (
-			insert into check_states_owed (issue_key, close_input)
-			select distinct i.key, $1
-			from issue_close_requests r
-			join issues i on i.key = r.issue_key and r.revision = i.last_seq and i.status <> 'done'
-			where r.outcome = 'refused' and r.code = any($6::text[]) and i.key <> all($2::text[])
-				and (i.project_key = any($3::text[])
-					or exists (select 1 from pull_request_heads h join at on at.repo = lower(h.repo)
-						where h.issue_key = i.key and at.sha in (h.head_sha, h.merge_commit_sha))
-					or exists (select 1 from check_results c join at on at.sha = c.commit_sha
-						where c.issue_key = i.key and (c.commit_repo is null or lower(c.commit_repo) = at.repo)))
-			returning 1
-		)
-		select pg_notify('dispatch_check_states_owed', '') from (select 1 from marked limit 1) one`,
-		changed.Input, closingIssues(ctx), changed.Projects, changed.Repos, changed.Commits, CloseRefusedCodes); err != nil {
+	if _, err := tx.Exec(ctx, oweCloseInputsStatement, changed.Input, closingIssues(ctx), changed.Projects, changed.Issues,
+		changed.Subtrees, changed.Artifacts, changed.Repos, changed.Commits, changed.RepoWide, changed.PullRepos,
+		changed.PullNumbers, CloseRefusedCodes); err != nil {
 		return fmt.Errorf("owe a close-inputs mark of %s to the refused closes it reaches: %w", changed.Input, err)
 	}
 	return nil
 }
+
+// oweCloseInputsStatement marks each open issue whose close stands refused at its revision and that
+// the write reaches (CloseInputs). It reads the refused closes first, through
+// issue_close_requests_refused, and then asks of each one whether the write reaches it, through the
+// indexes on each issue's own rows, so it reads no table whole.
+const oweCloseInputsStatement = `
+	with recursive refused as materialized (
+		select distinct i.key, i.project_key, lower(coalesce(i.repo, p.default_repo)) as repo
+		from issue_close_requests r
+		join issues i on i.key = r.issue_key and i.last_seq = r.revision
+		join projects p on p.key = i.project_key
+		where r.outcome = 'refused' and r.code = any($12::text[]) and i.status <> 'done' and i.key <> all($2::text[])
+	),
+	under (key) as (
+		select key from issues where key = any($5::text[])
+		union
+		select child.key from issues child join under on child.parent_key = under.key
+	),
+	at (repo, sha) as (select lower(repo), sha from unnest($7::text[], $8::text[]) as given (repo, sha)),
+	pulls (repo, number) as (select lower(repo), number from unnest($10::text[], $11::int[]) as given (repo, number)),
+	marked as (
+		insert into check_states_owed (issue_key, close_input)
+		select refused.key, $1
+		from refused
+		where refused.project_key = any($3::text[])
+			or refused.key = any($4::text[])
+			or (cardinality($5::text[]) > 0 and refused.key in (select key from under))
+			or (cardinality($6::text[]) > 0 and exists (select 1 from artifacts a
+				where a.issue_key = refused.key and a.id::text = any($6::text[])))
+			or (cardinality($8::text[]) > 0 and (
+				exists (select 1 from pull_request_heads h join at on at.repo = lower(h.repo) and at.sha in (h.head_sha, h.merge_commit_sha)
+					where h.issue_key = refused.key)
+				or exists (select 1 from check_results c join at on at.sha = c.commit_sha
+					where c.issue_key = refused.key and (c.commit_repo is null or lower(c.commit_repo) = at.repo))
+				or exists (select 1 from artifacts a join check_results c on c.check_artifact_id = a.id join at on at.sha = c.commit_sha
+					where a.issue_key = refused.key and (c.commit_repo is null or lower(c.commit_repo) = at.repo))))
+			or (cardinality($9::text[]) > 0 and (refused.repo = any($9::text[])
+				or exists (select 1 from pull_request_heads h where h.issue_key = refused.key and lower(h.repo) = any($9::text[]))))
+			or (cardinality($11::int[]) > 0 and (
+				exists (select 1 from pull_request_heads h join pulls on pulls.repo = lower(h.repo) and pulls.number = h.number
+					where h.issue_key = refused.key)
+				or exists (select 1 from issue_external_links l join pulls
+					on lower(l.url) = 'https://github.com/' || pulls.repo || '/pull/' || pulls.number
+					where l.issue_key = refused.key)))
+		returning 1
+	)
+	select pg_notify('dispatch_check_states_owed', '') from (select 1 from marked limit 1) one`
