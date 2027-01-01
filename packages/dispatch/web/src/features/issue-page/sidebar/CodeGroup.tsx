@@ -182,7 +182,7 @@ function FilesRow({ issue }: { issue: IssueDetails }): ReactNode {
                     <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
                       {artifact.name}
                     </span>
-                    <span className={`text-xs whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
+                    <span className={`whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
                       {artifact.kind === "doc"
                         ? FILE_WORDS.doc
                         : artifact.kind === "image"

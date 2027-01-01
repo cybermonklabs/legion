@@ -66,6 +66,7 @@ import {
   COMPONENT_TITLE,
   detailsReferences,
   detailsRow,
+  expectOneLineBetweenBlocks,
   filesList,
   IMPLEMENTING,
   LEGION_PROJECT,
@@ -520,6 +521,67 @@ test("every property with a value is visible in Details at every width @phone", 
         await expectInsideSideways(page, at, `${what} at ${width} px`);
       }
       await expect(
+        detailsRow(page, PROPERTY_LABELS.assignee).locator("[data-person-avatar]"),
+        `the Assignee row draws no avatar at ${width} px`
+      ).toBeVisible();
+      const room = await detailsRow(page, PROPERTY_LABELS.assignee).evaluate((row) => {
+        const avatar = row.querySelector("[data-person-avatar]")?.getBoundingClientRect();
+        const button = row.querySelector("button");
+        if (avatar === undefined || button === null) return null;
+        const words = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        for (let text = words.nextNode(); text !== null; text = words.nextNode()) {
+          if ((text.textContent ?? "").trim() === "") continue;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          return range.getBoundingClientRect().left - avatar.right;
+        }
+        return null;
+      });
+      expect(room, `the Assignee row draws no avatar beside a name at ${width} px`).not.toBeNull();
+      expect(
+        room ?? 0,
+        `the Assignee's avatar touches the person's name at ${width} px`
+      ).toBeGreaterThanOrEqual(4);
+      const controlSizes = await page.evaluate(() => {
+        const controls = 'a[href], button, input, select, textarea, [role="button"]';
+        const rows = [...document.querySelectorAll("aside[data-details] [data-details-property]")];
+        let read = 0;
+        const mixed: string[] = [];
+        for (const row of rows) {
+          const sizes = new Map<string, string[]>();
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            const parent = node.parentElement;
+            if ((node.textContent ?? "").trim() === "" || parent === null) continue;
+            if (parent.closest(controls) === null || parent.closest(".sr-only") !== null) continue;
+            if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+            read += 1;
+            const size = getComputedStyle(parent).fontSize;
+            sizes.set(size, [
+              ...(sizes.get(size) ?? []),
+              (node.textContent ?? "").trim().slice(0, 24),
+            ]);
+          }
+          if (sizes.size > 1) {
+            const words = [...sizes].map(
+              ([size, drawn]) => `${size} "${drawn.slice(0, 3).join('", "')}"`
+            );
+            mixed.push(`${row.getAttribute("data-details-property")}: ${words.join("; ")}`);
+          }
+        }
+        return { mixed, read };
+      });
+      expect(
+        controlSizes.read,
+        `no control's words were read in Details at ${width} px`
+      ).toBeGreaterThan(0);
+      expect(
+        controlSizes.mixed,
+        `a row of Details draws its controls' words in two sizes at ${width} px`
+      ).toEqual([]);
+      await expect(pinsList(page).getByRole("link").first()).toBeVisible();
+      await expectOneLineBetweenBlocks(page, `with the issue's pins at ${width} px`);
+      await expect(
         repository,
         `the Repository row does not draw ${REPOSITORY} at ${width} px`
       ).toHaveText(REPOSITORY);
@@ -758,17 +820,19 @@ for (const width of [390, 1366]) {
         await page.touchscreen.tap(box.x + box.width * across, box.y + box.height / 2 + away);
       };
 
-      const heading = propertyGroupHeading(page, "code");
-      let open = true;
-      await expect(heading).toHaveAttribute("aria-expanded", "true");
-      for (const across of [0.1, 0.98]) {
-        for (const away of [-21, 21]) {
-          await tap(heading, across, away);
-          open = !open;
-          await expect(
-            heading,
-            `a tap ${away} px from the heading's middle, ${across} of its width along, does not work it`
-          ).toHaveAttribute("aria-expanded", String(open));
+      for (const group of ["people", "code"] as const) {
+        const heading = propertyGroupHeading(page, group);
+        let open = true;
+        await expect(heading).toHaveAttribute("aria-expanded", "true");
+        for (const across of [0.1, 0.98]) {
+          for (const away of [-21, 21]) {
+            await tap(heading, across, away);
+            open = !open;
+            await expect(
+              heading,
+              `a tap ${away} px from the ${group} heading's middle, ${across} of its width along, does not work it`
+            ).toHaveAttribute("aria-expanded", String(open));
+          }
         }
       }
 
