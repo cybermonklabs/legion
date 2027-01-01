@@ -159,14 +159,13 @@ func (b *unsentBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// unsentAnswer is what becomes of a request whose last check answered err where it was about to be
-// written: again where the policy moved, so it is decided again, and otherwise the refusal it is
-// answered with, by the one rule for a failed read (grantRefusal).
+// unsentAnswer retries under a moved policy. A failed head read decides nothing about the grant,
+// so it gives the same retryable answer as any unread grant.
 func (s *Server) unsentAnswer(ctx context.Context, err error) (again bool, status int, code, why string) {
 	if errors.Is(err, errPolicyMoved) {
 		return true, 0, "", ""
 	}
-	status, code, why = s.grantRefusal(ctx, "policy", err)
+	status, code, why = s.unreadGrant(ctx, "policy", err)
 	return false, status, code, why
 }
 

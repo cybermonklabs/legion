@@ -848,8 +848,7 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		}
 		return http.StatusServiceUnavailable, projectaccess.UncheckableCode, uncheckable.Error()
 	case errors.Is(err, policy.ErrPolicyStale):
-		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
-		return http.StatusServiceUnavailable, codePolicyStale, policyStale
+		return s.unreadGrant(ctx, read, err)
 	case errors.As(err, &unread):
 		return http.StatusServiceUnavailable, codeRosterUnavailable, unread.Error() + "; try again"
 	case errors.Is(err, podperson.ErrRosterUnavailable):
@@ -881,6 +880,14 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusForbidden, codeMintedOnly, err.Error()
 	case requests.IsRefusal(err):
 		return http.StatusForbidden, codeGrantRefused, err.Error()
+	}
+	return s.unreadGrant(ctx, read, err)
+}
+
+func (s *Server) unreadGrant(ctx context.Context, read string, err error) (int, string, string) {
+	if errors.Is(err, policy.ErrPolicyStale) {
+		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
+		return http.StatusServiceUnavailable, codePolicyStale, policyStale
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		s.log.Info(grantReadCallerEnded, "read", read, "error", err)
@@ -1039,7 +1046,7 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 				case moved:
 					// The forward was ended as the last check refused to send it.
 				case status != 0:
-					fail(w, status, code, words)
+					fail(w, http.StatusServiceUnavailable, code, words)
 					return
 				default:
 					s.badGateway(host, r.URL.Path)(w, sent, err)

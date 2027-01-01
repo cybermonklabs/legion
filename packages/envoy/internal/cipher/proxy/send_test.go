@@ -314,6 +314,7 @@ func TestAHeadThatCannotBeReadSendsNothing(t *testing.T) {
 	}{
 		{"the database does not answer", codeGrantUnreadable, databaseDown},
 		{"the process is behind the head", codePolicyStale, fmt.Errorf("%w: head revision 8", policy.ErrPolicyStale)},
+		{"the head read reports a grant error without reading a grant", "GRANT_UNREADABLE", fmt.Errorf("read the head: %w", requests.ErrGrantNotLive)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, Options{})

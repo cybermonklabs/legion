@@ -275,9 +275,9 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 	confirmed := s.clock.Now()
 	if err := s.stillHolds(r.Context(), grant.Policy); err != nil {
 		upstream.Close()
-		moved, status, code, why := s.unsentAnswer(r.Context(), err)
+		moved, _, code, why := s.unsentAnswer(r.Context(), err)
 		if !moved {
-			fail(w, status, code, why)
+			fail(w, http.StatusServiceUnavailable, code, why)
 		}
 		return moved
 	}
