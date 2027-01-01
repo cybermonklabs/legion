@@ -322,7 +322,7 @@ func (h *hubStack) partitioned(_ context.Context, args *pulumi.ResourceTransform
 
 func withoutAwait(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 	metadata, ok := args.Props["metadata"].(pulumi.Map)
-	if !ok || args.Type != "kubernetes:apps/v1:StatefulSet" && args.Type != "kubernetes:core/v1:Service" && args.Type != "kubernetes:policy/v1:PodDisruptionBudget" {
+	if !ok || args.Type != "kubernetes:apps/v1:StatefulSet" && args.Type != "kubernetes:core/v1:Service" && args.Type != "kubernetes:policy/v1:PodDisruptionBudget" && args.Type != "kubernetes:batch/v1:Job" {
 		return nil
 	}
 	metadata, props := maps.Clone(metadata), maps.Clone(args.Props)

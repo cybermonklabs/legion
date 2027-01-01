@@ -350,7 +350,7 @@ function main(ts: typeof TypeScript): number {
   printProblems();
   if (unlisted > 0) {
     console.log(
-      "check-biome-sleeps: Biome reported a real-clock sleep in a test file the Bun list does not name; wait for the fact or move the time on a fake clock (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md)"
+      "check-biome-sleeps: Biome reported a real-clock sleep in a test file the Bun list does not name; wait for the fact or move the time on a fake clock"
     );
   }
   if (problems.length > 0) {

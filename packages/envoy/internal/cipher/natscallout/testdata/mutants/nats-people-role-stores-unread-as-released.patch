@@ -3,7 +3,7 @@
 # must fail: TestAMissingHoldRowFailsClosed
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -394,6 +394,9 @@
+@@ -396,6 +396,9 @@
  
  func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry, received time.Time) (Decision, error) {
  	phase, holdErr := deps.Hold.phase(ctx)

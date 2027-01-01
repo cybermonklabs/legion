@@ -4,13 +4,13 @@
 # must fail: TestAPassTakesASessionWhoseRightsHaveTheWord/limited
 --- a/packages/envoy/listenerwire/native/role_service.go
 +++ b/packages/envoy/listenerwire/native/role_service.go
-@@ -288,6 +288,9 @@
- 			r.fail("an unverified caller has another scope than public with no projects")
- 		}
+@@ -277,6 +277,9 @@
+ 	if caller.Session != session || session != "" && !ValidNativeSessionID(session) {
+ 		r.fail("session does not match the caller's kind and identity")
  	}
 +	if caller.Scope.Member != "" {
 +		r.fail("a listener's authority states member")
 +	}
- 	return caller
- }
- 
+ 	if caller.Kind == RoleCallerUnnamed && caller.Identity != RoleUnnamedIdentity {
+ 		r.fail("identity of a caller of kind %s is not %s", RoleCallerUnnamed, RoleUnnamedIdentity)
+ 	}

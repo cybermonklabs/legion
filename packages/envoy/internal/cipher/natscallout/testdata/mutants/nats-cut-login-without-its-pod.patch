@@ -3,7 +3,7 @@
 # must fail: TestEachConnectionIsFoundByTheRecordsBehindItsRight
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -755,7 +755,7 @@
+@@ -758,7 +758,7 @@
  		caller.Expiry = longest
  	}
  	if entry.Kind == config.NATSConnectionCut {
