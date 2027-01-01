@@ -728,7 +728,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 					t.Fatal("the post has no event to publish before its relay")
 				}
 				if _, err := rig.database.Pool.Exec(t.Context(),
-					`update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+					`update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 					t.Fatalf("publish the event before relaying its intent: %v", err)
 				}
 				fake.Set(intent.CreatedAt.Add(row.start))
@@ -802,7 +802,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 				t.Fatal("the post has no event to publish before its relay")
 			}
 			if _, err := rig.database.Pool.Exec(t.Context(),
-				`update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+				`update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 				t.Fatalf("publish the post's event: %v", err)
 			}
 			fake.Set(intent.DayEnd().Add(-time.Millisecond))
