@@ -201,6 +201,9 @@ func (s *scene) read(by rolelease.Caller) {
 		s.copies = append(s.copies, page.Copies...)
 		after, more = page.Next, page.More
 	}
+	if s.unjudged {
+		s.fails("%s reads to the end of the mailbox, want unavailable at the copy that nobody can judge", by.Session)
+	}
 }
 
 func (s *scene) ref(by rolelease.Caller) native.RoleReceiptRequest {
