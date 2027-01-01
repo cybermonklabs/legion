@@ -153,6 +153,8 @@
       {
         "job": "mbb-01a2a77e-1-k3x9q2-p1",
         "exit": 0,
+        "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
         "base_files": {
           "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
           "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
@@ -176,14 +178,19 @@
               "status": "PASSED",
               "ran": true,
               "cached": false,
-              "remote": false
+              "remote": false,
+              "runs": 1,
+              "results": 1
             }
-          }
+          },
+          "exit": 0
         }
       },
       {
         "job": "mbb-01a2a77e-1-k3x9q2-p2",
         "exit": 0,
+        "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
         "base_files": {
           "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
           "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
@@ -207,15 +214,20 @@
               "status": "PASSED",
               "ran": false,
               "cached": true,
-              "remote": true
+              "remote": true,
+              "runs": 1,
+              "results": 1
             },
             "//c:c_test": {
               "status": "PASSED",
               "ran": false,
               "cached": true,
-              "remote": true
+              "remote": true,
+              "runs": 1,
+              "results": 1
             }
-          }
+          },
+          "exit": 0
         }
       }
     ]
@@ -273,9 +285,12 @@
           "status": "PASSED",
           "ran": true,
           "cached": false,
-          "remote": false
+          "remote": false,
+          "runs": 1,
+          "results": 1
         }
-      }
+      },
+      "exit": 0
     },
     "second": {
       "complete": true,
@@ -295,9 +310,12 @@
           "status": "PASSED",
           "ran": false,
           "cached": true,
-          "remote": true
+          "remote": true,
+          "runs": 1,
+          "results": 1
         }
-      }
+      },
+      "exit": 0
     }
   },
   "landed": {
@@ -435,6 +453,8 @@
         {
           "job": "mbb-01a2a77e-m-p7w2r5-p1",
           "exit": 0,
+          "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+          "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
           "base_files": {
             "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
             "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
@@ -458,14 +478,19 @@
                 "status": "PASSED",
                 "ran": true,
                 "cached": false,
-                "remote": false
+                "remote": false,
+                "runs": 1,
+                "results": 1
               }
-            }
+            },
+            "exit": 0
           }
         },
         {
           "job": "mbb-01a2a77e-m-p7w2r5-p2",
           "exit": 0,
+          "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+          "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
           "base_files": {
             "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8"
           },
@@ -488,15 +513,20 @@
                 "status": "PASSED",
                 "ran": false,
                 "cached": true,
-                "remote": true
+                "remote": true,
+                "runs": 1,
+                "results": 1
               },
               "//c:c_test": {
                 "status": "PASSED",
                 "ran": false,
                 "cached": true,
-                "remote": true
+                "remote": true,
+                "runs": 1,
+                "results": 1
               }
-            }
+            },
+            "exit": 0
           }
         }
       ]

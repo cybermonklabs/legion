@@ -159,9 +159,12 @@
               "status": "PASSED",
               "ran": true,
               "cached": false,
-              "remote": false
+              "remote": false,
+              "runs": 1,
+              "results": 1
             }
-          }
+          },
+          "exit": 0
         },
         "test_xml": {
           "//a:a_test": [
@@ -199,15 +202,20 @@
               "status": "PASSED",
               "ran": false,
               "cached": true,
-              "remote": true
+              "remote": true,
+              "runs": 1,
+              "results": 1
             },
             "//d:d_test": {
               "status": "PASSED",
               "ran": true,
               "cached": false,
-              "remote": false
+              "remote": false,
+              "runs": 1,
+              "results": 1
             }
-          }
+          },
+          "exit": 0
         },
         "test_xml": {
           "//b:b_test": [

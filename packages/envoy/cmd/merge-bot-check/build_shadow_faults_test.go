@@ -667,6 +667,16 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			w.queries[shadowGroupCommit] = shadowQuery[:3]
 			w.queryCounts[shadowGroupCommit] = 4
 		}, "UNKNOWN: the list of //... at " + shadowGroupCommit + " holds 3 targets, but bazel query listed 4: the list is partial"},
+		// Whether a label the second run built is a test needs that list: with the list unread, a
+		// built test with no test result is no FAIL.
+		{"second-run-built-test-with-no-result-beside-a-partial-query", newShadowWorldB, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-2-p1", func(r *buildPartRead) {
+				r.BEP.Tests = map[string]bepTest{}
+				r.TestXML = map[string][]testCase{}
+			})
+			w.queries[shadowGroupCommit] = shadowQuery[:3]
+			w.queryCounts[shadowGroupCommit] = 4
+		}, "UNKNOWN: the list of //... at " + shadowGroupCommit + " holds 3 targets, but bazel query listed 4: the list is partial"},
 		{"query-with-no-test-target", nil, func(w *shadowWorld) {
 			w.queries[shadowGroupCommit] = []queryTarget{}
 			w.train = w.train[:1]
