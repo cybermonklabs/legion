@@ -1087,11 +1087,13 @@ begin
         return;
     end if;
     -- One search for all keys compares each row that it finds with every key, which takes minutes for the issues of a project.
+    -- The pattern of an address costs more than the searches, so it runs once for each link.
     with named as materialized (
         select public.item_search_hashes(array[key]) as hashes from unnest(v_keys) k(key)
     ), linked as materialized (
-        select distinct public.item_search_hashes(array[regexp_replace(substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1')]) as hashes
-        from public.issue_external_links l where l.issue_key = any(v_keys) and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null
+        select distinct public.item_search_hashes(array[address.item]) as hashes
+        from public.issue_external_links l cross join lateral (select regexp_replace(substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') as item offset 0) address
+        where l.issue_key = any(v_keys) and address.item is not null
     ), affected (repo, number) as (
         select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h where h.issue_key = any(v_keys)
         union

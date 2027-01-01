@@ -324,11 +324,13 @@ begin
         return;
     end if;
     -- One search for all keys compares each row that it finds with every key, which takes minutes for the issues of a project.
+    -- The pattern of an address costs more than the searches, so it runs once for each link.
     with named as materialized (
         select public.item_search_hashes(array[key]) as hashes from unnest(v_keys) k(key)
     ), linked as materialized (
-        select distinct public.item_search_hashes(array[` + store.GitHubItemNamed("l.url") + `]) as hashes
-        from public.issue_external_links l where l.issue_key = any(v_keys) and ` + store.GitHubItemOfLink("l.url") + ` is not null
+        select distinct public.item_search_hashes(array[address.item]) as hashes
+        from public.issue_external_links l cross join lateral (select ` + store.GitHubItemNamed("l.url") + ` as item offset 0) address
+        where l.issue_key = any(v_keys) and address.item is not null
     ), affected (repo, number) as (
         select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h where h.issue_key = any(v_keys)
         union
