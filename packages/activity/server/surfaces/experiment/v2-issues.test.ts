@@ -834,8 +834,9 @@ test("until the store shows its stage visits complete through a window's end, ea
   }
 }, 15_000);
 
-// A limit of its own, as the test above: a whole refresh through the store's source reader and two
-// comparisons through the route took 3.4 s on a loaded machine, against Bun's 5 s default.
+// A limit of its own, as the test above: the row runs a whole refresh through the store's source
+// reader and three comparisons through the route, which took up to 2.1 s at a load of 56 to 67, near
+// half of Bun's 5 s default.
 test("the stage visits coverage a refresh stores from the store's source reader leaves each share the split weighs by issue not ready", async () => {
   // A whole refresh through the store's source reader, against a store with no rows, observed
   // after the compared window's end; its published coverage is the writer's, not a fixture's.
