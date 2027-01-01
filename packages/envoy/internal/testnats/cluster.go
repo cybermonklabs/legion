@@ -109,7 +109,21 @@ func StartClusterPart(t testing.TB, n, running int) *Cluster {
 func (c *Cluster) awaitInitial(t testing.TB) {
 	t.Helper()
 	began := observeBegin()
-	c.AwaitReady(t)
+	hold := routeHolding()
+	if hold == nil {
+		t.Fatal("placement control requires the route hold")
+	}
+	untilErr(t, boundOf(t), "real metadata readiness before the route pools reopen", func() (error, bool) {
+		hold.mu.Lock()
+		poolsHeld := hold.holding() && hold.dropped > 0
+		hold.mu.Unlock()
+		if !poolsHeld {
+			return fmt.Errorf("the route pools have not been held or already reopened"), false
+		}
+		err := c.metaReady(peerRecords)
+		return err, err == nil
+	})
+	t.Log("placement control saw ready metadata while the route pools were held")
 	if began.IsZero() {
 		return
 	}
