@@ -269,8 +269,8 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 	stop = func() {
 		once.Do(func() {
 			end()
-			for _, step := range steps {
-				defer step()
+			for _, step := range slices.Backward(steps) {
+				step()
 			}
 		})
 	}
