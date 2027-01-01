@@ -16,12 +16,7 @@ import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, type OpenPlace, openRunAsked, subscribeOpenAsk } from "../open-ask";
-import {
-  type ApprovalMode,
-  LEVEL_BOUNDS,
-  type RunControlsModel,
-  type RunLevel,
-} from "../RunControls";
+import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
 import type { EndAction } from "../run-states";
 import { valueName } from "./call-values";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
@@ -655,14 +650,7 @@ function waitsForChanges(live: Run, canChange: boolean): boolean {
 
 function footOf(run: ChangeRun | undefined, phase: RunPhase): string | undefined {
   if (run?.state !== "done" || (phase !== "question" && phase !== "result")) return undefined;
-  const calls = run.used.calls;
-  return [
-    "Done",
-    LEVEL_BOUNDS.find((one) => one.level === run.level)?.label,
-    calls > 0 ? `${calls} model ${calls === 1 ? "call" : "calls"}` : undefined,
-  ]
-    .filter((part) => part !== undefined)
-    .join(" · ");
+  return phase === "question" && asksBack(run.reply ?? "") ? "Waits for your answer" : "Done";
 }
 
 export function restingModel(
@@ -796,20 +784,26 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const turnKey = shown?.ticket.key;
   const following = useRef(false);
   const placedAt = useRef<number | undefined>(undefined);
+  const placedTop = useRef(0);
   const followNewest = useCallback(() => {
     const view = viewRef.current;
     if (view === null || !following.current) return;
     showNewest(view);
     placedAt.current = newestOffset(view);
+    placedTop.current = view.scrollTop;
   }, []);
-  // The person scrolled away when the newest question moved in the view. The browser also scrolls
-  // the view when the content above the question grows, but it keeps the question where it was, so
-  // that is no move of the person's, and the view still follows.
+  // The person scrolled away when both the view and the newest question moved from where the view
+  // put them. The browser also scrolls the view when the content above the question grows, but it
+  // keeps the question where it was; and the content above can settle by a pixel while the view
+  // stays where it was put. Neither is a move of the person's, and the view still follows.
   const onViewScroll = useCallback(() => {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
     const now = newestOffset(view);
-    if (now === undefined || Math.abs(now - placedAt.current) > 1) following.current = false;
+    const top = view.scrollTop;
+    if (now !== undefined && Math.abs(now - placedAt.current) <= 1) placedTop.current = top;
+    else if (now !== undefined && Math.abs(top - placedTop.current) <= 1) placedAt.current = now;
+    else following.current = false;
   }, []);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;

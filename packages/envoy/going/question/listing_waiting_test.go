@@ -44,3 +44,12 @@ func TestAnAskListingCanKeepToThePersonTheAsksWaitOn(t *testing.T) {
 		t.Errorf("the listing says %s, want the words of the limit in it", whole)
 	}
 }
+
+func TestAnOpenAskIsAddressedToItsPersonWhileOthersMayAnswerIt(t *testing.T) {
+	ben := "ben@example.com"
+	k := askRead{ID: "a02", Question: "Is the column order saved for each person?", State: "open", CreatedAt: "2026-11-18T08:30:00Z", WaitingOnPerson: &ben}
+	words := k.whole("DEMO-7", "Planner of DEMO-7", time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC))
+	if !strings.Contains(words, "addressed to ben@example.com, though Dispatch takes an answer from other people too") || strings.Contains(words, "waiting on") {
+		t.Errorf("the open ask reads %q; want it addressed to ben, with others free to answer it", words)
+	}
+}

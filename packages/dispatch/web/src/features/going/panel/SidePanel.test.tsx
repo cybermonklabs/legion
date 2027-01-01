@@ -658,6 +658,53 @@ test("an answer that grows with no new words, as its chips fill in, is still fol
   }
 });
 
+test("a turn above that settles by a pixel or two as the follow-up starts does not stop the view following", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  let reach = 300;
+  let above = 800;
+  const scrolled = new WeakMap<Element, number>();
+  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLDivElement) {
+      return scrolled.get(this) ?? 0;
+    },
+    set(this: HTMLDivElement, value: number) {
+      scrolled.set(this, Math.max(0, Math.min(value, reach)));
+    },
+  });
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(above - (view?.scrollTop ?? 0), 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.scrollTop).toBe(300);
+    above = 802;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    reach = 2000;
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(802);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    place.mockRestore();
+    resizes.restore();
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+    shell.restore();
+  }
+});
+
 test("new output while the person reads higher up shows New reply, which brings the newest turn back", async () => {
   const shell = openShell();
   const resizes = holdResizes();

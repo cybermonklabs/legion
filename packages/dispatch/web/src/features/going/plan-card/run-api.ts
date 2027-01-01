@@ -212,7 +212,7 @@ export function reviewChangePlan(
 ): Promise<ChangePlan | null> {
   return boundedPress(
     writes,
-    review.decision === "approve" ? "Approve the plan" : "Reject the plan",
+    review.decision === "approve" ? "Approve the plan" : "Discard the plan",
     "PUT",
     (bounds) =>
       api.send(writeRequest("put", "/api/v2/going-runs/{id}/plan-review", { id }, review), bounds)

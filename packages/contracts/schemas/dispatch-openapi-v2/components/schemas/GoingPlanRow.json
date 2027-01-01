@@ -91,7 +91,8 @@
         "$ref": "#/components/schemas/GoingPlanValue"
       },
       "type": "array"
-    }
+    },
+    "was": {}
   },
   "required": [
     "row",

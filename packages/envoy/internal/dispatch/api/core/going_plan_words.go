@@ -569,7 +569,7 @@ func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
 				return nil, err
 			}
 		}
-		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After, source, called} {
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After, row.Was, source, called} {
 			if len(written) == 0 {
 				continue
 			}

@@ -11,11 +11,13 @@ import {
   planRow,
 } from "./plan-fixture";
 import {
+  endsSomething,
   type Part,
   partsText,
   planCount,
   planTitle,
   rowView,
+  specLead,
   type ValueChange,
   type ValueView,
 } from "./plan-rows";
@@ -121,21 +123,25 @@ test("an assignee row assigns or unassigns a person by name", () => {
   ).toBe("Unassign “Export the board as CSV” DEMO-15");
 });
 
-test("a labels row shows what it removes and what it adds, as chips", () => {
+test("a labels row shows the whole list before and after, the added label marked added and the removed one removed", () => {
   const labels = (before: string[], after: string[]) =>
     shown(planRow(0, { after: { labels: after }, before: { labels: before }, fields: ["labels"] }));
   const both = labels(["ux", "bug"], ["bug", "export"]);
   expect(both).toMatchObject({
-    changes: ["Labels: ux → export"],
+    changes: ["Labels: ux bug → bug export"],
     sentence: "Change the labels of “Export the board as CSV” DEMO-15",
   });
-  expect(labels(["bug"], ["bug", "export"])).toMatchObject({
-    changes: ["Labels:  → export"],
+  expect(both.view.changes[0]?.before.map((part) => part.mark)).toEqual(["removed", undefined]);
+  expect(both.view.changes[0]?.after.map((part) => part.mark)).toEqual([undefined, "added"]);
+  expect(labels(["board"], ["board", "ux"])).toMatchObject({
+    changes: ["Labels: board → board ux"],
     sentence: "Label “Export the board as CSV” DEMO-15",
   });
   expect(labels(["bug", "ux"], ["bug"]).sentence).toBe(
     "Remove a label from “Export the board as CSV” DEMO-15"
   );
+  expect(labels([], ["export"]).changes).toEqual(["Labels: None → export"]);
+  expect(labels(["export"], []).changes).toEqual(["Labels: export → None"]);
 });
 
 test("a blocked-by row shows the blockers it adds and removes", () => {
@@ -148,7 +154,7 @@ test("a blocked-by row shows the blockers it adds and removes", () => {
       })
     );
   expect(blocked([], ["DEMO-1"])).toMatchObject({
-    changes: ["Blocked by:  → “Footnotes in documents” DEMO-1"],
+    changes: ["Blocked by: None → “Footnotes in documents” DEMO-1"],
     sentence: "Block “Export the board as CSV” DEMO-15",
   });
   expect(blocked(["DEMO-1"], []).sentence).toBe("Unblock “Export the board as CSV” DEMO-15");
@@ -310,6 +316,57 @@ test("a plan's title is a sentence made from its rows", () => {
     "File 1 issue and change DEMO-15"
   );
   expect(planTitle([commentCall, { ...documentEditCall, row: 1 }])).toBe("Make 2 changes");
+});
+
+test("a spec's lead is its first three sentences, headings left out", () => {
+  expect(specLead("Say each move aloud.")).toBe("Say each move aloud.");
+  expect(
+    specLead(
+      "## Why\n\nA person who cannot see the board loses track of a card. Say each move aloud!\nSay the column it lands in? Keep it short.\n\n- a list item"
+    )
+  ).toBe(
+    "A person who cannot see the board loses track of a card. Say each move aloud! Say the column it lands in?"
+  );
+});
+
+test("a row that closes, deletes or removes something ends something, and others do not", () => {
+  const ends = (row: Parameters<typeof rowView>[0]) => endsSomething(row, shown(row).view);
+  expect(ends(planRow(0))).toBe(false);
+  expect(
+    ends(planRow(0, { after: { status: "done" }, before: { status: "todo" }, fields: ["status"] }))
+  ).toBe(true);
+  expect(
+    ends(
+      planRow(0, {
+        after: { labels: ["bug"] },
+        before: { labels: ["bug", "ux"] },
+        fields: ["labels"],
+      })
+    )
+  ).toBe(true);
+  expect(
+    ends(
+      planRow(0, {
+        after: { labels: ["bug", "ux"] },
+        before: { labels: ["bug"] },
+        fields: ["labels"],
+      })
+    )
+  ).toBe(false);
+  expect(ends(callRow(0, "DELETE", "/api/v2/issues/DEMO-1/comments/c-1", []))).toBe(true);
+  expect(
+    ends(
+      planRow(0, {
+        ...BOARD,
+        after: { state: "closed" },
+        before: { state: "open" },
+        class: "text",
+        fields: ["state"],
+        tool: "dispatch_ask",
+      })
+    )
+  ).toBe(true);
+  expect(ends(commentCall)).toBe(false);
 });
 
 test("parts keep the key apart so it can be linked", () => {
@@ -483,16 +540,20 @@ const linked = planRow(0, {
   tool: "dispatch_issue_update",
 });
 
-test("a links row shows the link it adds, and an edited link takes its place on the row", () => {
+test("a links row shows the links before and after, and an edited link takes its place on the row", () => {
   expect(shown(linked)).toMatchObject({
-    changes: ["Links:  → https://example.test/new"],
+    changes: [
+      "Links: https://example.test/held → https://example.test/held https://example.test/new",
+    ],
     sentence: "Link “Export the board as CSV” DEMO-15",
   });
   expect(
     shown(linked, [linked], { 0: { external_links: "https://example.test/edited" } }).changes
-  ).toEqual(["Links:  → https://example.test/edited"]);
+  ).toEqual([
+    "Links: https://example.test/held → https://example.test/held https://example.test/edited",
+  ]);
   expect(shown(linked, [linked], { 0: { external_links: "" } })).toMatchObject({
-    changes: ["Links: https://example.test/held → "],
+    changes: ["Links: https://example.test/held → None"],
     sentence: "Remove links from “Export the board as CSV” DEMO-15",
   });
 });
@@ -711,7 +772,7 @@ test("a block edit call row shows each block's old text beside its new text and 
       { editable: false, in: "body", name: "version", type: "integer", value: 3 },
     ],
     {
-      before: {
+      was: {
         edits: [
           { block: "b-2", markdown: "The board shows columns." },
           { block: "b-4", markdown: "Fast to read." },
