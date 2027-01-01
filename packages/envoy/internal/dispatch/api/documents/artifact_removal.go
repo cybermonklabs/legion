@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/deleteflag"
@@ -53,7 +54,7 @@ func (s *Server) DeleteArtifactRequest(w http.ResponseWriter, r *http.Request, l
 	} else {
 		input = core.V2Body[core.ActorInput](r)
 	}
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -102,7 +103,7 @@ func (s *Server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found 
 	tx = boundedCommitTx{tx}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	events, err := s.WithdrawDocumentAsks(documentCtx, tx, ledger, artifact, actor)
+	events, err := conversationkit.Of(s.Server).WithdrawDocumentAsks(documentCtx, tx, ledger, artifact, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -142,7 +143,7 @@ const deletedMarkStatement = `
 		set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1`
 
 func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
@@ -186,7 +187,7 @@ func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	restored := artifact
 	restored.DeletedAt, restored.DeletedBy = nil, nil
-	events, err := s.RestoreDocumentAsks(documentCtx, tx, ledger, restored, open, actor)
+	events, err := conversationkit.Of(s.Server).RestoreDocumentAsks(documentCtx, tx, ledger, restored, open, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

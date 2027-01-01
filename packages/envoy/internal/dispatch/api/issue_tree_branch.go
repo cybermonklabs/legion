@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -8,14 +9,30 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
+
+// unplacedBranch answers a branch that the tree of the issue does not hold. While a document owes its index, that can be
+// a block of its newest version, and only the index tells it from a block that no version holds.
+func unplacedBranch(ctx context.Context, q store.Queryer, who model.Actor, key, branch string) error {
+	block, owed, err := refs.OwedBlockNode(ctx, q, who, branch)
+	if err != nil {
+		return err
+	}
+	if owed && block.Seen && !block.Retired && block.Node.IssueKey != nil && *block.Node.IssueKey == key {
+		return core.BlockIndexOwed(block.Node.Document, block.Node.Ref, block.Version)
+	}
+	return core.Errorf(apicode.NotFound, "no visible branch of this issue")
+}
 
 func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.ReadyPool(); err != nil {
@@ -67,7 +84,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		(&apiissues.Server{Server: s.Server}).WriteIssuePlan(w, r, key, source, asked, tx)
 		return
 	}
-	if asked.View == conversationView {
+	if asked.View == requestkit.ConversationView {
 		s.writeIssueConversation(w, r, tx, key, source, asked)
 		return
 	}
@@ -79,7 +96,8 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if position.ID == "" {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "no visible branch of this issue"))
+			who.Viewer = &viewer
+			s.WriteHandlerError(w, r, unplacedBranch(ctx, tx, who, key, asked.Branch))
 			return
 		}
 	}
@@ -153,6 +171,11 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	}
+	answer.IndexOwed, err = source.IndexOwed(ctx, position)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	trees := texttrees.Wanted(r)
 	pageSource := &apiissues.IssueTreeTextSource{Rows: source, Query: tx, Trees: trees}

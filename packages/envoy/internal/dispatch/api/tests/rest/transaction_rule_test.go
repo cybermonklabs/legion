@@ -17,16 +17,15 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -523,7 +522,7 @@ func proxiedConnectionHandler(t *testing.T, deps core.Deps, proxy *apitest.Postg
 		fn(config)
 	}
 	_, handler, pid := testserver.OneConnectionServerOn(t, deps, config)
-	return handler, pid
+	return handler, pid()
 }
 
 func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T) {
@@ -556,7 +555,7 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 			http.StatusInternalServerError, "INTERNAL"},
 		{"Postgres's lock_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: pgerrcode.LockNotAvailable}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: sqlstate.TransactionTimeout, Severity: "FATAL"}),
+		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: store.TransactionTimeout, Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a COMMIT whose answer the bound cut off", bound, documents.BoundedCommitErrorForTest(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
 			http.StatusServiceUnavailable, "TRANSACTION_OUTCOME_UNKNOWN"},
@@ -570,7 +569,7 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a COMMIT Postgres refused at its statement_timeout", underWay, documents.BoundedCommitErrorForTest(underWay, &pgconn.PgError{Code: pgerrcode.QueryCanceled}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT Postgres ended at its transaction_timeout", underWay, documents.BoundedCommitErrorForTest(underWay, &pgconn.PgError{Code: sqlstate.TransactionTimeout, Severity: "FATAL"}),
+		{"a COMMIT Postgres ended at its transaction_timeout", underWay, documents.BoundedCommitErrorForTest(underWay, &pgconn.PgError{Code: store.TransactionTimeout, Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a deadline of another's", other, fmt.Errorf("lock the issue's owner: %w", context.DeadlineExceeded),
 			http.StatusInternalServerError, "INTERNAL"},
@@ -613,7 +612,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 		}
 		close(written)
 		<-resume
-		return core.CommitMarkingUnknown(ctx, tx)
+		return documentkit.CommitMarkingUnknown(ctx, tx)
 	})
 	testwait.Receive(t, "the request's final write to finish before COMMIT", written)
 	request.End()
@@ -622,7 +621,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("commit = %v, want the original cancellation", err)
 	}
-	var unknown *core.CommitUnknownErrorForTest
+	var unknown *documentkit.CommitUnknownErrorForTest
 	if errors.As(err, &unknown) {
 		t.Fatalf("the API marked a rolled-back COMMIT that was never sent as unknown: %v", err)
 	}
@@ -718,6 +717,8 @@ func TestTheBoundOfAWriteCountsItsTransactionAndNotItsWait(t *testing.T) {
 
 type unsentStatement struct{ err error }
 
-func (e unsentStatement) Error() string     { return "not sent: " + e.err.Error() }
-func (e unsentStatement) Unwrap() error     { return e.err }
+func (e unsentStatement) Error() string { return "not sent: " + e.err.Error() }
+
+func (e unsentStatement) Unwrap() error { return e.err }
+
 func (e unsentStatement) SafeToRetry() bool { return true }

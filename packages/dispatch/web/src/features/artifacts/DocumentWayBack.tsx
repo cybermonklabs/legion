@@ -397,14 +397,15 @@ export function RemoveDocument({
       ) : null}
       {confirming ? (
         <ConfirmDialog
-          body={prompt.snapshot.recoverable ? DELETION_IS_RECOVERABLE : REMOVAL_IS_PERMANENT}
           busyLabel={busy}
           confirmLabel={prompt.again ? "Confirm again" : "Delete"}
           onCancel={cancelConfirmation}
           onConfirm={() => confirmDeletion(prompt)}
           problem={prompt.problem ?? problem}
           title={`Delete ${artifact.name}?`}
-        />
+        >
+          {prompt.snapshot.recoverable ? DELETION_IS_RECOVERABLE : REMOVAL_IS_PERMANENT}
+        </ConfirmDialog>
       ) : null}
     </div>
   );

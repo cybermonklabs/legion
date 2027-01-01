@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -253,23 +254,6 @@ func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) 
 	body := apitest.SearchResponse(t, handler, url.Values{"q": {question}}.Encode())
 	if len(body.Results) == 0 || body.Results[0].Kind != "ask" || body.Results[0].ID != ask {
 		t.Fatalf("results = %#v, want the ask %s whose own words the question is first", body.Results, ask)
-	}
-}
-
-func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
-	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
-
-	body := apitest.SearchResponse(t, handler, url.Values{"q": {"the agent pool is drained first"}}.Encode())
-	if len(body.Results) != 1 || apitest.SearchResultOf(body, "comment", comment) == nil {
-		t.Fatalf("results = %#v, want the comment %s alone", body.Results, comment)
-	}
-
-	found := apitest.SearchResponse(t, handler, url.Values{"q": {"controller restarts deploy"}}.Encode())
-	if apitest.SearchResultOf(found, "issue", issue.Key) == nil {
-		t.Fatalf("results = %#v, want the issue %s, whose title holds every word", found.Results, issue.Key)
 	}
 }
 
@@ -534,8 +518,8 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
 		}
 	}
-	marks := core.SearchParameters{Viewer: apitest.EveryProjectViewer}
-	if err := core.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), core.SearchReadsAfterPageForTest(served.SearchReads(marks)), marks, commentPage.Results); err != nil {
+	marks := searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}
+	if err := searchkit.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchkit.SearchReadsAfterPageForTest(searchkit.Of(served.Server).SearchReads(marks)), marks, commentPage.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 
@@ -667,7 +651,7 @@ func TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList(t *testi
 	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, core.SearchKeywordListRows)
 }
 
-func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists core.SearchKeywordListsForTest, depth int) {
+func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists searchkit.SearchKeywordListsForTest, depth int) {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")

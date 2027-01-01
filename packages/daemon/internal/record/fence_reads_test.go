@@ -334,6 +334,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}
 			return nil
 		},
+		"store Store.RetireObsoleteWorkAtBoot": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RetireObsoleteWorkAtBoot(ctx, "TEST", time.Now())
+		},
 		"store Store.ShownIssuesTx": func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, selectedClaimSeed); err != nil {
 				return err
@@ -400,6 +403,7 @@ var silentRefusals = []string{
 	"record Postgres.KeepLateCount",
 	"record Postgres.KeepLaunch",
 	"record Postgres.KeepRead",
+	"record Postgres.KeepPendingStartTotals",
 	"record Postgres.KeepStartTotals",
 	"record Postgres.LandOwnWriteAsker",
 	"record Postgres.LatestRunPullRequest",

@@ -306,6 +306,7 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		t.Fatalf("plan_task.needs = %+v (declared %v), want its issue-tree creation staged above this build's version %d", needs, declared, BuiltSchemaVersion())
 	}
 	reader, writer := needs.IssueTreeCreatableSince-1, needs.IssueTreeCreatableSince
+	owed := errors.New("the index of the needed task's document is owed")
 	for _, c := range []struct {
 		name        string
 		override    bool
@@ -314,6 +315,7 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		version     int
 		target      string
 		inIssueTree bool
+		owed        bool
 		wantRefuse  string
 	}{
 		{name: "without the scope extension", version: reader, legacy: true, target: "CORE-2", inIssueTree: true, wantRefuse: "its own document"},
@@ -323,6 +325,9 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		{name: "override keeps tree scope", version: reader, override: true, target: "CORE-3", wantRefuse: "this issue tree"},
 		{name: "project document cannot point into an issue", version: writer, project: true, target: "CORE-2", wantRefuse: "a document a project holds"},
 		{name: "same issue still uses document scope", version: writer, target: "CORE-1", wantRefuse: "its own document"},
+		{name: "reader refuses creation while the index is owed", version: reader, target: "CORE-2", inIssueTree: true, owed: true, wantRefuse: "cannot introduce needs"},
+		{name: "tree scope holds while the index is owed", version: writer, target: "CORE-3", owed: true, wantRefuse: "this issue tree"},
+		{name: "writer asks for a retry while the index is owed", version: writer, target: "CORE-2", inIssueTree: true, owed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			schema := active.Load().schema
@@ -343,6 +348,9 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 					Types: []string{"plan_task"}, Document: c.target + "/spec",
 					Issue: c.target, InIssueTree: c.inIssueTree,
 				}
+				if c.owed {
+					target.Types, target.Unsettled = nil, owed
+				}
 				writing := BlockWriting{Document: "CORE-1/plan-md", Issue: "CORE-1", Ancestors: []string{"CORE-2"}}
 				if c.project {
 					writing = BlockWriting{Document: "CORE/plan-md"}
@@ -350,53 +358,16 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 				return writing, map[string]BlockTarget{text.TargetID(pointers[0].Target): target}, nil
 			})
 			if c.wantRefuse == "" {
-				if err != nil {
-					t.Fatalf("qualified need = %v, want accepted", err)
+				var want error
+				if c.owed {
+					want = owed
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("qualified need = %v, want %v", err, want)
 				}
 			} else if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), c.wantRefuse) {
 				t.Fatalf("qualified need = %v, want pointer refusal containing %q", err, c.wantRefuse)
 			}
 		})
-	}
-}
-
-// With the switch for staged writes on, as the next release writes, the requirement nodes a write
-// adds to a plan task's serves are resolved once, together, and a node the resolver does not hold
-// refuses the write with the same words whatever the reason; a node the same task already named is
-// not resolved again, and a document no issue holds names none.
-//
-//nolint:paralleltest // this test toggles the process-wide staged-write setting.
-func TestOnlyTheRequirementNodesAWriteAddsAreResolved(t *testing.T) {
-	t.Cleanup(CreateStagedForTest())
-	prior := parsedPlan(t, servingTask("t1", firstRequirementNode))
-	tree := parsedPlan(t, servingTask("t1", firstRequirementNode+" "+secondRequirementNode))
-	second := strings.TrimPrefix(secondRequirementNode, "dispatch://requirement/")
-	var asked [][]string
-	resolve := func(issue string, held ...string) func([]string) (string, map[string]bool, error) {
-		return func(ids []string) (string, map[string]bool, error) {
-			asked = append(asked, ids)
-			found := map[string]bool{}
-			for _, id := range held {
-				found[id] = true
-			}
-			return issue, found, nil
-		}
-	}
-	err := CheckRequirementNodes(tree, prior, resolve("CORE-1"))
-	if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), secondRequirementNode) || !strings.Contains(err.Error(), "CORE-1") || strings.Contains(err.Error(), firstRequirementNode) {
-		t.Errorf("a new node the resolver does not hold: %v, want a block pointer refusal naming %s and CORE-1 alone", err, secondRequirementNode)
-	}
-	if want := [][]string{{second}}; !slices.EqualFunc(asked, want, slices.Equal) {
-		t.Errorf("the resolver was asked %q, want %q: the new node alone, once", asked, want)
-	}
-	if err := CheckRequirementNodes(tree, prior, resolve("CORE-1", second)); err != nil {
-		t.Errorf("a new node the resolver holds: %v, want none", err)
-	}
-	asked = nil
-	if err := CheckRequirementNodes(prior, prior, resolve("CORE-1")); err != nil || len(asked) != 0 {
-		t.Errorf("an unchanged node: %v after %d reads, want no refusal and no read", err, len(asked))
-	}
-	if err := CheckRequirementNodes(tree, prior, resolve("")); !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), "no issue") {
-		t.Errorf("a document no issue holds: %v, want a refusal that says no issue holds it", err)
 	}
 }

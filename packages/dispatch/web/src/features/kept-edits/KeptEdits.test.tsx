@@ -959,7 +959,11 @@ test("Apply is held while its write is out, keeps the focus, and takes no second
   });
 
   try {
-    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const { queryClient } = renderSignedIn(
+      "alice",
+      <KeptEditsPanel artifactId={artifactId} />,
+      transport.runtime
+    );
     const panel = await screen.findByTestId("kept-edits");
     await waitFor(() => expect(transport.connections).toHaveLength(1));
     admitWritable(transport.connections[0]);
@@ -973,13 +977,14 @@ test("Apply is held while its write is out, keeps the focus, and takes no second
       await writing.promise;
     });
     await waitFor(() => expect(transport.connections).toHaveLength(2));
-    await waitFor(() =>
+    await waitFor(() => {
       expect(
         within(panel)
           .queryByRole("button", { name: "Apply to this document" })
           ?.getAttribute("aria-disabled") ?? null
-      ).toBeNull()
-    );
+      ).toBeNull();
+      expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
+    });
   } finally {
     writing.resolve();
     applyKeptRows.mockRestore();
@@ -1117,7 +1122,7 @@ test("Discard is held while its write is out, keeps the focus, and takes no seco
   );
 
   try {
-    renderSignedIn(
+    const { queryClient } = renderSignedIn(
       "alice",
       <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
     );
@@ -1132,7 +1137,10 @@ test("Discard is held while its write is out, keeps the focus, and takes no seco
       writing.resolve();
       await writing.promise;
     });
-    await waitFor(() => expect(screen.queryByTestId("kept-edits")).toBeNull());
+    await waitFor(() => {
+      expect(screen.queryByTestId("kept-edits")).toBeNull();
+      expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
+    });
     expect(writes).toBe(1);
   } finally {
     writing.resolve();

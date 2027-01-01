@@ -72,7 +72,6 @@
 ["TestTheCensusResolvesADocumentsMoveToItsLens"]	300
 ["TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone"]	300
 ["TestTheCommentBatchLeavesTheCallersBatch"]	300
-["TestTheDanglingCounterReadsBothSetsAroundAMove"]	300
 ["TestTheHeldBlockRefReadProbesEachRowsBlockNode"]	300
 ["TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead"]	300
 ["TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead"]	300

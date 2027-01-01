@@ -29,7 +29,7 @@ import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-ro
 import { useKeymap } from "../shell/keymap";
 import { focusIsLoose, isPageMainFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
-import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
+import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/viewport-watch";
 import { pressStillReaders } from "../writes/write-store";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
@@ -95,6 +95,7 @@ const PeopleRows = memo(function PeopleRows({
   const subscribers = useIssueSubscribers(issue.key);
   const refused = subscribers.unsubscribe.variables;
   const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
+  const retryUnsubscribe = subscribers.unsubscribe.retry;
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [collaboratorsOpen, setCollaboratorsOpen] = useState(collaboratorsFollowing !== undefined);
   useEffect(() => {
@@ -211,9 +212,12 @@ const PeopleRows = memo(function PeopleRows({
           <DetailsErrorLine
             failure={unsubscribeRefusal.count}
             message={unsubscribeFailure(unsubscribeRefusal.error)}
-            onRetry={() => {
-              if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.retry();
-            }}
+            onRetry={
+              retryUnsubscribe &&
+              (() => {
+                if (!subscribers.unsubscribe.isPending) retryUnsubscribe();
+              })
+            }
             refused={subscribers.unsubscribe.isPending ? UNSUBSCRIBE_SENDING : undefined}
             {...writeRetry}
           />

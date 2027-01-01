@@ -47,14 +47,13 @@ A workflow root whose key names an open operator tree waits for its slot behind 
 the operator's claims and pod carry the root's tokens and names, so the workflow queues no stop, no `issue_suspend` and no linger close for them (`leaveUnderOperator`, `internal/workflow/linger.go`).
 `todo` with the label queues it again.
 
-A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child that leaves the workflow other than as `done` while its production check is open, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`); a close as `done` closes the issue's open checks as not run and spares no checking role.
-A checker waiting between looks stays live and messageable.
-Its pod stays while it waits, since the daemon releases no pod for idle time while a claim of the issue is live.
-The pod stays while the issue verifies even once no claim of it is live: no idle time ends it ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
-Role-topic publishes, direct Envoy messages and human comments or answers routed by Dispatch reach its live session.
-They open no look and change no schedule or verdict.
-An active look and a project pause keep their existing fences.
-The check's close queues `issue_suspend` once no open check remains (`checkClosed`, `internal/workflow/check.go`), and a retro's end queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running (`leave`, `beginLinger`, `internal/workflow/linger.go`).
+At verified close, a retro or an agent still running a previously taken Dispatch production task can keep its pod to finish and report.
+A close as `done` closes any open production check in the daemon as `not_run`.
+A merged child leaving the workflow without closing can still have a worker for an open daemon check.
+Role-topic publishes, direct Envoy messages and Dispatch-routed comments or answers still reach a live session.
+The end of the last open daemon check can queue `issue_suspend` (`checkClosed`, `internal/workflow/check.go`), as can the end of a retro (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+The pod stays while the issue verifies even once no claim of it is live ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
 The effect checks both workflow generations, later starts, unfinished stop effects and every stored role, including a launch not yet present in the runtime's watch.
 A held turn, unfinished or uncertain launch, or Kubernetes error keeps the effect pending; a superseded close finishes without acting.
 Once the roles have stopped, the daemon sets that issue's Sandbox to `Suspended` and waits for its pod to disappear, which takes the disk that pod owns.
@@ -102,7 +101,7 @@ Its old tree's cleanup does not wait on a claim of it that runs nothing;
 each of its claims is re-pointed to its new tree before its first start there, and binds that tree's epoch;
 and its root launch takes over the Sandbox its old tree left, if the cleanup has not reached it yet:
 the Sandbox is relabelled for the new tree (`ensureSandbox`, `internal/runtime/sandbox/relaunch.go`), and whether it is that Sandbox or one made afresh, the launch brings a new pod, with a disk of its own or on the kept volume of a relabelled Sandbox, and the roles resume from the session table.
-A role still in a turn when the old tree closed holds that close's stop until the turn ends, and the carry's new generation can reach the issue before the close's stop row of a role has run at all, after a stop of the old tree finished without acting (a production check's look start supersedes the linger's stop), or before that look's start, already past its fences, brings its claim up in the old tree.
+A role still in a turn when the old tree closed holds that close's stop until the turn ends, and the carry's new generation can reach the issue before the close's stop row for that role has run.
 So the move itself, a hand-over, an orphan carry or an adoption, queues a stop of the old tree for every role of the issue (`Engine.StopLeftTree`, `internal/workflow/adopt.go`).
 Every row of the old tree serves an earlier generation, but such a stop or tree close still stops a claim that stands in the old tree, waiting while its claim's machine is still to come: a claim stored with no machine of this daemon's, which a stopped daemon, or a daemon of an earlier release during an upgrade, left in the store.
 The cleanup waits on every claim still running in its tree, so a claim that no stop reached would hold it, and the old root's next run with it, until the new tree started the issue, which a carried child held on a blocker or behind the admission cap does not do.

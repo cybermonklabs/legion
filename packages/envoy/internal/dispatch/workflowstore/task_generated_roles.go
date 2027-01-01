@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -58,10 +59,6 @@ func (plan *Plan) generatedTasks() []generatedTask {
 			duty.role = role
 			generated = append(generated, duty)
 		}
-		if plan.ProductionCheckRole != "" {
-			duty.role = generatedProduction
-			generated = append(generated, duty)
-		}
 	}
 	return generated
 }
@@ -103,6 +100,12 @@ func (w *TaskWorkflow) generatedPlanTask(id string) *PlanTask {
 	if !generated || slot == nil {
 		return nil
 	}
+	if duty.role == generatedProduction {
+		if attempt := w.ReleaseOwner(slot); attempt != nil {
+			return (*PlanTask)(&attempt.Definition)
+		}
+		return nil
+	}
 	_, source := w.generatedSource(duty)
 	if source == nil || duty.generation != w.Plan.Generation {
 		if attempt := w.Attempt(slot.Attempt); attempt != nil {
@@ -115,28 +118,7 @@ func (w *TaskWorkflow) generatedPlanTask(id string) *PlanTask {
 			definition.Repository, definition.PullRequest = strings.ToLower(pull.Repository), pull.Number
 		}
 	}
-	if duty.role == generatedProduction {
-		definition.Type = generatedProduction
-		definition.Role = w.Plan.ProductionCheckRole
-		if source != nil {
-			definition.Agent = w.productionTesterAgent(*source)
-			if delivered := w.DeliveryPull(source); delivered != nil && w.DeliveryMerge(delivered) != "" {
-				definition.Repository, definition.PullRequest = strings.ToLower(delivered.Repository), delivered.Number
-			}
-		}
-	}
 	return definition
-}
-
-func (w *TaskWorkflow) productionTesterAgent(source TaskAttempt) string {
-	for _, attempt := range slices.Backward(w.Attempts) {
-		if attempt.PassStands && PlanTask(attempt.Definition).Testing() && slices.Contains(attempt.Independent, source.TaskKey) {
-			if launch := attempt.LatestLaunch(); launch != nil && !launch.Retired {
-				return launch.Agent
-			}
-		}
-	}
-	return ""
 }
 
 func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
@@ -145,10 +127,16 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 		return false
 	}
 	definition := w.generatedPlanTask(slot.ID)
+	if definition == nil {
+		return true
+	}
 	slot.Role, slot.Serves, slot.MergeOccurrence = definition.Role, new(duty.serves), new(duty.occurrence(w.Issue))
 	attempt := w.Attempt(slot.Attempt)
 	if attempt != nil {
 		w.deriveHeldTaskSlot(slot, attempt)
+	}
+	if duty.role == generatedProduction {
+		return true
 	}
 	if !w.Open || slot.ClosedAt != nil || slot.Cancelled || slot.ReleaseRequired ||
 		duty.role != generatedMerger && attempt != nil && attempt.Report != nil {
@@ -162,16 +150,12 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	return true
 }
 
-// mergeDutyElsewhere returns the attempt of another slot of key's retro or production check, of any
-// generation of the plan, that does that work for the merge of the source attempt: an attempt that
-// reported on that merge, else one whose slot still holds it. A reopen selects a plan of a new
-// generation, and a generated slot's key names its generation, so the new plan holds a second slot
-// for a merge whose retro or production check an earlier generation ran or still runs. That merge
-// has its one retro and its one production check (R13), and the reopen starts only the requested
-// work (R22), so the second slot is not offered.
+// mergeDutyElsewhere finds another generation's retro for the same merge: the attempt that
+// reported, or the one that still holds the task. A reopen makes a new plan and a new slot,
+// but only the requested work starts again.
 func (w *TaskWorkflow) mergeDutyElsewhere(key, source string) *TaskAttempt {
 	duty, generated := generatedTaskOf(key)
-	if !generated || duty.role == generatedMerger {
+	if !generated || duty.role != generatedRetro {
 		return nil
 	}
 	var held *TaskAttempt
@@ -203,27 +187,15 @@ func takenFor(attempt *TaskAttempt, source string) bool {
 	return attempt != nil && slices.ContainsFunc(attempt.Inputs, func(input AttemptInput) bool { return input.Attempt == source })
 }
 
-// MergeProductionCheck returns the attempt that checks merge, the delivered attempt of a task, for
-// the generated production check key: the slot's own result where it checks that merge, else the
-// check of the merge that another generation's slot ran or runs (mergeDutyElsewhere), else the
-// slot's own result.
-func (w *TaskWorkflow) MergeProductionCheck(key, merge string) *TaskAttempt {
-	own := w.TaskResultAttempt(w.Slot(key))
-	if takenFor(own, merge) {
-		return own
-	}
-	if other := w.mergeDutyElsewhere(key, merge); other != nil {
-		return other
-	}
-	return own
-}
-
 // VisibleTaskSlots includes closed generated work so its release can be opened explicitly.
 func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 	slots := make([]TaskSlot, 0, len(w.Tasks))
 	for _, slot := range w.Tasks {
-		if _, generated := generatedTaskOf(slot.Key); generated {
-			if slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
+		if duty, generated := generatedTaskOf(slot.Key); generated {
+			if duty.role == generatedProduction && w.ReleaseOwner(&slot) == nil {
+				continue
+			}
+			if duty.role != generatedProduction && slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
 				continue
 			}
 			if includeTakeRepository && (slot.Ready || slot.Attempt != "") {
@@ -341,7 +313,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 	}
 	inputs := []AttemptInput{{Attempt: source.ID}}
 	if duty.role == generatedProduction {
-		return inputs, source.Delivered && w.Plan.ProductionCheckRole != ""
+		return inputs, source.Delivered && w.heldFor(duty, source.ID)
 	}
 	if source.Delivered {
 		return inputs, duty.role == generatedRetro
@@ -426,24 +398,43 @@ func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull)
 		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
 }
 
+type forwardMergeManualResultsKey struct{}
+
+// WithForwardMergeManualResults is ctx with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on or off, as each
+// read of a task workflow from ctx applies it (forwardMergeAwaitsDecisions). The setting is the
+// server's, and every reader of the workflow that decides whether the merger may start must agree
+// on it: the routes, the check states settler, the merge bot gate and the notice passes each read
+// under a context that holds it (core.Deps.WorkflowContext). A context without it reads as off.
+func WithForwardMergeManualResults(ctx context.Context, on bool) context.Context {
+	return context.WithValue(ctx, forwardMergeManualResultsKey{}, on)
+}
+
+func forwardMergeManualResultsOf(ctx context.Context) bool {
+	on, _ := ctx.Value(forwardMergeManualResultsKey{}).(bool)
+	return on
+}
+
 // forwardMergeAwaitsDecisions applies R41 to the merger's check hold (PullChecksAllowMerge). With
 // DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base into the pull request,
 // Dispatch counts no pass at an earlier head by itself: a check that CI does not run holds no
 // result at the new head until its decider records a new result or a carry (result-carries), and
 // the merger is that decider when it made the merge. So once the gate proved that the source's
 // receipt carries to this head (carriedReceipts) and either recorded the source's joined approval
-// there or kept its carry while such checks wait (keptReceipts), a scoped check with no CI case and
-// no result here does not hold the merger, also after a handoff or a restart: the merger gets its
-// task and can record the decision. The gate fails that check at this head and records no joined
-// approval until every check passed, so the protected write waits; with the setting on, the merge
-// bot's interim waiver of a check that names no branch and holds no result (NoBranchNoResult) no
-// longer lets such a check through either. The gate keeps a carry only with the setting on; with
-// it off, the rule needs the joined approval (R27). A recorded failure, a CI check that did not
-// pass, and a scope not yet published for this head still hold the merger.
+// there or, with the setting on, kept its carry while such checks wait (keptReceipts), a scoped
+// check with no CI case and no result here does not hold the merger, also after a handoff or a
+// restart: the merger gets its task and can record the decision. The gate fails that check at this
+// head and records no joined approval until every check passed, so the protected write waits; with
+// the setting on, the merge bot's interim waiver of a check that names no branch and holds no result
+// (NoBranchNoResult) no longer lets such a check through either. The gate keeps a carry only with
+// the setting on, and the rule counts a kept carry only while the setting is on, as the read's
+// context gives it (WithForwardMergeManualResults): with it off, also after it was on, the rule
+// needs the joined approval (R27), as when the setting was never on. A recorded failure, a CI check
+// that did not pass, and a scope not yet published for this head still hold the merger.
 func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
 	facts := w.pullFacts(pull)
+	kept := w.forwardMergeManualResults && source.Report != nil && slices.Contains(facts.keptReceipts, source.Report.ID)
 	if source.Report == nil || pull.Head == source.Report.Commit || !slices.Contains(facts.carriedReceipts, source.Report.ID) ||
-		!w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(facts.keptReceipts, source.Report.ID) {
+		!w.HasJoinedApproval(pull, source.Report.ID) && !kept {
 		return false
 	}
 	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)

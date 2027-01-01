@@ -228,10 +228,10 @@ test("controller-p0 T5: credential calls, routes and alternate bearers are named
       {
         writes: [
           refusal,
-          write("", { method: "DELETE", path: "/api/v2/agent-tokens/another-token", status: 204 }),
+          write("", { method: "DELETE", path: "/api/v2/tokens/another-token", status: 204 }),
         ],
       },
-      "DELETE /api/v2/agent-tokens/another-token",
+      "DELETE /api/v2/tokens/another-token",
     ],
     [{ writes: [refusal, { ...comment, credential: "other" }] }, "other"],
   ];

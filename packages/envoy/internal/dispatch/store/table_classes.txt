@@ -86,7 +86,11 @@ ci_merged_head_runs link repositories
 ci_receipt_debts server repositories
 ci_receipt_uncovered open repositories
 ci_reconcile_passes server repositories
+ci_repair_looks server repositories
 ci_repair_needs open repositories
+ci_repair_outbox server repositories
+ci_repair_passes server repositories
+ci_repair_turns server repositories
 ci_workflow_jobs link repositories
 ci_workflow_runs link repositories
 comment_block_refs link repositories
@@ -151,6 +155,7 @@ document_block_versions owned content
 document_blocks owned content
 document_edit_notices owned content
 document_indexed_versions owned content
+document_scope_questions server content
 document_search owned content
 dpop_proofs server content
 duty_holds server repositories
@@ -182,12 +187,16 @@ github_read_claims server repositories
 github_reader_proofs server repositories
 github_repository_generations server repositories
 github_repository_visibility server repositories
+github_send_allowances none repositories
 github_snippet_files server repositories
 github_snippet_refs server repositories
 going_events link content
 going_plan_landings link content
 going_plan_rows link content
 going_plans link content
+going_request_facts asker content
+going_request_nodes asker content
+going_request_parts asker content
 going_request_posts link content
 going_request_sources link content
 going_requests link content

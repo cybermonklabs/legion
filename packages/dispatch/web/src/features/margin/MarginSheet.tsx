@@ -25,7 +25,6 @@ import {
   MarginComposerSlot,
   MarginKeptDrafts,
 } from "./CommentsTab";
-import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
 import type { PinnedAsksStatus } from "./useAnsweredAsks";
@@ -41,6 +40,7 @@ import type {
   PinnedConversationCard,
   Thread,
 } from "./useMarginItems";
+import type { MarginReply } from "./useMarginReply";
 
 type MarginDialog = "review" | "thread";
 
@@ -108,10 +108,12 @@ export interface MarginSheetModel {
     selectedItemId: string | undefined;
     showResolved: boolean;
   };
+  recoveredReply?: boolean;
   sheet: {
     closedByReader: (dialog: MarginDialog) => boolean;
     closeThread: () => void;
     expanded: boolean;
+    reply: MarginReply | undefined;
     replySending: boolean;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
@@ -350,6 +352,7 @@ export function MarginSheet({
           className={sheet.expanded ? "px-4 pb-4 xl:px-0 xl:pb-0" : "hidden xl:block"}
           drawer={drawer}
           hidden={covered}
+          recoveredReply={model.recoveredReply === true}
         >
           {covered ? null : (
             <>
@@ -427,7 +430,7 @@ export function MarginSheet({
             // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes where the focus first came into the compose from, for the compose's hand-off as it closes (`useFocusHandOff`), so the box needs no role of its own.
             <div
               className="contents"
-              key={`${composer.anchor.artifact}:${composer.seq ?? ""}`}
+              key={`${composer.artifact}:${composer.seq ?? ""}`}
               onFocus={composeOpener.onFocus}
               ref={composeRef}
             >
@@ -486,7 +489,10 @@ export function MarginSheet({
               onRetryAction={actions.onRetryAction}
               onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
               onRetryComments={actions.onRetryComments}
-              onSelectCard={onSelectCard}
+              onSelectCard={(id, blockId) => {
+                threadCard.pressed(id);
+                onSelectCard(id, blockId);
+              }}
               onToggleResolved={actions.onToggleResolved}
               onToggleThread={(key) => {
                 threadCard.pressed(key);
@@ -543,7 +549,7 @@ export function MarginSheet({
                 onToggle={sheet.closeThread}
                 owner={owner}
                 pendingAction={pendingActionIds.has(phoneThread.key)}
-                replyMutationKey={marginReplySendKey(phoneThread.key)}
+                reply={sheet.reply}
                 thread={phoneThread}
                 viewerLogin={viewerLogin}
               />
@@ -560,11 +566,13 @@ function SheetBody({
   className,
   drawer,
   hidden,
+  recoveredReply,
 }: {
   children: ReactNode;
   className: string;
   drawer: boolean;
   hidden: boolean;
+  recoveredReply: boolean;
 }): ReactNode {
   const fill = useMarginSlotFill();
   if (!drawer) {
@@ -574,5 +582,5 @@ function SheetBody({
       </div>
     );
   }
-  return fill === undefined ? null : <div hidden={hidden}>{fill(children)}</div>;
+  return fill === undefined ? null : <div hidden={hidden}>{fill(children, recoveredReply)}</div>;
 }

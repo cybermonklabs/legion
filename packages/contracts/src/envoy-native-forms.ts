@@ -27,6 +27,7 @@ import {
   RANDOM_ID_HEX_LENGTH,
   readNativeJson,
 } from "./envoy-native-text";
+import { readProjectKeys } from "./envoy-native-token";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export type FieldKind =
@@ -47,6 +48,7 @@ export type FieldKind =
   | "subject"
   | "project"
   | "project_key"
+  | "projects"
   | "envelope";
 
 export interface FormField<Name extends string = string> {
@@ -85,7 +87,9 @@ type Scalar<K> = K extends "uint" | "time"
         ? readonly bigint[]
         : K extends "mentions"
           ? Readonly<Record<string, string>>
-          : string;
+          : K extends "projects"
+            ? readonly string[]
+            : string;
 type Table<T> = Forms<Extract<keyof T, string>>;
 type FieldValue<T extends Table<T>, F> = F extends { readonly openWords: string }
   ? string
@@ -196,6 +200,7 @@ function takesZero(forms: Forms, field: FormField): boolean {
     case "mentions":
     case "prior_id":
     case "project":
+    case "projects":
     case "envelope":
       return true;
     default:
@@ -420,6 +425,8 @@ function readValue(
       return reader.matching(name, isOriginProject, "a project key or empty");
     case "project_key":
       return reader.matching(name, (t) => PROJECT_KEY_PATTERN.test(t), "a project key");
+    case "projects":
+      return readProjectKeys(reader, name, maxOf(field));
     case "envelope": {
       const text = reader.string(name);
       if (!isWellFormedText(text)) reader.fail(`${name} has no UTF-8 encoding`);
@@ -525,6 +532,9 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
     case "mentions":
       if (!isObject(value)) throw new TypeError(`${field.name} is not an object`);
       return mentionsText(value as Record<string, string>);
+    case "projects":
+      if (!Array.isArray(value)) throw new TypeError(`${field.name} is not a list`);
+      return JSON.stringify(value);
     case "word":
       return JSON.stringify(listedWord(field, value));
     case "true":
@@ -591,6 +601,10 @@ export function plainTextMaxBytes(field: FormField): number {
   }
 }
 
+function textListMaxBytes(items: number, textBytes: number): number {
+  return 2 + items * quoted(textBytes) + Math.max(0, items - 1);
+}
+
 function valueMaxBytes(forms: Forms, field: FormField): number {
   switch (field.kind) {
     case "uint":
@@ -614,10 +628,10 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
       return maxOf(field);
     case "true":
       return "true".length;
-    case "uints": {
-      const item = quoted(rangeOf(field).most.toString().length);
-      return 2 + maxOf(field) * item + Math.max(0, maxOf(field) - 1);
-    }
+    case "uints":
+      return textListMaxBytes(maxOf(field), rangeOf(field).most.toString().length);
+    case "projects":
+      return textListMaxBytes(maxOf(field), PROJECT_KEY_MAX_BYTES);
     case "subject":
       return quoted(2 * SUBJECT_MAX_BYTES);
     default: {

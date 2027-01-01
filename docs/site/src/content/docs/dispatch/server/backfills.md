@@ -129,18 +129,6 @@ The document backfill locks the owner and rechecks the row's UUID before writing
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
 The block scope fill takes the document revision fence before node locks to keep the same order as other block writers.
 The comment backfill locks the owner and rereads the row, so that a cached batch skips a comment that another write has marked since it was listed.
-The catch-up rereads later events under the owner's and ask's locks so an older answer cannot overwrite a newer one.
-
-The answered-ask restore excludes the answerer's credit from the version that straddles the answer time, because that credit can come from copying the answer into the document rather than removing the ask.
-
-Run `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` for the decisions step's first two phases, which cover every project (a dry run is refused while the first owes rows, and skips the second), and the restore alone, or `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` for restoration and conversion.
-Run either from the image that the servers run, once no process of another build is live, and a dry run only once every migration is applied: beside another build the command exits 1.
-Give either the server's `DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`, or the versions that it writes lose each reference written as a dashboard URL.
-On each issue's line, `declined` counts only the asks that this run declined because a person removed them, so 0 does not show that none was left out, and `removed` the sections deleted because they cite an ask that a person removed.
-Exit 1 can mean an issue is waiting for its block index, not that its committed work was lost.
-A dry run must disable the document service's compaction queue, since compaction commits in a separate transaction that the dry run cannot roll back.
-The restore joins a rowless ask copy to the spec's existing block rather than inserting it again, because settlement would otherwise open a second ask.
-The conversion refuses an issue when a section's reading reached no ask block, so removing the section cannot lose that reading.
 
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
@@ -215,6 +203,19 @@ The counts that it prints are those of its committed batches, also where its las
 If the connection ends while the last commit is answered, they can be one batch too low; `graph_copies_run` then holds the right counts, and the next start prints them.
 Where it cannot read what an earlier start had deleted, it prints no counts.
 Only the backup brings deleted rows back; no read needs them.
+
+### The recipients' catch-up pass
+
+A build before this one records no recipients, so this pass (`store.CatchUpRecipients`) writes a row for each session that such a build sent a person's event to: without it, an agent's answers read would not list those items.
+It is no release pass, because the build before keeps publishing until the roll ends, and publishes again after a rollback: each process with the role `api` runs it before it serves, and then every 5 seconds for its whole life.
+The first boot reads every published event of the types that the answers read lists, and a later one only those after the pass's cursor.
+A publish records its transaction's start as `published_at`, not its commit, so the cursor stops short of the oldest open transaction that can update `events`.
+That delays no other event's rows: the next passes read the same events again.
+An item of such a build is listed within about six seconds of its publish, and until then a read at a past cut can miss it too.
+While the start of such a transaction is hidden from Dispatch's database role, the cursor stays where it is and the log says so; the boot still serves.
+While no cursor exists, an item whose own publish has such a hidden start waits until a pass can read every start.
+A failure of the pass at boot ends the boot, so the build before keeps serving.
+A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 
 ### Backfilling the file text of uploaded files
 

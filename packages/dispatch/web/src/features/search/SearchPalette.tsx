@@ -4,9 +4,8 @@ import {
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
-import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Field, Input, Kbd } from "@legion/design/ui";
+import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -32,12 +31,8 @@ import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  badgeLow,
   searchHitBg,
   searchHitText,
-  selectedCardBg,
-  selectedCardBorder,
-  textMutedOnSelectedCard,
   textPrimaryOnSurface,
   textSecondaryOnSurfaceMuted,
 } from "../../theme/classes";
@@ -56,13 +51,11 @@ import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, issueKeyPattern } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
-import { cutScope } from "../refs/task-comments";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import type { KeymapAction } from "../shell/keymap";
@@ -89,6 +82,7 @@ import {
   optionId,
   searchOperators,
   searchResultKind,
+  searchResultProse,
   searchResultTitle,
   snippetCut,
   stepActive,
@@ -104,6 +98,7 @@ const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
+const TYPED_ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "iu");
 
 interface ActionRow {
   action: KeymapAction;
@@ -137,25 +132,19 @@ function PaletteOption({
   active,
   children,
   id,
-  layout = "",
   onSelect,
   reference,
 }: {
   active: boolean;
   children: ReactNode;
   id: string;
-  layout?: string;
   onSelect: () => void;
   reference?: DispatchReferenceRoute;
 }): ReactNode {
   return (
     <ReferenceHostIs host="control">
-      {/* biome-ignore lint/plugin/native-control: a base-ui ComboboxItem needs its own Combobox input, which would replace the search box's aria-activedescendant keyboard model. */}
-      <div
-        aria-selected={active}
-        className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
-          active ? `${selectedCardBorder} ${selectedCardBg}` : borderDefault
-        }`}
+      <ListboxRow
+        active={active}
         id={id}
         onClick={onSelect}
         onKeyDown={(event) => {
@@ -164,13 +153,10 @@ function PaletteOption({
             onSelect();
           }
         }}
-        onMouseDown={(event) => event.preventDefault()}
-        role="option"
-        tabIndex={-1}
         {...(reference === undefined ? undefined : referenceTriggerProps(reference))}
       >
         {children}
-      </div>
+      </ListboxRow>
     </ReferenceHostIs>
   );
 }
@@ -188,17 +174,8 @@ function ResultOption({
   preview: boolean;
   result: SearchResult;
 }): ReactNode {
-  const source = snippetSegments(result.snippet)
-    .map((segment) => segment.text)
-    .join("");
+  const prose = searchResultProse(result);
   const kind = searchResultKind(result.kind);
-  const record = textSourceOf(
-    textSourceKind(result.kind),
-    result.id,
-    result.owner.kind === "issue" ? result.owner.key : undefined,
-    result.question_document,
-    result.author?.kind
-  );
   const deleted = postDeletion(result);
   const cut = snippetCut(result.snippet_tree);
 
@@ -209,48 +186,46 @@ function ResultOption({
       onSelect={onSelect}
       reference={nodeRouteFromHref(result.href)}
     >
-      <div
-        className={`flex min-w-0 items-center gap-2 text-xs ${
-          muted ? textMutedOnSelectedCard : textSecondaryOnSurface
-        }`}
-      >
-        {kind === undefined ? null : <RefKindIcon kind={kind} />}
-        <span
-          className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+      <div className="min-w-0 flex-1">
+        <div
+          className={`flex min-w-0 items-center gap-2 text-xs ${
+            muted ? textMutedOnSurfaceMuted : textSecondaryOnSurface
+          }`}
         >
-          {kind === undefined ? result.kind : kindLabel(kind)}
-        </span>
-        {result.artifact === undefined ? null : (
-          <span className="truncate">{result.artifact.name}</span>
+          {kind === undefined ? null : <RefKindIcon kind={kind} />}
+          <Badge>{kindLabel(result.kind)}</Badge>
+          {result.artifact === undefined ? null : (
+            <span className="truncate">{result.artifact.name}</span>
+          )}
+          <EditedMark at={result.edited_at} className="shrink-0" deleted={deleted} />
+        </div>
+        {deleted === null ? (
+          <MarkdownPreview
+            className={`mt-1 text-sm ${muted ? textMutedOnSurfaceMuted : textPrimaryOnSurface}`}
+            highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
+            lead={preview && cut.start ? "…" : undefined}
+            lines={2}
+            linkLook={preview ? "text" : undefined}
+            markdown={prose.markdown}
+            source={prose.source}
+            surface="search-result"
+            taskComments={prose.taskComments}
+            trail={preview && cut.end ? "…" : undefined}
+            tree={result.snippet_tree}
+            wholeText
+          />
+        ) : (
+          <DeletedBody className="mt-1 block text-sm" deleted={deleted} onGrey />
         )}
-        <EditedMark at={result.edited_at} className="shrink-0" deleted={deleted} />
+        {result.ask === undefined ? null : (
+          <AskHitStatus
+            ask={result.ask}
+            linkLook={preview ? "text" : undefined}
+            muted={muted}
+            source={prose.source}
+          />
+        )}
       </div>
-      {deleted === null ? (
-        <MarkdownPreview
-          className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
-          highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
-          lead={preview && cut.start ? "…" : undefined}
-          lines={2}
-          linkLook={preview ? "text" : undefined}
-          markdown={source}
-          source={record}
-          surface="search-result"
-          taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
-          trail={preview && cut.end ? "…" : undefined}
-          tree={result.snippet_tree}
-          wholeText
-        />
-      ) : (
-        <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
-      )}
-      {result.ask === undefined ? null : (
-        <AskHitStatus
-          ask={result.ask}
-          linkLook={preview ? "text" : undefined}
-          muted={muted}
-          source={record}
-        />
-      )}
     </PaletteOption>
   );
 }
@@ -269,13 +244,8 @@ function CommandOption({
   onSelect: () => void;
 }): ReactNode {
   return (
-    <PaletteOption
-      active={active}
-      id={id}
-      layout="flex items-center justify-between gap-4"
-      onSelect={onSelect}
-    >
-      <span className={`min-w-0 truncate text-sm ${textPrimaryOnSurface}`}>{label}</span>
+    <PaletteOption active={active} id={id} onSelect={onSelect}>
+      <span className={`min-w-0 flex-1 truncate ${textPrimaryOnSurface}`}>{label}</span>
       {children}
     </PaletteOption>
   );
@@ -289,7 +259,9 @@ function CommandHint({ row }: { row: CommandRow }): ReactNode {
   }
   if (row.kind === "project") {
     return (
-      <span className={`shrink-0 font-mono text-xs ${textMutedOnSurface}`}>{row.project.key}</span>
+      <span className={`shrink-0 font-mono text-xs ${textMutedOnSurfaceMuted}`}>
+        {row.project.key}
+      </span>
     );
   }
   return null;
@@ -336,7 +308,7 @@ function CommandGroup({
       >
         {section.label}
       </div>
-      <fieldset aria-labelledby={section.id} className="min-w-0">
+      <ListboxGroup aria-labelledby={section.id}>
         {section.options.map(({ label, row }) => (
           <CommandOption
             active={row.id === activeId}
@@ -348,7 +320,7 @@ function CommandGroup({
             <CommandHint row={row} />
           </CommandOption>
         ))}
-      </fieldset>
+      </ListboxGroup>
     </>
   );
 }
@@ -521,7 +493,7 @@ function PaletteDialog({
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
   const keyOrTitle =
-    /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
+    TYPED_ISSUE_KEY.test(searchText) ||
     results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
   const [answerCard] = useAnswerCardPreview();
   const configured = useQuery({ ...goingCapabilityQuery(), enabled: answerCard }).data?.answer
@@ -804,13 +776,13 @@ function PaletteDialog({
             </Suspense>
           ) : null}
           {rows.length === 0 ? null : (
-            // biome-ignore lint/plugin/native-control: a base-ui ComboboxList needs its own Combobox input, which would replace the search box's aria-activedescendant keyboard model.
-            <div
+            <Listbox
               aria-label="Search results"
               className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
+              grouped
               id="search-results"
+              onMouseDown={(event) => event.preventDefault()}
               ref={listRef}
-              role="listbox"
             >
               {commandSections.map((section) => (
                 <CommandGroup
@@ -858,7 +830,7 @@ function PaletteDialog({
                       </span>
                       {header.status === undefined ? null : <StatusBadge status={header.status} />}
                     </div>
-                    <fieldset aria-labelledby={`search-group-${header.id}`} className="min-w-0">
+                    <ListboxGroup aria-labelledby={`search-group-${header.id}`}>
                       {hitRows.map((row) => (
                         <ResultOption
                           active={activeRow?.id === row.id}
@@ -869,7 +841,7 @@ function PaletteDialog({
                           result={row.result}
                         />
                       ))}
-                    </fieldset>
+                    </ListboxGroup>
                   </Fragment>
                 );
               })}
@@ -881,7 +853,7 @@ function PaletteDialog({
                   section={section}
                 />
               ))}
-            </div>
+            </Listbox>
           )}
           {sendToAgent === undefined ? null : <SendToAgentSaid {...sendToAgent.said} />}
           {newIssue === undefined ? null : <NewIssueSaid {...newIssue.said} />}

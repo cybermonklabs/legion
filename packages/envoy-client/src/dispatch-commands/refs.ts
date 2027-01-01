@@ -111,7 +111,7 @@ export function replyBlockProblem(
   value: string
 ): string | undefined {
   if (!value.startsWith("dispatch://")) return undefined;
-  if (field === "in_reply_to" && !/^dispatch:\/\/[^#]*#b-/.test(value)) return undefined;
+  if (field === "in_reply_to" && !value.includes("#b-")) return undefined;
   const ref = parseDispatchRef(value);
   if (ref?.kind === kind) return undefined;
   const form = `dispatch://KEY/${kind}/<id>#b-<block id>`;
@@ -142,7 +142,8 @@ export function replyBlockProblem(
 }
 
 export function replyToProblem(value: string): string | undefined {
-  if (/^dispatch:\/\/[^#]*#b-/.test(value)) return replyBlockProblem("reply_to", "comment", value);
+  if (value.startsWith("dispatch://") && value.includes("#b-"))
+    return replyBlockProblem("reply_to", "comment", value);
   if (!value.startsWith("dispatch://") || commentRefOf(value) !== undefined) return undefined;
   return (
     itemRefProblem(value) ??

@@ -167,7 +167,6 @@ const (
 	AttributeVersion             = "version"
 	AttributeTasks               = "tasks"
 	AttributePlanGroup           = "plan_group"
-	AttributeProductionCheckRole = "production_check_role"
 	attributePlanTextEditReceipt = "text_edit_receipt"
 )
 
@@ -228,7 +227,6 @@ var (
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
 // MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
-// The counted IssuesSteps read leaves MadeAt zero.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
@@ -325,7 +323,6 @@ type Plan struct {
 	ID, Issue, Project, Source string
 	Group                      string
 	Generation                 int64
-	ProductionCheckRole        string
 	Document                   *PlanDocument
 	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
@@ -351,7 +348,6 @@ type PlanWrite struct {
 	Group               string
 	Project, Source     *string
 	Generation          *int64
-	ProductionCheckRole *string
 	Document            PlanDocument
 	TextEditBaseVersion *int
 	Tasks               []PlanTask

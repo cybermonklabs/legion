@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -94,12 +96,12 @@ func TestTheRecordsAtTheHub(t *testing.T) {
 			if entry := read(t, records); entry.Revision != first || entry.Damage != nil || entry.Record.TransferID != openRecord().TransferID {
 				t.Fatalf("the record at %d gave %+v", first, entry)
 			}
-			refused(t, records, 0, sessionmove.ErrRevision)
+			refused(t, records, 0, bus.ErrSubjectExists)
 			second, err := records.Write(testwait.Context(t), openRecord(), first)
 			if err != nil || second <= first {
 				t.Fatalf("the write at %d gave %d, %v", first, second, err)
 			}
-			refused(t, records, first, sessionmove.ErrRevision)
+			refused(t, records, first, &jetstream.APIError{ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence})
 			if err := s.Bucket(t, native.TransfersBucket).Delete(moved); err != nil {
 				t.Fatal(err)
 			}
@@ -150,6 +152,16 @@ func TestTheRecordsAtTheHub(t *testing.T) {
 		s := livetest.Start(t, "$KV."+native.TransfersBucket+".>")
 		refused(t, open(t, s.URL).Records(), 0, sessionmove.ErrDenied)
 	})
+}
+
+func TestALoginThatMayNotHearItsAnswersIsDenied(t *testing.T) {
+	t.Parallel()
+	records := open(t, livetest.Start(t, natsgrant.SessionMoveInbox+".>").URL).Records()
+	for range 2 {
+		if _, err := records.Read(testwait.Context(t), moved); !errors.Is(err, sessionmove.ErrDenied) {
+			t.Errorf("the read gave %v", err)
+		}
+	}
 }
 
 func TestTheOldSideAtTheHub(t *testing.T) {
@@ -422,7 +434,7 @@ func TestAChangeOfTheConsumerIsNoPlaceAndNoEnd(t *testing.T) {
 	record := consumernames.Record{Key: moved, Current: livetest.FixedName(t) + "-2", Op: &consumernames.Op{Kind: consumernames.OpDelete, ReservedAt: time.Now(), Old: livetest.FixedName(t) + "-2"}}
 	s.Put(t, consumernames.SessionBucket, record)
 	gone(false, "while the listener deletes it")
-	if state, err := hub.OldSide().Look(testwait.Context(t), moved); err != nil || !state.Changing {
+	if state, err := hub.OldSide().Look(testwait.Context(t), moved); err != nil || !errors.Is(state.PlaceErr, sessionmove.ErrChanging) {
 		t.Errorf("the look gave %+v, %v", state, err)
 	}
 	record.Op = nil

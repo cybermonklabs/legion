@@ -13,6 +13,7 @@ import {
   ApiError,
   alwaysUnderKey,
   apiErrorMessage,
+  isPreconditionFailed,
   NETWORK_ERROR_MESSAGE,
   type WriteRequest,
 } from "../../api/client";
@@ -37,9 +38,11 @@ import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
   endedWithoutVerdict,
+  NothingSentError,
   notConfirmedRowAnswer,
   notConfirmedRowNote,
   notSentRowNote,
+  retryCanHelp,
   SendInterruptedError,
   WriteConfirmationRequiredError,
   WriteUnconfirmedError,
@@ -71,12 +74,16 @@ function checkFailure(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
+const REPLACED_SINCE =
+  "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
+
 function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
-  const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  const unanswered = refusal instanceof NothingSentError ? refusal.message : NETWORK_ERROR_MESSAGE;
+  const answer = apiErrorMessage(refusal, unanswered);
   const conflict = conflictWords(refusal);
   if (conflict !== undefined) {
     return endedWithoutVerdict(refusal)
-      ? notConfirmedRowAnswer({ ...row, lastAnswer: why })
+      ? notConfirmedRowAnswer({ ...row, lastAnswer: refusalNote(row) ?? answer })
       : `${conflict}: ${row.label}`;
   }
   if (
@@ -87,14 +94,17 @@ function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefin
     return `${row.label} — ${refusal.message}`;
   }
   const change = request !== undefined && !alwaysUnderKey(request.method);
+  const repeatActsAgain = request?.repeatActsAgain;
   const words = retryWords(row);
   if (refusal instanceof SendInterruptedError) {
-    return notSentRowNote({ ...row, change, words }, refusal);
+    return notSentRowNote({ ...row, change, repeatActsAgain, words }, refusal);
   }
   if (endedWithoutVerdict(refusal)) {
-    const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
-    return notConfirmedRowNote({ ...row, change, lastAnswer, words }, refusal);
+    const saysWhy = words === undefined || !retryCanHelp(refusal);
+    const lastAnswer = refusal instanceof ApiError && saysWhy ? answer : undefined;
+    return notConfirmedRowNote({ ...row, change, lastAnswer, repeatActsAgain, words }, refusal);
   }
+  const why = isPreconditionFailed(refusal) ? REPLACED_SINCE : (refusalNote(row) ?? answer);
   return `Not saved: ${row.label} — ${why}`;
 }
 
@@ -267,7 +277,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
               : refusedLine(row, row.refusal, writes.requestOf(row.id))}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
-          {!notHeld && canRetryWrite(row.refusal) ? (
+          {!notHeld && canRetryWrite(row.refusal) && retryCanHelp(row.refusal) ? (
             <Button
               onClick={() => press.press("retry", () => writes.retry(row.id))}
               variant="secondary-compact"

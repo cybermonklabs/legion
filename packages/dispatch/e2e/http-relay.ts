@@ -5,6 +5,8 @@ import type { ServerWebSocket, WebSocketHandler } from "bun";
 
 type Message = ArrayBuffer | string | Uint8Array<ArrayBuffer>;
 
+/** `opened` is the upstream socket that the proxy opened in passthrough mode before it upgraded
+ * the browser's side (`openUpstream`), which `relayWebSocket` takes over. */
 export interface RelaySocket {
   readonly headers: Record<string, string>;
   readonly pending: Message[];
@@ -221,6 +223,117 @@ export function withPolicyAt(asked: string, served: string, answer: Response): R
     status: answer.status,
     statusText: answer.statusText,
   });
+}
+
+export interface OpenedUpstream {
+  readonly socket: WebSocket;
+  adopt(handlers: {
+    readonly message: (data: ArrayBuffer | string) => void;
+    readonly closed: (code: number, reason: string) => void;
+    readonly failed: () => void;
+  }): void;
+}
+
+export interface RefusedUpgrade {
+  readonly status: number;
+  readonly contentType: string | undefined;
+  readonly body: string;
+}
+
+type UpstreamEvent =
+  | { readonly kind: "message"; readonly data: ArrayBuffer | string }
+  | { readonly kind: "closed"; readonly code: number; readonly reason: string }
+  | { readonly kind: "failed" };
+
+export function openUpstream(
+  url: string,
+  headers: Record<string, string>
+): Promise<{ readonly opened: OpenedUpstream } | { readonly refused: RefusedUpgrade }> {
+  const { promise, resolve, reject } = Promise.withResolvers<
+    { readonly opened: OpenedUpstream } | { readonly refused: RefusedUpgrade }
+  >();
+  const socket = new BunWebSocket(url, { headers });
+  socket.binaryType = "arraybuffer";
+  const queued: UpstreamEvent[] = [];
+  let deliver = (event: UpstreamEvent) => {
+    queued.push(event);
+  };
+  let state: "opening" | "open" | "refused" = "opening";
+  const readRefusal = () => {
+    if (state !== "opening") return;
+    state = "refused";
+    refusalOf(url, headers).then((refused) => resolve({ refused }), reject);
+  };
+  socket.addEventListener("message", (event) => {
+    deliver({ data: event.data as ArrayBuffer | string, kind: "message" });
+  });
+  socket.addEventListener("close", (event) => {
+    if (state === "open") deliver({ code: event.code, kind: "closed", reason: event.reason });
+    else readRefusal();
+  });
+  socket.addEventListener("error", () => {
+    if (state === "open") deliver({ kind: "failed" });
+    else readRefusal();
+  });
+  socket.addEventListener("open", () => {
+    state = "open";
+    resolve({
+      opened: {
+        adopt({ closed, failed, message }) {
+          deliver = (event) => {
+            if (event.kind === "message") message(event.data);
+            else if (event.kind === "closed") closed(event.code, event.reason);
+            else failed();
+          };
+          for (const event of queued.splice(0)) deliver(event);
+        },
+        socket,
+      },
+    });
+  });
+  return promise;
+}
+
+function refusalOf(url: string, headers: Record<string, string>): Promise<RefusedUpgrade> {
+  const { promise, resolve, reject } = Promise.withResolvers<RefusedUpgrade>();
+  const target = new URL(url);
+  const call = httpRequest({
+    headers: {
+      ...headers,
+      Connection: "Upgrade",
+      "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+      "Sec-WebSocket-Version": "13",
+      Upgrade: "websocket",
+    },
+    host: target.hostname,
+    method: "GET",
+    path: `${target.pathname}${target.search}`,
+    port: target.port,
+    timeout: 30_000,
+  });
+  call.on("response", (response) => {
+    let body = "";
+    response.setEncoding("utf8");
+    response.on("data", (chunk: string) => {
+      body += chunk;
+    });
+    response.on("end", () =>
+      resolve({
+        body,
+        contentType: response.headers["content-type"],
+        status: response.statusCode ?? 0,
+      })
+    );
+    response.on("error", reject);
+  });
+  call.on("upgrade", (_response, upgraded) => {
+    upgraded.destroy();
+    reject(new Error(`${target.pathname} refused Bun's upgrade and then accepted the same one`));
+  });
+  call.on("timeout", () => call.destroy(new Error(`the upgrade of ${target.pathname} timed out`)));
+  call.on("error", reject);
+  call.end();
+  return promise;
 }
 
 function sendableCloseCode(code: number, client: boolean): number | undefined {

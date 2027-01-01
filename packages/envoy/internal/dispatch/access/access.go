@@ -120,15 +120,16 @@ func ResolveArgumentSQL(parameter string) string {
 	return `(select jsonb_build_object(
 		'person', credential.person, 'session', credential.session, 'own_sign_in', not credential.agent,
 		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
-		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end)
+		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end,
+		'issued', credential.issued)
 		from jsonb_to_record(` + parameter + `::jsonb)
-			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean)
+			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean, issued text[])
 		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)
 			as resolved(sees, restricted, private, keep_list))`
 }
 
-// RecordedPersonSQL is the visibility argument of what the person of the login loginExpr may see at a browser: RecordedViewer of
-// them, for a statement that has to say what a stored person finds.
+// RecordedPersonSQL is the visibility argument of what the person of the login loginExpr may see at their own sign-in, for a
+// statement that has to say what a stored person finds. RecordedViewer reads the same projects and holds no sign-in.
 func RecordedPersonSQL(loginExpr string) string {
 	return ResolveArgumentSQL(`jsonb_build_object('person', ` + loginExpr + `, 'broker', false, 'agent', false)`)
 }
@@ -140,6 +141,7 @@ type visibilityCredential struct {
 	Agent   bool     `json:"agent"`
 	Listed  []string `json:"listed"`
 	Lost    bool     `json:"lost"`
+	Issued  []string `json:"issued"`
 }
 
 // CredentialArgument binds the credential facts that ResolveArgumentSQL needs, without deciding access.
@@ -153,7 +155,7 @@ func CredentialArgument(actor model.Actor) ([]byte, error) {
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "own_sign_in", "open", "all",
-// "sees", "private", "lists"}. "all" is the server's own viewer (model.ServerViewer), which passes
+// "sees", "private", "lists", "issued"}. "all" is the server's own viewer (model.ServerViewer), which passes
 // every clause.
 //
 // Each clause answers true or false, never NULL. A viewer that names no person or session, or a
@@ -185,15 +187,17 @@ type visibilityArgument struct {
 	Sees    []string `json:"sees"`
 	Private bool     `json:"private"`
 	Lists   []string `json:"lists"`
+	Issued  []string `json:"issued"`
 }
 
 // VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for every
 // clause of this file: its person and session (null where it names none), whether it is a person at
 // their own sign-in, whether it is open and whether it is the server's own (all), the projects it
-// sees, whether any project is private, and the projects its credential's list names (Viewer.Lists).
+// sees, whether any project is private, the projects its credential's list names (Viewer.Lists), and
+// those that its token was issued for (Viewer.Issued, null where it lost none).
 func VisibilityArgument(viewer model.Viewer) []byte {
 	argument := visibilityArgument{SignIn: viewer.AtOwnSignIn, Open: viewer.Open, All: viewer.All,
-		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists}
+		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists, Issued: viewer.Issued}
 	if viewer.Person != "" {
 		argument.Person = &viewer.Person
 	}
@@ -219,7 +223,7 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 	}
 	viewer := model.Viewer{
 		AtOwnSignIn: argument.SignIn, Open: argument.Open, Restricted: !argument.Open, All: argument.All,
-		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists,
+		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists, Issued: argument.Issued,
 	}
 	if argument.Person != nil {
 		viewer.Person = *argument.Person
@@ -228,6 +232,20 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 		viewer.Session = *argument.Session
 	}
 	return viewer, nil
+}
+
+// KeepArgument keeps the reader that the rows of a statement gave back in VisibilityArgument's form, and none for a statement
+// without a row.
+func KeepArgument(ctx context.Context, encoded []byte) error {
+	if encoded == nil {
+		return nil
+	}
+	reader, err := ArgumentViewer(encoded)
+	if err != nil {
+		return err
+	}
+	KeepReader(ctx, reader)
+	return nil
 }
 
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
@@ -269,6 +287,18 @@ func HiddenPrivateProjectClause(keyExpr, viewerParam string) string {
 // did before a project could be private. The server's own viewer is open.
 func OpenClause(viewerParam string) string {
 	return clause("OpenClause", ViewerFlag(viewerParam, "open"))
+}
+
+// SeesEveryRowClause is SeesEveryRow of the viewer that viewerParam binds.
+func SeesEveryRowClause(viewerParam string) string {
+	return clause("SeesEveryRowClause", `(`+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+` and not `+ViewerFlag(viewerParam, "private")+`)`)
+}
+
+// WorkflowWriterClause passes a run of a workflow when the viewer sees each project that actorExpr, the actor who wrote it,
+// names.
+func WorkflowWriterClause(actorExpr, viewerParam string) string {
+	return clause("WorkflowWriterClause", `(`+SeesEveryRowClause(viewerParam)+`
+		or to_jsonb(public.workflow_step_writer_projects(`+actorExpr+`)) <@ (`+viewerParam+`::jsonb->'sees'))`)
 }
 
 // PersonClause passes a person, by login, to an open viewer; to any other viewer, when it is the
@@ -512,6 +542,10 @@ func RoleClause(roleExpr, viewerParam string) string {
 // server's once one is. A node of the graph store that names neither a project nor parties has a
 // rule of its own (StoreNodeClause); the reads of references show one that stands on another node to
 // a reader of every project alone.
+//
+// A full member's sessions are the same under both rules for a session, so SessionContentClause alone
+// judges each agent for them.
+//
 // A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
 // census --store` before its first project turns private, and backfills the graph store where the
 // census finds one.
@@ -528,7 +562,7 @@ func PartyClause(partiesExpr, viewerParam string) string {
 				select 1 from unnest(%[1]s) party
 				where party like 'session:%%'
 					and not coalesce(party <> ('session:' || (%[4]s::jsonb->>'session')) and ('reader:session:' || (%[4]s::jsonb->>'session')) = any(%[1]s), false)
-					and not (%[5]s and %[7]s)
+					and not (%[7]s and (%[3]s or %[5]s))
 				offset 0)))`,
 		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
 		SessionClause("substr(party, 9)", viewerParam), ViewerFlag(viewerParam, "private"),
@@ -553,7 +587,10 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 		Broker: actor.Credential.Session != "",
 		Agent:  readsAsAgent(actor),
 		Listed: actor.Credential.Projects,
-		Lost:   actor.Credential.LostProjects,
+		Lost:   actor.Credential.LostEveryProject(),
+	}
+	if lost := actor.Credential.LostProjects; len(lost) > 0 {
+		credential.Issued = slices.Concat(actor.Credential.Projects, lost)
 	}
 	login := ""
 	switch {
@@ -601,7 +638,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
-	viewer := model.Viewer{AtOwnSignIn: AtOwnSignIn(actor)}
+	viewer := model.Viewer{AtOwnSignIn: AtOwnSignIn(actor), Issued: credential.Issued}
 	if credential.Person != nil {
 		viewer.Person = *credential.Person
 	}
@@ -640,15 +677,15 @@ func Span(ctx context.Context) (end func()) {
 }
 
 // ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
-// (model.Actor.SameCredential), a credential on both or on neither, the same list, a list lost by
-// both or by neither, a broker's session on both or on neither, and a browser, as Resolve tells one
+// (model.Actor.SameCredential), a credential on both or on neither, the same list, the same
+// lost projects, a broker's session on both or on neither, and a browser, as Resolve tells one
 // from an agent, on both or on neither.
 func ResolvesAlike(a, b model.Actor) bool {
 	if !a.SameCredential(b) || readsAsAgent(a) != readsAsAgent(b) || (a.Credential == nil) != (b.Credential == nil) {
 		return false
 	}
 	return a.Credential == nil ||
-		slices.Equal(a.Credential.Projects, b.Credential.Projects) && a.Credential.LostProjects == b.Credential.LostProjects &&
+		slices.Equal(a.Credential.Projects, b.Credential.Projects) && slices.Equal(a.Credential.LostProjects, b.Credential.LostProjects) &&
 			(a.Credential.Session == "") == (b.Credential.Session == "")
 }
 

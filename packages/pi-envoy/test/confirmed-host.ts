@@ -17,7 +17,13 @@ import type { PiApi } from "@legion/pi-shared/pi-types";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import type { EnvoyModule } from "./envoy-module";
-import { createPi, rowSessionShutdown, sessionContext, settle } from "./extension-harness";
+import {
+  createPi,
+  plainIntervals,
+  rowSessionShutdown,
+  sessionContext,
+  settle,
+} from "./extension-harness";
 import { natsState, response, rowCheck, standInFetch, stillOn } from "./listener-stand-in";
 import type { SessionContext } from "./stand-in-host";
 
@@ -437,7 +443,6 @@ export async function bootRecordedHost(
   stillOn(ownRow, "starting the session on its journal");
   const fixture = createPi();
   let journal = first;
-  let started = false;
   let busy = false;
   let inboxes = 0;
   const queued: QueuedInput[] = [];
@@ -539,7 +544,6 @@ export async function bootRecordedHost(
     sendUserInput: options.sendUserInput ?? sendUserInput,
   } as unknown as PiApi);
   const stop = rowSessionShutdown(fixture, context);
-  started = true;
   await emit("session_start");
   await settle();
 
@@ -681,7 +685,7 @@ export async function bootRecordedHost(
     },
     beat: async (): Promise<void> => {
       stillOn(ownRow, "ticking the heartbeat");
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
       await settle();
     },
     shutDown: stop,

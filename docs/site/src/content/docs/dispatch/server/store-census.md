@@ -12,9 +12,6 @@ The role census must include historical routes: rerouting an issue does not eras
 For `copied_from`, `moved_to` and `removed_by`, the relation census reads source addresses from the tuple log rather than `graph_nodes`, because a writer can state the last two without creating their source node.
 Projected node kinds are compared by their current facts (a person, session, role or page by its presence alone), not raw tuple totals: sentinel writes can repeat one fact without changing a read, and a missing relation can hide a link even while its node still exists.
 
-The dangling-citation count excludes citations unrelated to the restore or a recorded move: prose `#b-` links are unvalidated and deleted blocks can remain unresolved on a healthy store.
-Neither `dangling_citations` nor `collisions` refuses the census, and `returning=` can be above 0 before the restore by design.
-Do not widen that count and continue to require the moved set to be zero.
 For a project finding, run the cure printed on its line, then take the census again, since it prints only the first findings.
 The backfill leaves a `missing` block as it is where its row already names a node or its document is retired.
 An `orphaned` line prints no cure: the block-index tick clears a document's where its issue still stands, and nothing clears another kind's.

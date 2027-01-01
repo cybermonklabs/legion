@@ -16,10 +16,7 @@
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
-// (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
-// (graphcensus.BackfillObjects) nor that repair acts on a seeded row. No block ask names its issue's
-// spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
-// and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
+// (api.RunIssueAskRepair) would withdraw or restore. Where the schema has meaning vectors, the seed
 // creates the partition of each project that may have one (expert-press has two private projects,
 // which have none) after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
@@ -33,9 +30,8 @@
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
-// figures are production's own, per issue Legion worked: they are sized so that the Legion facts
-// consumer's admission page of the project at --scale 1 is at least production INFRA's
-// (sizes.admissionPage).
+// figures are production's own, per issue Legion worked: they are sized so that the admission page
+// of the project at --scale 1 is at least production INFRA's (sizes.admissionPage).
 //
 // The seed opens every connection with statement_timeout=0: openSeedStore opens its store with
 // store.WithNoStatementTimeout, which sends that startup parameter in place of the role's

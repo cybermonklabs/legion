@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -178,7 +177,7 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 			}
 			body := httptest.NewRecorder()
 			dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path},
-				startup.outboxPublisher, nil, "", nil, nil, issuers{}, nil, "").ServeHTTP(body, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				startup.outboxPublisher, nil, "", nil, issuers{}, nil, "").ServeHTTP(body, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			if want := fmt.Sprintf(`"outbox_one_at_a_time":%t`, !row.batched); !strings.Contains(body.Body.String(), want) {
 				t.Fatalf("/healthz %s = %s, want %s", row.name, body.Body, want)
 			}

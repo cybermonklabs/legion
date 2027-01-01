@@ -3,7 +3,7 @@
 package conversations
 
 import (
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var ConversationViewerForTest = conversationViewer
@@ -34,7 +34,7 @@ func NewSendOutcomeForTest(f SendOutcomeFieldsForTest) *SendOutcome {
 	return &SendOutcome{envelopeID: f.EnvelopeID, queued: f.Queued}
 }
 
-func NewSettlementTxForTest(f apiMoveCore.SettlementTxFieldsForTest) *settlementTx {
+func NewSettlementTxForTest(f core.SettlementTxFieldsForTest) *settlementTx {
 	return &settlementTx{Tx: f.Tx, cutoff: f.Cutoff}
 }
 
@@ -52,3 +52,8 @@ type SendOutcomeFieldsForTest struct {
 var SettlementBoundHitForTest = settlementBoundHit
 
 var SettlementTxBeforeForTest = (*settlementTx).before
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var MessageReplyChainsQueryForTest = messageReplyChainsQuery

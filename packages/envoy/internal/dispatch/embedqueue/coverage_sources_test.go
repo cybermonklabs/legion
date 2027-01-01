@@ -85,7 +85,7 @@ func TestTheRecordStepRecordsAnIssueThatHoldsItsTextOnce(t *testing.T) {
 
 func TestTheRecordStepLeavesAStaleIssueUntilTheRepair(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openBeforeUpkeepSwitch(t)
 	seedIssue(t, database, "RSTL", "RSTL-1", "A title the trigger saw")
 	withTableTriggersOff(t, database, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = 'A title restored with its trigger off' where key = 'RSTL-1'`)
@@ -110,7 +110,7 @@ func TestTheRecordStepLeavesAStaleIssueUntilTheRepair(t *testing.T) {
 
 func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openBeforeUpkeepSwitch(t)
 	seedIssue(t, database, "REDT", "REDT-1", "A title")
 	spec := seedSpec(t, database.Pool, "REDT", "REDT-1", "## Summary\n\nThe first version.\n")
 	embedRowAs(t, database.Pool, "issue", "REDT-1", configuredIdentity)
@@ -178,7 +178,7 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 
 func TestTheRecordStepWritesNoEmbeddingsRow(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openBeforeUpkeepSwitch(t)
 	seedEveryKind(t, database.Pool, "RNOW")
 	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
 	drain(t, deps)
@@ -201,6 +201,7 @@ func TestTheRecordStepWritesNoEmbeddingsRow(t *testing.T) {
 
 	requireNoRowWritten("the record step's first run")
 	mustExec(t, database.Pool, `update issues set title = 'A title edited since its source was recorded' where key = 'RNOW-1'`)
+	enqueueIssueFixture(t, database.Pool, "RNOW-1")
 	drain(t, deps)
 	requireNoRowWritten("the record step's run after an edit")
 }

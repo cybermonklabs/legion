@@ -174,8 +174,16 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			under := parent
 			if tree.parentProject != tree.childProject {
 				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
+				issues.RequireIssue(t, under, "in_progress", parent)
+				if t.Failed() {
+					t.FailNow()
+				}
 			}
 			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
+			issues.RequireIssue(t, child, "done", under)
+			if t.Failed() {
+				t.FailNow()
+			}
 			closed := []string{child}
 			if under != parent {
 				closed = append(closed, under)
@@ -186,12 +194,18 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			closeTree := func(t *testing.T) {
 				t.Helper()
 				for _, key := range closed {
-					var status string
-					if err := rig.Database.Pool.QueryRow(t.Context(), "select status from issues where key = $1", key).Scan(&status); err != nil {
-						t.Fatalf("read status of %s before closing the tree: %v", key, err)
+					status, _ := issues.Issue(t, key)
+					if status == "done" {
+						continue
 					}
-					if status != "done" {
-						apitest.SetIssueStatus(t, rig.Handler, key, "done")
+					apitest.SetIssueStatus(t, rig.Handler, key, "done")
+					if status, _ := issues.Issue(t, key); status != "done" {
+						t.Fatalf("restore close of %s left it %s, want done", key, status)
+					}
+				}
+				if tree.parentStatus != "done" {
+					if status, _ := issues.Issue(t, parent); status != tree.parentStatus {
+						t.Fatalf("restore left parent %s in %s, want %s", parent, status, tree.parentStatus)
 					}
 				}
 			}

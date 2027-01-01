@@ -41,7 +41,7 @@ type NATSDrops struct{ answers, frames atomic.Uint64 }
 // Answers is how many messages came to a reply address of the session and answered no open request.
 func (d *NATSDrops) Answers() uint64 { return d.answers.Load() }
 
-// Frames is how many frames of session mail came on the session's live subject. They are no pushes.
+// Frames is how many live texts of session mail came for a session that takes none. They are no pushes.
 func (d *NATSDrops) Frames() uint64 { return d.frames.Load() }
 
 // NATS dials the connections of a session to NATS, under the options of each one's Rights.
@@ -99,7 +99,7 @@ func NATS(c NATSConfig) Dial {
 			return nil, err
 		}
 		n := &natsConnection{
-			conn: conn, roles: replies + "." + native.RoleReplyToken + ".", catchup: replies + "." + native.CatchupReplyToken + ".", push: events.Push, failed: events.Failed, drops: c.Drops,
+			conn: conn, roles: replies + "." + native.RoleReplyToken + ".", catchup: replies + "." + native.CatchupReplyToken + ".", push: events.Push, live: events.Live, failed: events.Failed, drops: c.Drops,
 			open: map[string]chan<- natsAnswer{}, queued: make(chan struct{}, 1), over: make(chan struct{}),
 		}
 		if err := n.subscribe(ctx, live); err != nil {
@@ -123,6 +123,7 @@ type natsConnection struct {
 	conn           *nats.Conn
 	roles, catchup string
 	push           func([]byte)
+	live           func(nats.Header, []byte)
 	failed         func(error)
 	drops          *NATSDrops
 	queued         chan struct{}
@@ -162,11 +163,14 @@ func (n *natsConnection) pushed(m *nats.Msg) {
 	if n.ended() {
 		return
 	}
-	if _, frame := m.Header[native.HeaderNatsStream]; frame {
+	switch _, stored := m.Header[native.HeaderNatsStream]; {
+	case !stored:
+		n.push(m.Data)
+	case n.live != nil:
+		n.live(m.Header, m.Data)
+	default:
 		n.drops.frames.Add(1)
-		return
 	}
-	n.push(m.Data)
 }
 
 func (n *natsConnection) answered(m *nats.Msg) {

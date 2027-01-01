@@ -26,16 +26,18 @@ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
-import { usePageAddress } from "../../lib/page-address";
+import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
+import { opensIssueDocumentQuote } from "../conversation/composer-model";
 import { holdsSpecDocument } from "../conversation-tree/tree-here";
-import type { TreeViewName } from "../conversation-tree/views/TreeView";
-import type { DocumentToolbar } from "../doc/ProofDocument";
+import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
+import type { EditorHandle } from "../doc/editor";
+import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
@@ -43,6 +45,8 @@ import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/re
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { PlanTab } from "../plan/PlanTab";
+import { ServingSteps } from "../plan/ServingSteps";
+import { blockFragment } from "../refs/block-reference";
 import {
   buildIssuePath,
   type IssueRoute,
@@ -204,8 +208,10 @@ function RoleDocumentPanel({
   children,
   isClosed,
   issueKey,
+  onEditorHandle,
   onVersionChange,
   tab,
+  waits = false,
 }: {
   // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
   Tab: (props: RoleDocumentTabProps) => ReactNode;
@@ -215,27 +221,31 @@ function RoleDocumentPanel({
   children?: ReactNode;
   isClosed: boolean;
   issueKey: string;
+  onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onVersionChange: (artifact: Artifact, version: number | null) => void;
   tab: "verification" | "plan";
+  waits?: boolean;
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
-    <KeptView className="space-y-6" id={`issue-${tab}-panel`} shown={active}>
+    <KeptView className="space-y-6" id={`issue-${tab}-panel`} shown={active && !waits}>
       {children}
       {activated ? (
         <Tab
           active={active}
           artifact={artifact}
-          documentHasWords={documentHasWords}
+          documentHasWords={waits ? undefined : documentHasWords}
           issueKey={issueKey}
         >
           {artifact === undefined ? null : (
             <ArtifactDocument
               artifact={artifact}
               firstTextTiming={PANEL_CONTENT}
+              onEditorHandle={onEditorHandle}
               onFirstText={setDocumentHasWords}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
+              paragraphsActive={active}
               onVersionChange={(version) => onVersionChange(artifact, version)}
               showDiff={false}
               version={undefined}
@@ -329,7 +339,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     conversationPage.threads === undefined &&
     (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
-  const conversationTree = conversationPage.tree;
+  const navigation = useNavigationState();
+  const conversationTree =
+    route.kind === "conversation" && opensIssueDocumentQuote(navigation)
+      ? false
+      : conversationPage.tree;
   const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
@@ -358,6 +372,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
+  const planEditor = useRef<EditorHandle | undefined>(undefined);
+  const [knownPlan, setKnownPlan] = useState<string>();
   const theBoxThatScrollsIt = useCallback(
     () => (page.current === null ? null : whatScrolls(page.current)),
     []
@@ -597,7 +613,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     treeViews === "today" || (besideTree && holdsSpecDocument(artifact));
   const verificationWithoutTree = treeViews === "tree" && !conversationPage.works;
   const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
-  const treeView = (view: TreeViewName) =>
+  const planStepHref = (stepId: string) =>
+    `${buildIssuePath({ key: issueKey, kind: "plan" })}${keptConversationSwitch(search)}${blockFragment(stepId)}`;
+  const openPlanStep = (stepId: string) => {
+    navigate(planStepHref(stepId), { replace: hash === blockFragment(stepId) });
+    planEditor.current?.focusBlock(stepId);
+  };
+  const treeView = (view: TreeViewName, plan?: ViewPlan, onDrawn?: () => void) =>
     activatedTabs[view] && (treeViews === "tree" || besideTree) ? (
       <React.Suspense fallback={null}>
         <TreeViewTab
@@ -608,6 +630,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             panelScroll.current[view] = whereTheReaderIs(theBoxThatScrollsIt());
             navigate(treeRowHref(rowId));
           }}
+          onDrawn={onDrawn}
+          plan={plan}
           view={view}
           visible={activeTab === view}
         />
@@ -717,6 +741,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               issueKey={issueKey}
               onToolbarChange={handleSpecToolbarChange}
               owner={{ key: issueKey, kind: "issue" }}
+              paragraphsActive={activeTab === "spec"}
               onVersionChange={(version) => {
                 setSpecShowDiff(false);
                 selectDocumentVersion(spec, version);
@@ -748,9 +773,27 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           artifact={drawn.plan}
           isClosed={isClosed}
           issueKey={issueKey}
+          onEditorHandle={(editor) => {
+            planEditor.current = editor;
+          }}
           onVersionChange={selectDocumentVersion}
           tab="plan"
-        />
+          waits={treeViews !== "today" && drawn.plan !== undefined && knownPlan !== drawn.plan.id}
+        >
+          {drawn.plan === undefined || !activatedTabs.plan ? null : (
+            <ServingSteps
+              artifact={drawn.plan}
+              inTree={treeViews !== "today"}
+              issueKey={issueKey}
+              key={drawn.plan.id}
+              onKnown={setKnownPlan}
+            >
+              {(steps, onDrawn) =>
+                treeView("plan", { hrefOf: planStepHref, onOpen: openPlanStep, steps }, onDrawn)
+              }
+            </ServingSteps>
+          )}
+        </RoleDocumentPanel>
         <KeptView
           className="space-y-6"
           id="issue-decisions-panel"
@@ -821,6 +864,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
             owner={{ key: issueKey, kind: "issue" }}
+            paragraphsActive={activeTab === "artifacts"}
             onVersionChange={(version) => {
               setArtifactShowDiff(false);
               selectDocumentVersion(routeDocument, version);

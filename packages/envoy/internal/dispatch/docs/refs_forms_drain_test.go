@@ -239,7 +239,7 @@ func indexWhileTheFormsPassWaits(t *testing.T, database *store.Store, service *S
 	letCommit := sync.OnceFunc(func() { close(commit) })
 	defer letCommit()
 	reached := sync.OnceFunc(func() { close(written) })
-	service.afterBlockIndexWrite = func(string) error {
+	service.afterBlockIndexWrite = func(string, int) error {
 		reached()
 		<-commit
 		return nil
@@ -692,6 +692,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the document: %v", err)
 		}
+		offsets := blockOffsetsOf(blocks)
 		var versionAt time.Time
 		if err := database.Pool.QueryRow(ctx, `
 			select created_at from artifact_versions where artifact_id = $1 and number = $2
@@ -703,7 +704,10 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blockOffsetsOf(blocks), nil, nil, nil)
+		_, err = service.indexRenderedVersion(ctx, tx, renderedVersion{
+			artifactID: document, number: version, at: versionAt, markdown: live, blocks: offsets,
+			tree: versionTree(service.logger, document, live, offsets, nil),
+		})
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}

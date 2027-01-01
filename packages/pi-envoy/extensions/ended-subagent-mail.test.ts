@@ -21,6 +21,7 @@ import {
   createPi,
   onPassClock,
   type PassClock,
+  plainIntervals,
   rowLogSink,
   rowSessionShutdown,
   rowShutdown,
@@ -378,7 +379,7 @@ async function startParent(
     fixture,
     state,
     beat: () => {
-      for (const callback of intervals) callback();
+      for (const callback of [...intervals, ...plainIntervals()]) callback();
     },
     wakes,
     entries,

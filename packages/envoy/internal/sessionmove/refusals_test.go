@@ -58,6 +58,7 @@ func TestARefusalWritesNothing(t *testing.T) {
 		tooOld  = "  sign_in_too_old: the sign-in service does not name the link of its path. Update the service first\n"
 		noRight = "  not_operator: the login of this command may not move a session. Give it the right\n"
 		forged  = "a\nhanded over: native serves ses_moved after 900, change 1"
+		noSide  = "damaged_record: the record's state is neither open nor closed, so nobody can tell the side. The record waits for the command after a restore"
 		noName  = ": a role's name has small letters, digits, _ and -, and the word all stands for every role. Let the session stop following such a topic\n"
 	)
 	rewrite := sessionmove.Command{Rewrite: true}
@@ -108,7 +109,16 @@ func TestARefusalWritesNothing(t *testing.T) {
 		{"the damaged record says unknown, to be written anew", func(w *world) {
 			bare(w)
 			w.damage(`{"v": 1, "state": "unknown", "session": "ses_moved", "since": "2026-03-02T10:02:11Z"}`)
-		}, rewrite, unread("damaged_record: the record says that nobody can tell the side. The record waits for the command after a restore")},
+		}, rewrite, unread(noSide)},
+		{"the damaged record holds a state that this command does not know, to be written anew", func(w *world) {
+			bare(w)
+			w.damage(`{"v": 1, "State" : "paused", "session": "ses_moved"}`)
+		}, rewrite, unread(noSide)},
+		{"the damaged record is cut inside its state, to be written anew", func(w *world) { bare(w); w.damage(`{"v": 1, "state":"unkno`) }, rewrite, unread(noSide)},
+		{"the damaged record's state is no text, to be written anew", func(w *world) {
+			bare(w)
+			w.damage(`{"v": 1, "state": 7, "session": "ses_moved"}`)
+		}, rewrite, unread(noSide)},
 		{"a later version wrote a change of another form, to be written anew", func(w *world) {
 			bare(w)
 			w.damage(fmt.Sprintf(`{"v": %d, "change": [4], "state": 7}`, native.TransferVersion+1))
@@ -206,23 +216,57 @@ func TestADryRunOfAMoveThatCouldStart(t *testing.T) {
 
 func TestADamagedRecordIsWrittenAnew(t *testing.T) {
 	t.Parallel()
-	for _, kept := range []bool{true, false} {
+	for _, tc := range []struct {
+		record                   string
+		consumer, changing, kept bool
+		place                    error
+	}{
+		{record: "{", consumer: true, kept: true},
+		{record: "{", changing: true, kept: true},
+		{record: "{", place: sessionmove.ErrOldEnd, kept: true},
+		{record: `{"v": 1, "state": "closed"}`},
+	} {
 		w := newWorld(t)
-		w.Offered, w.consumer = false, kept
-		w.damage("{")
+		w.Offered, w.consumer, w.changing, w.placeErr = false, tc.consumer, tc.changing, tc.place
+		w.damage(tc.record)
 		out := w.run(context.Background(), sessionmove.Command{Rewrite: true, Check: true})
 		requireText(t, "the dry run", out.Text, "could write the record of ses_moved anew: legacy serves it. Nothing was written.\n")
-		if out.Code != sessionmove.ExitDone || string(w.raw) != "{" {
+		if out.Code != sessionmove.ExitDone || string(w.raw) != tc.record {
 			t.Errorf("the dry run ended with %d and the record %s", out.Code, w.raw)
 		}
 		out = w.run(context.Background(), sessionmove.Command{Rewrite: true})
 		requireText(t, "the rewrite", out.Text, "written anew: legacy serves ses_moved, and its record says so and names no change.\n")
-		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.Change != nil || record.Kept != kept || w.Requests != 0 {
-			t.Errorf("the rewrite ended with %d after %d requests and the record %s", out.Code, w.Requests, w.raw)
+		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.Change != nil || record.Kept != tc.kept || w.Requests != 0 {
+			t.Errorf("%+v: the rewrite ended with %d after %d requests and the record %s", tc, out.Code, w.Requests, w.raw)
 		}
-		w.Offered = true
+		w.Offered, w.changing, w.placeErr = true, false, nil
 		if out = w.run(context.Background(), sessionmove.Command{}); out.Code != sessionmove.ExitDone {
 			t.Errorf("the move after it ended with\n%s", out.Text)
+		}
+	}
+}
+
+func TestAFirstWriteThatIsRefusedSaysWhatTheRecordSaid(t *testing.T) {
+	t.Parallel()
+	const legacy = "refused: legacy serves ses_moved. Nothing was written.\n  no_right: the hub refused the call\n"
+	moved := func(w *world) { w.movedBefore(morning.Add(-oldLogins)) }
+	for _, tc := range []struct {
+		name   string
+		set    func(w *world)
+		answer error
+		want   string
+	}{
+		{"denied, with no record", func(*world) {}, sessionmove.ErrDenied, legacy},
+		{"denied, with the record of a move that ended", moved, sessionmove.ErrDenied, legacy},
+		{"a record that has come since is not returned", func(*world) {}, sessionmove.ErrNotReturned, "refused: the sign-in service says legacy, the record of ses_moved cannot be read. Nothing was written.\n  record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first\n"},
+	} {
+		w := newWorld(t)
+		tc.set(w)
+		w.unwritten = tc.answer
+		out := w.run(context.Background(), sessionmove.Command{})
+		requireText(t, tc.name, out.Text, tc.want)
+		if out.Code != sessionmove.ExitRefused || w.Requests != 0 {
+			t.Errorf("%s: the run ended with %d after %d requests", tc.name, out.Code, w.Requests)
 		}
 	}
 }

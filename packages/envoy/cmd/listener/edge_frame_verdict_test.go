@@ -323,13 +323,18 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	}
 	announcement := []byte(`{"topic":"` + contracts.DispatchServerStartedSubject + `","source":"dispatch","payload":` +
 		mustJSONString(t, `{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`) + `}`)
+	direct := marshalListenerEnvelope(t, personsMessage(t, session, "", own))
 	for _, row := range []struct {
 		name, subject string
 		data          []byte
 		private       string
 		edge, shared  frameVerdict
 	}{
-		{"a person's direct message to its own session", own, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), "PUB", framePasses(), framePasses()},
+		{"a person's direct message to its own session", own, direct, "PUB", framePasses(), framePasses()},
+		{"a person's direct message that a project outside the rights protects", own, protectedBy(t, direct, `["PRIV","PUB"]`), "PUB",
+			frameDrops(withheldProjectNotHeld), frameDrops(withheldPrivateProject)},
+		{"a person's direct message whose list of protecting projects cannot be read", own, protectedBy(t, direct, `"PRIV"`), "PUB",
+			frameDrops(withheldFrameUnread), frameDrops(withheldFrameUnread)},
 		{"a person's direct message on its session's own form under a held project", form, marshalListenerEnvelope(t, personsMessage(t, session, "", form)), "PUB", framePasses(), framePasses()},
 		{"a person's direct message to its own session, its text left out", own,
 			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), withoutText), "PUB", framePasses(), framePasses()},
@@ -368,6 +373,13 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameGivesBack()},
 		{"unread project facts when every private project is named", listedCopy("PRIV"), session,
 			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), framePasses()},
+		{"a protecting project in the rights", listedCopy("PRIV"), session, protectedBy(t, direct, `["PRIV"]`), framePasses()},
+		{"a protecting project outside the rights", listedCopy("PUB"), session, protectedBy(t, direct, `["PRIV","PUB"]`), frameDrops(withheldPrivateProject)},
+		{"a protecting project without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `["PUB"]`), frameGivesBack()},
+		{"an unreadable list of protecting projects with a private project outside the rights", listedCopy("PUB"), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"an unreadable list of protecting projects when every private project is named", listedCopy("PRIV"), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"an unreadable list of protecting projects while no project is private", listedCopy(), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"an unreadable list of protecting projects without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
 		{"a reference whose project cannot yet be judged", newPrivateProjects(nil, logging.New("test")), session,
 			dispatchEventFrame(t, "PRIV", "issue.updated", map[string]any{"blocked_by": []string{"PUB-2"}}, own, ""), frameGivesBack()},
 		{"a reference that can be cut", listedCopy("PUB"), session,

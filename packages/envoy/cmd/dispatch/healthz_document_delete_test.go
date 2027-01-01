@@ -66,7 +66,7 @@ func TestHealthzShowsTheDeleteModeWithoutProjectKeys(t *testing.T) {
 
 	response := httptest.NewRecorder()
 	deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
-	handler := healthzHandler(database, clock.Real(), deadline, natsHealth{}, nil, nil, commit, announcer, nil, issuers{}, nil, flagFile)
+	handler := healthzHandler(database, clock.Real(), deadline, natsHealth{}, nil, nil, commit, announcer, issuers{}, nil, flagFile)
 	handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/healthz", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /healthz returned %d: %s", response.Code, response.Body)

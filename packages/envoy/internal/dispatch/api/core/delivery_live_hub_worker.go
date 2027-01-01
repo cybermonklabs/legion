@@ -313,8 +313,8 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	if err != nil {
 		return nil, err
 	}
+	read.issues, read.ancestors = board.issueKeys(), board.ancestors()
 	computing := time.Now()
-	read.issues = board.issueKeys()
 	body := LegionBoardCompute(board, now)
 	read.times.compute = time.Since(computing)
 	read.times.board = board.times
@@ -532,7 +532,8 @@ func (h *DeliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, 
 func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	sent := h.answerBodyLocked(sub)
 	misses := g.missesLocked(sub.conn, sub.epoch)
-	owed := g.countAnsweredLocked(sub) && misses || sub.needsVerdict
+	countChanged := g.countAnsweredLocked(sub)
+	owed := countChanged && misses || sub.needsVerdict
 	sub.needsVerdict = false
 	if owed && g.known {
 		g.sendFreshnessLocked(sub.conn, misses)

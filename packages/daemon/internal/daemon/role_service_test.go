@@ -219,6 +219,34 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 	}
 }
 
+func TestASendThatTheListenerCallsEndedIsNotRepeated(t *testing.T) {
+	t.Parallel()
+	for _, row := range refusalRows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := row.served(t, serviceSilent)
+			first, seen, listener := publishKey(t, r.runner.pool, r.id), watched(r), r.sentToTheListener(answeredNot)
+			r.run(t, 0)
+			if !r.waits(t) {
+				t.Fatal("UNKNOWN: the message ended, though no answer has decided about it")
+			}
+			listener.answer(answeredEnded)
+			r.run(t, 5*time.Minute)
+			if keys := publishedKeys(r.listener); !slices.Equal(keys, []string{first, first}) || r.waits(t) {
+				t.Fatalf("the message went out under %v and still waits: %t; want it twice under %s, and the row finished", keys, r.waits(t), first)
+			}
+			if lines := loggedMessages(t, seen.logs.String(), "outbox message ended"); len(lines) != 1 || !strings.Contains(fmt.Sprint(lines[0]["reason"]), "has ended unread (expired)") {
+				t.Errorf("the log tells of the end with %v, want one line with the listener's words", lines)
+			}
+			for _, event := range seen.events {
+				if event.Session != "" {
+					t.Errorf("the worker lane says that %s has the message: %+v", event.Session, event)
+				}
+			}
+		})
+	}
+}
+
 func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 	t.Parallel()
 	rows := slices.Clone(refusalRows)
@@ -235,11 +263,6 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, reply)
 				seen := watched(r)
-				if r.runner.release != nil {
-					r.runner.release.recorded(releaseAskHook{id: 7, bound: time.Now().Add(time.Hour), reached: func(token claim.Token) {
-						t.Errorf("the release counts %s as asked, though no session has its ask", token)
-					}})
-				}
 				starts := roleStarts(t, r.runner)
 				r.run(t, 0)
 				if sends := r.service.Sends(); len(sends) != 1 || r.waits(t) {

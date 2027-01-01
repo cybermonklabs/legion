@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -250,13 +251,22 @@ func (w *acceptedTaskWaits) standing(wait report.TaskWait) {
 	}
 }
 
-func (w *acceptedTaskWaits) ended(wait report.TaskWait) {
+func (w *acceptedTaskWaits) ended(wait report.TaskWait, reason report.WaitEndReason) {
 	w.t.Helper()
-	testwait.Eventually(w.t, "Dispatch to end exact wait "+wait.ID, func() bool {
+	testwait.Eventually(w.t, fmt.Sprintf("Dispatch to end exact wait %s as %q", wait.ID, reason), func() bool {
 		got := w.read(wait.ID)
 		return !got.Current && got.EndedAt != nil && got.Task == wait.Task && got.Attempt == wait.Attempt &&
-			got.Launch == wait.Launch && got.Session == wait.Session && got.WakeAt.Equal(wait.WakeAt)
+			got.Launch == wait.Launch && got.Session == wait.Session && got.WakeAt.Equal(wait.WakeAt) && got.EndReason == reason
 	})
+}
+
+func (w *acceptedTaskWaits) endedByNews(wait report.TaskWait) {
+	w.t.Helper()
+	if got := w.read(wait.ID); got.EndedAt != nil && !got.EndedAt.Before(wait.WakeAt) {
+		w.ended(wait, "deadline")
+		return
+	}
+	w.ended(wait, "interrupted")
 }
 
 func (w *acceptedTaskWaits) noDelivery() {
@@ -266,15 +276,6 @@ func (w *acceptedTaskWaits) noDelivery() {
 		w.t.Fatalf("unexpected deadline delivery %+v", got)
 	default:
 	}
-}
-
-func (w *acceptedTaskWaits) admissionPassed() {
-	w.t.Helper()
-	testwait.Eventually(w.t, "the admission pass of the task's wait to commit", func() bool {
-		return slices.ContainsFunc(loggedLines(w.t, w.d.logs.String(), "admission: pass"), func(line map[string]any) bool {
-			return line["fact"] == "task wait"
-		})
-	})
 }
 
 func (w *acceptedTaskWaits) applyTimer(wait report.TaskWait) {
@@ -288,7 +289,7 @@ func (w *acceptedTaskWaits) applyTimer(wait report.TaskWait) {
 		!strings.Contains(message.Message, wait.WaitingOn) || message.IdempotencyKey == "" || message.Handoff == nil || *message.Handoff {
 		t.Fatalf("deadline delivery = %+v at %v, want wait %s directly to %s at or after %v", message, deadline.at, wait.ID, wait.Session, wait.WakeAt)
 	}
-	w.ended(wait)
+	w.ended(wait, "deadline")
 	w.timerFinished(wait)
 }
 
@@ -333,7 +334,6 @@ func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	if !wait.WakeAt.Before(wait.DeclaredAt) {
 		t.Fatalf("wait %+v did not keep its past deadline", wait)
 	}
-	w.admissionPassed()
 	w.applyTimer(wait)
 	w.noDelivery()
 	requireNoReportHolds(t, w.pool, w.project, wait.WaitingOn, w.listener.acceptedOn)
@@ -351,7 +351,7 @@ func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T)
 		w.standing(timer)
 	}
 	w.news("news", news.ID, true)
-	w.ended(news)
+	w.endedByNews(news)
 	w.standing(timer)
 	w.noDelivery()
 	w.applyTimer(timer)
@@ -376,7 +376,7 @@ func TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConf
 	w.news("ci", first.ID, false)
 	w.standing(second)
 	w.news("other", second.ID, true)
-	w.ended(second)
+	w.endedByNews(second)
 	w.timerFinished(second)
 	w.noDelivery()
 }

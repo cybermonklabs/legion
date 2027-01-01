@@ -439,7 +439,7 @@ func TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	}
 }
 
-// The same spelling on a route the prefix layer does not wrap. canonicalizeUUIDPath runs only
+// The same spelling on a route the prefix layer does not wrap. CanonicalizeUUIDPath runs only
 // for the 48 routes whose ID names a kind to resolve, so a handoff's, a broadcast's and a Delivery
 // session group's id still reaches Postgres as written and answers 500 where the canonical
 // spelling answers that route's own refusal. Each pair below is measured over live HTTP: the

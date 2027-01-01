@@ -11,16 +11,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// A legion_stagefault build can hold a wake at its acknowledgement to age the
-// oldest unacknowledged message. JetStream counts InProgress and Ack by stream
-// sequence, so the original delivery can keep and settle a redelivered wake.
-// A hold only takes a wake newer than all those already chosen for acknowledgement.
-// That keeps a pending acknowledgement from settling the wake after the hold starts.
 const holdWakeFault = "hold-wake"
 
 const holdHeartbeatCap = 10 * time.Second
 
-// A nil *wakeHolds acknowledges immediately.
 type wakeHolds struct {
 	file      string
 	clock     Clock
@@ -31,15 +25,11 @@ type wakeHolds struct {
 	readers   map[string]struct{}
 	rejected  *RecentKeys[string]
 
-	mu sync.Mutex
-	// held is the stream sequence that each held consumer holds, by the consumer's durable name.
-	held map[string]uint64
-	// passed is the newest stream sequence of each consumer that the daemon chose to acknowledge,
-	// by the consumer's durable name.
+	mu     sync.Mutex
+	held   map[string]uint64
 	passed map[string]uint64
 }
 
-// heldWake is a message of a consumer: the consumer's durable name and the stream sequence.
 type heldWake struct {
 	consumer string
 	seq      uint64
@@ -49,7 +39,6 @@ func newWakeHolds(spec ConsumerSpec) *wakeHolds {
 	if spec.OwnerFaultsFile == "" {
 		return nil
 	}
-	// The daemon's own wake readers, which normalizedSpec derives from the grant table.
 	readers := make(map[string]struct{}, len(spec.wakeReaders))
 	for _, name := range spec.wakeReaders {
 		readers[name] = struct{}{}
@@ -63,8 +52,6 @@ func newWakeHolds(spec ConsumerSpec) *wakeHolds {
 	}
 }
 
-// The server redelivers held wakes after close unless a keeper already started
-// releasing one when close was called.
 func (h *wakeHolds) close() {
 	if h != nil {
 		h.mu.Lock()

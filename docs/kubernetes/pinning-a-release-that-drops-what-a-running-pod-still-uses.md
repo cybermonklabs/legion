@@ -26,24 +26,20 @@ So before a project takes such a release, have the roles of each issue whose pod
 Move it to `todo` once the project runs the release and the issue's old pod is gone: a pod records the contract of the daemon that makes it, so a pod that the earlier daemon makes is below the new floor again, and the stop that follows the move to `backlog` runs on its own.
 
 An update round replaces a running issue pod only while a role waits for a new one, after a correction of the issue's repository, or when the project's controller asks ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-The orphan sweep publishes one message to each role the round asks, on that role's own topic, which asks the role to push its work, let its subagents and background jobs finish or stop them, push what they made and answer `ready_for_update`.
-The round asks no role that failed and no role whose session the daemon ended, and it does not wait for either ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) says which roles it asks).
-The daemon can end the pod once its roles have answered and stopped their turns and background work, or after the round's bound, `pod_update_grace_minutes` after it opened.
-An unavailable repository cache holds the replacement even past that bound if the new pod needs it.
-A turn still running when the daemon replaces the pod ends with it.
+The round asks no role anything.
+It replaces the pod once nothing holds it, with no time limit: no turn runs, no role has begun a task that is still unfinished, no machine of the issue is deciding something, and no role's last activity report names a subagent or background job that runs.
+A role that the launcher runs holds the pod by its unfinished task as a role that uses the plugin does, and also in a turn until the launcher sends that turn's end.
+While the round is open, a task that a role has not begun waits for the new pod.
+An unavailable repository cache holds the replacement too if the new pod needs it.
 A role's own push is what keeps its work, and work a role did not push before the pod goes is lost with the disk, a failed claim's and a passed-over claim's included, unless the disk is a kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)); an operator who wants such work kept runs [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) before the roll.
 The daemon reads no workspace before the replacement.
-No round looks for work that origin does not hold, and no round keeps a pod because of such work.
+It evicts the pod through the Kubernetes Eviction API with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction; a pod that a disruption budget protects stays until a later sweep's eviction is accepted ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The project's controller opens the same round over one issue's pod with its `legion` tool's `replace_pod` (`POST /legion/v1/issues/pod-update`), under the same limits (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`), and the round runs as one for a waiting role does.
 A deployment may grant the controller the exec into its own project's issue pods, which gives it every role's credentials in them and, under `writer_audience`, the session writer token ([Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod)).
 It may also grant it the delete of its own project's Sandboxes, but a Sandbox delete takes the pod's disk with it, unpushed work included.
-A role whose plugin predates `ready_for_update` still gets a message asking it to push its work and finish its turn.
-The bound ends the daemon's wait for that role's answer.
 After replacement the role resumes in its own session on the new image.
 A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made ([Contract discipline](contract-discipline.md#contract-discipline)).
-A needed cache that is not ready, a refused replacement, or an unreadable pod can hold a round past its role wait bound.
-The round can also wait while the daemon is still deciding a claim, no role has a process in the pod, or claims record two pods.
-The daemon tells the issue's architect of such a round once, and the controller gets no notice of it.
+A refused replacement or an unreadable pod also keeps the round open until a later sweep succeeds.
 
 The daemon-launched controller's pod is in scope for the warning and in no round:
 it has no issue workspace and nothing to push, so `PodDrift` answers nothing for it (`internal/runtime/sandbox/drift.go`).
@@ -79,7 +75,7 @@ The sweep alone decides and tells the round of a pod that a claim of the issue r
 Where no claim records the pod and no round is open over it, no round can open and nobody is told: the start waits until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
 A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is logged once for each wait, with the issue, the round, the limit and what waits on the round, and nobody is told (`logLimitHeldWait`).
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
-a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
+a round's replacement runs this same path, but only once nothing holds the pod: no turn runs, no role has begun a task that is still unfinished, and no role's report names running background work.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:
 one merge patch, so a suspension the API server refuses names nothing and every other annotation of the Sandbox stays.
 Once the named pod is being deleted or is gone, the runtime reports each role recorded in it as displaced.
@@ -480,9 +476,9 @@ The reminder tells a worker whose `handoff_complete` the daemon refuses `HANDOFF
 A check report refused `CHECK_NOT_OPEN` gets one of two answers, and the reminder gives each its own instruction.
 Each answer comes in the route's words (`checkReport`, `packages/daemon/internal/api/handoff.go`) or, when the check changes between the route's read and the fact's transaction, in the engine's (`checkReported`, `packages/daemon/internal/workflow/check.go`).
 When the answer says that the issue has no open production check, the reminder tells that worker to do nothing more for that report.
-When the answer names an open check that opened at another time than the report's `check_opened_at` (for example, a check that a later merge opened), the reminder tells that worker to report again with `check_opened_at` and `look_id` from its newest task of that check's current look, which the answer names, and to do nothing more for that report when it holds no task of that look, since the daemon sends any next task of the check itself.
+When the answer names an open check with a different opening time, the reminder tells the worker to report again only if it already holds the task for the current look named in the answer, using the `check_opened_at` and `look_id` from that task.
 The reminder keys each instruction on what the answer means, not on its words, as `owedReminder`'s doc comment says.
-A worker whose only task is of the check that a later merge replaced holds no task of the open check until the daemon sends it.
+The daemon starts no new production look, so a worker holding only a superseded task stops reporting on that task.
 A check report refused `CHECK_LOOK_NOT_OPEN` gave a look id that is not the id of the current look (`checkReport` and `namesCurrentLook`, `packages/daemon/internal/api/handoff.go`), so the reminder tells that worker to report again with `check_opened_at` and `look_id` from its newest task of the current look that the answer names when that task gives a `look_id` other than the one it gave, and otherwise to do nothing more for that report, since the daemon sends any next task of the check itself.
 A `HANDOFF_ALREADY_RECORDED` answer while the reminder still comes means the daemon keeps the refusal of an earlier completion at the same commit and took none.
 A completion's key holds no handoff record, so a new report makes no new key (another report under the same key is refused `HANDOFF_RETRY_CHANGED`, or answered `HANDOFF_ALREADY_RECORDED` where the daemon refused the first completion and recorded that refusal), and the reminder tells that worker to read its record with `read_record` and the refusal its first completion got, and to tell its architect.
