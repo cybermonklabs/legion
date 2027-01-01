@@ -4,6 +4,7 @@ import type { AgentText } from "../refs/AgentName";
 import type { TextExtent } from "../refs/code-ranges";
 import type { CopiedReference } from "../refs/copy-references";
 import { issueReferenceName } from "../refs/issue-reference-name";
+import { issueKeyPattern } from "../refs/page-routes";
 import { isPartyRoute } from "../refs/party-references";
 import { citedPostName, citesPost } from "../refs/post-citation";
 import { editedName } from "../refs/post-marks";
@@ -122,7 +123,7 @@ export function citedReferences(text: string, extent: TextExtent = {}): string[]
   return [...cited];
 }
 
-const ISSUE_REFERENCE = /^dispatch:\/\/([A-Z][A-Z0-9]*-[1-9][0-9]*)$/u;
+const ISSUE_REFERENCE = new RegExp(`^dispatch://(${issueKeyPattern})$`, "u");
 
 export function knownIssueKeys(names: ReadonlyMap<string, string>): string[] {
   const keys: string[] = [];

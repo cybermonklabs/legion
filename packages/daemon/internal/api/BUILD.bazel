@@ -8,7 +8,7 @@ SETTINGS_TLS_TESTS = [
 
 # keep
 REVIEW_PUBLIC_WRITE_TESTS = [
-    "TestReviewPublicWritePrivateNames",
+    "TestReviewPublicWriteSharedCheck",
     "TestReviewPublicWriteKeepsDestinationAndReplay",
     "TestReviewPublicWriteSetupFailure",
     "TestReviewPublicWriteUsesServingRepository",
@@ -19,7 +19,6 @@ REVIEW_PUBLIC_WRITE_TESTS = [
     "TestReviewPublicWriteCheckerHasNoDaemonCredentials",
     "TestReviewPublicWriteLogsOnlySetupFailures",
     "TestReviewPublicWriteAttemptStartsAfterChecks",
-    "TestReviewPublicWritePrivateAnswerEndsAtItsBound",
 ]
 
 # keep
@@ -100,6 +99,9 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
+        "//packages/contracts:schemas/daemon-state/observed-state.schema.json",  # keep
+        "//packages/contracts:schemas/daemon-state/state.schema.json",  # keep
+        "//packages/contracts:schemas/daemon-state/state-message.schema.json",  # keep
         "//packages/contracts:src/legion-api.ts",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
@@ -110,7 +112,7 @@ go_test(
     deadline = 300,  # keep
     embed = [":api"],
     services = ["postgres"],
-    shards = 9,  # keep
+    shards = 8,  # keep
     tags = [
         "cpu:8",
         "resources:memory:1280",
@@ -171,6 +173,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/lockwaittest",
@@ -180,7 +183,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
-        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )
 
@@ -198,7 +200,6 @@ go_test_part(
     services = ["postgres"],
     tags = ["x86_64"],
     tools = ["jj"],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/leakguard.roleStateBase": "review-role-state"},
 )
 
 # keep

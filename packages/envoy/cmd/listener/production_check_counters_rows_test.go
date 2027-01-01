@@ -255,7 +255,7 @@ func runRecordCounterRows(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, logging.NewWithWriter("test", io.Discard))
+				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, false, logging.NewWithWriter("test", io.Discard))
 				kvchunktest.HeadLayout(t, r.interests, id)
 				entry, err := r.deps.sessions.Get(id)
 				if err != nil {
@@ -474,7 +474,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: id, Title: entry.Title, Capabilities: entry.Capabilities, Topics: []string{}}, nil); err != nil {
+		if err := reconcileKnown(testwait.Context(t), r.known, id, []string{}, entry, false); err != nil {
 			t.Fatal(err)
 		}
 		w := startCounterWindow(t, r)
@@ -544,7 +544,7 @@ func runEdgeCounterRows(t *testing.T) {
 			r.stamp.Advance(time.Minute)
 			switch kind {
 			case "renewal":
-				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, session.SessionEntry{MachineID: "test-machine"}, nil)
+				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, nil, session.SessionEntry{MachineID: "test-machine"}, nil)
 			case "gap_mark_clear":
 				relays.repositoryGapSent(testwait.Context(t), id, mark)
 			default:
@@ -678,7 +678,7 @@ func runCounterZeroRow(t *testing.T) {
 				r.deps.consumers.awaitDeletes(testwait.Context(t))
 			case "edge renewal":
 				hold := &edgeTopicHold{sessionID: id, logger: logging.NewWithWriter("test", io.Discard), checkCounters: r.counters}
-				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, session.SessionEntry{MachineID: "test-machine"}, nil)
+				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, nil, session.SessionEntry{MachineID: "test-machine"}, nil)
 			case "session reap":
 				r.stamp.Advance(time.Minute)
 				if err := r.harness.sessions.Put(id, session.SessionEntry{MachineID: "test-machine"}); err != nil {

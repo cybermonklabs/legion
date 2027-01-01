@@ -18,7 +18,6 @@ export interface ActionsRun {
   readonly runId: number;
   readonly runAttempt: number;
   readonly checkRunId: number;
-  readonly checkRunName: string;
   readonly forged?: boolean;
 }
 
@@ -242,7 +241,6 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
     [...installations.values()].map((id) => [id, fixtureSecret("install")])
   );
   const runs = new Map<string, ActionsRun>();
-  const checkRuns = new Map<string, ActionsRun>();
   const trees = new Map<string, Map<string, string>>();
   const blobs = new Map<string, string>();
   const contents = new Map<string, string>();
@@ -423,19 +421,6 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
             : fixtureAnswer(request, url, { status });
         }
 
-        const checkRun = rest.match(/^check-runs\/(\d+)$/);
-        if (checkRun !== null) {
-          const run = checkRuns.get(`${repository}#${checkRun[1]}`);
-          if (run === undefined) return notFound(`check run ${checkRun[1]}`);
-          return Response.json({
-            id: run.checkRunId,
-            name: run.checkRunName,
-            head_sha: run.sha,
-            status: "in_progress",
-            app: { slug: "github-actions" },
-          });
-        }
-
         const tree = rest.match(/^git\/trees\/([^/]+)$/);
         if (tree !== null) {
           const [sha = "", dir = ""] = decodeURIComponent(tree[1] ?? "").split(":", 2);
@@ -489,7 +474,6 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
       fixtureOnly("mint Actions tokens");
       const requestToken = fixtureSecret("actions");
       runs.set(requestToken, run);
-      checkRuns.set(`${run.repository}#${run.checkRunId}`, run);
       return { requestUrl: `${url}/_actions/token?api-version=2.0`, requestToken };
     },
     setFiles(repository, sha, dir, files): void {

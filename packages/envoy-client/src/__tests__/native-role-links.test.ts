@@ -10,7 +10,9 @@ import { Bench, REVIEWER, rightsTo, SESSION, TESTER } from "../../test/native/hu
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
-import { openRoleMail, RoleLinks, type SignedIn } from "../native/role-links";
+import type { SignedIn } from "../native/mail-connection";
+import { MailLinks } from "../native/mail-links";
+import { openRoleMail } from "../native/mail-open";
 
 for (const failure of ["refused", "hanging", "dropped", "ended"] as const) {
   test(`P14: ${failure} dials are bounded and jitter their pauses for ten minutes`, async () => {
@@ -55,7 +57,7 @@ for (const failure of ["refused", "hanging", "dropped", "ended"] as const) {
 
 test("rule 14: start reports down before the first sign-in", () => {
   const events: string[] = [];
-  const links = new RoleLinks({
+  const links = new MailLinks({
     session: SESSION,
     process: "p1",
     signIn: () => {
@@ -385,7 +387,7 @@ test("rule 14: capabilities describe only the presence actually written", async 
   const clock = new Timeline(0, 20);
   const hub = new MemoryHub(clock);
   let presence = HUB_PRESENCE;
-  const links = new RoleLinks({
+  const links = new MailLinks({
     session: SESSION,
     process: "p1",
     clock,
@@ -526,7 +528,7 @@ for (const next of ["the same rights", "no rights"] as const) {
     const hub = new MemoryHub(clock);
     const words: string[] = [];
     let changed = () => {};
-    const links = new RoleLinks({
+    const links = new MailLinks({
       session: SESSION,
       process: "p1",
       clock,
@@ -594,7 +596,7 @@ test("A10: rights that end inside the word that the old connection is gone bring
   const words: string[] = [];
   const next = Promise.withResolvers<SignedIn>();
   let changed = () => {};
-  const links = new RoleLinks({
+  const links = new MailLinks({
     session: SESSION,
     process: "p1",
     clock,
@@ -660,8 +662,8 @@ test("P14: no line of the log holds what a server sent back", async () => {
   await bench.run(1);
   expect(bench.logged).toEqual([
     "warn: the session has no connection for its roles, and dials again: the server refused the connection (its text is withheld)",
-    "warn: the role connection has an error: the server refused the connection (its text is withheld)",
-    "warn: the role connection has an error: the server refused a permission (its text is withheld)",
+    "warn: the connection has an error: the server refused the connection (its text is withheld)",
+    "warn: the connection has an error: the server refused a permission (its text is withheld)",
     "warn: the answer to a catchup cannot be read: Error (message withheld)",
   ]);
   program.crash();
@@ -670,7 +672,7 @@ test("P14: no line of the log holds what a server sent back", async () => {
 test("P14: an attempt that fails on an open connection closes it", async () => {
   const clock = new Timeline(0, 20);
   const hub = new MemoryHub(clock);
-  const links = new RoleLinks({
+  const links = new MailLinks({
     session: SESSION,
     process: "p1",
     clock,

@@ -1,0 +1,15 @@
+# nats-verify-live-service-source-unread: the live crossing reads only the local name of a service import, so an account that sends onto a live name through an alias passes.
+# package: ./natslayout/verify/
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/first-hold/service-from-serving-under-an-alias
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/service-from-serving-under-an-alias
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1081,7 +1081,7 @@
+ 			}
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			if natsgrant.SubjectsOverlap(i.Subject, live) || natsgrant.SubjectsOverlap(i.LocalSubject(), live) {
++			if natsgrant.SubjectsOverlap(i.LocalSubject(), live) {
+ 				j.refuse(RuleCatchupLiveExport, a.Name, i.Subject, "the service import from %s as %s reaches %s, which crosses only as a stream", i.From, i.LocalSubject(), live)
+ 			}
+ 		}

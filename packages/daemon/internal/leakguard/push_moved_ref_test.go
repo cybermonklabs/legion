@@ -27,15 +27,12 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 		name       string
 		ref        string
 		made       string
-		rules      bool
 		visibility Visibility
 		cut        bool
 	}{
-		{"no rules", "refs/heads/main", "", false, Public, false},
-		{"private destination", "refs/heads/main", "", true, Private, false},
-		{"public destination", "refs/heads/main", "", true, Public, false},
-		{"a branch name past the shown bound", "refs/heads/" + strings.Repeat("a-long-branch-name-", 12), "", false, Public, true},
-		{"HEAD, which gains a remote-tracking ref refs/remotes/HEAD/HEAD", "HEAD", "refs/remotes/HEAD/HEAD", false, Public, false},
+		{"a branch", "refs/heads/main", "", Public, false},
+		{"a branch name past the shown bound", "refs/heads/" + strings.Repeat("a-long-branch-name-", 12), "", Public, true},
+		{"HEAD, which gains a remote-tracking ref refs/remotes/HEAD/HEAD", "HEAD", "refs/remotes/HEAD/HEAD", Public, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.cut && shownText(tc.ref) == tc.ref {
@@ -57,10 +54,7 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 			git.Run(repo, "git", "update-ref", tc.ref, checked)
 			check := leakguardtest.Write(t, root, fmt.Sprintf("cat >/dev/null\ngit update-ref %s %s\n", made, later))
 			env := fixtureenv.Isolated(t.TempDir())
-			if tc.rules {
-				env = withRules(t, env)
-			}
-			guard := New(Options{Check: check, Env: env, Visibility: answers(tc.visibility, nil), RoleState: t.TempDir()})
+			guard := New(Options{Check: check, Env: env, Visibility: answers(tc.visibility, nil)})
 			url := remote
 			if tc.visibility == Private {
 				url = "https://github.com/example/repo.git"

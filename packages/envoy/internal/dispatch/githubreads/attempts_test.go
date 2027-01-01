@@ -20,19 +20,19 @@ func TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues(t *testing.T) {
 		t.Fatalf("an empty record reads %v, %v; want no row", rows, err)
 	}
 
-	cause := "GET https://api.github.com/app/hook/deliveries: status 503: unavailable"
-	if err := attempts.Record(ctx, WebhookRedelivery, false, cause); err != nil {
+	failure := Failure{Kind: NoAnswer, Cause: strings.Repeat("GET https://api.github.com/app/hook/deliveries: status 503: unavailable", CauseLimit)}
+	if err := attempts.Record(ctx, WebhookRedelivery, false, failure); err != nil {
 		t.Fatalf("record the failed attempt: %v", err)
 	}
-	if err := attempts.Record(ctx, CIReconcile, true, ""); err != nil {
+	if err := attempts.Record(ctx, CIReconcile, true, Failure{}); err != nil {
 		t.Fatalf("record the CI reconcile's attempt: %v", err)
 	}
 	failed := readAttempts(t, attempts)
-	if got := failed[WebhookRedelivery]; got.Succeeded || got.Cause != cause || got.At.IsZero() {
-		t.Fatalf("the failed attempt reads %+v, want failed with its cause and a time", got)
+	if got := failed[WebhookRedelivery]; got.Succeeded || got.Cause != failure.Public() || got.At.IsZero() {
+		t.Fatalf("the failed attempt reads %+v, want failed with the sentence of its kind and a time", got)
 	}
 
-	if err := attempts.Record(ctx, WebhookRedelivery, true, "a cause a succeeded attempt does not keep"); err != nil {
+	if err := attempts.Record(ctx, WebhookRedelivery, true, Failure{Cause: "a cause a succeeded attempt does not keep"}); err != nil {
 		t.Fatalf("record the succeeded attempt: %v", err)
 	}
 	newest := readAttempts(t, attempts)
@@ -110,9 +110,6 @@ func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 			}
 		})
 	}
-	if err := NewAttempts(database.Pool).Record(ctx, DeliveryReconcile, false, strings.Repeat("a", CauseLimit)); err != nil {
-		t.Fatalf("record a cause of exactly %d bytes: %v", CauseLimit, err)
-	}
 }
 
 func TestRecordingAGitHubReadAttemptNotifiesItsChannel(t *testing.T) {
@@ -133,13 +130,12 @@ func TestRecordingAGitHubReadAttemptNotifiesItsChannel(t *testing.T) {
 		name      string
 		read      Read
 		succeeded bool
-		cause     string
 	}{
-		{"the first attempt of a read", CIReconcile, false, "GraphQL: status 502"},
-		{"the next attempt of the same read", CIReconcile, true, ""},
-		{"the first attempt of another read", ArchitectureImport, true, ""},
+		{"the first attempt of a read", CIReconcile, false},
+		{"the next attempt of the same read", CIReconcile, true},
+		{"the first attempt of another read", ArchitectureImport, true},
 	} {
-		if err := attempts.Record(ctx, write.read, write.succeeded, write.cause); err != nil {
+		if err := attempts.Record(ctx, write.read, write.succeeded, Failure{}); err != nil {
 			t.Fatalf("%s: record: %v", write.name, err)
 		}
 		notification, err := listener.WaitForNotification(ctx)
