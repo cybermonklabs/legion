@@ -430,7 +430,6 @@ export const idlePriorityWrite: IssuePriorityWrite = {
   pending: false,
   retry: () => undefined,
   shown: issuePriority({ priority: null }),
-  stopped: undefined,
   submit: () => undefined,
 };
 
