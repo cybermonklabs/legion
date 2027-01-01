@@ -46,7 +46,8 @@ type formRun struct {
 	sessions                    []string
 	start                       time.Time
 	end                         *time.Time
-	result, commit              string
+	result, commit, report      string
+	model, startCommit          string
 	pull                        int
 	generation                  int64
 }
@@ -153,7 +154,7 @@ func (f *runsOfBothForms) takeSilent(t *testing.T) {
 	audit := authored("audit", "auditor", "review")
 	audit["repository"], audit["pull_request"] = formRepo, personPull
 	f.silent = formRun{kind: "step", role: "auditor", task: "audit", pull: personPull, generation: 1,
-		sessions: []string{"session-silent"}}
+		sessions: []string{"session-silent"}, startCommit: apitest.NewHeadCommit}
 	apitest.WriteHead(t, f.Database, formRepo, personPull, apitest.NewHeadCommit, "open", f.Issue.Key)
 	apitest.SeedExec(t, f.Database, "the branch a person opened the pull request on", `
 		with named as (
@@ -206,19 +207,26 @@ func (f *runsOfBothForms) seed(t *testing.T, one formCase, hour time.Time) {
 		}
 	}
 	if one.form != olderForm && !one.running {
-		run.commit = run.revision()
+		run.commit, run.report = run.revision(), uuid.NewString()
 	}
 	apitest.SeedSession(t, f.Database, run.session(), project)
 	if one.form != newForm {
 		f.seedNode(t, one, run)
 	}
 	if one.form != olderForm {
+		run.model, run.startCommit = "model-of-the-"+run.role, run.revision()
+		if one.name == "imported step" {
+			run.agent += "-2"
+			run.sessions = append(run.sessions, run.session()+"-2")
+			apitest.SeedSession(t, f.Database, run.session(), project)
+		}
 		f.seedAttempt(t, one, run, project)
 	}
 	if one.passed {
 		ended := run.end.Add(-15 * time.Minute)
 		f.endNode(t, run.id, ended)
-		run.end, run.result, run.commit = &ended, "passed", ""
+		run.end, run.result, run.commit, run.report = &ended, "passed", "", ""
+		run.model, run.startCommit = "", ""
 	}
 	runs[one.name] = run
 }
@@ -287,9 +295,9 @@ func (f *runsOfBothForms) seedAttempt(t *testing.T, one formCase, run formRun, p
 		t.Helper()
 		apitest.SeedExec(t, f.Database, fmt.Sprintf("start %d of the %s", number, one.name), `
 			insert into workflow_run_launches
-				(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, ended_at, retired)
-			values ($1, $2::uuid, $3, $2, 'task', 0, $3, $4, gen_random_uuid(), $5, $6, $7, $8)`,
-			f.Issue.Key, run.id, number, session, run.agent, placement, ended, retired)
+				(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, ended_at, retired, execution_model)
+			values ($1, $2::uuid, $3, $2, 'task', 0, $3, $4, gen_random_uuid(), $5, $6, $7, $8, $9)`,
+			f.Issue.Key, run.id, number, session, run.agent, placement, ended, retired, run.model)
 	}
 	if one.name == "running step" {
 		stopped := run.start.Add(20 * time.Minute)
@@ -297,7 +305,9 @@ func (f *runsOfBothForms) seedAttempt(t *testing.T, one formCase, run formRun, p
 		launch(2, "", nil, false)
 		return
 	}
-	launch(1, run.session(), run.end, false)
+	for i, session := range run.sessions {
+		launch(i+1, session, run.end, i+1 < len(run.sessions))
+	}
 	if run.end == nil {
 		return
 	}
@@ -306,8 +316,13 @@ func (f *runsOfBothForms) seedAttempt(t *testing.T, one formCase, run formRun, p
 		decision = report.TaskFail
 	}
 	apitest.SeedExec(t, f.Database, "the report of the "+one.name, `
-		insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
-		values ($1::uuid, $2, $3::uuid, 1, 'The work.', $5, $4, '{}', $5)`, receipt, f.Issue.Key, run.id, run.revision(), string(decision))
+		with handoff as (
+			insert into handoffs (id, issue_key, phase, version, body, author)
+			select $6::uuid, $2, 'implement', count(*) + 1, '{}', '{"kind":"session","id":"session-of-the-run"}' from handoffs where issue_key = $2
+			returning id
+		)
+		insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, handoff_id)
+		select $1::uuid, $2, $3::uuid, $7, 'The work.', $5, $4, '{}', $5, id from handoff`, receipt, f.Issue.Key, run.id, run.revision(), string(decision), run.report, len(run.sessions))
 	f.seedEvent(t, report.Event, fmt.Sprintf(`{"kind":"session","id":"legion-daemon:%s"}`, f.project()),
 		map[string]any{"receipt": receipt, "run": run.id}, *run.end)
 }

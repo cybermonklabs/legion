@@ -127,7 +127,9 @@ func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 // OverNode gives the one run that a node and the attempt of its id make. The node holds, and the
 // attempt fills what the import left open: the start, the agent with its session, the pull request,
 // the rating, and the end with its result. Where the attempt gives the end, it also gives the commit
-// and the report that the node lacks. The attempt alone names the document of its plan.
+// and the report that the node lacks, and the agent, the session, the model, the first commit and the
+// pull request of the start that ended the run take the place of the node's. The attempt alone names
+// the document of its plan.
 func OverNode(node, attempt StepRead) StepRead {
 	node.Starts = slices.Clone(attempt.Starts)
 	for i := range node.Starts {
@@ -145,6 +147,11 @@ func OverNode(node, attempt StepRead) StepRead {
 	node.EndedAt, node.Returned = attempt.EndedAt, attempt.Returned
 	node.Result = cmp.Or(attempt.Result, node.Result)
 	node.EndCommit, node.Report = cmp.Or(node.EndCommit, attempt.EndCommit), cmp.Or(node.Report, attempt.Report)
+	if attempt.EndedAt != nil || attempt.Result != "" {
+		node.Agent, node.Session = cmp.Or(attempt.Agent, node.Agent), cmp.Or(attempt.Session, node.Session)
+		node.Model, node.StartCommit = cmp.Or(attempt.Model, node.Model), cmp.Or(attempt.StartCommit, node.StartCommit)
+		node.PullRequest = cmp.Or(attempt.PullRequest, node.PullRequest)
+	}
 	return node
 }
 

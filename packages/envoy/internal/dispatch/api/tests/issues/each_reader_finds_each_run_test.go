@@ -30,6 +30,10 @@ type readRun struct {
 	EndedAt    *time.Time `json:"ended_at"`
 	Result     string     `json:"result"`
 	EndCommit  string     `json:"end_commit"`
+	Report     string     `json:"report"`
+
+	Model       string `json:"model"`
+	StartCommit string `json:"start_commit"`
 }
 
 func (f *runsOfBothForms) requireRuns(t *testing.T, where string, read []readRun, want map[string]formRun) {
@@ -60,8 +64,14 @@ func (f *runsOfBothForms) requireRuns(t *testing.T, where string, read []readRun
 			t.Errorf("%s shows the run %q as %s/%s from %v to %v with the result %q, want %s/%s from %v to %v with %q", where, name,
 				got.Kind, got.Role, moment(got.StartedAt), moment(got.EndedAt), got.Result, run.kind, run.role, run.start, moment(run.end), run.result)
 		}
-		if got.EndCommit != run.commit {
-			t.Errorf("%s shows the run %q ended at the commit %q, want %q", where, name, got.EndCommit, run.commit)
+		if got.EndCommit != run.commit || got.Report != run.report {
+			t.Errorf("%s shows the run %q ended at the commit %q with the report %q, want %q and %q", where, name, got.EndCommit, got.Report, run.commit, run.report)
+		}
+		if got.Model != run.model || got.StartCommit != run.startCommit {
+			t.Errorf("%s shows the run %q on the model %q from the commit %q, want %q and %q", where, name, got.Model, got.StartCommit, run.model, run.startCommit)
+		}
+		if name != "silent" && got.Session != "dispatch" && (got.Agent != run.agent || got.Session != run.session()) {
+			t.Errorf("%s shows the run %q by the agent %q in the session %q, want %q and %q", where, name, got.Agent, got.Session, run.agent, run.session())
 		}
 		if run.generation == 0 && got.Generation != nil || run.generation != 0 && (got.Generation == nil || *got.Generation != run.generation) {
 			t.Errorf("%s shows the run %q of the generation %v, want %d, and none for 0", where, name, apitest.AsJSON(t, got.Generation), run.generation)
@@ -127,6 +137,14 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 		}
 		return runs
 	}
+	taken := func(t *testing.T, reader testserver.TourCaller) []readRun {
+		t.Helper()
+		var read struct {
+			Runs []readRun `json:"runs"`
+		}
+		decode(t, get(t, "/api/v2/issues/"+f.Issue.Key+"/runs", reader), &read)
+		return read.Runs
+	}
 	runsRevision := func(t *testing.T) int64 {
 		t.Helper()
 		path := "/api/v2/issues/" + f.Issue.Key + "?include=legion&exclude=artifacts"
@@ -153,6 +171,14 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 					t.Errorf("the list %s counts %d runs for the %s, want %d", path, got, reader.name, len(want))
 				}
 			}
+		}
+	})
+
+	t.Run("runs", func(t *testing.T) {
+		for _, reader := range readers {
+			want := f.seenBy(reader.TourCaller)
+			want["silent"] = f.silent
+			f.requireRuns(t, "the runs for the "+reader.name, taken(t, reader.TourCaller), want)
 		}
 	})
 

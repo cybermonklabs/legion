@@ -685,7 +685,8 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 // page gives the same reader. A positional record that a daemon of a project the reader does not see
 // wrote neither hides the native run that shares its id nor counts, and a record that the reader
 // sees still stands in for its native twin. Both take the end that the record lacks from a twin that
-// the reader sees, and count a run from its first start with a session.
+// the reader sees, with the session of the start that ended, and count a run from its first start with
+// a session.
 func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
@@ -759,7 +760,7 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 	both := map[string]string{
 		check: seen(ownRecord, nil), publicSiblingRun: seen(publicSibling, nil),
 		planning: seen("planning-worker", nil), again: seen("worker-of-the-first-start", nil),
-		openRecord: seen("record-without-an-end", &ended), merged: seen("record-without-a-pull-request", &apitest.StepEnd),
+		openRecord: seen("native-worker", &ended), merged: seen("record-without-a-pull-request", &apitest.StepEnd),
 		unplanned: seen("record-of-a-plan-that-is-gone", nil), replanned: seen("worker-of-the-newer-run", nil),
 	}
 	with := func(more map[string]string) map[string]string {
@@ -785,7 +786,7 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 		want  map[string]string
 	}{
 		{"alice", with(map[string]string{work: seen(privateRecord, nil), privateSiblingRun: seen(privateSibling, nil),
-			borrowed: seen("record-under-the-id-of-a-private-run", &ended)})},
+			borrowed: seen("private-native-worker", &ended)})},
 		{"bob", with(map[string]string{work: seen(hiddenTwinWorker, nil), borrowed: seen("record-under-the-id-of-a-private-run", nil)})},
 	} {
 		t.Run(reader.login, func(t *testing.T) {
