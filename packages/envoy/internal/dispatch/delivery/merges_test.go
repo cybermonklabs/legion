@@ -664,13 +664,12 @@ func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testin
 	}
 }
 
-// A read's walk takes the merged row itself and each joiner by one condition that does not change
-// during the walk (store.RepositoryWalk). A walk that crosses names follows only joiners that carry
-// the id it expects: a joiner without an id under the old name may be a pull request of the
-// repository that took the name, so it lands no merge. A walk that does not cross names follows a
-// joiner without an id under its name, as main does, and one of another id there is refused. Neither
-// reads a merged row it does not take, so a refresh that stored another repository's pull request at
-// the same name and number lends the read nothing. The landed merge carries the id its own row holds.
+// A read's walk takes each joiner by one condition that does not change during the walk
+// (store.RepositoryWalk). A walk that crosses names follows only joiners that carry the id it
+// expects: a joiner without an id under the old name may be a pull request of the repository that
+// took the name, so it lands no merge. A walk that does not cross names follows a joiner without an
+// id under its name, as main does, and one of another id there is refused. The landed merge carries
+// the id its own row holds.
 func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 	t.Parallel()
 	const (
@@ -706,21 +705,6 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 			{Repo: "acme/widgets", Number: 100, PullRepositoryID: other},
 		},
 		wantNumber: 90,
-	}, {
-		name:   "a read that does not cross names reads no merge under another name",
-		source: "acme/widgets-renamed",
-		walk:   store.RepositoryWalk{Source: "acme/widgets", Expected: own},
-		rows:   []PullRequestHead{{Repo: "acme/widgets-renamed", Number: 70, PullRepositoryID: own}},
-	}, {
-		name:   "a read that crosses names reads no merge without an id",
-		source: "acme/widgets",
-		walk:   crosses,
-		rows:   []PullRequestHead{{Repo: "acme/widgets", Number: 70}},
-	}, {
-		name:   "a read that crosses names reads no merge of another id at the name",
-		source: "acme/widgets",
-		walk:   crosses,
-		rows:   []PullRequestHead{{Repo: "acme/widgets", Number: 70, PullRepositoryID: other}},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -742,12 +726,6 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 			if err != nil {
 				t.Fatalf("MergedPullRequestOf(%s, 70): %v", tc.source, err)
 			}
-			if tc.wantNumber == 0 {
-				if found {
-					t.Errorf("a walk %+v read %s#70 as %+v; want no merge: it does not take the row", tc.walk, tc.source, pull)
-				}
-				return
-			}
 			if !found {
 				t.Fatalf("MergedPullRequestOf(%s, 70) found no merge for a walk %+v; want %s#70", tc.source, tc.walk, tc.source)
 			}
@@ -759,6 +737,56 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 			}
 			if pull.OtherName != tc.wantOther {
 				t.Errorf("%s#70 or a pull request it merged through is under another name than the walk's = %t, want %t", tc.source, pull.OtherName, tc.wantOther)
+			}
+		})
+	}
+}
+
+// The exact-row read a results read makes of a row it has just refreshed (MergedPullRequestOf) takes
+// the row itself as the read's walk takes every row (store.WalkTakes), as LandingOf does. A refresh
+// can store a pull request of the repository that took the old name at the name and number of a row
+// the read took, with that repository's id or with none: a read that crosses names reads no merge
+// there. A read that does not cross names reads no merge under another name. A walk with no source
+// takes the row as it is stored.
+func TestAnExactRowReadTakesTheRowAsTheReadsWalkTakesEveryRow(t *testing.T) {
+	t.Parallel()
+	const own, other = int64(41), int64(42)
+	crosses := store.RepositoryWalk{Source: "acme/widgets", Expected: own, Crossed: true}
+	stays := store.RepositoryWalk{Source: "acme/widgets", Expected: own}
+	for _, tc := range []struct {
+		name      string
+		repo      string
+		id        int64
+		walk      store.RepositoryWalk
+		wantFound bool
+	}{
+		{name: "a read that crosses names, a row without an id", repo: "acme/widgets", walk: crosses},
+		{name: "a read that crosses names, a row of another id", repo: "acme/widgets", id: other, walk: crosses},
+		{name: "a read that crosses names, a row of the id under the new name", repo: "acme/widgets-renamed", id: own, walk: crosses, wantFound: true},
+		{name: "a read that does not cross names, a row of the id under the new name", repo: "acme/widgets-renamed", id: own, walk: stays},
+		{name: "a read that does not cross names, a row without an id under its name", repo: "acme/widgets", walk: stays, wantFound: true},
+		{name: "a walk with no source, a row without an id", repo: "acme/widgets", wantFound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			at := mergeTestTime(t, "2026-03-01T10:00:00Z")
+			row := PullRequestHead{
+				Repo: tc.repo, Number: 70, HeadSHA: strings.Repeat("a", 40), HeadRef: "work/70", BaseRef: "main", State: "merged",
+				MergeCommitSHA: fmt.Sprintf("%040d", 70), EventAt: &at, MergedAt: &at, PullRepositoryID: tc.id,
+			}
+			if tc.id > 0 {
+				row.PullRequestID = tc.id*1000 + 70
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+				t.Fatalf("store %s#70: %v", tc.repo, err)
+			}
+			pull, found, err := MergedPullRequestOf(ctx, pool, tc.repo, 70, tc.walk, HeadAnswers{})
+			if err != nil || found != tc.wantFound {
+				t.Fatalf("MergedPullRequestOf(%s, 70) for a walk %+v = %+v, found %t, %v; want found %t", tc.repo, tc.walk, pull, found, err, tc.wantFound)
+			}
+			if found && (pull.Repo != tc.repo || pull.RepositoryID != tc.id) {
+				t.Errorf("MergedPullRequestOf(%s, 70) read %s with the id %d; want %s with the id %d", tc.repo, pull.Repo, pull.RepositoryID, tc.repo, tc.id)
 			}
 		})
 	}
