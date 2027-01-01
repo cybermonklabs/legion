@@ -225,6 +225,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
     After a registration's answer that told a gap, `consumer-delivery.ts` shows no gap without a key on the next frame, however late that frame comes (`gapTold`).
     The first frame after a relay restart can also carry a key that the client has shown and not confirmed yet, and a client shows nothing for such a key.
     The client answers `received` both times, and that settles the gap of the lost topic, also on a frame with a key, so nothing tells it later.
+    The client can pass over the gap in a registration's answer in the same way (`answered`).
+    It shows nothing for a key that it has shown and not confirmed yet.
+    It shows nothing for a gap without a key where its last gap moved it back to the position that it resumes from and no answer without a gap has come since, or where it has just told the session that the stream was made again.
+    The listener takes the gap in that answer for told all the same.
 
   - A wildcard that is left on the consumer covers a topic as the session's row spells it, and not the other form of its subject.
     `notifications.dispatch.*.INFRA-1.*.>` covers `notifications.dispatch.issue.INFRA-1.issue.updated`, and not `notifications.dispatch.issue.INFRA.INFRA-1.issue.updated`.
@@ -2386,7 +2390,8 @@ A registration plans from its listener's copy of the row, which can be behind, s
 Where that read fails, the topic counts as one that the row held.
 A consumer that its server shows past its start can have passed one.
 On a stream with one copy the server shows a consumer that has delivered nothing at its start, however far it has looked, so the listener then asks the stream (`sessionDelivery.mayHavePassed`).
-A message can have gone by where the stream holds one on the topic from the consumer's start on, where it has removed messages from there, and where it gives no answer.
+A message can have gone by where the stream holds one on the topic from the consumer's start on, where its first message is after that start, and where it gives no answer.
+The listener does not see that a message was removed from the middle of the stream, so it does not tell that loss.
 A relay that finds the topic off while the session's path is not known puts nothing back and waits, and its listener owes the gap all the same: another listener can put the topic back before that relay goes on.
 The listener logs a WARN line that names the topics, keeps the owed gap in its memory, and sends the session's next heartbeat to the full path.
 The next answer that tells a gap settles it, whether or not it arrives.
@@ -2666,7 +2671,7 @@ It is wrong in these cases:
 - `between-listeners`: a replacement between the last look of one listener and the first look of the next counts nothing, as when a listener stops, or loses the session, before its restart's create is answered.
   The same holds for one listener that forgot what it had found, as at a bind that reads another holder where there was none (`holder-never-relayed` and `lease-without-binding`, above).
 
-- `session-end`: a replacement between the last look and the end of the session's record, or across that end, counts nothing, unless the listener finds the consumer at its own delete or at the repair after it: another listener's sweep or the server's inactive threshold can take the consumer first; and a delete that comes after that timer has forgotten the session counts nothing, as where more sessions end together than the deletes before it take (`sessionConsumerSweepCap` in each pass), or where each delete of the session until then failed before it read the consumer.
+- `session-end`: a replacement between the last look and the end of the session's record, or across that end, counts nothing, unless the listener finds the consumer at its own delete, or its repair after that delete finds none first: another listener's sweep or the server's inactive threshold can take the consumer first; and a delete that comes after that timer has forgotten the session counts nothing, as where more sessions end together than the deletes before it take (`sessionConsumerSweepCap` in each pass), or where each delete of the session until then failed before it read the consumer.
 
 - `two-between-looks`: two replacements between two looks count as one.
 
@@ -2814,9 +2819,9 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `consumer_limit` (`sessionDelivery.consumerFor`): the stream holds as many consumers as its `max_consumers` allows, answered 503; fault-only
 
-- `path_too_old` (`sessionDelivery.consumerFor`): the session's program takes its mail on the old path alone, and the session moves to another or is on one, answered 409 with the line that says which version to install.
+- `path_too_old` (`sessionDelivery.consumerFor`): the session's program takes its mail on the old path alone, and the session moves to another or is on one, answered 409 with the line that says which version to install. `envoy-agent` tells its agent once, in a message that starts a turn (`internal/beside`, `cutOff`).
 
-- `path_elsewhere` (`sessionDelivery.consumerFor`): the session moves to another path, or is on one, answered 503, so the program tries again.
+- `path_elsewhere` (`sessionDelivery.consumerFor`): the session moves to another path, or is on one, answered 503, so the program tries again. `envoy-agent` tells its agent, as for `path_too_old`, once the session has had no registration for 15 minutes (a move waits up to 12 for the old logins to end).
 
 - `path_unknown` (`sessionDelivery.consumerFor`): which path serves the session is not known now, and the registration asks for something that does not stand yet, answered 503.
   The message names what is missing: the record of the session's moves cannot be read or says unknown, no record names a move that the sign-in service has counted, or that service does not say the path.
