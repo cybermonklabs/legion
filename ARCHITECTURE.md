@@ -93,6 +93,8 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/atefake/ARCHITECTURE.md`: a local Agent Substrate Control service for actor runtime and session owner tests.
 
+- `packages/arch-connect/ARCHITECTURE.md`: a development tool, outside `go.work`, that reads Legion's source at one commit and writes the connections between Legion's programs for a page that draws them.
+
 - Skills, in `skills/`: the skills Legion's agents load, one directory each.
   A skill's front matter names the plugins that ship it in `metadata.plugins` (`pi-envoy`, `pi-cipher`, `pi-dispatch`, `pi-legion`, `claude-envoy`, `claude-code-dispatch`, `claude-code-cipher`, `codex-envoy`, `codex-dispatch` or `codex-cipher`), and `scripts/plugin-skills.ts` reads it for each plugin's pack and build; the links in `packages/claude-envoy/skills/` hold the other skills.
   A skill can ship in more than one plugin, as the Dispatch skills ship in both `@sjawhar/pi-envoy` and `@sjawhar/pi-dispatch`; a Legion pane installs `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, and any other session has the skills of `@sjawhar/pi-envoy`.

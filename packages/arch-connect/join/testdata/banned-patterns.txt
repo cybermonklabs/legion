@@ -1,0 +1,4 @@
+(?i)/(mnt|home)/
+(?i)\b01[0-9a-f]{6}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b
+FixtureAgent
+dispatch://

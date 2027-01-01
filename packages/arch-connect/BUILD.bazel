@@ -1,0 +1,6 @@
+load("//bazel/go:defs.bzl", "all_files")
+
+# gazelle:exclude cmd
+# gazelle:exclude join
+
+all_files()
