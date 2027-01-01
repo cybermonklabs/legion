@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The command `envoy-dispatch graph-copies` is gone. It deleted the rows in which document blocks repeated the project and visibility of their document. No read needs these rows to be gone, so nothing has to run before this release. To delete them in your own database, run `envoy-dispatch graph-copies --delete` from `legion-envoy-v98.1.0`, as that release's guide "Backfills" says. The table `graph_copies_run` stays.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: graph-copies-gone

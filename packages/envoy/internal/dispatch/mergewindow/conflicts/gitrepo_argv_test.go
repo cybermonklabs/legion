@@ -63,7 +63,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			_ = r.storedAncestry(t.Context(), planted, planted2)
 			afterMarker(t, git.calls(t), "merge-base", planted, planted2)
 		}},
-		{"gitrepo.go/execute/-c remote.origin.url", func(t *testing.T) {
+		{"git_runner.go/execute/-c remote.origin.url", func(t *testing.T) {
 			git.refusedBeforeGit(t, slices.Concat(atBase(planted+"/r", sha), atBase("o/"+planted, sha))...)
 		}},
 		{"gitrepo.go/fetchMissing/cat-file -e", func(t *testing.T) {
@@ -86,14 +86,14 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			_, _ = r.precedes(t.Context(), planted, planted2)
 			afterMarker(t, git.calls(t), "merge-base", planted, planted2)
 		}},
-		{"gitrepo.go/forwardMergeOnly/rev-list --no-commit-header", func(t *testing.T) {
+		{"forward_merges.go/forwardMergeOnly/rev-list --no-commit-header", func(t *testing.T) {
 			git.refusedBeforeGit(t, append(atBase("o/r", planted), from, to)...)
 			r := argvClone(t)
 			git.plant(t, plantedAnswer{pattern: "merge-base\x1f--is-ancestor"})
 			_, _ = r.forwardMergeOnly(t.Context(), remote{}, planted2, ForwardMergePair{From: planted, To: other})
 			afterMarker(t, git.calls(t), "rev-list", planted, planted2)
 		}},
-		{"gitrepo.go/forwardMergeOnly/rev-list of what To adds", func(t *testing.T) {
+		{"forward_merges.go/forwardMergeOnly/rev-list of what To adds", func(t *testing.T) {
 			git.refusedBeforeGit(t, append(atBase("o/r", planted), to)...)
 			r := argvClone(t)
 			git.plant(t,
@@ -104,7 +104,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			calls := slices.DeleteFunc(git.calls(t), func(args []string) bool { return slices.Contains(args, "--no-commit-header") })
 			afterMarker(t, calls, "rev-list", planted, planted2)
 		}},
-		{"gitrepo.go/forwardMergeOnly/merge-tree --write-tree", func(t *testing.T) {
+		{"forward_merges.go/forwardMergeOnly/merge-tree --write-tree", func(t *testing.T) {
 			r := argvClone(t)
 			git.plant(t,
 				plantedAnswer{pattern: "merge-base\x1f--is-ancestor"},
@@ -114,7 +114,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			_, _ = r.forwardMergeOnly(t.Context(), remote{}, sha, ForwardMergePair{From: sha, To: other})
 			afterMarker(t, git.calls(t), "merge-tree", planted, planted2)
 		}},
-		{"gitrepo.go/writeRollUp/pack-objects", func(t *testing.T) {
+		{"maintenance.go/writeRollUp/pack-objects", func(t *testing.T) {
 			r := argvClone(t)
 			t.Chdir(t.TempDir())
 			if err := os.Mkdir(planted, 0o700); err != nil {
@@ -127,14 +127,14 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			_, _ = r.writeRollUp(t.Context(), gitRunner{repo: r, dir: r.dir}, planted, []listedPack{pack("pack-" + sha), pack("pack-" + other)})
 			afterMarker(t, git.calls(t), "pack-objects", planted)
 		}},
-		{"gitrepo.go/isAncestor/merge-base --is-ancestor", func(t *testing.T) {
+		{"git_runner.go/isAncestor/merge-base --is-ancestor", func(t *testing.T) {
 			git.refusedBeforeGit(t, from, to, below, head)
 			r := argvClone(t)
 			git.plant(t)
 			_, _ = (&gitRunner{repo: r, dir: r.dir}).isAncestor(t.Context(), planted, planted2)
 			afterMarker(t, git.calls(t), "merge-base", planted, planted2)
 		}},
-		{"gitrepo.go/initBare/init --bare", func(t *testing.T) {
+		{"git_runner.go/initBare/init --bare", func(t *testing.T) {
 			r := argvClone(t)
 			t.Chdir(t.TempDir())
 			if err := os.Mkdir(planted, 0o700); err != nil {
@@ -144,16 +144,16 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			_ = (&gitRunner{repo: r, dir: planted}).initBare(t.Context())
 			afterMarker(t, git.calls(t), "init", planted)
 		}},
-		{"method.go/merge/update-ref", func(t *testing.T) {
+		{"merge_tree.go/merge/update-ref", func(t *testing.T) {
 			r := argvClone(t)
 			git.plant(t, plantedAnswer{pattern: "\x1frefs/heads/"})
 			_, _ = (&gitRunner{repo: r, dir: r.dir, unchanged: true}).merge(t.Context(), nil, "change", planted, "priority", planted2)
 			afterMarker(t, git.calls(t), "update-ref", planted, planted2)
 		}},
-		{"method.go/merge/merge-tree --write-tree", func(t *testing.T) {
+		{"merge_tree.go/merge/merge-tree --write-tree", func(t *testing.T) {
 			git.refusedBeforeGit(t, below)
 		}},
-		{"method.go/squash/commit-tree", func(t *testing.T) {
+		{"merge_tree.go/squash/commit-tree", func(t *testing.T) {
 			r := argvClone(t)
 			git.plant(t)
 			_, _ = (&gitRunner{repo: r, dir: r.dir}).squash(t.Context(), planted, planted2)
@@ -161,14 +161,14 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			afterMarker(t, calls, "commit-tree", planted2)
 			follows(t, calls, "commit-tree", "-p", planted)
 		}},
-		{"method.go/entry/ls-tree", func(t *testing.T) {
+		{"tree_comparison.go/entry/ls-tree", func(t *testing.T) {
 			r := argvClone(t)
 			git.plant(t)
 			c := &comparison{g: &gitRunner{repo: r, dir: r.dir}, entries: make(map[treePath]treeEntry)}
 			_, _ = c.entry(t.Context(), planted, planted2)
 			afterMarker(t, git.calls(t), "ls-tree", planted, planted2)
 		}},
-		{"method.go/unlabelled/cat-file blob", func(t *testing.T) {
+		{"tree_comparison.go/unlabelled/cat-file blob", func(t *testing.T) {
 			r := argvClone(t)
 			git.plant(t)
 			key := treePath{tree: sha, path: "argv.txt"}
@@ -180,25 +180,25 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			_, _ = c.unlabelled(t.Context(), key.tree, key.path)
 			afterMarker(t, git.calls(t), "cat-file", planted)
 		}},
-		{"method.go/readRenames/diff --find-renames", func(t *testing.T) {
+		{"diff_trees.go/readRenames/diff --find-renames", func(t *testing.T) {
 			r := argvClone(t)
 			git.plant(t)
 			_, _ = (&gitRunner{repo: r, dir: r.dir}).readRenames(t.Context(), planted, planted2)
 			afterMarker(t, git.calls(t), "diff", planted, planted2)
 		}},
-		{"method.go/diffTreeRaw/diff-tree", func(t *testing.T) {
+		{"diff_trees.go/diffTreeRaw/diff-tree", func(t *testing.T) {
 			r := argvClone(t)
 			git.plant(t)
 			_, _ = (&gitRunner{repo: r, dir: r.dir}).diffTreeRaw(t.Context(), planted, planted2)
 			afterMarker(t, git.calls(t), "diff-tree", planted, planted2)
 		}},
-		{"method.go/protSummary/merge-base --all", func(t *testing.T) {
+		{"diff_trees.go/protSummary/merge-base --all", func(t *testing.T) {
 			r := argvClone(t)
 			git.plant(t)
 			_, _ = r.protSummary(t.Context(), &gitRunner{repo: r, dir: r.dir}, planted, planted2)
 			afterMarker(t, git.calls(t), "merge-base", planted, planted2)
 		}},
-		{"method.go/compareUnchanged/diff --no-renames", func(t *testing.T) {
+		{"tree_comparison.go/compareUnchanged/diff --no-renames", func(t *testing.T) {
 			r := argvClone(t)
 			git.plant(t)
 			c := &comparison{g: &gitRunner{repo: r, dir: r.dir, unchanged: true}}
