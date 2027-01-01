@@ -34,7 +34,7 @@ throwaway checkout of this branch's commit `4353ab17fa90515cd1c8c244d998642e331d
 pushed here. The converter change is that lane's to land; this branch's
 `packages/daemon/internal/daemon/task_workflow_import.go` is unchanged.
 
-- Patch: `gs://theorem-build-io/results/INFRA-3570/reason-802-converter-820a8556/convert.patch`,
+- Patch: `gs://<build-results-bucket>/results/INFRA-3570/reason-802-converter-820a8556/convert.patch`,
   SHA-256 `59f92eb0799c89dc665fcce6abb0a1d90a03f3c51a621248219ca2e2bea1c059`, verified before applying.
 - Resulting tree: `820a85560b4a8a50a339fb896e201dc208e0befe`, confirmed with `git write-tree`.
 - With it, `TestTheTwoGenerationImportKeepsTheDeliveredEarlierReport` and
