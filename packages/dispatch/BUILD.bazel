@@ -2803,6 +2803,7 @@ e2e_import_closure(
         "e2e/playwright-argv.ts",
         "e2e/psql.ts",
         "e2e/run-server.sh",
+        "e2e/schema-admission.ts",
         "e2e/seed.ts",
         "e2e/verified-identity.ts",
         "package.json",
