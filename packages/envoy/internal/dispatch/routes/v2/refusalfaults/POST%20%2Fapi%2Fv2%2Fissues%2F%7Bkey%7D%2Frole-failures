@@ -1,1 +1,2 @@
 INVALID_BODY agent failure outside its form
+RUN_REPORT_CONFLICT agent failure needs its task launch binding

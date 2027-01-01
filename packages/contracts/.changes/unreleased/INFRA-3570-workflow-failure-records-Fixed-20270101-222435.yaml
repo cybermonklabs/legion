@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The public and internal role-failure requests accept full workflow task keys and an optional
+  launch binding. The event keeps its existing members. For work taken from another issue the
+  task member is an opaque launch reference, and the event omits error detail.
+time: 2027-01-01T22:24:35Z
+custom:
+  Issue: INFRA-3570

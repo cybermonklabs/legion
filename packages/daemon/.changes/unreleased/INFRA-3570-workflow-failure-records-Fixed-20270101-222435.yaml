@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Legion sends the selected task and its launch binding when a worker fails before receiving work
+  or loses its running process. Older Dispatch builds that refuse full task keys no longer cause
+  the daemon to drop those pending failure records.
+time: 2027-01-01T22:24:35Z
+custom:
+  Issue: INFRA-3570

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch records worker failures for the full task keys of its workflows. A daemon can send the
+  retained workflow launch binding to distinguish separate workers at the same claim generation.
+  A team that takes a task from another issue sees an opaque launch reference in its own issue's
+  failure record, not the source task key or error detail. Short task IDs and failures with no
+  assignment still work. A retry returns the original event.
+time: 2027-01-01T22:24:35Z
+custom:
+  Issue: INFRA-3570

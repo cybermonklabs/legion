@@ -12,12 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -260,6 +264,302 @@ func TestOnlyTheIssuesDaemonRecordsAnAgentFailure(t *testing.T) {
 	}
 	if failures := roleFailedEvents(t, handler, issue); len(failures) != 0 {
 		t.Errorf("the events of %s hold %+v after three refused records, want none", issue, failures)
+	}
+}
+
+func selectRoleFailurePlan(t *testing.T, rig testserver.TaskWorkflowRig) *workflowstore.TaskWorkflow {
+	t.Helper()
+	const text = ":::plan_task{#work}\nBuild the first change.\n:::\n\n" +
+		":::plan_task{#more}\nBuild the second change.\n:::\n"
+	plan := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", text)
+	testserver.AwaitSettled(t, rig.Database, plan.ID)
+	apitest.WantStatus(t, "select authored tasks that merge separately",
+		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": plan.ID, "version": 1,
+			"tasks": []map[string]any{
+				{"id": "work", "role": "implementer", "merges": true},
+				{"id": "more", "role": "implementer", "merges": true},
+			},
+		}), http.StatusOK)
+	// The workflow response does not list untaken generated slots that are not ready.
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue.Key)
+	if err != nil {
+		t.Fatalf("read persisted slots for %s: %v", rig.Issue.Key, err)
+	}
+	return workflow
+}
+
+func TestAgentFailuresKeepWorkflowSlotKeys(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	issue := rig.Issue.Key
+	workflow := selectRoleFailurePlan(t, rig)
+	work := apitest.TaskSlotIn(t, *workflow, "work")
+	more := apitest.TaskSlotIn(t, *workflow, "more")
+	retro := workflow.Slot("generated/retro/1/" + work.Key)
+	if work.Key != issue+"/plan-md#work@1" || more.Key != issue+"/plan-md#more@1" || retro == nil {
+		t.Fatalf("the selected plan did not persist the two authored slots and the generated retro: %q, %q, %+v", work.Key, more.Key, retro)
+	}
+
+	other := rig
+	other.Issue = rig.RouteTour.Issue(t)
+	other.Daemon = testserver.OutageByItsDaemon(t, rig.RouteTour, core.LegionProjectOfForTest(other.Issue.Key), nil).As
+	foreign := apitest.TaskSlotIn(t, *selectRoleFailurePlan(t, other), "work")
+
+	const route = "/role-failures"
+	body := func(task, role, kind string) map[string]any {
+		failure := map[string]any{
+			"actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)),
+			"kind":  kind, "role": role, "cause": "provider_error", "launch": 1, "at": "2026-12-01T10:00:00Z",
+		}
+		if task != "" {
+			failure["task"] = task
+		}
+		return failure
+	}
+	t.Run("refused records append no events", func(t *testing.T) {
+		worker := rig.Worker(t, "session-without-daemon-authority")
+		for _, tc := range []struct {
+			name, key string
+			caller    testserver.TourCaller
+			status    int
+			code      string
+		}{
+			{"malformed key", work.Key + "/extra", rig.Daemon, http.StatusBadRequest, "INVALID_BODY"},
+			{"unknown generated slot", "generated/retro/2/" + work.Key, rig.Daemon, http.StatusBadRequest, "INVALID_BODY"},
+			{"another issue's real slot", foreign.Key, rig.Daemon, http.StatusBadRequest, "INVALID_BODY"},
+			{"no credential", work.Key, testserver.TourCaller{}, http.StatusUnauthorized, "NO_IDENTITY"},
+			{"another project's daemon", work.Key, other.Daemon, http.StatusForbidden, "PROJECT_SCOPE"},
+			{"worker claiming to be the daemon", work.Key, worker, http.StatusForbidden, "ACTOR_SESSION_MISMATCH"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				before := issueEventCount(t, rig.Database, issue)
+				answer := rig.Call(t, http.MethodPost, route, tc.caller, body(tc.key, "implementer", "start_failed"))
+				if after := issueEventCount(t, rig.Database, issue); after != before {
+					t.Errorf("refused write of %q changed the issue event count from %d to %d", tc.key, before, after)
+				}
+				apitest.RequireRefused(t, answer, tc.status, tc.code)
+			})
+		}
+	})
+
+	t.Run("authored and generated keys name distinct records", func(t *testing.T) {
+		requests := []map[string]any{
+			body(work.Key, "implementer", "start_failed"),
+			body(more.Key, "implementer", "start_failed"),
+			body(retro.Key, "retro", "process_lost"),
+		}
+		var recorded []roleFailureAnswer
+		for _, sent := range requests {
+			before := issueEventCount(t, rig.Database, issue)
+			answer := rig.Call(t, http.MethodPost, route, rig.Daemon, sent)
+			if answer.Code != http.StatusCreated {
+				t.Errorf("record workflow slot %q: status=%d body=%s; issue event count %d -> %d, want 201",
+					sent["task"], answer.Code, answer.Body.String(), before, issueEventCount(t, rig.Database, issue))
+				continue
+			}
+			got := apitest.DecodeBody[roleFailureAnswer](t, answer)
+			if got.Issue != issue || got.Failure.Task != sent["task"] {
+				t.Errorf("record of %q returned issue %s and task %q; want issue %s and the full key", sent["task"], got.Issue, got.Failure.Task, issue)
+			}
+			recorded = append(recorded, got)
+		}
+		if len(recorded) != len(requests) {
+			return
+		}
+		if recorded[0].EventID == recorded[1].EventID {
+			t.Errorf("two authored slots with the same role, kind and launch share event %d", recorded[0].EventID)
+		}
+
+		before := issueEventCount(t, rig.Database, issue)
+		retry := maps.Clone(requests[0])
+		retry["cause"], retry["at"] = "never_registered", "2026-12-01T10:05:00Z"
+		first := recorded[0]
+		again := recordedRoleFailure(t, rig.Call(t, http.MethodPost, route, rig.Daemon, retry), http.StatusOK, "retry under the same workflow slot")
+		if again.Issue != first.Issue || again.EventID != first.EventID || again.Seq != first.Seq ||
+			!again.CreatedAt.Equal(first.CreatedAt) || !sameRoleFailure(again.Failure, first.Failure) {
+			t.Errorf("retry answered %+v, want the original event %+v", again, first)
+		}
+		if after := issueEventCount(t, rig.Database, issue); after != before {
+			t.Errorf("retry changed the issue event count from %d to %d", before, after)
+		}
+		failures := roleFailedEvents(t, rig.Handler, issue)
+		if len(failures) != len(requests) {
+			t.Fatalf("read %d failure events, want %d: %+v", len(failures), len(requests), failures)
+		}
+		for i, event := range failures {
+			if event.ID != recorded[i].EventID || event.Payload.Task != requests[i]["task"] || !sameRoleFailure(event.Payload, recorded[i].Failure) {
+				t.Errorf("stored event %d holds %+v, want event %d for task %q without any change on retry", event.ID, event.Payload, recorded[i].EventID, requests[i]["task"])
+			}
+		}
+	})
+
+	t.Run("task is still optional", func(t *testing.T) {
+		answer := recordedRoleFailure(t, rig.Call(t, http.MethodPost, route, rig.Daemon, body("", "implementer", "start_failed")),
+			http.StatusCreated, "record without a task after a workflow has been selected")
+		for _, event := range roleFailedEvents(t, rig.Handler, issue) {
+			if event.ID == answer.EventID {
+				if _, set := event.Members["task"]; set {
+					t.Errorf("event %d holds a task although the daemon omitted it", event.ID)
+				}
+				return
+			}
+		}
+		t.Errorf("the issue holds no record of the failure without a task: event %d", answer.EventID)
+	})
+
+	t.Run("delayed record after an ordinary close", func(t *testing.T) {
+		if closed := apitest.ChangeIssue(t, other.Handler, other.Issue.Key, map[string]any{"status": "done"}, "alice"); closed.Status != "done" {
+			t.Fatalf("ordinary close returned %q, want done", closed.Status)
+		}
+		late := body(foreign.Key, "implementer", "start_failed")
+		late["actor"] = apitest.DaemonSessionOf(core.LegionProjectOfForTest(other.Issue.Key))
+		answer := recordedRoleFailure(t, other.Call(t, http.MethodPost, route, other.Daemon, late), http.StatusCreated, "record for a persisted slot after close")
+		if failures := roleFailedEvents(t, other.Handler, other.Issue.Key); len(failures) != 1 ||
+			failures[0].ID != answer.EventID || failures[0].Payload.Task != foreign.Key {
+			t.Errorf("the closed issue holds %+v, want one failure for %q", failures, foreign.Key)
+		}
+	})
+}
+
+func taskFailureBody(issue, task, binding string) map[string]any {
+	body := map[string]any{
+		"actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)),
+		"kind":  "process_lost", "role": "implementer", "task": task,
+		"cause": "died", "launch": 1, "at": "2026-12-31T10:00:00Z",
+	}
+	if binding != "" {
+		body["task_binding"] = binding
+	}
+	return body
+}
+
+func TestLocalTaskFailureBindingDistinguishesSuccessorClaims(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	const task = "default/work"
+	team := uuid.NewString()
+	first := rig.Take(t, "work", team)
+	binding := rig.Confirm(t, first, team, rig.Worker(t, "session-failed-first"))
+	a := taskFailureBody(rig.Issue.Key, task, binding)
+	firstEvent := recordedRoleFailure(t, rig.Call(t, http.MethodPost, "/role-failures", rig.Daemon, a), http.StatusCreated, "record the first attempt's process loss")
+	closed := apitest.DecodeBody[struct {
+		ID string `json:"release_id"`
+	}](t, apitest.WantStatus(t, "close the first task attempt",
+		rig.Call(t, http.MethodPost, "/tasks/work/release/close", rig.Daemon, map[string]any{"team_run": team, "attempt": first}), http.StatusOK))
+	apitest.WantStatus(t, "reopen the slot after proof of the first launch's end",
+		rig.Call(t, http.MethodPost, "/tasks/work/release/open", rig.Daemon, map[string]any{
+			"team_run": team, "release_id": closed.ID,
+			"ended": []map[string]any{{"attempt": first, "number": 1, "binding_id": binding}},
+		}), http.StatusOK)
+	next := rig.Take(t, "work", team)
+	if next == first {
+		t.Fatal("release did not create a successor attempt")
+	}
+	b := taskFailureBody(rig.Issue.Key, task, rig.Confirm(t, next, team, rig.Worker(t, "session-failed-second")))
+	secondEvent := recordedRoleFailure(t, rig.Call(t, http.MethodPost, "/role-failures", rig.Daemon, b), http.StatusCreated, "record the successor attempt's process loss at the same claim generation")
+	if firstEvent.EventID == secondEvent.EventID {
+		t.Fatal("distinct local bindings at one claim generation returned the same event")
+	}
+	for i, request := range []map[string]any{a, b} {
+		want := []roleFailureAnswer{firstEvent, secondEvent}[i]
+		got := recordedRoleFailure(t, rig.Call(t, http.MethodPost, "/role-failures", rig.Daemon, request), http.StatusOK, "replay the exact historical launch")
+		if got.EventID != want.EventID || got.Failure.Task != task {
+			t.Fatalf("retry got event %d with task %q; want %d with %q", got.EventID, got.Failure.Task, want.EventID, task)
+		}
+	}
+	if events := roleFailedEvents(t, rig.Handler, rig.Issue.Key); len(events) != 2 {
+		t.Fatalf("two local failures after replay yielded %d events, want 2", len(events))
+	}
+}
+
+func TestOutsideTaskFailuresSeparateTheirSourcesWithoutDisclosingThem(t *testing.T) {
+	t.Parallel()
+	source, taker, team, take := testserver.ManualOutsideTask(t)
+	dest := taker.Issue.Key
+	other, _ := testserver.ActiveTaskTeam(t, source.RouteTour)
+	confirm := func(source testserver.TaskWorkflowRig, attempt, worker string) string {
+		t.Helper()
+		binding := uuid.NewString()
+		apitest.WantStatus(t, "confirm the source task under the taking team",
+			source.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", taker.Daemon, map[string]any{
+				"team_run": team, "session": taker.Worker(t, worker).Token, "binding_id": binding,
+				"readiness_revision": source.LaunchRevision(t, attempt),
+			}), http.StatusOK)
+		return binding
+	}
+	const task = "default/work"
+	first := confirm(source, take(), "session-outside-loss-first")
+	legacy := taskFailureBody(dest, task, "")
+	legacy["detail"] = "The source " + source.Issue.Key + " has confidential task text."
+	post := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return taker.Call(t, http.MethodPost, "/role-failures", taker.Daemon, body)
+	}
+	a := recordedRoleFailure(t, post(legacy), http.StatusCreated, "recover the unique old outside record")
+
+	secondSource := source
+	secondSource.Issue = source.RouteTour.Issue(t)
+	secondSource.Daemon = testserver.OutageByItsDaemon(t, source.RouteTour, core.LegionProjectOfForTest(secondSource.Issue.Key), nil).As
+	secondSource.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(secondSource.Issue.Key), "acme/source")
+	apitest.SetIssueStatus(t, source.Handler, secondSource.Issue.Key, "backlog")
+	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take an independent source's slot of the same name",
+		secondSource.Call(t, http.MethodPost, "/tasks/work/take", taker.Daemon,
+			apitest.OutsideTaskTakeBody(dest, team, secondSource.Revision(t, "work"), "acme/source", "implementer")), http.StatusOK))
+	second := confirm(secondSource, grant.Attempt, "session-outside-loss-second")
+	apitest.RequireRefused(t, post(legacy), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	wrongTeam := taskFailureBody(other.Issue.Key, task, first)
+	apitest.RequireRefused(t, other.Call(t, http.MethodPost, "/role-failures", other.Daemon, wrongTeam), http.StatusBadRequest, "INVALID_BODY")
+	unknown := taskFailureBody(dest, task, uuid.NewString())
+	apitest.RequireRefused(t, post(unknown), http.StatusBadRequest, "INVALID_BODY")
+	alienTask := taskFailureBody(dest, "default/unrelated", first)
+	apitest.RequireRefused(t, post(alienTask), http.StatusBadRequest, "INVALID_BODY")
+
+	b := recordedRoleFailure(t, post(taskFailureBody(dest, task, second)), http.StatusCreated, "record the other source's first loss")
+	if a.EventID == b.EventID {
+		t.Fatal("failures on separate source tasks collapsed")
+	}
+	for i, binding := range []string{first, second} {
+		want := []roleFailureAnswer{a, b}[i]
+		body := taskFailureBody(dest, task, binding)
+		body["detail"] = legacy["detail"]
+		got := recordedRoleFailure(t, post(body), http.StatusOK, "replay the exact outside launch")
+		if got.EventID != want.EventID || got.Failure.Task != "urn:uuid:"+binding || got.Failure.Detail != "" {
+			t.Fatalf("outside retry returned %+v, want original event %d with just the binding", got, want.EventID)
+		}
+	}
+	for _, origin := range []testserver.TaskWorkflowRig{source, secondSource} {
+		testserver.MakeProjectPrivate(t, origin.Database, *api.ServerDepsForTest(origin.Served), core.LegionProjectOfForTest(origin.Issue.Key))
+	}
+
+	reader := taker.Worker(t, "session-failure-destination-reader")
+	for _, origin := range []testserver.TaskWorkflowRig{source, secondSource} {
+		if got := origin.Call(t, http.MethodGet, "/events", reader, nil); got.Code == http.StatusOK {
+			t.Fatalf("the destination reader can read a source issue: %s", got.Body.String())
+		}
+	}
+	view := apitest.DecodeBody[core.Page[core.ScopedEvent]](t, apitest.WantStatus(t, "read the destination issue only",
+		taker.Call(t, http.MethodGet, "/events", reader, nil), http.StatusOK))
+	events := 0
+	for _, event := range view.Items {
+		if event.Type != model.IssueRoleFailedEventType {
+			continue
+		}
+		events++
+		payload, err := json.Marshal(event.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(payload), "urn:uuid:") || strings.Contains(string(payload), source.Issue.Key) ||
+			strings.Contains(string(payload), secondSource.Issue.Key) || strings.Contains(string(payload), task) ||
+			strings.Contains(string(payload), "confidential task text") || strings.Contains(string(payload), `"task_binding"`) {
+			t.Fatalf("destination-only event %d exposed the source or failed to identify the launch: %s", event.ID, payload)
+		}
+	}
+	if events != 2 {
+		t.Fatalf("the destination reader saw %d failure events, want both originals and no rejected writes or retries", events)
 	}
 }
 

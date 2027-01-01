@@ -76,7 +76,8 @@ var RoleFailureKinds = []string{RoleFailureStartFailed, RoleFailureProcessLost}
 // issue's role, as the issue's Legion daemon recorded it. Launch is the daemon's number of the
 // launch that failed, and At the time the daemon saw the failure. Task, Session and Detail are left
 // out where the failure names none. A reader's frame holds Session as "" where the reader may not
-// see that session. One issue holds one such event for each role, task, launch and kind.
+// see that session. For a task taken from another issue, Task is the binding's opaque UUID URN
+// and Detail is absent. A known workflow binding also distinguishes separate local failures.
 type IssueRoleFailedEventPayload struct {
 	Key     string    `json:"key"`
 	Kind    string    `json:"kind"`

@@ -12,18 +12,18 @@ const (
 	RoleFailureProcessLost = "process_lost"
 )
 
-// RoleFailure is one failed start or one lost process of a launch of a role of the row's issue, for the
-// issue's record in Dispatch. Dispatch keeps one event for each role, task, launch and kind, so a row that
-// runs again adds nothing.
+// RoleFailure records a failed start or a lost process on the executing issue. The task binding
+// lets Dispatch distinguish workers whose claims use the same launch number.
 type RoleFailure struct {
-	Kind    string     `json:"kind"`
-	Role    claim.Role `json:"role"`
-	Task    string     `json:"task,omitempty"`
-	Session string     `json:"session,omitempty"`
-	Cause   string     `json:"cause"`
-	Detail  string     `json:"detail,omitempty"`
-	Launch  uint64     `json:"launch"`
-	At      time.Time  `json:"at"`
+	Kind        string     `json:"kind"`
+	Role        claim.Role `json:"role"`
+	Task        string     `json:"task,omitempty"`
+	TaskBinding string     `json:"task_binding,omitempty"`
+	Session     string     `json:"session,omitempty"`
+	Cause       string     `json:"cause"`
+	Detail      string     `json:"detail,omitempty"`
+	Launch      uint64     `json:"launch"`
+	At          time.Time  `json:"at"`
 }
 
 func (RoleFailure) OutboxKind() OutboxKind { return OutboxKindRoleFailure }
