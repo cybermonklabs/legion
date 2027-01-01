@@ -164,6 +164,7 @@ document_edit_notices delivery | the notice, still to be sent, that a person cha
 document_indexed_versions duty | every version of a document whose blocks the block index has recorded
 document_scope_questions duty | the questions of a document that its comments and asks were last linked against | nearest document_block_versions: a save locks that row first, so it would wait for the worker
 document_search view | the words of a document's newest version, in the form of the first word search | from artifact_versions
+document_version_totals view | how many elements, nodes and table cells the newest text of a document makes that was read back as the document | from artifact_versions, doc_updates | nearest artifact_versions: a version's row never changes, and this one moves along where a comment's mark changes the document and leaves its text
 dpop_proofs event | the signed proofs that were used once and may not be used again
 duty_holds duty | which process does a piece of work that only one may do, and until when
 duty_lease_generations duty | a number for each piece of work that only one process may do, which rises with each new holder, so that an old holder's write is refused
@@ -259,6 +260,7 @@ meaning_vectors_repeat_queue duty | the documents and comments for which it has 
 meaning_vectors_residency observation | which parts of the meaning search the database has in memory
 meaning_vectors_residency_epochs observation | the start of the database server to which the readings in meaning_vectors_residency belong
 meaning_vectors_stale_sweep duty | how far the deletion of meaning numbers that an older build left is | until that deletion is done in every database, then INFRA-10507 deletes it
+merge_bot_build_journal event | each step of a merge bot test on the build service: its jobs, their end, refusals and the result | nearest merge_bot_staging_pushes: it has one row for each push, and one push starts several jobs with many steps
 merge_bot_groups judgement | each group of pull requests that the merge bot put together to test, and why it left others out
 merge_bot_judgements duty | the merge bot's place in judging each repository, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_marks duty | the merge bot's place in each of its kinds of work on a repository
@@ -278,6 +280,7 @@ merge_bot_staging_left event | each pull request that left a test commit, or tha
 merge_bot_staging_prefixes view | the first pull requests of each test commit, to find one that begins alike | from merge_bot_stagings | until its values are compared with merge_bot_stagings, then INFRA-10022 deletes it
 merge_bot_staging_pushes event | each push of a test commit to GitHub
 merge_bot_stagings event | each commit that the merge bot built from a group to test it, and how the test ended
+merge_bot_target_report_chunks observation | the parts of the report that the build service sends on the tests of a test commit | nearest merge_bot_build_journal: it keeps only the digest of the accepted report, not its content
 merge_bot_tells event | that the merge bot told an issue why its pull request left a test commit, or why the test gave no decision
 merge_bot_tree_checks judgement | whether the files of a commit were tested already, so that its checks may pass without a new run | until no running release reads it, then INFRA-10507 deletes it
 merge_bot_tree_claims duty | when the merge bot last looked for tested files, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
@@ -424,7 +427,7 @@ server_process_search_upkeep actor | the processes that know the new upkeep of t
 server_process_session_recording actor | whether a process records each use of an agent session | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_process_version_forms actor | which short forms of older versions a process can read | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_processes actor | the server processes that run: build, start, last sign of life and what each can do
-session_history_complete duty | from which time on every person who used a session was recorded
+session_history_complete duty | from which time on every person who used a session was recorded | until no running build reads it, then INFRA-10019 deletes it
 session_moves duty | each move of a session from one machine to another that is reserved or done
 session_owners link | each person whose broker token proved a session, and since when; the newest one is its owner
 session_projects view | the projects in which an act of a session was recorded | from events, artifacts, issue_sessions
@@ -437,7 +440,7 @@ spec_check_run_reads event | each CI run that was read for results of the specif
 spec_sources setting | the repositories whose specification is read | until no running build reads it, then INFRA-10507 deletes it
 suggestion_outcome_cursor duty | how far in the event log it is judged whether authors took their hints
 task_progress_owed duty | the issues whose count of done tasks has to be made again
-task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error
+task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error | until no running release asks it, then INFRA-7175 deletes it
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples

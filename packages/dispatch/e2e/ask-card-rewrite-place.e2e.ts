@@ -49,7 +49,7 @@ const REWRITTEN_PARAGRAPHS = [
   "So the choice is this: should the flip audit run before the ledger moves, or should the move go first and the audit check it once the export lets go of its lock? The second way keeps the export on its schedule, but it lets a bad move stand until the audit reaches that row, which on a busy night can be the next morning.",
 ] as const;
 
-const VIEWPORT = { height: 900, width: 1440 };
+const VIEWPORT = { height: 900, width: 1360 };
 const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
 const STEP_PX = 16;
 const STILL_PX = 1;

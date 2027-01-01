@@ -12,6 +12,7 @@ import {
   type SearchResult,
   type SearchResultsPage,
   type SearchResultsPageAbsentAs,
+  searchWordsLeftOutNotice,
   snippetText,
 } from "@legion/contracts";
 import { actorText, deletedMark, withEditedMark } from "./actor-text";
@@ -180,10 +181,12 @@ export function searchAnswer(
         ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
         : undefined;
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
+  const wordsLeftOut = search.query?.words_left_out ?? 0;
   const notes = [
     ...(degraded === undefined ? [] : [degraded]),
     ...(rerankNotice === undefined ? [] : [rerankNotice]),
     ...(broadened === undefined ? [] : [broadened]),
+    ...(wordsLeftOut === 0 ? [] : [searchWordsLeftOutNotice(wordsLeftOut)]),
   ];
   const details = {
     query,
@@ -196,6 +199,7 @@ export function searchAnswer(
     ...(degraded === undefined ? {} : { degraded: search.degraded }),
     ...(rerankNotice === undefined ? {} : { rerank_fallback: rerankFallback }),
     ...(broadened === undefined ? {} : { broadened: true }),
+    ...(wordsLeftOut === 0 ? {} : { words_left_out: wordsLeftOut }),
   };
   if (count === 0) {
     return {

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -32,16 +31,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
-	backlogLimit     = 1000
-	reconnectBase    = 200 * time.Millisecond
-	reconnectCap     = 5 * time.Second
-	DefaultGrace     = 5 * time.Second
-	DefaultStopGrace = 10 * time.Second
+	backlogLimit  = 1000
+	reconnectBase = 200 * time.Millisecond
+	reconnectCap  = 5 * time.Second
+	// DefaultGrace is how long the wrapped process has between its SIGTERM and its SIGKILL. Oh My Pi
+	// ends on SIGTERM within its cleanup pass of 10 s, which waits up to 7 s for its queued session
+	// writes and then names what it could not store; the 2 s beyond let it end by itself in a loaded pod.
+	DefaultGrace     = 12 * time.Second
+	DefaultStopGrace = 20 * time.Second
 	DrainTimeout     = time.Second
 	MinWarmUpDrain   = 3 * time.Second
 	MinStopGrace     = DefaultGrace + DrainTimeout + MinWarmUpDrain
@@ -75,6 +78,7 @@ func (realClock) WithTimeout(ctx context.Context, d time.Duration) (context.Cont
 
 type Config struct {
 	Network, Address  string
+	StreamCAFile      string
 	BootToken         string
 	SessionEvidenceID string
 	ResumedSession    string
@@ -94,7 +98,11 @@ type Config struct {
 }
 
 func Run(ctx context.Context, cfg Config) (int, error) {
-	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	dial, err := transport.NewDial(cfg.Network, cfg.StreamCAFile)
+	if err != nil {
+		return 1, err
+	}
+	s := &shim{cfg: cfg, dial: dial, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
 	s.totals.unavailable = shimwire.EnvValue(cfg.Env, runtime.CodexThreadFileVariable) != ""
 	if s.clock == nil {
 		s.clock = realClock{}
@@ -142,6 +150,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 type shim struct {
 	cfg             Config
+	dial            transport.Dial
 	clock           Clock
 	grace           time.Duration
 	stopGrace       time.Duration
@@ -242,8 +251,7 @@ func (s *shim) connect() (acked bool, err error) {
 		s.finish(1, err)
 		return false, err
 	}
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(s.loop, s.cfg.Network, s.cfg.Address)
+	conn, err := s.dial(s.loop, s.cfg.Address)
 	if err != nil {
 		return false, err
 	}
@@ -368,10 +376,12 @@ func (s *shim) checkTaskDelivery(prompt shimwire.Prompt) error {
 		BootCaller: claim.BootCaller{BootToken: s.cfg.BootToken},
 		Generation: generation, DeliveryID: prompt.DeliveryID, TaskLaunch: *prompt.TaskLaunch,
 	}
-	ctx, cancel := s.clock.WithTimeout(s.commands, DefaultGrace)
+	ctx, cancel := s.clock.WithTimeout(s.commands, taskDeliveryCheckBound)
 	defer cancel()
 	return request.Check(ctx, http.DefaultClient, shimwire.EnvValue(s.cfg.Env, "LEGION_DAEMON_URL"))
 }
+
+const taskDeliveryCheckBound = 5 * time.Second
 
 func frameType(line []byte) string {
 	var head struct {

@@ -186,18 +186,22 @@ func TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery(t *testing
 			work.merged(t, f)
 			f.ReportFor(t, mergeAttempt, mergeBinding, mergeWorker, report.Facts{Summary: "Merged the accepted change", Commit: work.head,
 				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: work.pull, MergeCommit: work.merge}})
-			merged := f.Workflow(t)
-			if attempt := apitest.TaskAttemptIn(t, merged, implemented); !attempt.Delivered {
-				t.Fatalf("the fixed plan did not deliver its accepted work: %+v", attempt)
+			merged, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, slot := range merged.Tasks {
-				if slot.Serves != nil && slot.Ready && slot.Role != "merger" {
+			if attempt := apitest.TaskAttemptIn(t, *merged, implemented); !attempt.Delivered || merged.AttemptDeliveryMerge(&attempt) != work.merge {
+				t.Fatalf("the fixed plan did not deliver its accepted work at %s: %+v", work.merge, attempt)
+			}
+			for _, slot := range merged.VisibleTaskSlots(false) {
+				if slot.Role == "tester" || strings.HasPrefix(slot.Key, "generated/production/") {
+					t.Fatalf("the fixed plan offered a tester at its protected merge: %+v", slot)
+				}
+				if slot.Serves != nil && slot.Ready && slot.Role == "retro" {
 					attempt := testserver.TakeGeneratedRolesTask(t, f, slot)
-					worker := f.Worker(t, "session-after-merge-"+slot.Role)
+					worker := f.Worker(t, "session-after-merge-retro")
 					binding := work.confirm(t, f, attempt, worker, work.head)
-					if slot.Role == "retro" {
-						f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Reviewed how the plan ran"})
-					}
+					f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Reviewed how the plan ran"})
 				}
 			}
 			read := func() string {
@@ -240,7 +244,7 @@ func TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery(t *testing
 			}
 			added := append(slices.Clone(tasks), map[string]any{"id": "check-delivery", "role": "tester", "needs": []string{"acceptance"},
 				"text": "Run the deployed health check."})
-			apitest.ExpectRefusal(t, "add a task for the deployed check", put(added), http.StatusBadRequest, apicode.PlanInput.Name(), "allows only the default work task's text to change")
+			apitest.RequireRefused(t, put(added), http.StatusBadRequest, apicode.PlanInput.Name(), "allows only the default work task's text to change")
 			requireSameLaunches("refusing the check task")
 			testserver.WantCloseRefused(t, closing.Close(t, closing.Daemon, uuid.NewString(), closing.Revision(t)), apicode.CloseCheckPending, "k1")
 
