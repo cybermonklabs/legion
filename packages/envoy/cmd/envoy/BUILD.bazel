@@ -309,6 +309,7 @@ go_test(
         "@com_github_gowebpki_jcs//:jcs",
         "@com_github_rogpeppe_go_internal//testscript",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_cobra//doc",
     ] + select({
         "@rules_go//go/platform:android": [
