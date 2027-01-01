@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BrowserRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { useBackToTheRow } from "./back-to-the-row";
 
@@ -9,7 +9,30 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-function Rows({ ids, selected }: { readonly ids: readonly string[]; readonly selected?: string }) {
+function LateRows({ ids }: { readonly ids: readonly string[] }) {
+  const [drawn, setDrawn] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setDrawn(true), 30);
+    return () => clearTimeout(timer);
+  }, []);
+  return drawn
+    ? ids.map((id) => (
+        <li data-inbox-row={id} key={id} tabIndex={-1}>
+          {id}
+        </li>
+      ))
+    : null;
+}
+
+function Rows({
+  ids,
+  late = false,
+  selected,
+}: {
+  readonly ids: readonly string[];
+  readonly late?: boolean;
+  readonly selected?: string;
+}) {
   const list = useRef<HTMLUListElement>(null);
   const navigate = useNavigate();
   useBackToTheRow(() => list.current, true);
@@ -19,7 +42,8 @@ function Rows({ ids, selected }: { readonly ids: readonly string[]; readonly sel
         Leave
       </button>
       <ul ref={list}>
-        {ids.map((id) => (
+        {late ? <LateRows ids={ids} /> : null}
+        {(late ? [] : ids).map((id) => (
           <li
             data-inbox-row={id}
             data-inbox-selected={id === selected ? "true" : undefined}
@@ -46,11 +70,11 @@ function Elsewhere() {
   );
 }
 
-function drawList(ids: readonly string[], selected?: string) {
+function drawList(ids: readonly string[], selected?: string, late = false) {
   return render(
     <BrowserRouter>
       <Routes>
-        <Route element={<Rows ids={ids} selected={selected} />} path="/" />
+        <Route element={<Rows ids={ids} late={late} selected={selected} />} path="/" />
         <Route element={<Elsewhere />} path="/elsewhere" />
       </Routes>
     </BrowserRouter>
@@ -129,4 +153,12 @@ test("a list drawn again on the same entry with no Back leaves the focus where i
   drawn.unmount();
   drawList(["a", "b"]);
   expect(document.activeElement).not.toBe(screen.getByText("b"));
+});
+
+test("Back to a list that draws its rows a moment later still gives the focus to the row the reader left", async () => {
+  drawList(["a", "b", "c"], undefined, true);
+  await screen.findByText("b");
+  await leaveFrom("b");
+  await back();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByText("b")));
 });

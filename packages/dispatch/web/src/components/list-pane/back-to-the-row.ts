@@ -104,38 +104,43 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
   }, []);
   useLayoutEffect(() => {
     if (!shown || entry.navigationType !== "POP" || traversals === placedAfter) return;
-    const kept = keptRows.get(entry.key);
-    const box = list();
-    if (kept === undefined || box === null) return;
-    const rows = rowsIn(box);
-    if (rows.length === 0) return;
+    if (list() === null) return;
     placedAfter = traversals;
-    const row = [kept.id, ...kept.near]
-      .map((id) => rows.find((each) => idOf(each) === id))
-      .find((each) => each !== undefined);
-    if (row === undefined) return;
-    left.current = idOf(row);
-    const place = () => {
-      if (!row.isConnected || row.getClientRects().length === 0) return;
+    const kept = keptRows.get(entry.key);
+    if (kept === undefined) return;
+    landing.current?.abort();
+    const holding = new AbortController();
+    landing.current = holding;
+    let row: HTMLElement | undefined;
+    const land = () => {
+      if (row === undefined || !row.isConnected) {
+        const box = listNow.current();
+        const rows = box === null ? [] : rowsIn(box);
+        row = [kept.id, ...kept.near]
+          .map((id) => rows.find((each) => idOf(each) === id))
+          .find((each) => each !== undefined);
+        if (row === undefined) return;
+        left.current = idOf(row);
+        row.focus({ preventScroll: true });
+      } else if (document.activeElement === document.body) {
+        row.focus({ preventScroll: true });
+      }
+      if (row.getClientRects().length === 0) return;
       for (let scroller = whatScrolls(row); ; scroller = whatScrolls(scroller)) {
         moveTheBox(scroller, Math.round(row.getBoundingClientRect().top) - kept.top);
         if (scroller === null) return;
       }
     };
-    place();
-    row.focus({ preventScroll: true });
-    landing.current?.abort();
-    const holding = new AbortController();
-    landing.current = holding;
-    watchPageMainLandings(() => {
-      if (row.isConnected) row.focus({ preventScroll: true });
-    }, holding.signal);
     const settle = () => {
       if (holding.signal.aborted) return;
-      place();
+      land();
       requestAnimationFrame(settle);
     };
+    land();
     requestAnimationFrame(settle);
+    watchPageMainLandings(() => {
+      if (row?.isConnected === true) row.focus({ preventScroll: true });
+    }, holding.signal);
     for (const reader of ["keydown", "pointerdown", "wheel", "touchstart"]) {
       document.addEventListener(reader, () => holding.abort(), {
         capture: true,
@@ -143,6 +148,6 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
         signal: holding.signal,
       });
     }
-    window.setTimeout(() => holding.abort(), 1_000);
+    window.setTimeout(() => holding.abort(), 2_000);
   });
 }
