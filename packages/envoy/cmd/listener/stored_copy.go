@@ -271,20 +271,35 @@ func storedHandoffRepeat(handoff listenerwire.LegionHandoff, subject string, seq
 }
 
 func readStoredHandoff(stored bus.StoredMessage, seq uint64, dedupeKey string) (listenerwire.LegionHandoff, error) {
-	var read struct {
-		listenerwire.LegionHandoff
-		Envelope json.RawMessage `json:"envelope"`
-	}
-	if err := json.Unmarshal(stored.Data, &read); err != nil {
+	unread := func(err error) (listenerwire.LegionHandoff, error) {
 		return listenerwire.LegionHandoff{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, stored.Subject, contracts.DecodeFault(err))
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(stored.Data, &fields); err != nil {
+		return unread(err)
+	}
+	var handoff listenerwire.LegionHandoff
+	for _, field := range []struct {
+		key  string
+		into *string
+	}{
+		{"original_topic", &handoff.OriginalTopic},
+		{"target_session", &handoff.TargetSession},
+		{"role_token", &handoff.RoleToken},
+		{"project", &handoff.Project},
+	} {
+		if value, held := fields[field.key]; held {
+			if err := json.Unmarshal(value, field.into); err != nil {
+				return unread(err)
+			}
+		}
+	}
 	envelope := stored
-	envelope.Data = read.Envelope
+	envelope.Data = fields["envelope"]
 	held, err := decodeStoredCopy(envelope, stored.Subject, seq, dedupeKey)
 	if err != nil {
 		return listenerwire.LegionHandoff{}, err
 	}
-	handoff := read.LegionHandoff
 	handoff.Envelope = held
 	return handoff, nil
 }

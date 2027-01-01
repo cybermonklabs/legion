@@ -24,14 +24,25 @@ func startFrameShapes() []struct {
 		{name: "claude-resume", spec: claudeResumeSpec},
 		{name: "omp-fresh", spec: workerSpec},
 		{name: "omp-root", spec: rootSpec},
+		{name: "omp-trailer", spec: trailerSpec},
+		{name: "controller", spec: controllerSpec},
 	}
 }
 
-// TestAStartOfTodaysWayIsTheSameToTheByte renders the whole start frame of four launches of today's
+func trailerSpec(t *testing.T) runtime.SpawnSpec {
+	t.Helper()
+	spec := workerSpec(t)
+	spec.IssueTrailer = spec.Issue
+	return spec
+}
+
+// TestAStartOfTodaysWayIsTheSameToTheByte renders the whole start frame of six launches of today's
 // way and holds each to the bytes the code rendered before a launcher ran an agent program of its
 // own. With LEGION_TEST_START_FRAMES naming a directory it writes them there instead of comparing;
-// the committed files were written that way by commit 72f241f1cab617e5f797cf0875386617547137c2. The
-// session ID of a Claude Code launch is drawn anew each time, so a fixed word stands in its place.
+// the committed files were written that way, the first four by commit
+// 72f241f1cab617e5f797cf0875386617547137c2 and omp-trailer and controller at commit
+// 9fd0a2911a8308018aec8d227252318e25018df1, before rolestart.AgentEnvironment existed. The session
+// ID of a Claude Code launch is drawn anew each time, so a fixed word stands in its place.
 func TestAStartOfTodaysWayIsTheSameToTheByte(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

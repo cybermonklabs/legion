@@ -45,7 +45,6 @@ MODEL_RUN_PARTS = {
         "TestCIPartsProofObligations",
         "TestCIPartsRunOnlyTheirOwnChecks",
         "TestCISamplePartRequiresCompletedShareAndAssignedWitness",
-        "TestScriptedPartTypechecksTheModelInTheCleanTest",
     ],
     "faults": [
         "TestInductiveFaultBacked",

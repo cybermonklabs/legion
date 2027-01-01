@@ -191,8 +191,6 @@ var ComparisonReaderAfterMergeInForTest = (*ComparisonReader).afterMergeIn
 
 var ComparisonReaderLearnForTest = (*ComparisonReader).learn
 
-var ComparisonReaderMergeOnForTest = (*ComparisonReader).mergeOn
-
 var EqualCheckWordsForTest = EqualCheckWords
 
 var EventAbsenceVerifiedForTest = EventAbsenceVerified
@@ -290,7 +288,15 @@ var PlainWordForTest = plainWord
 
 type RepositoryAnswerForTest = RepositoryAnswer
 
+const ResultsComputationConcurrencyForTest = resultsComputationConcurrency
+
 const ResultsReadConcurrencyForTest = resultsReadConcurrency
+
+func (s *Server) ResultsReadSlotsUsedForTest() int { return len(s.resultsReads.slots) }
+
+func (s *Server) SetResultsReadWaitForTest(wait func(context.Context)) {
+	s.resultsReads.waiting.Store(&wait)
+}
 
 var SpecFormApprovedSpecTextsForTest = SpecForm.approvedSpecTexts
 

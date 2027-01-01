@@ -375,6 +375,41 @@ type handedRepeatAnswer struct {
 	raw       string
 }
 
+func TestAStoredHandOffGivesTheEnvelopeOfItsExactKey(t *testing.T) {
+	t.Parallel()
+	const topic, target, role, project = "notifications.agent.INFRA.ses_target", "ses_target", "reviewer", "INFRA"
+	const fields = `"original_topic":"` + topic + `","target_session":"` + target + `","role_token":"` + role + `","project":"` + project + `"`
+	const own = `{"topic":"` + topic + `","dedupe_key":"own"}`
+	for _, row := range []struct {
+		name, data string
+		read       bool
+	}{
+		{"one key", `{` + fields + `,"envelope":` + own + `}`, true},
+		{"a second envelope in another case", `{` + fields + `,"envelope":` + own + `,"Envelope":{"dedupe_key":"other"}}`, true},
+		{"a second project in another case", `{` + fields + `,"envelope":` + own + `,"Project":"OTHER"}`, true},
+		{"a second role token in another case", `{` + fields + `,"envelope":` + own + `,"Role_Token":"other"}`, true},
+		{"only an envelope in another case", `{` + fields + `,"Envelope":` + own + `}`, false},
+		{"a project that is no text", `{"project":7,"envelope":` + own + `}`, false},
+		{"a hand-off cut short", `{"envelope":` + own + `,"project":`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stored := bus.StoredMessage{Subject: listenerwire.LegionHandoffSubject(project, target), Sequence: 1, Data: []byte(row.data)}
+			handoff, err := readStoredHandoff(stored, 1, "own")
+			if !row.read {
+				if !errors.Is(err, errStoredCopyUnread) {
+					t.Fatalf("the stored hand-off %s reads as %+v, %v, want errStoredCopyUnread", row.data, handoff, err)
+				}
+				return
+			}
+			if err != nil || handoff.Envelope.DedupeKey != "own" || handoff.Envelope.Topic != topic ||
+				handoff.OriginalTopic != topic || handoff.TargetSession != target || handoff.RoleToken != role || handoff.Project != project {
+				t.Fatalf("the stored hand-off %s reads as %+v, %v, want the fields of its exact keys", row.data, handoff, err)
+			}
+		})
+	}
+}
+
 func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	const asker, bystander = "ses-asker", "ses-bystander"

@@ -192,7 +192,6 @@ const (
 	ProjectPathMessage
 	ProjectPathResult
 	ProjectPathSession
-	ProjectPathMarkedDocument
 )
 
 type DocumentOwnerKind int
