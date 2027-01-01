@@ -165,7 +165,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err != nil || attempt.LatestLaunch() == nil && !turn.First {
 			return err
 		}
-		latest, err := retainedTaskLaunch(ctx, tx, write.Issue, attempt, turn)
+		latest, err := retainedTaskLaunch(ctx, tx, workflow, attempt, turn)
 		if err != nil || latest != nil {
 			return err
 		}
@@ -251,15 +251,15 @@ func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, turn workflowstore.Launch
 			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
 }
 
-func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) (*workflowstore.AttemptLaunch, error) {
+func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) (*workflowstore.AttemptLaunch, error) {
 	latest := a.LatestLaunch()
-	if !mayTakeNewTaskPlace(a, turn) || workflowstore.ConvertedMerger(a) {
+	if !mayTakeNewTaskPlace(a, turn) || workflow.ConvertedMerger(a) {
 		return latest, nil
 	}
 	if latest == nil {
 		return nil, nil
 	}
-	imported, err := importedTaskWorktreePlacement(ctx, tx, issue, a.ID, latest.Placement)
+	imported, err := importedTaskWorktreePlacement(ctx, tx, workflow.Issue, a.ID, latest.Placement)
 	if err != nil || !imported {
 		return nil, err
 	}
@@ -279,16 +279,14 @@ func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attemp
 			select imported.attempt
 			from workflow_task_imports i
 			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
-			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
+			where i.issue_key = a.issue_key
 			union all
 			select c.contents->'attempt'
 			from workflow_task_import_continuations c
-			where c.issue_key = a.issue_key and c.run_id = a.id and c.contents->>'plan_id' = a.plan_id
+			where c.issue_key = a.issue_key and c.run_id = a.id
 		) saved(attempt)
 		cross join lateral jsonb_array_elements(saved.attempt->'launches') l(launch)
-		where a.issue_key = $1 and a.id = $2::uuid
-		  and saved.attempt->>'id' = a.id::text and saved.attempt->>'task' = a.task_id
-		  and saved.attempt->>'team_run' = a.team_run::text
+		where a.issue_key = $1 and a.id = $2::uuid and saved.attempt->>'id' = a.id::text
 		  and saved.attempt->>'legacy_task' <> '' and (saved.attempt->>'legacy_place')::int > 0
 		  and ((l.launch->'placement') - array['repository_id', 'pull_id']) = $3::jsonb
 	)`, issue, attempt, placement).Scan(&imported)
@@ -560,13 +558,13 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	reviewInputs := report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) &&
 		slices.ContainsFunc(a.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attests })
-	latest, err := retainedTaskLaunch(ctx, tx, workflow.Issue, a, turn)
+	latest, err := retainedTaskLaunch(ctx, tx, workflow, a, turn)
 	if err != nil {
 		return nil, err
 	}
 	if latest != nil {
 		p := latest.Placement
-		if p != nil && latest.Retired && turn.Next && workflowstore.ConvertedMerger(a) && p.Revision != currentHead {
+		if p != nil && latest.Retired && turn.Next && workflow.ConvertedMerger(a) && p.Revision != currentHead {
 			moved := *p
 			moved.Revision = currentHead
 			if !workflow.ConvertedMergerHeadApproved(&moved) {
@@ -712,7 +710,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	submitted := facts.PullRequest
 	recordedMerge := submitted != nil && submitted.MergeCommit != ""
 	generated := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
-	converted := workflowstore.ConvertedMerger(attempt)
+	converted := workflow.ConvertedMerger(attempt)
 	if facts.Verdict == "fail" && (converted || generated && placement.PullRequest != 0) {
 		return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)
 	}
