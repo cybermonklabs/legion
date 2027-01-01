@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -71,6 +73,8 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	storageCutoverRequireTailCommand(t, builds, builds.build.executable())
 
 	builds.migrateLane(t, builds.executable)
+	storageCutoverRequireStoredMarks(t, builds, at)
+	storageCutoverRequireQueue(t, builds, queueRead, queue)
 	current := builds.startCurrent(t, nil)
 	if got := defectsServerCommit(t, current); got != currentCommit {
 		t.Fatalf("current executable serves commit %q; want %s", got, currentCommit)
@@ -149,25 +153,55 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	} {
 		queueRead = queueRead.Add(time.Minute)
 		execSQL(statement, storageCutoverRepo, queueRead, queue)
-		var retained, merged []map[string]any
-		var retainedAt, mergedAt time.Time
-		if err := builds.database.Pool.QueryRow(ctx, `select o.read_at,o.entries,n.read_at,n.entries from merge_window_queues o
-			cross join lateral (select read_at,entries from merge_bot_queue_reads where repo=o.repo and entries is not null order by read_at desc limit 1) n
-			where o.repo=$1`, storageCutoverRepo).Scan(&retainedAt, &retained, &mergedAt, &merged); err != nil {
-			t.Fatal(err)
-		}
-		var want []map[string]any
-		if err := json.Unmarshal([]byte(queue), &want); err != nil {
-			t.Fatal(err)
-		}
-		if !retainedAt.Equal(queueRead) || !mergedAt.Equal(queueRead) || !reflect.DeepEqual(retained, want) || !reflect.DeepEqual(merged, want) {
-			t.Fatalf("queue mirror differs: retained=(%v,%v) merged=(%v,%v) want=(%v,%v)", retainedAt, retained, mergedAt, merged, queueRead, want)
-		}
+		storageCutoverRequireQueue(t, builds, queueRead, queue)
 		storageCutoverRequireTailCommand(t, builds, builds.build.executable())
 		storageCutoverRequireTailCommand(t, builds, builds.executable)
 	}
 	storageCutoverRequireTimeline(t, builds, previous, 9002, first.DeployedAt)
 	storageCutoverRequireTimeline(t, builds, current, 9002, first.DeployedAt)
+}
+
+// storageCutoverRequireStoredMarks runs before anything writes a mark again: each write of an old table
+// fills its row of merge_bot_marks, and so hides that the migration copied none.
+func storageCutoverRequireStoredMarks(t *testing.T, builds *twoBuilds, at time.Time) {
+	t.Helper()
+	var missing []string
+	if err := builds.database.Pool.QueryRow(context.Background(), `select coalesce(array_agg(stored.kind order by stored.kind), '{}')
+		from (values ('judgement', 11::bigint, null::timestamptz, null::timestamptz, null::uuid, null::bigint),
+			('outcome', null, $2::timestamptz, null, null, null),
+			('staging', null, $2, $3::timestamptz, '00000000-0000-4000-8000-00000000c010', 1))
+			as stored (kind, judgement, claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal)
+		where not exists (select from merge_bot_marks m where m.repo = $1 and m.kind = stored.kind
+			and (m.judgement, m.claimed_at, m.half_cursor_at, m.half_cursor_id, m.half_cursor_ordinal) is not distinct from
+				(stored.judgement, stored.claimed_at, stored.half_cursor_at, stored.half_cursor_id, stored.half_cursor_ordinal))`,
+		storageCutoverRepo, at, at.Add(time.Minute)).Scan(&missing); err != nil {
+		t.Fatalf("read the marks that the migration copied: %v", err)
+	}
+	if len(missing) > 0 {
+		t.Fatalf("merge_bot_marks lacks what the previous build had stored: %s", strings.Join(missing, ", "))
+	}
+}
+
+func storageCutoverRequireQueue(t *testing.T, builds *twoBuilds, readAt time.Time, queue string) {
+	t.Helper()
+	var retained, merged []map[string]any
+	var retainedAt, mergedAt time.Time
+	err := builds.database.Pool.QueryRow(context.Background(), `select o.read_at,o.entries,n.read_at,n.entries from merge_window_queues o
+		cross join lateral (select read_at,entries from merge_bot_queue_reads where repo=o.repo and entries is not null order by read_at desc limit 1) n
+		where o.repo=$1`, storageCutoverRepo).Scan(&retainedAt, &retained, &mergedAt, &merged)
+	if errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("merge_bot_queue_reads lacks the queue that merge_window_queues holds")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []map[string]any
+	if err := json.Unmarshal([]byte(queue), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !retainedAt.Equal(readAt) || !mergedAt.Equal(readAt) || !reflect.DeepEqual(retained, want) || !reflect.DeepEqual(merged, want) {
+		t.Fatalf("queue mirror differs: retained=(%v,%v) merged=(%v,%v) want=(%v,%v)", retainedAt, retained, mergedAt, merged, readAt, want)
+	}
 }
 
 func storageCutoverRecordDeploy(t *testing.T, builds *twoBuilds, p *dispatchProcess, commit string, at time.Time) storageCutoverDeploy {

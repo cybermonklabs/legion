@@ -118,7 +118,14 @@ var unsent = map[string]string{
 // sends each an empty message. callsOf reads the channels off the callers.
 var wakesOfTheLane = call{"packages/envoy/internal/dispatch/cievents/serving.go", "channel", ""}
 
-func faultsOf(calls []call, constants []string) []string {
+// testBuildChannels are notified by test builds alone, so their entries may let any text through.
+var testBuildChannels = []string{"dispatch_test_hook_acks", "dispatch_test_hooks"}
+
+func letsAnyTextThrough(form string) bool {
+	return regexp.MustCompile(`^(?:` + form + `)$`).MatchString("Which juniper goes first?")
+}
+
+func faultsOf(entries map[string]entry, calls []call, constants []string) []string {
 	var faults []string
 	notified := map[string]bool{}
 	for _, sent := range calls {
@@ -145,6 +152,9 @@ func faultsOf(calls []call, constants []string) []string {
 		}
 		if held := entries[channel]; len(held.sends) > 0 && (held.why == "" || held.form == "") {
 			faults = append(faults, "the entry of "+channel+" lets a message through without its form or its reason")
+		}
+		if letsAnyTextThrough(entries[channel].form) && !slices.Contains(testBuildChannels, channel) {
+			faults = append(faults, "the entry of "+channel+" lets any text through, as only a channel of the test builds may")
 		}
 	}
 	for _, channel := range constants {
@@ -242,7 +252,7 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 	if len(fromSource) == 0 || len(fromDatabase) == 0 {
 		t.Fatalf("read %d calls of pg_notify in the source and %d in the database, want some of each", len(fromSource), len(fromDatabase))
 	}
-	for _, fault := range faultsOf(slices.Concat(fromSource, fromDatabase), constants) {
+	for _, fault := range faultsOf(entries, slices.Concat(fromSource, fromDatabase), constants) {
 		t.Error(fault)
 	}
 
@@ -291,10 +301,17 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 			t.Fatalf("control: %s: %v", plant.name, err)
 		}
 		elsewhere := slices.DeleteFunc(slices.Clone(fromSource), func(sent call) bool { return path.Dir(sent.where) == path.Dir(name) })
-		faults := faultsOf(slices.Concat(calls, elsewhere, fromDatabase), planted.channelConstants())
+		faults := faultsOf(entries, slices.Concat(calls, elsewhere, fromDatabase), planted.channelConstants())
 		if !slices.ContainsFunc(faults, func(fault string) bool { return strings.Contains(fault, plant.fault) }) {
 			t.Errorf("control: with %s the faults are %q, want one with %q", plant.name, faults, plant.fault)
 		}
+	}
+
+	loose := maps.Clone(entries)
+	loose["dispatch_rank_orders"] = entry{sends: []string{"{word}"}, form: anything, why: "planted"}
+	const through = "the entry of dispatch_rank_orders lets any text through"
+	if faults := faultsOf(loose, slices.Concat(fromSource, fromDatabase), constants); len(faults) != 1 || !strings.Contains(faults[0], through) {
+		t.Errorf("control: with an entry of another channel for any text the faults are %q, want one with %q", faults, through)
 	}
 
 	server := withoutTestPackages(map[string][]byte{
@@ -318,7 +335,7 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 		if _, err := database.Pool.Exec(testwait.Context(t), "create function planted_notify(key text) returns void language "+plant.body); err != nil {
 			t.Fatalf("plant a function that sends a key: %v", err)
 		}
-		faults := faultsOf(slices.Concat(fromSource, databaseCalls(t, database)), constants)
+		faults := faultsOf(entries, slices.Concat(fromSource, databaseCalls(t, database)), constants)
 		if len(faults) != 1 || !strings.Contains(faults[0], plant.fault) {
 			t.Errorf("control: with a function in %s the faults are %q, want one with %q", plant.body, faults, plant.fault)
 		}

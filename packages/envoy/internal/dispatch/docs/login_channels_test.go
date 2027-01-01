@@ -124,6 +124,15 @@ func awarenessHeard(notification *pgconn.Notification) awarenessMessage {
 	return message
 }
 
+// sentAllRecords is false through a page's turn too: the turn records a page's first state twice, and the
+// two can go out as two messages.
+func sentAllRecords(relay *awarenessRelay, room string) bool {
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	kept := relay.roomIn(room)
+	return kept.turn.users == 0 && kept.pending == nil && !kept.flushing
+}
+
 func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -173,12 +182,15 @@ func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	requireAwareness(t, reader, holdsAwareness(carolClient, carolState), "carol's state reaching the other process on Postgres, with both room buses down")
 	requireAwareness(t, page, holdsAwareness(bobClient, cursorOf(readerLogin, 1)), "the reader's cursor, with which the other process answered the first page's question")
 
+	testwait.Eventually(t, "carol's process to send all that it recorded of her state", func() bool {
+		return sentAllRecords(service.awarenessRelay, artifactID)
+	})
 	forwarded := service.awarenessRelay.order.Load()
 	other.awarenessRelay.ask(artifactID)
 	var answer awarenessMessage
 	login.hearUntil(t, "carol's process answers the other one", func(notification *pgconn.Notification) bool {
 		answer = awarenessHeard(notification)
-		return answer.Sender == service.processID && answer.Data != "" && answer.Order > forwarded
+		return answer.Sender == service.processID && answer.Order > forwarded
 	})
 	// A process that does not answer still sends one message more: that carol is gone, once her text has
 	// waited too long to be stored and her page is closed.
