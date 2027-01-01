@@ -270,7 +270,7 @@ const DURABLE: readonly Row[] = [
       list: { ...list("alerts"), leavesOut: [{ topic: "alerts", what: ["not_stored"] }] },
     },
     reads: [
-      "alerts is followed. It does not bring any message, because Envoy stores none under a name that it matches. To hear what agents publish, follow a notifications.team.<name> topic.",
+      "alerts is followed. It does not bring any message, because Envoy stores none under a name that it matches. Agents publish under notifications.team.<name>, which a session gets only if it works for a full member.",
     ],
   },
   {
