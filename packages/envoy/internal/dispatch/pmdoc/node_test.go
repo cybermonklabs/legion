@@ -1,7 +1,9 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -156,6 +158,44 @@ func TestSortMarksOrdersTwoMarksOfOneType(t *testing.T) {
 	}
 	if left[0].Attrs.ID().Value() != "c1" || left[1].Attrs.ID().Value() != "c2" || left[2].Type != "strong" {
 		t.Fatalf("sorted = %v, want by type, then id", left)
+	}
+
+	// Canonical JSON erases some representation differences but their order in
+	// the sorted list must still agree with the sort of the original marks.
+	less := func(left, right Mark) bool {
+		if left.Type != right.Type {
+			return left.Type < right.Type
+		}
+		leftID, rightID := left.Attrs.ID().Value(), right.Attrs.ID().Value()
+		if leftID != rightID {
+			return leftID < rightID
+		}
+		leftJSON, _ := json.Marshal(canonicalAttrs(left.Attrs.asMap(left.Type, false)))
+		rightJSON, _ := json.Marshal(canonicalAttrs(right.Attrs.asMap(right.Type, false)))
+		return string(leftJSON) < string(rightJSON)
+	}
+	for _, size := range []int{5, 12, 13, 37, 129} {
+		marks := make([]Mark, size)
+		for index := range marks {
+			marks[index] = neighbourMarks[(index*7+index/4)%len(neighbourMarks)]
+		}
+		for range 2 {
+			want := slices.Clone(marks)
+			slices.SortFunc(want, func(left, right Mark) int {
+				switch {
+				case less(left, right):
+					return -1
+				case less(right, left):
+					return 1
+				default:
+					return 0
+				}
+			})
+			sortMarks(marks)
+			if !reflect.DeepEqual(marks, want) {
+				t.Fatalf("sorting %d marks changed the original order by type, ID and canonical attributes", size)
+			}
+		}
 	}
 }
 

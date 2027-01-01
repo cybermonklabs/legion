@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -53,28 +54,63 @@ func UnknownElements(err error) []string {
 }
 
 func sortMarks(marks []Mark) {
-	slices.SortFunc(marks, func(left, right Mark) int {
-		switch {
-		case markLess(left, right):
-			return -1
-		case markLess(right, left):
-			return 1
+	if len(marks) <= 12 {
+		slices.SortFunc(marks, func(left, right Mark) int {
+			if order := compareMarkIdentity(left, right); order != 0 {
+				return order
+			}
+			return bytes.Compare(markSortAttributes(left), markSortAttributes(right))
+		})
+		return
+	}
+
+	// The indices follow the same sort and comparisons as the marks. Sorting
+	// indices leaves each mark in place while its attribute encoding is in use.
+	order := make([]int, len(marks))
+	for at := range order {
+		order[at] = at
+	}
+	type encodedMark struct {
+		attrs []byte
+		ready bool
+	}
+	var encoded []encodedMark
+	attrsAt := func(index int) []byte {
+		if !encoded[index].ready {
+			encoded[index] = encodedMark{attrs: markSortAttributes(marks[index]), ready: true}
 		}
-		return 0
+		return encoded[index].attrs
+	}
+	slices.SortFunc(order, func(left, right int) int {
+		if compared := compareMarkIdentity(marks[left], marks[right]); compared != 0 {
+			return compared
+		}
+		if encoded == nil {
+			encoded = make([]encodedMark, len(marks))
+		}
+		return bytes.Compare(attrsAt(left), attrsAt(right))
 	})
+	for at, index := range order {
+		if at != index {
+			original := slices.Clone(marks)
+			for at, index := range order {
+				marks[at] = original[index]
+			}
+			return
+		}
+	}
 }
 
-func markLess(left, right Mark) bool {
-	if left.Type != right.Type {
-		return left.Type < right.Type
+func compareMarkIdentity(left, right Mark) int {
+	if order := strings.Compare(left.Type, right.Type); order != 0 {
+		return order
 	}
-	leftID, rightID := left.Attrs.ID().Value(), right.Attrs.ID().Value()
-	if leftID != rightID {
-		return leftID < rightID
-	}
-	leftJSON, _ := json.Marshal(canonicalAttrs(left.Attrs.asMap(left.Type, false)))
-	rightJSON, _ := json.Marshal(canonicalAttrs(right.Attrs.asMap(right.Type, false)))
-	return string(leftJSON) < string(rightJSON)
+	return strings.Compare(left.Attrs.ID().Value(), right.Attrs.ID().Value())
+}
+
+func markSortAttributes(mark Mark) []byte {
+	encoded, _ := json.Marshal(canonicalAttrs(mark.Attrs.asMap(mark.Type, false)))
+	return encoded
 }
 
 func marksEqual(left, right []Mark) bool {
