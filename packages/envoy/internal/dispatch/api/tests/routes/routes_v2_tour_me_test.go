@@ -63,8 +63,8 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	}
 
 	document := tour.Document(t)
-	if read := write("document", document, map[string]any{"read_version": 2}); read.ReadVersion == nil || *read.ReadVersion != 2 || read.ReadAt == nil {
-		t.Fatalf("the document mark written answered %+v, want read_version 2 and its read_at", read)
+	if read := write("artifact", document, map[string]any{"read_version": 2}); read.ReadVersion == nil || *read.ReadVersion != 2 || read.ReadAt == nil {
+		t.Fatalf("the artifact mark written answered %+v, want read_version 2 and its read_at", read)
 	}
 	if agent := write("agent", apitest.TourRecipient, map[string]any{"pinned": true}); !*agent.Pinned || agent.PinnedAt == nil || *agent.UnreadReplies != 0 {
 		t.Fatalf("the agent mark written answered %+v, want the session pinned", agent)

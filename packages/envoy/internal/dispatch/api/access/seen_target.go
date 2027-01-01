@@ -60,7 +60,7 @@ func markedTargetUnseen(ctx context.Context, q core.Queryer, path core.PathValue
 	switch path.PathValue("kind") {
 	case "ask", "thread":
 		return askUnseen(ctx, q, path, viewer)
-	case "document":
+	case "artifact":
 		found, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathArtifact, path, viewer)
 		return found && !sees, err
 	case "issue":
@@ -152,7 +152,7 @@ func noContentAnswer(w http.ResponseWriter, _ *http.Request) {
 
 func missingMarkAnswer(w http.ResponseWriter, r *http.Request) {
 	switch id := r.PathValue("id"); r.PathValue("kind") {
-	case "document":
+	case "artifact":
 		core.WriteError(w, r, apicode.ArtifactNotFound, "artifact not found")
 	case "thread":
 		core.WriteError(w, r, apicode.ThreadNotFound, core.NoThreadText(id))

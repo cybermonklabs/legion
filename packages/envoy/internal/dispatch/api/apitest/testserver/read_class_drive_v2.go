@@ -127,7 +127,7 @@ func init() {
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
 	read("/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
-	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
+	read("/me/marks/{kind}/{id}", "/me/marks/artifact/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/near-copy-checks/{id}", "/near-copy-checks/$nearCopy", `\bfrom\s+near_copy_checks\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)

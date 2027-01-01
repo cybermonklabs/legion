@@ -115,7 +115,7 @@ func TestTheMarksListKeepsThePinnedAndTheUnreadOnes(t *testing.T) {
 		"kind=agent&has=pinned":                                    {1, []string{"session-pinned"}},
 		"kind=agent&has=unread_replies":                            {1, []string{"s1"}},
 		"kind=agent&has=pinned,unread_replies&ids=s1,session-read": {1, []string{"s1"}},
-		"kind=document&ids=no-document":                            {0, []string{}},
+		"kind=artifact&ids=no-artifact":                            {0, []string{}},
 		"kind=answer&ids=first":                                    {0, []string{}},
 		"kind=thread&ids=":                                         {0, []string{}},
 		"has=pinned":                                               {2, []string{issues[0], "session-pinned"}},

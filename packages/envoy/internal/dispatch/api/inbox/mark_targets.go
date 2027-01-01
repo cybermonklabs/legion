@@ -49,7 +49,7 @@ const (
 
 var markTargetsOf = map[string]struct{ held, seen string }{
 	"issue":    {markedIssues, markedIssues + ` and ` + access.IssueProjectClause("i.key", "$2")},
-	"document": {markedDocuments, markedDocuments + ` and ` + access.DocumentClause("a", "$2")},
+	"artifact": {markedDocuments, markedDocuments + ` and ` + access.DocumentClause("a", "$2")},
 	"thread":   {threadsHeld(anyMarkedID), threadsSeen(anyMarkedID)},
 	"message":  {markedMessages, markedMessages + ` and ` + core.MarkedMessageSeen("m", "$2")},
 	"ask": {

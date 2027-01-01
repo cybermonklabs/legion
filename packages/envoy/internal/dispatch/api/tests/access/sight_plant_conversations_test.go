@@ -122,8 +122,8 @@ func (p sightPlanter) plantPast(login, who string, base int) {
 		{"kind": "issue", "id": issue.Key, "pinned": true, "last_read_seq": 1, "pinned_items": []string{"pinned_items:event:" + pin}},
 		{"kind": "issue", "id": p.f.Hidden.Issue, "pinned": true, "last_read_seq": 1},
 		{"kind": "agent", "id": p.f.HiddenSession, "pinned": true},
-		{"kind": "document", "id": issue.Document, "read_version": 1},
-		{"kind": "document", "id": p.f.Hidden.Document, "read_version": 1},
+		{"kind": "artifact", "id": issue.Document, "read_version": 1},
+		{"kind": "artifact", "id": p.f.Hidden.Document, "read_version": 1},
 	}
 	if snoozed.ID != "" {
 		marks = append(marks, map[string]any{"kind": "ask", "id": snoozed.ID, "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})

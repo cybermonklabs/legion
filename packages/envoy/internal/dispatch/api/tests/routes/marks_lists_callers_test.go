@@ -143,7 +143,7 @@ func TestEveryCallerListsTheMarksThatTheOldListsHold(t *testing.T) {
 		"issue":    {"cookie": 4, "outsider": 1},
 		"agent":    {"cookie": 4, "outsider": 4},
 		"answer":   {"cookie": 5, "outsider": 1},
-		"document": {"cookie": 9, "outsider": 2},
+		"artifact": {"cookie": 9, "outsider": 2},
 	}
 	for _, caller := range capturedCallers {
 		if caller.only != nil {
@@ -178,10 +178,10 @@ func TestEveryCallerListsTheMarksThatTheOldListsHold(t *testing.T) {
 				marksSeenIn(t, get(marks+"agent"), "items", "id", "pinned_at", "cleared_before", "read_through", "unread_replies")},
 			"answer": {marksSeenIn(t, get("/api/v1/me/agreements"), "rows", "ask_id", "agreed_at", "answer_at", "through_token"),
 				marksSeenIn(t, get(marks+"answer"), "items", "ask_id", "agreed_at", "answer_at", "through_token")},
-			"document": {read, marksSeenIn(t, get(marks+"document&ids="+strings.Join(documents, ",")), "items", "id", "read_version", "read_at")},
+			"artifact": {read, marksSeenIn(t, get(marks+"artifact&ids="+strings.Join(documents, ",")), "items", "id", "read_version", "read_at")},
 		} {
 			was, is := lists[0], lists[1]
-			if kind == "document" && caller.id == "restricted" && was.total > 0 {
+			if kind == "artifact" && caller.id == "restricted" && was.total > 0 {
 				was = marksSeen{refused: "403 RESTRICTED_MEMBER"}
 			}
 			if was.refused != is.refused || was.total != is.total || !maps.Equal(was.rows, is.rows) {

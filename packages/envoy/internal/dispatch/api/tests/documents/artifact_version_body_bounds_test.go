@@ -37,7 +37,7 @@ func TestAVersionNumberInABodyAboveTheColumnsRangeIsRefusedNotAFault(t *testing.
 	})
 
 	t.Run("the read mark under /api/v2", func(t *testing.T) {
-		path := "/api/v2/me/marks/document/" + plan.Artifact.ID
+		path := "/api/v2/me/marks/artifact/" + plan.Artifact.ID
 		over := apitest.DispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"read_version": pastTheColumn}, "alice")
 		if code, _ := testserver.RefusalOf(t, over); over.Code != http.StatusBadRequest || code != "INVALID_STATE" {
 			t.Errorf("PATCH %s read_version %d: status=%d body=%s, want 400 INVALID_STATE", path, pastTheColumn, over.Code, over.Body.String())

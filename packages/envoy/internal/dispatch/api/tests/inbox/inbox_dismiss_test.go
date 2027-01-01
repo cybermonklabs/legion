@@ -354,6 +354,7 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		"an ask with no member": {items(map[string]any{"kind": "ask", "id": ask}), "SNOOZE_INPUT"},
 		"a row with no kind":    {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_KIND"},
 		"a row of another kind": {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
+		"a row of a document":   {items(item("document", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
 		"not a uuid":            {items(item("thread", "not-a-uuid", map[string]any{"version": 3})), "THREAD_NOT_FOUND"},
 		"threads with a mark":   {map[string]any{"items": []any{replyRow}, "set": map[string]any{"dismissed_through": now}}, "INVALID_QUERY"},
 		"threads with a filter": {map[string]any{"items": []any{replyRow}, "filter": map[string]any{"issue": seed.FirstIssue}}, "INVALID_QUERY"},

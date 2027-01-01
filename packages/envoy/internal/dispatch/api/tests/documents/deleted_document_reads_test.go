@@ -168,7 +168,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 			map[string]any{"state": "approved", "reason": "It reads well."}, "alice"); review.Code != http.StatusCreated {
 			t.Fatalf("review %s: status=%d body=%s", subject.name, review.Code, review.Body.String())
 		}
-		if mark := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/document/"+id,
+		if mark := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/artifact/"+id,
 			map[string]any{"read_version": 1}, "alice"); mark.Code != http.StatusOK {
 			t.Fatalf("mark %s read: status=%d body=%s", subject.name, mark.Code, mark.Body.String())
 		}
@@ -426,14 +426,14 @@ var deletedRoutes = map[string]deletedRoute{
 		return "/api/v1/me/documents/" + s.artifact.ID + "/read"
 	}, fixed(map[string]any{"version": 1})),
 	"GET /api/v2/me/marks/{kind}/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v2/me/marks/document/" + s.artifact.ID
+		return "/api/v2/me/marks/artifact/" + s.artifact.ID
 	}, nil),
 	"PATCH /api/v2/me/marks/{kind}/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v2/me/marks/document/" + s.artifact.ID
+		return "/api/v2/me/marks/artifact/" + s.artifact.ID
 	}, fixed(map[string]any{"read_version": 1})),
-	"GET /api/v2/me/marks": sentAt(bothDocuments, fixedTarget("/api/v2/me/marks?kind=document"), nil),
+	"GET /api/v2/me/marks": sentAt(bothDocuments, fixedTarget("/api/v2/me/marks?kind=artifact"), nil),
 	"PATCH /api/v2/me/marks": sentAt(bothDocuments, fixedTarget("/api/v2/me/marks"), func(_ *deletedFixture, s deletedSubject) any {
-		return map[string]any{"items": []map[string]any{{"kind": "document", "id": s.artifact.ID, "read_version": 1}}}
+		return map[string]any{"items": []map[string]any{{"kind": "artifact", "id": s.artifact.ID, "read_version": 1}}}
 	}),
 	"GET /api/v1/references/questions": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/references/questions?kind=artifact&id=" + s.artifact.ID

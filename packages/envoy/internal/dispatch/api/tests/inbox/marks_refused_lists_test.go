@@ -41,9 +41,9 @@ func TestAMarkIsRefusedWithAMemberThatOnlyAnotherKindTakes(t *testing.T) {
 		{"thread", thread, "agreed", "agreed is a member of answer marks alone", read, true},
 		{"thread", thread, "Agreed", "agreed is a member of answer marks alone", read, true},
 		{"thread", thread, "agreed", "agreed is a member of answer marks alone", read, nil},
-		{"document", document, "dismissed", "dismissed is a member of thread and message marks alone", version, false},
-		{"document", document, "pinned", "pinned is a member of issue and agent marks alone", version, true},
-		{"issue", issue, "read_version", "read_version is a member of document marks alone", pin, 1},
+		{"artifact", document, "dismissed", "dismissed is a member of thread and message marks alone", version, false},
+		{"artifact", document, "pinned", "pinned is a member of issue and agent marks alone", version, true},
+		{"issue", issue, "read_version", "read_version is a member of artifact marks alone", pin, 1},
 	} {
 		fields := maps.Clone(sent.takes)
 		fields["a_newer_page"], fields[sent.member] = true, sent.value
@@ -75,7 +75,7 @@ func TestThreeMarksWithOneOnAHiddenThreadWriteNone(t *testing.T) {
 		return rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{
 			seenMark("issue", issue, map[string]any{"pinned": true}),
 			seenMark("thread", thread, map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}),
-			seenMark("document", document, map[string]any{"read_version": 1}),
+			seenMark("artifact", document, map[string]any{"read_version": 1}),
 		}})
 	}
 	apitest.RequireTaken(t, "three marks by a member of the private project", send(hidden), http.StatusOK)

@@ -93,6 +93,7 @@ documents.ApprovalRequestInput actor.service none
 documents.ApprovalRequestInput include_verification none
 documents.ApprovalRequestInput summary none
 checks.ArchitectureSyncV2Input repos[] none
+inbox.artifactMarkV2Input read_version none
 documents.artifactReviewV2Input actor.act.agent none
 documents.artifactReviewV2Input actor.act.run none
 documents.artifactReviewV2Input actor.act.scopes[] none
@@ -737,7 +738,6 @@ delivery.DeployInput image_digest none
 delivery.DeployInput program none
 delivery.DeployInput repo none
 delivery.DeployInput url none
-inbox.documentMarkV2Input read_version none
 inbox.documentReadInput version none
 documentkit.EditArtifactInput actor.act.agent none
 documentkit.EditArtifactInput actor.act.run none

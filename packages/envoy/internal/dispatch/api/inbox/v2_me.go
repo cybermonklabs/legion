@@ -55,12 +55,12 @@ func markWriteRefusals() []apicode.Refusal {
 	)
 }
 
-var markKinds = []string{"issue", "agent", "document", "thread", "message", "ask", "answer"}
+var markKinds = []string{"issue", "agent", "artifact", "thread", "message", "ask", "answer"}
 
 var MarkArms = map[string]reflect.Type{
 	"issue":    reflect.TypeFor[issueMarkV2Input](),
 	"agent":    reflect.TypeFor[agentMarkV2Input](),
-	"document": reflect.TypeFor[documentMarkV2Input](),
+	"artifact": reflect.TypeFor[artifactMarkV2Input](),
 	"thread":   reflect.TypeFor[threadMarkV2Input](),
 	"message":  reflect.TypeFor[messageMarkV2Input](),
 	"ask":      reflect.TypeFor[AskMarkV2Input](),
@@ -87,7 +87,7 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"out: issue (id an issue key), pinned_items the markers of the issue's " +
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
 	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
-	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
+	"artifact (id an artifact); thread (id an ask, or the root of a comment or an issue " +
 	"message thread), a row only for a thread the caller wrote in or was mentioned in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
 
@@ -112,7 +112,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"state; every write appends user_state.updated. agent, " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
 	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
-	"caller's sidebar or unpins it. " + hiddenAgentMarkText + " document read_version: replaces, from 0 to 2147483647 (the largest version " +
+	"caller's sidebar or unpins it. " + hiddenAgentMarkText + " artifact read_version: replaces, from 0 to 2147483647 (the largest version " +
 	"number the store holds). thread, at least one of " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +
@@ -129,7 +129,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
 func v2MarkIDs() *core.IdRoute {
-	return &core.IdRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
+	return &core.IdRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of an artifact, a thread, a message or an ask"}
 }
 
 type markStaleV2 struct {
@@ -157,7 +157,7 @@ type (
 		Actor       *model.Actor `json:"actor"`
 	}
 	agentMarkV2Input    userAgentStateInput
-	documentMarkV2Input struct {
+	artifactMarkV2Input struct {
 		ReadVersion *int `json:"read_version"`
 	}
 	threadMarkV2Input struct {
@@ -207,7 +207,7 @@ func (body marksPatchV2Input) SessionsAddressed(*http.Request) []string {
 }
 
 type MarkItemV2 struct {
-	Kind    string `json:"kind" required:"true" enum:"issue,agent,document,thread,message,ask,answer"`
+	Kind    string `json:"kind" required:"true" enum:"issue,agent,artifact,thread,message,ask,answer"`
 	ID      string `json:"id" required:"true"`
 	members json.RawMessage
 }
@@ -232,7 +232,7 @@ type markSetV2 struct {
 
 type markListV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Kind           *string  `query:"kind" enum:"issue,agent,document,thread,message,ask,answer"`
+	Kind           *string  `query:"kind" enum:"issue,agent,artifact,thread,message,ask,answer"`
 	IDs            []string `query:"ids,comma"`
 	Has            []string `query:"has,comma" enum:"pinned,unread_replies"`
 }
@@ -281,7 +281,7 @@ func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 		return s.RequireIssueV2(w, r, id)
 	case "agent":
 		return true
-	case "document":
+	case "artifact":
 		return documentkit.Of(s.Server).RequireArtifactV2(w, r, id)
 	case "thread":
 		return s.requireThreadV2(w, r, id)
@@ -613,7 +613,7 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 		case write.kind == "issue":
 			issues = append(issues, write.id)
 		case !ok:
-		case write.kind == "document":
+		case write.kind == "artifact":
 			documents = append(documents, canonical)
 		case write.kind == "ask", write.kind == "thread":
 			asks = append(asks, canonical)
@@ -840,7 +840,7 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			}
 			return 1, []model.Event{userAgentStateEvent(actor, write.id)}, nil
 		}, true
-	case documentMarkV2Input:
+	case artifactMarkV2Input:
 		if input.ReadVersion == nil || *input.ReadVersion < 0 || !core.FitsIntegerColumn(*input.ReadVersion) {
 			core.WriteError(w, r, apicode.InvalidState, fmt.Sprintf("read_version must be a whole number from 0 to %d", core.MaxIntegerColumn))
 			return nil, false
@@ -1065,7 +1065,7 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 }
 
 type MarkV2 struct {
-	Kind          string                  `json:"kind" enum:"issue,agent,document,thread,message,ask,answer"`
+	Kind          string                  `json:"kind" enum:"issue,agent,artifact,thread,message,ask,answer"`
 	ID            string                  `json:"id"`
 	Pinned        *bool                   `json:"pinned,omitempty"`
 	LastReadSeq   *int                    `json:"last_read_seq,omitempty"`
@@ -1138,7 +1138,7 @@ var storedMarksOf = map[string]storedMarks{
 		seen:  access.ProjectClause(access.KeyProjectSQL("issue_key"), "$3"),
 		order: ` order by issue_key`,
 	},
-	"document": {
+	"artifact": {
 		rows: `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
 		where r.login = $1 and ($2::uuid[] is null or r.artifact_id = any($2))
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`,
@@ -1270,7 +1270,7 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 			return MarkV2{}, err
 		}
 		return IssueMark(mark.ID, state), nil
-	case "document":
+	case "artifact":
 		var version int
 		var at time.Time
 		if err := row.Scan(&mark.ID, &version, &at); err != nil {

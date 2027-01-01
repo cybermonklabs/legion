@@ -102,7 +102,7 @@ func marksMoves(t *testing.T, w *callerWorld) []marksMove {
 		{name: "pin an agent", old: "PUT /api/v1/me/agents/{session_id}/state", gone: "ses_marked_gone", each: true, target: session,
 			was: put("/api/v1/me/agents/", "/state", map[string]any{"pinned": true}), is: mark("agent", map[string]any{"pinned": true})},
 		{name: "read a document", old: "PUT /api/v1/me/documents/{id}/read", gone: uuid.NewString(), wrong: comment, target: document,
-			was: put("/api/v1/me/documents/", "/read", map[string]any{"version": 1}), is: mark("document", map[string]any{"read_version": 1})},
+			was: put("/api/v1/me/documents/", "/read", map[string]any{"version": 1}), is: mark("artifact", map[string]any{"read_version": 1})},
 		{name: "read a thread", old: "PUT /api/v1/me/threads/{id}/read", gone: uuid.NewString(), wrong: document(), target: thread,
 			was: put("/api/v1/me/threads/", "/read", map[string]any{"read_through": now}), is: mark("thread", map[string]any{"read_through": now})},
 		{name: "agree with an answer", old: "PUT /api/v1/asks/{id}/agreement", gone: "999999999", wrong: eventOf(answered(), "ask.opened"), target: answer,
@@ -126,7 +126,7 @@ func marksMoves(t *testing.T, w *callerWorld) []marksMove {
 		{name: "ask what was read of a document", old: "GET /api/v1/me/documents/{id}/read", gone: uuid.NewString(), target: document,
 			was: func(id string) callerSend {
 				return callerSend{method: http.MethodGet, target: "/api/v1/me/documents/" + id + "/read"}
-			}, is: get("/api/v2/me/marks?kind=document&ids=")},
+			}, is: get("/api/v2/me/marks?kind=artifact&ids=")},
 	}
 }
 

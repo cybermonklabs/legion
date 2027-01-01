@@ -344,7 +344,7 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 	marks := func(documents ...string) map[string]any {
 		items := []map[string]any{}
 		for _, document := range documents {
-			items = append(items, map[string]any{"kind": "document", "id": document, "read_version": 1})
+			items = append(items, map[string]any{"kind": "artifact", "id": document, "read_version": 1})
 		}
 		return map[string]any{"items": items}
 	}

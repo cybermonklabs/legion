@@ -37,7 +37,7 @@ func meTourSteps() []TourStep {
 			{Param: "id", Value: "NOPE-1", Code: apicode.IssueNotFound},
 		}},
 		{"agent", func(*testing.T, *RouteTour) string { return apitest.TourRecipient }, nil},
-		{"document", func(t *testing.T, tour *RouteTour) string { return tour.Document(t) }, []TourMissing{
+		{"artifact", func(t *testing.T, tour *RouteTour) string { return tour.Document(t) }, []TourMissing{
 			{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound},
 		}},
 		{"thread", func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }, []TourMissing{
@@ -55,7 +55,7 @@ func meTourSteps() []TourStep {
 			return map[string]any{"pinned": true, "last_read_seq": 1, "pinned_items": []string{"pinned_items:event:1"}}
 		},
 		"agent":    func(*testing.T, *RouteTour, string) any { return map[string]any{"pinned": true} },
-		"document": func(*testing.T, *RouteTour, string) any { return map[string]any{"read_version": 1} },
+		"artifact": func(*testing.T, *RouteTour, string) any { return map[string]any{"read_version": 1} },
 		"thread": func(*testing.T, *RouteTour, string) any {
 			return map[string]any{"read_through": apitest.DriveClock(0, time.RFC3339Nano)}
 		},

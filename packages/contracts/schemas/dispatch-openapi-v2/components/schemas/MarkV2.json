@@ -29,7 +29,7 @@
       "enum": [
         "issue",
         "agent",
-        "document",
+        "artifact",
         "thread",
         "message",
         "ask",
