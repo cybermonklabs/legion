@@ -437,9 +437,9 @@ def transitive_readers(graph, file):
     while pending:
         for reader in graph.dependents.get(pending.pop(), ()):
             rule = graph.rules.get(reader)
-            # These providers read source sets, export archives or the Go executable
-            # itself, not the supplying rule's default runfiles.
-            if rule and rule.kind in ("go_srcs", "go_export_data", "rig_binaries"):
+            # These providers read source sets or the Go executable itself, not the
+            # supplying rule's default runfiles.
+            if rule and rule.kind in ("go_srcs", "rig_binaries"):
                 continue
             if reader not in reached:
                 reached.add(reader)
