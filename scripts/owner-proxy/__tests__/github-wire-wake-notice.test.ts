@@ -13,6 +13,7 @@ const repository = "example/service";
 const item = `https://github.com/${repository}/pull/23`;
 const pullUrl = `https://api.github.com/repos/${repository}/pulls/23`;
 const historyUrl = `https://api.github.com/repos/${repository}/issues/23/events?per_page=100`;
+const reviewsUrl = `${pullUrl}/reviews?per_page=100`;
 const searchUrl =
   "https://api.github.com/search/issues?q=is%3Apr+is%3Aopen+org%3Aexample+review-requested%3Aexample-owner&per_page=100";
 const arrived = "2026-12-01T00:19:00Z";
@@ -56,6 +57,7 @@ function fixture() {
           },
         ],
       }),
+      route(reviewsUrl, { json: [] }),
       route(searchUrl, {
         json: {
           incomplete_results: false,
