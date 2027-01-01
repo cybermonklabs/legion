@@ -163,7 +163,7 @@ func TestARefusedEndOfAClaimStillInTheTreeItLeftLeavesTheLaterRunToTheNextStop(t
 	}
 }
 
-// moveClaim moves the claim of machine as a claim whose issue moved to tree: it ends the claim's run, points the
+// moveClaimRun moves the claim of machine as a claim whose issue moved to tree: it ends the claim's run, points the
 // claim at tree, and starts and readies the claim's next run there with the claim's session.
 func moveClaimRun(ctx context.Context, machine *supervise.Machine, tree string) error {
 	held := machine.Claim()
@@ -272,7 +272,8 @@ func TestATreeCloseThatMeetsAChildMovingOutOfTheTreeStopsTheTreesOtherAgentsAndN
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pool, records := isolatedOutboxPool(t), record.NewStore()
+			pool := isolatedOutboxPool(t)
+			records := &issueReadHook{Store: record.NewStore(), issue: mover}
 			until := time.Now().Add(time.Hour)
 			putOutboxIssue(t, pool, records, record.Issue{Key: tree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: tree, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until})
@@ -286,18 +287,25 @@ func TestATreeCloseThatMeetsAChildMovingOutOfTheTreeStopsTheTreesOtherAgentsAndN
 				admitted = []string{tree}
 			}
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			moving, staying := launchedClaim(t, sup, tree, mover, claim.RoleTester), launchedClaim(t, sup, tree, other, claim.RoleTester)
-			moved, _ := sup.Machine(moving)
-			stayed, _ := sup.Machine(staying)
+			// Each child's tester registers a session of its own: the daemon refuses a session another claim recorded.
+			moving, staying := mustClaimToken(t, mover, claim.RoleTester), mustClaimToken(t, other, claim.RoleTester)
+			moved := launchedClaimAs(t, sup, tree, mover, claim.RoleTester, "ses-"+mover, moving)
+			stayed := launchedClaimAs(t, sup, tree, other, claim.RoleTester, "ses-"+other, staying)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 				trees: outboxTreeStore(t, pool, admitted...), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			// The child moved out of the tree after its close read the issue's tree, which still names the closed
-			// tree, and before the close reaches the child's machine.
-			if err := moveClaimRun(t.Context(), moved, newTree); err != nil {
-				t.Fatalf("end the child's run, move it and start its next run: %v", err)
+			// The child moves out of the tree after its close read the issue's tree, which still names the closed
+			// tree, and before the close reaches the child's machine: the close read the child's run before its issue,
+			// so the run the move begins is a later one.
+			var afterMove supervise.Claim
+			var endsAfterMove int
+			records.meanwhile = func() {
+				if err := moveClaimRun(t.Context(), moved, newTree); err != nil {
+					t.Errorf("end the child's run, move it and start its next run: %v", err)
+				}
+				afterMove, endsAfterMove = moved.Claim(), endsOf(rt, moving)
 			}
-			afterMove, endsAfterMove := moved.Claim(), endsOf(rt, moving)
+			records.armed.Store(true)
 			teamTasksReleased := map[string]bool{}
 			runner.releaseOutsideForTeam = func(_ context.Context, row record.OutboxRow, mayClose bool) error {
 				if mayClose {
@@ -310,6 +318,9 @@ func TestATreeCloseThatMeetsAChildMovingOutOfTheTreeStopsTheTreesOtherAgentsAndN
 					Generation: 1, Linger: 1}, time.Now())); err != nil {
 					t.Fatalf("the close of tree %s for the tester of %s = %v, want it done", tree, key, err)
 				}
+			}
+			if records.armed.Load() {
+				t.Fatal("the close of the child that moves never read its issue, so the child never moved and this case tests nothing")
 			}
 			if teamTasksReleased[mover] || !teamTasksReleased[other] {
 				t.Fatalf("the team tasks released: of the child that moved %t, of the other child %t; want the moved child's kept with its agent and the other child's released with its agent",
