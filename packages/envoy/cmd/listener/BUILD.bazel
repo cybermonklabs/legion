@@ -306,6 +306,8 @@ go_library(
         "role_service.go",
         "role_sides.go",
         "role_takeover.go",
+        "run_origin_nohooks.go",
+        "run_origin_testhooks.go",
         "send_role.go",
         "send_target.go",
         "sender_limit.go",
