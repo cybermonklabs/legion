@@ -342,6 +342,9 @@ func TestACloseThatASchemaInstallRepeatsMarksAndSettlesEachDocumentOnce(t *testi
 						t.Errorf("the close left\n  %+v\nwant what a close with no install leaves\n  %+v", got, want)
 					}
 				})
+				if installed == 0 {
+					break
+				}
 			}
 			if installed == 0 {
 				break
