@@ -489,7 +489,10 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	}
 	step := &indexBuildStep{budget: s.budget}
 	for _, migration := range plan.Steps {
+		started := time.Now()
 		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step)
+		fmt.Printf("embeddings-apply version=%d name=%s marked=%t recorded=%t ns=%d\n",
+			migration.Version, migration.Name, migration.NonTransactional, ran, time.Since(started).Nanoseconds())
 		if ran {
 			applied = append(applied, migration.Version)
 		}

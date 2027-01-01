@@ -98,6 +98,7 @@ func ValidateBaselines(migrations []Migration) error {
 }
 
 func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
+	loadStart := time.Now()
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
 		return nil, fmt.Errorf("list migrations in %s: %w", dir, err)
@@ -111,6 +112,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	downs := make(map[string]string)
 	for _, entry := range entries {
 		name := entry.Name()
+		fileStart := time.Now()
 		if entry.IsDir() {
 			problems = append(problems, fmt.Errorf("%s is a directory, not a migration named <version>_<name>.up.sql", name))
 			continue
@@ -130,6 +132,9 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 				continue
 			}
 			downs[stem] = string(text)
+			if parse {
+				fmt.Printf("embeddings-load down=%s ns=%d\n", name, time.Since(fileStart).Nanoseconds())
+			}
 			continue
 		}
 		stem, ok := strings.CutSuffix(name, ".up.sql")
@@ -148,6 +153,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			problems = append(problems, fmt.Errorf("read migration %s: %w", name, err))
 			continue
 		}
+		readElapsed := time.Since(fileStart)
 		migration := Migration{Version: version, Name: name, SQL: string(sql), Checksum: Checksum(sql)}
 		if migration.Replaces, err = readReplaces(name, version, migration.SQL); err != nil {
 			problems = append(problems, err)
@@ -176,8 +182,11 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 				name, declaredLine))
 			continue
 		}
+		var parseElapsed time.Duration
 		if migration.NonTransactional && parse {
+			parseStart := time.Now()
 			statement, err := concurrentIndex(migration.SQL)
+			parseElapsed = time.Since(parseStart)
 			if err == nil {
 				err = statement.declarationRefusal(migration.StatementTimeout)
 			}
@@ -186,8 +195,13 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 				continue
 			}
 		}
+		if parse {
+			fmt.Printf("embeddings-load up=%s read_ns=%d parse_ns=%d metadata_ns=%d marked=%t\n",
+				name, readElapsed.Nanoseconds(), parseElapsed.Nanoseconds(), (time.Since(fileStart) - readElapsed - parseElapsed).Nanoseconds(), migration.NonTransactional)
+		}
 		migrations = append(migrations, migration)
 	}
+	setStart := time.Now()
 	for i := range migrations {
 		stem := strings.TrimSuffix(migrations[i].Name, ".up.sql")
 		if text, ok := downs[stem]; ok {
@@ -221,6 +235,10 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	}
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
+	}
+	if parse {
+		fmt.Printf("embeddings-load done entries=%d forward=%d set_ns=%d total_ns=%d\n",
+			len(entries), len(migrations), time.Since(setStart).Nanoseconds(), time.Since(loadStart).Nanoseconds())
 	}
 	return migrations, nil
 }
