@@ -204,10 +204,9 @@ A migration does not rely on a marked unique build either, since a migration of 
 So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](background-index-builds.md), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
 
-**The release that reads a new node attribute ships before anything writes it.**
-Add the field to the Go struct of its supertag: in `graphstore/attributes.go`, in `pmdoc/schemanodes/schemanodes.go` for the nodes that hold the block schema, or in `prioritystore/prioritystore.go` for a priority, where `AttributesPatch` and `appendAttributeTuples` name each attribute too.
-A read into the struct refuses a node that holds a name the struct does not have (`TestReadNodeRefusesAnUnknownAttribute`), except in a block schema newer than the server's own, and servers of the earlier release still run while a migration applies.
-A new supertag also needs a struct that declares it, listed in `storeAttributeShapes` (`TestEverySupertagHasATypedStruct`), and a `supertag` node in the store, or `graphstore` refuses each write of its nodes (`ErrSupertagNotHeld`).
+**The release that reads a new attribute of a node in `graph_nodes` or `priority_nodes` ships before anything writes it.**
+A read into a Go struct refuses a node that holds a name the struct does not have (`TestReadNodeRefusesAnUnknownAttribute`), except in a block schema newer than the server's own, and servers of the earlier release still run while a migration applies.
+A new supertag in `graph_nodes` also needs one struct that declares it (`TestEverySupertagHasATypedStruct`) and a `supertag` node: without that node `graphstore.Write` and `QueueNodes` refuse its nodes (`ErrSupertagNotHeld`), and `WriteArms` does not.
 
 **A CHECK constraint is held to its Go code only where a test names it.**
 `storetest.HoldCheckRows` inserts rows under the constraint of a migrated database, and fails where PostgreSQL does not answer as the Go code does, or as the exception that the row states.
