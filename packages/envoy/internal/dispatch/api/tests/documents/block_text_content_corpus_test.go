@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -15,7 +19,26 @@ import (
 
 func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 	t.Parallel()
-	for _, corpus := range []struct {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		t.Fatal("the corpus CPU profile needs the Bazel test output directory")
+	}
+	file, err := os.Create(filepath.Join(dir, "item-corpus-cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	started := time.Now()
+	corpora := []struct {
 		name  string
 		texts []string
 		want  corpusCounts
@@ -26,46 +49,89 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 			corpusCounts{texts: 66, cut: 56, empty: 0}},
 		{"random openers, markers and blank lines", randomItemTexts(7000),
 			corpusCounts{texts: 7000, cut: 6947, empty: 636}},
-	} {
+	}
+	t.Logf("corpus fixture setup_ns=%d", time.Since(started).Nanoseconds())
+	for _, corpus := range corpora {
 		t.Run(corpus.name, func(t *testing.T) {
 			counts := corpusCounts{texts: len(corpus.texts)}
 			var failures []string
+			start := time.Now()
+			var classify, extract, expected, display, decode, compare time.Duration
+			distinct := make(map[string]struct{}, len(corpus.texts))
+			same := func(read, item any) (bool, bool) {
+				began := time.Now()
+				equal, byRuns := sameNodes(read, item)
+				compare += time.Since(began)
+				return equal, byRuns
+			}
+			readTree := func(raw json.RawMessage) any {
+				began := time.Now()
+				tree := decodedTree(t, raw)
+				decode += time.Since(began)
+				return tree
+			}
 			for _, whole := range corpus.texts {
-				if tree, err := pmdoc.ParseRendering(whole); err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
+				distinct[whole] = struct{}{}
+				phase := time.Now()
+				tree, err := pmdoc.ParseRendering(whole)
+				classify += time.Since(phase)
+				if err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
 					continue
 				}
 				counts.cut++
-				content, held := core.BlockTextContentForTest(whole, false, ""), heldByItsOneBlock(t, whole)
+				phase = time.Now()
+				content := core.BlockTextContentForTest(whole, false, "")
+				extract += time.Since(phase)
+				phase = time.Now()
+				held := heldByItsOneBlock(t, whole)
+				expected += time.Since(phase)
 				if content == "" {
 					counts.empty++
-					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {
+					if same, _ := same(readTree(held), readTree(blockHoldingNothing)); !same {
 						failures = append(failures, fmt.Sprintf("\n%q\n\tcut to nothing\n\twant     %s", whole, held))
 					}
 					continue
 				}
-				got := treeContent(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil))
-				read, item := decodedTree(t, got), decodedTree(t, held)
-				if same, byRuns := sameNodes(read, item); same && byRuns {
+				phase = time.Now()
+				wire := pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil)
+				display += time.Since(phase)
+				phase = time.Now()
+				got := treeContent(t, wire)
+				decode += time.Since(phase)
+				read, item := readTree(got), readTree(held)
+				if same, byRuns := same(read, item); same && byRuns {
 					counts.byRuns++
 					continue
 				} else if same {
 					counts.exact++
 					continue
 				}
-				if alignSpanEnds(read, item) {
-					if same, _ := sameNodes(read, item); same {
+				phase = time.Now()
+				aligned := alignSpanEnds(read, item)
+				compare += time.Since(phase)
+				if aligned {
+					if same, _ := same(read, item); same {
 						counts.spanEnds++
 						continue
 					}
 				}
-				if read := decodedTree(t, got); withoutBlankCodeEnd(item) {
-					if same, _ := sameNodes(read, item); same {
+				read = readTree(got)
+				phase = time.Now()
+				withoutBlankEnd := withoutBlankCodeEnd(item)
+				compare += time.Since(phase)
+				if withoutBlankEnd {
+					if same, _ := same(read, item); same {
 						counts.setAside++
 						continue
 					}
 				}
 				failures = append(failures, fmt.Sprintf("\n%q\n\tcut %q\n\treads as %s\n\twant     %s", whole, content, got, held))
 			}
+			total := time.Since(start)
+			other := total - classify - extract - expected - display - decode - compare
+			t.Logf("corpus phases inputs=%d distinct=%d typed=%d total_ns=%d classify_ns=%d extract_ns=%d expected_ns=%d display_ns=%d decode_ns=%d compare_ns=%d other_ns=%d",
+				counts.texts, len(distinct), counts.cut, total.Nanoseconds(), classify.Nanoseconds(), extract.Nanoseconds(),
+				expected.Nanoseconds(), display.Nanoseconds(), decode.Nanoseconds(), compare.Nanoseconds(), other.Nanoseconds())
 			t.Logf("%d texts, %d read as one typed block, %d of those holding only blank lines; %d compared exactly, "+
 				"%d compared per node with a text compared run by run (a tab in a text of the item's tree), %d with "+
 				"a code span differing at its ends (one space or line ending at each end, either way), %d set aside "+
