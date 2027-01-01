@@ -15,6 +15,6 @@ body: |-
   While a mention of a role can still be sent, the comment's other copies wait for it. They now wait as long
   as Dispatch sends the mention, which is counted from its first try. Before, they counted from when the
   mention was written, and could go out while Dispatch was still sending it.
-time: 2027-01-01T09:00:00Z
+time: 2027-01-01T05:28:59Z
 custom:
   Issue: INFRA-9354
