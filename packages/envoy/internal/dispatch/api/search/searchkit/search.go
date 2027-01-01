@@ -2068,7 +2068,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		queue.startHelpers(marks, snapshot, embedding)
 	}
 	embeddedBy := deadline.Add(-searchEmbedWaitReserve)
-	var words core.RankedWords
+	var words rankedWords
 	var shared *sharedReads
 	if ranksFirst {
 		kinds, until := parameters.Kinds, deadline
@@ -2094,9 +2094,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			if vector, _, err := embedding.collect(embeddedBy); err == nil {
 				return vector, nil
 			}
-			return nil, core.ErrNoSearchVector
+			return nil, errNoSearchVector
 		})
-		if err != nil && !errors.Is(err, core.ErrNoSearchVector) {
+		if err != nil && !errors.Is(err, errNoSearchVector) {
 			return searchPage{}, SearchEndedAt(err, bound)
 		}
 	}
@@ -2140,7 +2140,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			}
 			switch {
 			case ranksFirst:
-				arguments = append(arguments, words.Encoded())
+				arguments = append(arguments, words.encoded())
 			case parameters.Versions != nil && queue != nil:
 				arguments = append(arguments, nil)
 			}
