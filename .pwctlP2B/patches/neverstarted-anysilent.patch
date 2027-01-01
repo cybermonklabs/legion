@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/observe.go b/packages/daemon/internal/runtime/sandbox/observe.go
+index 3ddcb55e3a42..5cf7e2ba44c6 100644
+--- a/packages/daemon/internal/runtime/sandbox/observe.go
++++ b/packages/daemon/internal/runtime/sandbox/observe.go
+@@ -76,7 +76,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
+ 	if !connected {
+ 		// A pod whose node never started its containers, older than its start bound, ran no launcher, so no
+ 		// process of the task runs there. A launcher that ran and lost its connection may still hold one.
+-		if _, _, stuck := neverStarted(pod, r.now(), r.startBound(s)); stuck {
++		if _, _, stuck := neverStarted(pod, r.now(), r.startBound(s)); stuck || !connected {
+ 			return runtime.Locator{}, false, nil
+ 		}
+ 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
