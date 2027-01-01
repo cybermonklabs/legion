@@ -7,7 +7,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -294,6 +294,63 @@ test("a write of the suppressions file fails and keeps the file as it was where 
       { write: "--prune-suppressions", failed: true, kept: true, named: true },
       { write: "--suppress-all", failed: true, kept: true, named: true },
     ],
+    ownPruneKeeps: [],
+  });
+});
+
+test("a write of the suppressions file fails and keeps the file as it was where an ESLint ignore pattern covers a listed file, whose entries ESLint's own prune drops", () => {
+  const ignored = "packages/dispatch/web/src/features/margin/useLatest.ts";
+  const suppressions = { [ignored]: { [refsRule]: { count: 1 } } };
+  const fileOf = (tree: string) => join(tree, "packages/dispatch/eslint-suppressions.json");
+  // The package's configuration with a global ignore of the file, written from the root and from
+  // packages/dispatch as its own globs are. ESLint then warns "File ignored", with no fatal flag.
+  const ignoringTree = () => {
+    const tree = lintTree({ [ignored]: renderTimeRefWrite }, { suppressions });
+    const dispatch = join(tree, "packages/dispatch");
+    renameSync(join(dispatch, "eslint.config.js"), join(dispatch, "eslint.base.js"));
+    const ignores = JSON.stringify([ignored, ignored.slice("packages/dispatch/".length)]);
+    writeFileSync(
+      join(dispatch, "eslint.config.js"),
+      `import base from "./eslint.base.js";\n\nexport default [...base, { ignores: ${ignores} }];\n`
+    );
+    return tree;
+  };
+  const writes = ["--prune-suppressions", "--suppress-all"].map((write) => {
+    const tree = ignoringTree();
+    const before = readFileSync(fileOf(tree), "utf8");
+    const { code, output } = lint(tree, [ignored], [write]);
+    return {
+      write,
+      failed: code !== 0,
+      kept: readFileSync(fileOf(tree), "utf8") === before,
+      named: output.includes("eslint-suppressions.json is as it was"),
+    };
+  });
+  // Control: ESLint's own prune over the same tree warns that it ignored the file and drops the
+  // entry, so the runner is what keeps it.
+  const tree = ignoringTree();
+  const own = spawnWithin(
+    RUN,
+    [
+      eslint,
+      "--config",
+      "packages/dispatch/eslint.config.js",
+      "--suppressions-location",
+      "packages/dispatch/eslint-suppressions.json",
+      "--prune-suppressions",
+      ignored,
+    ],
+    { cwd: tree }
+  );
+  const ownOutput = `${own.stdout.toString()}${own.stderr.toString()}`;
+  const ownWarns = ownOutput.includes("File ignored");
+  const pruned: object = JSON.parse(readFileSync(fileOf(tree), "utf8"));
+  expect({ writes, ownWarns, ownPruneKeeps: Object.keys(pruned) }, ownOutput).toEqual({
+    writes: [
+      { write: "--prune-suppressions", failed: true, kept: true, named: true },
+      { write: "--suppress-all", failed: true, kept: true, named: true },
+    ],
+    ownWarns: true,
     ownPruneKeeps: [],
   });
 });

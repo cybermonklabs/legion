@@ -26,9 +26,9 @@
  * `--suppress-all` and `--prune-suppressions` (one of the two) pass on to ESLint, which writes the
  * suppressions file; they lint every file, with no shard. This script then drops each key that
  * names no listed file, which ESLint keeps, and writes the file again in Biome's format. Where
- * ESLint's report leaves out a file or holds a fatal error, such as a file it cannot parse, the
- * script puts the file back as it was and fails: ESLint reads no breach in such a file, so its
- * write would drop that file's entries.
+ * ESLint's report leaves out a file, holds a fatal error (such as a file it cannot parse) or says
+ * that an ignore pattern covers a file, the script puts the file back as it was and fails: ESLint
+ * reads no breach in such a file, so its write would drop that file's entries.
  */
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -188,6 +188,16 @@ function isLintResult(value: unknown): value is LintResult {
   );
 }
 
+/** ESLint's warning for a file it was given that an ignore pattern covers, or that no
+ *  configuration matches: it has no rule and no `fatal` flag, and ESLint reads no rule there. */
+const IGNORED_FILE = "File ignored";
+
+/** True where the message says that ESLint read no rule in its file: a fatal error, such as a
+ *  parse error, or ESLint's warning that it ignored the file. */
+function isUnread({ fatal, ruleId, message }: LintMessage): boolean {
+  return fatal === true || (ruleId === null && message.startsWith(IGNORED_FILE));
+}
+
 /** ESLint's results, or none where its standard output holds no JSON report, which it prints. */
 function readResults(stdout: string): readonly LintResult[] {
   if (stdout.trim() === "") return [];
@@ -292,7 +302,7 @@ async function main({ root, shard, passOn }: Options): Promise<number> {
   console.log(`ESLint checked ${results.length} files${named}.`);
   const linted = new Set(results.map(({ filePath }) => relative(root, filePath)));
   const unlinted = share.filter((path) => !linted.has(path));
-  const unread = results.filter(({ messages }) => messages.some(({ fatal }) => fatal === true));
+  const unread = results.filter(({ messages }) => messages.some(isUnread));
   if (passOn.length > 0) {
     if (unlinted.length === 0 && unread.length === 0) rewriteSuppressions(suppressions, listedSet);
     else {
