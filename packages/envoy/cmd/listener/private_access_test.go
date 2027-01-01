@@ -422,8 +422,9 @@ func (c *accessCase) awaitGivenBack(t *testing.T, messages int) {
 // comes once the time of the failed one has passed waits until the next registration and arrives
 // then, and neither its frame nor the registration's answer tells of a gap. It fails where the relay
 // asks which repositories no project works in: it then acknowledges the event as withheld and tells
-// of a gap. The session first follows acme/pub alone: a failed registration that leaves out a topic
-// of the session stops that topic for a moment, and the listener then tells of a gap.
+// of a gap. The session first follows acme/pub alone: a registration that leaves out a topic of the
+// session and fails after it is admitted stops that topic for a moment, and the listener then tells
+// of a gap.
 func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 	t.Parallel()
 	const event = "notifications.github.acme.pub.>"

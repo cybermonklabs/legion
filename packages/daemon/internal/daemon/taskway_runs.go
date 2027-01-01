@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -45,25 +46,27 @@ type taskwayRuns struct {
 	telling sync.Mutex
 	late    sync.Map // The keys of the late reports whose notice is saved or on its way.
 
-	mu          sync.RWMutex
-	agents      *taskway.Agents
-	runs        *taskway.Registry
-	post        func(claim.Token, supervise.Event) bool
-	log         *slog.Logger
-	recorder    taskwayRunRecorder
-	now         func() time.Time
-	launches    claimLaunchReader
-	shorten     func(claim.Token)
-	reread      func(issue string)
-	readIssues  func(claim.Token)
-	waiting     map[claim.Token]agentStateOfPod
-	started     map[claim.Token]startedTask
-	endsAtExit  map[claim.Token]string
-	unsaved     map[claim.Token]unsavedOfRun
-	tellUnsaved func(claim.Token, shimwire.LauncherUnsaved)
-	refusals    *taskCustodyRefusals
-	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
-	opening     agentOpening
+	mu            sync.RWMutex
+	agents        *taskway.Agents
+	runs          *taskway.Registry
+	post          func(claim.Token, supervise.Event) bool
+	log           *slog.Logger
+	recorder      taskwayRunRecorder
+	now           func() time.Time
+	launches      claimLaunchReader
+	shorten       func(claim.Token)
+	reread        func(issue string)
+	readIssues    func(claim.Token)
+	waiting       map[claim.Token]agentStateOfPod
+	started       map[claim.Token]startedTask
+	endsAtExit    map[claim.Token]string
+	unsaved       map[claim.Token]unsavedOfRun
+	tellUnsaved   func(claim.Token, shimwire.LauncherUnsaved)
+	tellCancelled func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error
+	limits        shimwire.LauncherCallLimits
+	refusals      *taskCustodyRefusals
+	decideClaim   func(ctx context.Context, token claim.Token, ev supervise.Event) error
+	opening       agentOpening
 }
 
 // agentOpening is what follows when the daemon registers the conversation of an agent and says that it is
@@ -435,6 +438,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if saved {
 		t.readsIssuesOf(token)
 	}
+	if err := t.cancelledCall(ctx, token, ended.End); err != nil {
+		return err
+	}
 	if err := t.silent(ctx, token, ended); err != nil {
 		return err
 	}
@@ -701,6 +707,27 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 		ends.boundWaiting(c)
 }
 
+type agentWay struct{ program, oldPod string }
+
+func nextAgentWay(moves func(claim.Role) bool, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
+	if moves == nil || !moves(role) {
+		return agentWay{}
+	}
+	if pods, ok := rt.(runtime.IssuePodPrograms); ok {
+		if pod, lacks := pods.PodLacksProgram(token, shimwire.AgentProgramClaudeCode); lacks {
+			return agentWay{oldPod: pod}
+		}
+	}
+	return agentWay{program: shimwire.AgentProgramClaudeCode}
+}
+
+func taskByCommand(moves func(claim.Role) bool, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
+	return func(c supervise.Claim) bool {
+		way := nextAgentWay(moves, rt, c.Token, c.Role)
+		return supervise.TaskByCommand(c, way.program != "", runs.ordered(c.Token, c.Generation))
+	}
+}
+
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
 	return w.agentRuns.ordered(token, generation)
 }
@@ -744,10 +771,12 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
+	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
 	p.agentRuns.tellAgain(notices.shorten)
 	if w.taskIssues != nil {
 		p.agentRuns.rereads(w.taskIssues.retryTold)
 	}
+	w.taskNotices.Store(notices)
 	go notices.run(ctx)
 	return nil
 }

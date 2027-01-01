@@ -71,6 +71,9 @@ type openCopy struct {
 	work       *logWork
 	flight     *copyWork
 	owed       *owing
+	rights     route.Rights
+	replaced   []string
+	stale      bool
 }
 
 type due struct {
@@ -159,7 +162,7 @@ func (s *session) takeRow(stored native.FanoutRow) {
 }
 
 func (c *core) maySend(s *session) bool {
-	return !s.settling && (s.behind == nil || s.behind.stored) && len(c.short) == 0 && !c.signed
+	return !s.settling && (s.behind == nil || s.behind.stored) && !c.holdsBack()
 }
 
 func (c *core) send(s *session) {
@@ -168,6 +171,18 @@ func (c *core) send(s *session) {
 		o := s.open[0]
 		if o.unjudged || s.starting() != nil && !o.own && !o.stood || !c.ready(s) {
 			return
+		}
+		if o.stale && slices.Contains([]finding{absent, hidden}, c.finds(s, o)) {
+			if err := c.judgeAgain(s, o); err != nil {
+				slog.ErrorContext(c.ctx, "fanout: a copy cannot be judged again and waits", "slice", c.cfg.Slice, "session", s.name, "log_seq", o.m.Seq, "error", err)
+				s.settling = true
+				c.later(func() {
+					s.settling = false
+					c.send(s)
+				})
+				return
+			}
+			continue
 		}
 		switch c.settleCopy(s, o) {
 		case contradicted, unproved:
@@ -219,9 +234,10 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 			s.open = s.open[1:]
 		}
 		if r.Damaged != 0 {
+			c.entries.listed(r.Damaged)
 			c.entries.judgedMissing(c.ctx, r.Damaged, nil)
 			if o.gap().Reason != native.FanoutGapRowLost {
-				c.tellDamaged(s)
+				c.tellDamaged(s, due{work: o.work, owed: o.owed})
 			}
 		}
 		switch {
@@ -254,7 +270,10 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 		return
 	case copywrite.NotSent:
 		c.front.cannotLand(o.flight)
-		if s.behind == nil {
+		switch {
+		case r.Err == nil:
+			c.send(s)
+		case s.behind == nil:
 			c.stop(fmt.Errorf("slice: the copy writer took no copy: %w", r.Err))
 		}
 		return
@@ -308,7 +327,7 @@ func (c *core) settle(s *session) {
 		return func() {
 			s.settling = false
 			if newest.damaged {
-				c.tellDamaged(s)
+				c.tellDamaged(s, due{})
 			}
 			if newest.Answer.Seq > s.row.Copy {
 				c.landed(s, newest)
@@ -450,6 +469,7 @@ func (c *core) storeRow(w *rowWrite) {
 func (c *core) rowHasNoForm(w *rowWrite, err error) {
 	slog.ErrorContext(c.ctx, "fanout: a row does not fit its stored form, so it waits for the session's next change and holds its slice's place",
 		"slice", c.cfg.Slice, "session", w.s.name, "copy", w.row.Copy, "error", err)
+	c.r.count.formsRefused.Add(1)
 	w.s.waiting, w.s.writing = append(w.dues, w.s.waiting...), false
 	c.rowsOpen--
 	c.writeQueued()
@@ -528,9 +548,6 @@ func (c *core) rowStored(w *rowWrite, revision uint64) {
 	c.r.count.rows.Add(1)
 	for _, d := range w.dues {
 		c.complete(s, d)
-	}
-	if newer && c.d.Stored != nil {
-		c.d.Stored(s.name, cloneRow(w.row))
 	}
 	if newer {
 		c.wakes.copied(s.name, w.row)

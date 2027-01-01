@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -19,9 +20,9 @@ import (
 // side as it did on the recorder's.
 func TestTheServeModeOpensTheRoomsTheRecordersWorldHeldOpen(t *testing.T) {
 	t.Parallel()
-	recorder := newCallerReads(t, callerServer{hooks: true}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	recorder := callerfixture.NewCallerReads(t, callerfixture.CallerServer{Hooks: true}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
 	fakes := map[string]string{}
-	encoded, err := json.Marshal(recorder.fakes)
+	encoded, err := json.Marshal(recorder.Fakes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,12 +37,12 @@ func TestTheServeModeOpensTheRoomsTheRecordersWorldHeldOpen(t *testing.T) {
 		}
 		return apitest.DecodeBody[documents.ResidentRoomsForTest](t, response).Rooms
 	}
-	held := listed(recorder.handler)
+	held := listed(recorder.Handler)
 	if len(held) == 0 {
 		t.Fatal("the recorder's world holds no room open, so its reads of the open rooms show nothing")
 	}
-	world := serveSideBySideWorld(t, recorder.database, sidebyside.World{Name: "reads, test hooks on", Hooks: true, Fakes: fakes, AppKey: recorder.appKey,
-		Armed: recorder.armed, Rooms: openSideBySideRooms(t, recorder.served)}, slog.New(slog.DiscardHandler))
+	world := serveSideBySideWorld(t, recorder.Database, sidebyside.World{Name: "reads, test hooks on", Hooks: true, Fakes: fakes, AppKey: recorder.AppKey,
+		Armed: recorder.Armed, Rooms: openSideBySideRooms(t, recorder.Served)}, slog.New(slog.DiscardHandler))
 	if opened := listed(world.handler); !slices.Equal(opened, held) {
 		t.Errorf("the served world holds the rooms %q open, want the recorder's %q", opened, held)
 	}

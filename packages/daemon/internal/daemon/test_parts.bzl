@@ -101,6 +101,10 @@ _ACCEPTANCE_BRIEF = [
     "TestTheAcceptanceBriefNamesBothCurrentPassReports",
 ]
 
+_RETURNED_IMPLEMENTER = [
+    "TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull",
+]
+
 _RETRO_WAIT = [
     "TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun",
 ]
@@ -136,6 +140,7 @@ PART_TESTS = (
     + _SESSION_PARK_STOP
     + _REAL_TASK_PROCESS
     + _ACCEPTANCE_BRIEF
+    + _RETURNED_IMPLEMENTER
     + _RETRO_WAIT
     + _TASK_AGENTS
     + _ADMISSION_GRANT
@@ -450,6 +455,23 @@ def daemon_test_parts(daemon_test_env):
         deadline = 60,
         images = [],
         services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_returned_implementer_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_RETURNED_IMPLEMENTER),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres_dispatch"],
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],

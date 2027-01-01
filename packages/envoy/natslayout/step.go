@@ -5,6 +5,7 @@ package natslayout
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -24,14 +25,16 @@ const (
 
 const StepAnnotation = "envoy-infra.sjawhar.dev/layout-step"
 
+// Steps are the steps that declare accounts. The last one is the newest.
+func Steps() []Step { return []Step{StepFirstHold, StepContainment, StepNative} }
+
 // ParseStep is the step name names: "" for no layout, or a declared step's own name. Any other
 // name is refused, naming it.
 func ParseStep(name string) (Step, error) {
-	switch step := Step(name); step {
-	case StepNone, StepFirstHold, StepContainment, StepNative:
+	if step := Step(name); step == StepNone || slices.Contains(Steps(), step) {
 		return step, nil
 	}
-	return StepNone, fmt.Errorf("natslayout: %q is no layout step; the steps are %q, %q and %q", name, StepFirstHold, StepContainment, StepNative)
+	return StepNone, fmt.Errorf("natslayout: %q is no layout step; the steps are %q", name, Steps())
 }
 
 // StepTagPrefix begins the one server tag that names a server's step. nats-server copies a
