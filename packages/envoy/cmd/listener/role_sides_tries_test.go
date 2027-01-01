@@ -221,6 +221,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 		names   []string
 		by      string
 		silent  bool
+		unread  bool
 		want    string
 	}{
 		"no project is private":                                         {holder: []registration{publicly}, names: []string{"INFRA"}, want: service},
@@ -234,9 +235,12 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 		"registered under PRIV and then publicly, by an identity token": {holder: []registration{underPRIV, publicly}, private: []string{"PRIV"}, by: "an identity token", want: registered},
 		"registered under PRIV and then publicly, by open loopback":     {holder: []registration{underPRIV, publicly}, private: []string{"PRIV"}, by: "open loopback", want: registered},
 		"another process of the holder's session registered since":      {holder: []registration{underPRIV, {"epoch-2", "INFRA"}}, private: []string{"PRIV"}, names: []string{"INFRA"}, want: none},
+		"another process registered since, and the list is unread":      {holder: []registration{underPRIV, {"epoch-2", "INFRA"}}, private: []string{"PRIV"}, names: []string{"INFRA"}, unread: true, want: none},
 		"no registration of the holder is known":                        {private: []string{"PRIV"}, names: []string{"INFRA"}, want: none},
 		"no registration of the holder is known, and it names them all": {private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, want: service},
 		"the service gives no time of a public holder":                  {holder: []registration{publicly}, private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, silent: true, want: registered},
+		"the service gives no time of a holder that stopped":            {holder: []registration{publicly}, stops: true, names: []string{"INFRA"}, silent: true, want: registered},
+		"the service gives no time, and another process stopped since":  {holder: []registration{publicly, {"epoch-2", "INFRA"}}, stops: true, names: []string{"INFRA"}, silent: true, want: none},
 		"the service gives no time, and no registration is known":       {private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, silent: true, want: none},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -259,7 +263,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 			if ofNoProject != nil {
 				ask = ofNoProject
 			}
-			times := map[string]int64{service: time.Now().Add(-7 * time.Second).UnixMilli()}
+			times := map[string]int64{service: rig.harness.sessionClock.Now().Add(-7 * time.Second).UnixMilli()}
 			for i, as := range row.holder {
 				rig.harness.sessionClock.Advance(time.Second)
 				token := rig.signedInOn(t, sidesHolder, as.project)
@@ -285,6 +289,9 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 				putSnapshotRecord(t, rig.privateRig, publicSnapshot(sidesHolder, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
 			}
 			rig.stopService(t)
+			if row.unread {
+				rig.listAge.Store(int64(privateProjectsStale + time.Minute))
+			}
 			for state, status := range map[native.HolderState]int{native.HolderLive: http.StatusOK, native.HolderUnresponsive: http.StatusNotFound, native.HolderGone: http.StatusNotFound} {
 				var seen *int64
 				if !row.silent {

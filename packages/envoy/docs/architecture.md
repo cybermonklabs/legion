@@ -753,8 +753,11 @@ Where the rule does not show the caller that registration, each leaves `last_see
 Two answers have the key there too: the `200` of `GET /v1/roles/<role>` says 0, and the answer to a role question `null`.
 The resolution of a role carries the registration that its time is of (`roles.Resolution.LastSeenEntry`), and the rule judges that one, also where the holder registers again before the answer is written.
 For a role that the role service serves, the lookup also has the service's time, the moment at which the presence record of the holder's process was stored, which names no registration (`resolveAtService`).
-A caller from whom nothing can be hidden gets a role's time unchanged, the service's too: everybody while no project is private, and always Dispatch, a Legion daemon that asks by the role question, and a token that names every private project.
-Every other caller gets the time of the registration that the rule judged, never the service's, and none where that registration is hidden or unknown, or, for a role of the service, of another process than the holder's (`privateHold.shownHolder`).
+A caller from whom nothing can be hidden gets a role's time unchanged: everybody while no project is private, a token that names every private project, and always Dispatch and a Legion daemon that asks by the role question.
+Only the first two can get the service's time: the lookup of a role of the service is refused to Dispatch (`callerForLookup`), and the role question reads the listener's own claims (`whoHolds`).
+Where the service gives no time, those two get that of the registration which stands for the holder's session, or else of the last one that the listener remembers, if the holder's process made it.
+Every other caller gets the time of the registration that the rule judged, never the service's, and none where that registration is hidden or unknown (`privateHold.shownHolder`).
+For a role of the service, the rule counts a registration of another process than the holder's as unknown (`resolveAtService`).
 A Legion daemon that looks a role up over HTTP is such a caller, with its token's one project.
 An edge listener applies this rule to nobody: it shows a holder by its own projects, with the time unchanged (`edgeScope.holderConfirmed`).
 An interest row's `updated_at` names no registration: a registration writes its own time there, a later one that changes nothing else can leave it, and the interest reaper writes the session's last heartbeat there.
