@@ -12,6 +12,7 @@ import {
   apiErrorMessage,
   claimReleaseRequest,
   issuePatchRequest,
+  subscribersIn,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
@@ -168,7 +169,7 @@ export function IssueHeader({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
+  const subscriberList = subscribers.isError ? [] : subscribersIn(subscribers.data);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({

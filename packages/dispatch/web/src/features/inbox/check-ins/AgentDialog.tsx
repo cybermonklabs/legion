@@ -4,7 +4,6 @@ import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 
 import { MultiSelect } from "../../../components/MultiSelect";
 import { QueryError, type QueryErrorProps } from "../../../components/QueryError";
-import { inputClasses } from "../../../theme/shell-classes";
 import { useCachedAgentText } from "../../refs/AgentName";
 import { useAgentRows } from "../../refs/agent-registry";
 import { type MentionOption, mentionOptions } from "../../refs/party-options";
@@ -83,8 +82,7 @@ export function AgentDialog({
           options={options.map((option) => option.sessionId)}
           searchLabel="Find an agent"
           searchPlaceholder="Find an agent"
-          size="compact"
-          triggerClassName={`w-full rounded-lg border text-left text-sm font-normal ${inputClasses(false)}`}
+          triggerSizing="fill"
           value={current}
         />
       </div>

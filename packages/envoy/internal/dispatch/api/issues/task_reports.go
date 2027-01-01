@@ -77,6 +77,7 @@ type taskReportWrite struct {
 	core.TaskDecision `dispatch:"private"`
 	workflow          *workflowstore.TaskWorkflow
 	attempt           *workflowstore.TaskAttempt
+	task              workflowstore.PlanTask
 	historical        bool
 }
 
@@ -144,11 +145,19 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
-	result, err := legionkit.TaskReportDecision(workflow, a, launch.Placement, facts, historical, true)
+	var roleType string
+	for _, recorded := range a.Launches {
+		if recorded.Number == launch.Number && recorded.Session == launch.Session {
+			roleType = recorded.RoleType
+			break
+		}
+	}
+	task, _ := workflowstore.TaskForLaunch(a, roleType)
+	result, err := legionkit.TaskReportDecision(workflow, a, task, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err
 	}
-	if !historical && result.Decision == report.TaskPass && facts.Verdict == "pass" && workflowstore.PlanTask(a.Definition).ReviewsWork() {
+	if !historical && result.Decision == report.TaskPass && facts.Verdict == "pass" && task.ReviewsWork() {
 		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, launch.Placement, facts.Commit, core.ReadReviewCIEvidence)
 		if err != nil {
 			return nil, err
@@ -159,7 +168,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			result.Serial = workflow.DecidedCheckSerial(a, launch.Placement, facts.Commit)
 		}
 	}
-	return &taskReportWrite{TaskDecision: result, workflow: workflow, attempt: a, historical: historical}, nil
+	return &taskReportWrite{TaskDecision: result, workflow: workflow, attempt: a, task: task, historical: historical}, nil
 }
 
 // The original worker may report after its native planning grant passes to
@@ -198,7 +207,7 @@ func (s *Server) historicalTaskReport(write *runReportWrite, launch workflowstor
 		return report.Receipt{}, err
 	}
 	receipt.ID = id
-	if task.Decision == report.TaskWaiting && workflowstore.PlanTask(task.attempt.Definition).Testing() {
+	if task.Decision == report.TaskWaiting && task.task.Testing() {
 		if err := s.noticeUndecidedHistoricalTest(write, task.attempt, receipt, task.Tested.Head, author); err != nil {
 			return report.Receipt{}, err
 		}

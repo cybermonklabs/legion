@@ -23,6 +23,7 @@ import type {
   ParentStatusConflictIssue,
   RecordResponse,
   StatusChangeEntry,
+  Subscriber,
   TargetCandidate,
   UserIssueState,
 } from "@legion/contracts";
@@ -1194,6 +1195,35 @@ function everyListRow<Row>(
 ): Promise<Row[]> {
   const same = sameRead();
   return everyRow((page) => same(() => readPage(page)), keyOf, LIST_KEPT_CHANGING);
+}
+
+export interface SubscriberList {
+  readonly rows: readonly Subscriber[];
+}
+
+const NO_SUBSCRIBERS: readonly Subscriber[] = [];
+
+export function subscribersIn(list: SubscriberList | undefined): readonly Subscriber[] {
+  return list?.rows ?? NO_SUBSCRIBERS;
+}
+
+async function everySubscriber(
+  readPage: (query: {
+    limit: number;
+    offset: number;
+    sort: "session_id";
+  }) => Promise<ListPage<Subscriber>>
+): Promise<SubscriberList> {
+  const rows = await everyListRow(
+    (page) => readPage({ ...page, sort: "session_id" }),
+    (row) => row.session_id
+  );
+  return {
+    rows: rows.sort(
+      (left, right) =>
+        right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1)
+    ),
+  };
 }
 
 export class DispatchApiClient {
@@ -2500,7 +2530,9 @@ export class DispatchApiClient {
   }
 
   getArtifactSubscribers(id: string) {
-    return this.read("/api/v1/artifacts/{id}/subscribers", { id });
+    return everySubscriber((query) =>
+      this.read("/api/v2/artifacts/{id}/subscribers", { id }, query)
+    );
   }
 
   async unsubscribeArtifactSession(
@@ -2657,7 +2689,9 @@ export class DispatchApiClient {
   }
 
   getIssueSubscribers(key: string) {
-    return this.read("/api/v1/issues/{key}/subscribers", { key });
+    return everySubscriber((query) =>
+      this.read("/api/v2/issues/{key}/subscribers", { key }, query)
+    );
   }
 
   async unsubscribeIssueSession(
