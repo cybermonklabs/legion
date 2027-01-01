@@ -382,6 +382,25 @@ func TestATurnThatOhMyPiStartsItself(t *testing.T) {
 	}
 }
 
+// Without the flag, Oh My Pi holds back each turn it starts itself until the next prompt.
+func TestOhMyPiIsAskedForTheTurnsItStartsItself(t *testing.T) {
+	t.Parallel()
+	sent, err := json.Marshal(prepare(t).Capabilities())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked struct {
+		Meta struct {
+			Omp struct {
+				AgentTurns bool `json:"agentTurns"`
+			} `json:"omp"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns {
+		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself: %v", sent, err)
+	}
+}
+
 // A job's ID starts again with each process of Oh My Pi, so the time of its start is part of what names it.
 func TestTheBackgroundJobsAreThoseOfOhMyPisNewestList(t *testing.T) {
 	program := prepare(t)
