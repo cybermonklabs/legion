@@ -57,8 +57,8 @@ func (s *Service) seedOneSourceBatch(ctx context.Context, limit int) (refs.OneSo
 	})
 }
 
-func (s *Service) reindexScopeSource(ctx context.Context, kind, id string) (bool, error) {
+func (s *Service) reindexScopeSource(ctx context.Context, kind, id string, change refs.ScopeChange) (bool, error) {
 	return underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
-		return refs.ReindexScopeSource(ctx, s.store.Pool, s.beginIndexTransaction, kind, id, s.origins)
+		return refs.ReindexScopeSource(ctx, s.store.Pool, s.beginIndexTransaction, kind, id, s.origins, change)
 	})
 }

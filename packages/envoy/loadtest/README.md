@@ -91,6 +91,7 @@ A step of a series skips steps 1 to 3.
 ### Before and after across commits
 
 Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
+Each build must serve the `/api/v2` routes that the run sends, since `loadgen` calls an old address only for the issue list's `/api/v1` forms, for the event stream of a build with no `GET /ws/live`, and in `replay-seed`.
 `stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
 
 Dispatch no longer runs ten one-time fills of earlier releases.
@@ -141,6 +142,9 @@ Seed in this order:
 6. `seed-finish -pg <url>` waits until Dispatch has indexed both.
    It waits for meaning search only with `-url` and `-token-file` as well.
 
+`stack.sh seed` gives the baseline issues lists of more than one page with `seed-refs`, which these steps leave out.
+So two rows of its mix, 5.7 of 120.7 requests, read first pages that no reader asks for: such a step is close to one with those lists, and not equal to it.
+
 A step at factor f adds f times the loop's load (3.5 writes, 38.5 reads and 1.75 unit sessions a second) to production's own 4 writes and 60 reads a second.
 At factor 2 that is:
 
@@ -168,6 +172,8 @@ A line with an encoding is a form of the issue list, read to its last byte by a 
 `trees` asks for display trees (`Dispatch-Trees: 1`).
 `whole`, on a form of `GET /api/v1/issues`, checks each body's keys and count, and has the mix take its lines in turn, not at random; with `readers=<n>` and weight 0, n slow readers send the line through the window's last 5 minutes, at 1 MB a second each.
 The ask, comment, document and reference placeholders need a seed made with `--asks-census`.
+`{later_page}` is the offset of a page after the first of `{key}`'s or `{key_ref}`'s list: a run that sends the mix counts the pages of each of the step's issues before the load, unmeasured, and each request reads one of them.
+Where none of those issues has one, and for the loop seed's issues, the row reads the first page; `TABLES.md` shows the count beside the row.
 `GET-IF` sends the reader's last ETag, and its 304s are answers; the validators are primed before the load, unmeasured.
 `loadgen issue-list-forms` prints each line as the client renders it.
 
@@ -279,7 +285,7 @@ A read that Dispatch does not answer within those 15 seconds counts with the tim
 
 - `loadgen server-latency` reduces Dispatch's request lines by route and judges each at p95 ≤ 300 ms, p99 ≤ 1,000 ms and at most one 5xx in 1,000; with `summary.json` it holds each listed route's 200s to its schedule, and with `window-requests.txt` it reads the step's own requests alone and counts a 429 as an error.
 
-- `loadgen route-cost` writes `route-cost.json`, the server's p95 and status counts of seven reads over the requests that started in the window; a row with no request is missing, never a pass ([fixtures](testdata/route-cost/README.md)).
+- `loadgen route-cost` writes `route-cost.json`, the server's p95 and status counts of seven reads over the requests that started in the window; a row with no request is missing, never a pass, and `not_read` counts the request lines of each route that it does not read.
 
 - `loadgen accesslog` reports each route against what the generator offered; `-judge` holds each to p95 ≤ 300 ms, p99 ≤ 1,000 ms, one 5xx in 1,000 and 95% of its offer completed, and fails a route that served nothing or refused a request.
   `-v1-forms` judges a mix of `whole` lines rule by rule.
@@ -299,7 +305,7 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
   It exits 0 when every route meets the limits, 3 when one does not, 4 when the step was set aside or the harness or its log collection failed.
 
 - `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script.
-  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build with `-tags testhooks`.
+  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build of `legion-envoy-v51.5.9` or later with `-tags testhooks`.
 
 - `job/continuation-job.yaml` runs `job/continuation-run.sh`: `loadgen continuation-cost` on a seed of 178,440 issues, on a build that the judge must fail, or on a restored copy of production's data.
   The script's `--help` gives its modes, its exits, and its commands `render` and `bed`.
@@ -359,6 +365,7 @@ Percentiles are the lower nearest rank; `server-latency` and `accesslog` take th
 ## Replay
 
 `loadgen run -source replay` sends a bundle's logged writes in place of all generated load: the LINUX project's write log of 2026-10-26, 22:55:00Z to 23:34:00Z, re-sent at its offsets as the dispatch CLI sends each write, with read actions before each write at a stated assumption, since no read was logged.
+A read of an issue that a session holds reads every page of the agents list, four at the 762 sessions of `-replay-roster`; the comments of a document and the references are read by their first page of 200.
 It runs on a database that holds the restored replay seed, whose `public.loadtest_replay_ids` maps each logged id to its local one.
 
 [The replay manifest](replay-2026-10-26.json) names the bundle's and the seed dump's parts, each a file artifact of a Dispatch issue, with their sizes and SHA-256, and names no issue.
