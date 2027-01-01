@@ -1,4 +1,4 @@
-import type { CommentThreadPage, ErrorBody, UserStateStaleError } from "@legion/contracts";
+import type { ErrorBody, UserStateStaleError } from "@legion/contracts";
 import { type IssueStatus, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
@@ -402,34 +402,6 @@ const myIssueMark: Endpoint = {
   path: "/api/v1/me/issues/{key}/state",
 };
 
-const specText: Endpoint = getEndpoint("/api/v1/artifacts/{id}/text", (world, ask) => {
-  const { id } = named(specText, ask);
-  const spec = [...world.issues, ...world.threads.map((thread) => thread.issue)].find(
-    (issue) => issue.spec?.id === id
-  )?.spec;
-  if (spec === undefined) throw new UnmodelledRequest("document absent from the fixture");
-  return { asks: [], markdown: spec.text, token: `${spec.id}:1`, unsettled: false, version: 1 };
-});
-
-const specComments: Endpoint = {
-  answer: (world, ask) => {
-    const issue = heldIssue(world, named(specComments, ask).key);
-    if (
-      issue.spec === undefined ||
-      singleQuery(ask, "artifact") !== issue.spec.id ||
-      singleQuery(ask, "limit") !== "100" ||
-      singleQuery(ask, "order") !== "activity"
-    ) {
-      throw new UnmodelledQuery(
-        "expected artifact=<the issue's spec>, limit=100 and order=activity"
-      );
-    }
-    return answers({ before: null, remaining: 0, threads: [] } satisfies CommentThreadPage);
-  },
-  method: "GET",
-  path: "/api/v1/issues/{key}/comments",
-  queries: ["artifact", "limit", "order"],
-};
 const ASK_STATES = ["all", "answered", "open"];
 
 export function issueAsksRead(
@@ -481,8 +453,6 @@ export const issueEndpoints: readonly Endpoint[] = [
   issueStatusWrite,
   myState,
   myIssueMark,
-  specText,
-  specComments,
   threadAsks,
   issueSubscribers,
 ];

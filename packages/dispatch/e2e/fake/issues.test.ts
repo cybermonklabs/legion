@@ -430,48 +430,6 @@ test("issue task progress counts Markdown list items and ignores task-looking co
   });
 });
 
-test("the Spec tab reads the spec's text and an empty page of its comment threads", async () => {
-  const { running } = shell();
-  const spec = "019a2c01-0000-7000-8000-00000000d012";
-  const comments = `/api/v1/issues/CORE-12/comments?artifact=${spec}&limit=100&order=activity`;
-
-  const text = await call(running, "GET", `/api/v1/artifacts/${spec}/text`);
-  const page = await call(running, "GET", comments);
-  const otherDocument = await call(
-    running,
-    "GET",
-    "/api/v1/artifacts/019a2c01-0000-7000-8000-00000000d404/text"
-  );
-  const list = await call(running, "GET", `/api/v1/issues/CORE-12/comments?artifact=${spec}`);
-  const otherArtifact = await call(
-    running,
-    "GET",
-    "/api/v1/issues/CORE-9/comments?artifact=x&limit=100&order=activity"
-  );
-
-  expect(text).toEqual({
-    body: {
-      asks: [],
-      markdown: "# Lease handover\n\n- [x] Hand the lease over on restart\n- [ ] Ship it\n",
-      token: `${spec}:1`,
-      unsettled: false,
-      version: 1,
-    },
-    status: 200,
-  });
-  expect(page).toEqual({ body: { before: null, remaining: 0, threads: [] }, status: 200 });
-  expect([otherDocument.status, list.status, otherArtifact.status]).toEqual([501, 501, 501]);
-  expect(await report(running)).toEqual({
-    checked: 2,
-    offContract: [],
-    unanswered: [
-      "GET /api/v1/artifacts/019a2c01-0000-7000-8000-00000000d404/text: document absent from the fixture",
-      `GET /api/v1/issues/CORE-12/comments?artifact=${spec}: expected artifact=<the issue's spec>, limit=100 and order=activity`,
-      "GET /api/v1/issues/CORE-9/comments?artifact=x&limit=100&order=activity: expected artifact=<the issue's spec>, limit=100 and order=activity",
-    ],
-  });
-});
-
 test("the pinned list follows the marks: Pin adds an issue, Unpin takes it off, a seed stays until unpinned", async () => {
   const { running, world: held } = shell();
   const pinnedList = async (target: Fake) =>
