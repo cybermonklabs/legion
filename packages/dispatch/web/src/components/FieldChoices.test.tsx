@@ -125,6 +125,7 @@ function Machines({ searchable }: { readonly searchable: boolean }): ReactNode {
   const [client] = useState(() => new QueryClient());
   const [selected, setSelected] = useState<readonly string[]>(["ghost-box"]);
   const reported = ["alpha", "bravo", "charlie"];
+  const ghosts = selected.filter((value) => !reported.includes(value));
   return (
     <QueryClientProvider client={client}>
       <FieldChoices
@@ -135,7 +136,7 @@ function Machines({ searchable }: { readonly searchable: boolean }): ReactNode {
           kind: "many",
           label: "Machine",
           onChange: setSelected,
-          options: [...selected.filter((value) => !reported.includes(value)), ...reported],
+          options: ["alpha", ...ghosts, "bravo", "charlie"],
           searchLabel: searchable ? "Search machines" : undefined,
           selected,
         }}
@@ -147,24 +148,42 @@ function Machines({ searchable }: { readonly searchable: boolean }): ReactNode {
 
 test.each([
   [true, "the search box"],
-  [false, "alpha"],
+  [false, "the list"],
 ])(
-  "Enter on the focused row of a picked value that no row reports takes the row away and leaves the focus in the list, with a search box %p on %s",
-  async (searchable, expected) => {
+  "Enter on the focused row of a picked value that no row reports takes the row away and leaves the focus where the list opens it, whose mark the next Enter picks, with a search box %p in %s",
+  async (searchable, holder) => {
     const user = userEvent.setup();
     render(<Machines searchable={searchable} />);
-    const ghost = screen.getByRole("option", { name: "ghost-box" });
-    act(() => ghost.focus());
+    const rows = () => screen.getAllByRole("option");
+    act(() => screen.getByRole("option", { name: "ghost-box" }).focus());
     await user.keyboard("{Enter}");
     const focused = document.activeElement;
-    expect({
+    const keyed = focused?.getAttribute("aria-activedescendant");
+    const left = {
       focus:
         focused === screen.queryByRole("combobox", { name: "Search machines" })
           ? "the search box"
-          : focused?.getAttribute("role") === "option"
-            ? focused.textContent
-            : `${focused?.tagName.toLowerCase()} ${focused?.getAttribute("role") ?? ""}`.trim(),
-      rows: screen.getAllByRole("option").map((row) => row.textContent),
-    }).toEqual({ focus: expected, rows: ["alpha", "bravo", "charlie"] });
+          : focused === screen.getByRole("listbox", { name: "Machine options" })
+            ? "the list"
+            : `${focused?.getAttribute("role") ?? focused?.tagName.toLowerCase()} ${focused?.textContent ?? ""}`,
+      keyed: keyed == null ? null : document.getElementById(keyed)?.textContent,
+      marked: rows()
+        .filter((row) => row.hasAttribute("data-active"))
+        .map((row) => row.textContent),
+      rows: rows().map((row) => row.textContent),
+    };
+    await user.keyboard("{Enter}");
+    expect({
+      ...left,
+      picked: rows()
+        .filter((row) => row.getAttribute("aria-selected") === "true")
+        .map((row) => row.textContent),
+    }).toEqual({
+      focus: holder,
+      keyed: "alpha",
+      marked: ["alpha"],
+      picked: ["alpha"],
+      rows: ["alpha", "bravo", "charlie"],
+    });
   }
 );

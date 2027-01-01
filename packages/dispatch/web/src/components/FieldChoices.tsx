@@ -102,24 +102,19 @@ export function FieldChoices({
   });
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const heldRow = useRef<{ readonly at: number; readonly row: Element } | null>(null);
+  const heldRow = useRef<Element | null>(null);
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
   }, []);
   useLayoutEffect(() => {
     const held = heldRow.current;
-    if (held === null || held.row.isConnected) return;
+    if (held === null || held.isConnected) return;
     heldRow.current = null;
     if (document.activeElement !== null && document.activeElement !== document.body) return;
-    const rows = list.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [];
-    (input.current ?? rows[Math.min(held.at, rows.length - 1)] ?? list.current)?.focus({
-      preventScroll: true,
-    });
+    (input.current ?? list.current)?.focus({ preventScroll: true });
   });
   const noteFocus = ({ target }: FocusEvent<HTMLDivElement>) => {
-    const rows = [...(list.current?.querySelectorAll('[role="option"]') ?? [])];
-    const at = rows.indexOf(target);
-    heldRow.current = at === -1 ? null : { at, row: target };
+    heldRow.current = target.getAttribute("role") === "option" ? target : null;
   };
   const pick = (value: string) => {
     setActive(value);
