@@ -23,19 +23,29 @@ rules() {
   ports=${ports%:}
   printf '%s\n' \
     "iptables OUTPUT -m cgroup --path $net ! -o lo ! -d $local_networks -j REJECT" \
+    "iptables OUTPUT -m cgroup --path $net ! -o lo ! -d $local_networks -p tcp -j REJECT --reject-with tcp-reset" \
     "iptables OUTPUT -m cgroup --path $tests -o lo ! -p tcp -j REJECT" \
     "iptables OUTPUT -m cgroup --path $tests -o lo -p tcp ! --dport $ports -j REJECT" \
+    "iptables OUTPUT -m cgroup --path $tests -o lo -p tcp ! --dport $ports -j REJECT --reject-with tcp-reset" \
     "iptables OUTPUT -m cgroup --path $containers_cgroup ! -o lo ! -d $local_networks -j REJECT" \
+    "iptables OUTPUT -m cgroup --path $containers_cgroup ! -o lo ! -d $local_networks -p tcp -j REJECT --reject-with tcp-reset" \
     "iptables OUTPUT -m cgroup --path $containers_cgroup -o lo ! -p tcp -j REJECT" \
     "iptables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT" \
+    "iptables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT --reject-with tcp-reset" \
     "iptables FORWARD -s $local_networks ! -d $local_networks -j REJECT" \
+    "iptables FORWARD -s $local_networks ! -d $local_networks -p tcp -j REJECT --reject-with tcp-reset" \
     "iptables INPUT ! -i lo -s $local_networks -m conntrack --ctstate NEW -j REJECT" \
+    "iptables INPUT ! -i lo -s $local_networks -m conntrack --ctstate NEW -p tcp -j REJECT --reject-with tcp-reset" \
     "ip6tables OUTPUT -m cgroup --path $net ! -o lo -j REJECT" \
+    "ip6tables OUTPUT -m cgroup --path $net ! -o lo -p tcp -j REJECT --reject-with tcp-reset" \
     "ip6tables OUTPUT -m cgroup --path $tests -o lo ! -p tcp -j REJECT" \
     "ip6tables OUTPUT -m cgroup --path $tests -o lo -p tcp ! --dport $ports -j REJECT" \
+    "ip6tables OUTPUT -m cgroup --path $tests -o lo -p tcp ! --dport $ports -j REJECT --reject-with tcp-reset" \
     "ip6tables OUTPUT -m cgroup --path $containers_cgroup ! -o lo -j REJECT" \
+    "ip6tables OUTPUT -m cgroup --path $containers_cgroup ! -o lo -p tcp -j REJECT --reject-with tcp-reset" \
     "ip6tables OUTPUT -m cgroup --path $containers_cgroup -o lo ! -p tcp -j REJECT" \
-    "ip6tables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT"
+    "ip6tables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT" \
+    "ip6tables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT --reject-with tcp-reset"
 }
 
 answers() { DOCKER_HOST="unix://$socket" docker version > /dev/null 2>&1; }
