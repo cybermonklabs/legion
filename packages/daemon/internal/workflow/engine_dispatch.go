@@ -353,9 +353,8 @@ func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, pe
 // reaches the members and the trees beneath and releases each agent's process.
 //
 // A tree root the admission still has in its waiting line is left to the admission, which drops an
-// unlabelled root from the line by itself; a stop that already holds such a root still ends the runs
-// beneath it here. A root whose tree has run is stopped here: leaving that one to the admission would
-// leave its running agents going, which is what the stop exists to end.
+// unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
+// one to the admission would leave its running agents going, which is what the stop exists to end.
 //
 // An issue a park already took out of the workflow is stopped too (parkedLabelStop), and answers
 // false: it has nothing of its own left to leave.
@@ -378,14 +377,6 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		if record.QueuedRoot(issue, lifecycle, gate) {
 			return false, nil
-		}
-		if record.StoppedQueuedRoot(issue, lifecycle, gate) {
-			in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopLabelRemoved, BySeq: labelStopSeq(fact), LeaveStatus: labelRemovedLeave}
-			won, err := e.fenceStop(ctx, tx, issue.Key, in)
-			if err == nil && won {
-				_, err = e.ApplyStop(ctx, tx, issue, in)
-			}
-			return false, err
 		}
 	}
 	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true, labelStopSeq(fact), record.StopActorUnnamed)

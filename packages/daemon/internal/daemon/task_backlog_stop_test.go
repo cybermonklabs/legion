@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -198,7 +200,7 @@ func (d *backlogStopDispatch) moveWith(t *testing.T, id int64, key, changed stri
 		labels = []string{dispatch.LegionLabel}
 	}
 	payload := map[string]any{"key": key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "labels": labels,
-		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "changed": []string{changed}}
+		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "changed": strings.Fields(changed)}
 	if summary.Parent != nil {
 		payload["parent"] = *summary.Parent
 	}
@@ -1503,6 +1505,135 @@ func TestBacklogStopAStopThatOnlyARootTakesLeavesAChildAsItStands(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestBacklogStopAnIssueThatLosesItsLabelWithNoRunOfItsOwnLeavesTheWorkflow(t *testing.T) {
+	t.Parallel()
+	const child = "CAPTURE-972"
+	type step struct {
+		changed string
+		change  func(*dispatch.IssueSummary)
+	}
+	unlinks := step{changed: "parent", change: func(summary *dispatch.IssueSummary) { summary.Parent = nil }}
+	unlabels := step{changed: "labels", change: func(summary *dispatch.IssueSummary) { summary.HandedOver = false }}
+	parksAndUnlabels := step{changed: "status labels", change: func(summary *dispatch.IssueSummary) {
+		summary.Status, summary.HandedOver = "backlog", false
+	}}
+	todo := step{changed: "status", change: backlogStopTo("todo")}
+	labelsWithTodo := step{changed: "status labels", change: func(summary *dispatch.IssueSummary) {
+		summary.Status, summary.HandedOver = "todo", true
+	}}
+	type end struct {
+		phase            phase.Phase
+		lingers, stopped bool
+		generation       uint64
+	}
+	left := end{phase: phase.Done, lingers: true, stopped: true, generation: 1}
+	leftWithNoTree := end{phase: phase.Done, stopped: true, generation: 1}
+	for _, tc := range []struct {
+		name, key string
+		steps     []step
+		want      end
+	}{
+		{name: "a child that lost its parent", key: child, steps: []step{unlinks, unlabels}, want: leftWithNoTree},
+		{name: "a child that lost its parent, parked by the same event", key: child, steps: []step{unlinks, parksAndUnlabels}, want: leftWithNoTree},
+		{name: "a root that waits", key: backlogStopWaiting, steps: []step{unlabels}, want: left},
+		{name: "a root that waits, parked by the same event", key: backlogStopWaiting, steps: []step{parksAndUnlabels}, want: left},
+		{name: "a root that waits, and a todo without the label", key: backlogStopWaiting, steps: []step{parksAndUnlabels, todo},
+			want: end{phase: phase.Done, lingers: true, generation: 1}},
+		{name: "a root that waits, and its label with a todo", key: backlogStopWaiting, steps: []step{parksAndUnlabels, labelsWithTodo},
+			want: end{phase: phase.Admitted, generation: 2}},
+	} {
+		for _, read := range []string{"events", "listings"} {
+			t.Run(tc.name+", by "+read, func(t *testing.T) {
+				t.Parallel()
+				rig := newBacklogStopRig(t, true)
+				parent := backlogStopRoot
+				putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: backlogStopRoot, Parent: &parent, Project: "CAPTURE", Title: child,
+					Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", HandedOver: true,
+					LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+				rig.client.mu.Lock()
+				rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, Parent: &parent, ResolvedRepo: "acme/widgets", Title: child,
+					Status: "in_progress", Rank: "C", HandedOver: true, LastSeq: 1})
+				rig.client.mu.Unlock()
+				for _, step := range tc.steps {
+					moved := rig.client.move(t, tc.key, step.changed, backlogStopPerson, step.change)
+					if read == "events" {
+						rig.receive(t, moved)
+					} else {
+						rig.pass(t)
+					}
+				}
+				got := readIssue(t, rig.w.pool, tc.key)
+				if ends := (end{phase: got.Phase, lingers: got.Lingers(), stopped: got.StoppedBy == tc.key, generation: got.Generation}); ends != tc.want {
+					t.Errorf("%s ends at %+v, want %+v, stopped by %q", tc.key, ends, tc.want, got.StoppedBy)
+				}
+			})
+		}
+	}
+}
+
+func TestBacklogStopAChildThatAPersonSetsToTodoUnderAStoppedParentStarts(t *testing.T) {
+	t.Parallel()
+	const child = "CAPTURE-972"
+	for _, tc := range []struct {
+		name, parent, cause string
+		closed, waits       bool
+	}{
+		{name: "the parent is parked", parent: "backlog", cause: "backlog"},
+		{name: "the parent is closed", parent: record.DoneStatus, cause: "cancelled"},
+		{name: "the parent is parked after the child's verified close", parent: "backlog", cause: "backlog", closed: true, waits: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, true)
+			parent := backlogStopRoot
+			issue := record.Issue{Key: child, Tree: backlogStopRoot, Parent: &parent, Project: "CAPTURE", Title: child,
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", HandedOver: true,
+				LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+			if tc.closed {
+				closedAt := catchUpClock()
+				issue.ClosedOnChecksAt = &closedAt
+			}
+			putOutboxIssue(t, rig.w.pool, rig.w.records, issue)
+			rig.client.mu.Lock()
+			rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, Parent: &parent, ResolvedRepo: "acme/widgets", Title: child,
+				Status: "in_progress", Rank: "C", HandedOver: true, LastSeq: 1})
+			rig.client.mu.Unlock()
+			stop := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(tc.parent))
+			rig.receive(t, stop)
+			rig.receiveStopNotice(t, child, stop, tc.cause)
+			if got := readIssue(t, rig.w.pool, child); got.StoppedBy != backlogStopRoot {
+				t.Fatalf("premise: the stop of %s leaves %s stopped by %q", backlogStopRoot, child, got.StoppedBy)
+			}
+			rig.receive(t, rig.client.move(t, child, "status", backlogStopPerson, backlogStopTo("todo")))
+			rig.pass(t)
+			got := readIssue(t, rig.w.pool, child)
+			if got.StoppedBy != "" || got.Readmitted() == nil || !claim.IsTreeRoot(got.Key, got.Tree) {
+				t.Fatalf("premise: the person's todo leaves %s no root of its own to start: %+v", child, got)
+			}
+			err := rig.w.checkArchitectProcessStart(t.Context(), supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: "CAPTURE",
+				Tree: child, Issue: child, Role: claim.RoleArchitect, Generation: got.Generation, ServingGeneration: got.Generation - 1, State: supervise.StateLaunching})
+			if tc.waits != errors.Is(err, supervise.ErrLaunchWaits) || !tc.waits && err != nil {
+				t.Errorf("the start of the architect of %s = %v, want it to wait for the parent's task %t", child, err, tc.waits)
+			}
+		})
+	}
+}
+
+func (r *backlogStopRig) receiveStopNotice(t *testing.T, key string, stop intake.DispatchIssue, cause string) {
+	t.Helper()
+	r.client.mu.Lock()
+	at := slices.IndexFunc(r.client.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	r.client.listed[at].LastSeq++
+	seq := r.client.listed[at].LastSeq
+	r.client.logs[key] = append(r.client.logs[key], issueEventWithID(1000+seq, key, seq, intake.StopReachedEventType, backlogStopPerson,
+		map[string]any{"by": stop.Key, "by_seq": stop.Seq, "cause": cause}))
+	r.client.mu.Unlock()
+	if err := r.w.taskIssues.reconcile(t.Context(), intake.IssueHint{Issue: key, Event: 1000 + seq, Revision: seq, Kind: intake.StopReachedEventType}); err != nil {
+		t.Fatalf("the issue worker's read of the stop notice of %s: %v", key, err)
+	}
+	r.settle(t)
 }
 
 // TestBacklogStopAReadTakesTheTodoALaterMovePassed: a person's backlog, delivered, stops the running
