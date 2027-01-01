@@ -28,7 +28,7 @@ const follow = (id: string, topic: string) => ({ id, topic, kind: "follow" }) as
 const isPresenceEnd = ({ verb, request }: Call): boolean =>
   verb === "heartbeat" && "end" in JSON.parse(new TextDecoder().decode(request.body));
 
-describe.skipIf(process.env.LEGION_E2E !== "1")(
+describe.skipIf(process.env["LEGION_E2E"] !== "1")(
   `session mail over three NATS servers, with the stream of ${STREAM_COMMIT}`,
   () => {
     const directory = useNatsServerDirectory();

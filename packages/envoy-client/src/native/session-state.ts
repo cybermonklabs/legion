@@ -53,12 +53,17 @@ export type SessionItem =
     }
   | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
+interface SignInRefused {
+  readonly kind: "sign-in-refused";
+  readonly differs?: "projects" | "access" | "identity";
+}
+
 export type SessionMailNotice =
   | SessionNotice
   | WatchNotice
   | { readonly kind: "last-handled"; readonly messageId: string }
   | { readonly kind: "call-unfit"; readonly call: "list" | "mail" | "receipt" | "refuse" }
-  | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
+  | SignInRefused
   | { readonly kind: "project-gone"; readonly project: string }
   /** No connection opens while the sign-in gives this reason for naming no path. It is asked again. */
   | { readonly kind: "path-unknown"; readonly reason: string }
@@ -103,6 +108,7 @@ export type SessionEvent =
         | "roles-ended"
         | "signed-in-again";
     }
+  | SignInRefused
   | {
       readonly kind: "live";
       readonly own: boolean;

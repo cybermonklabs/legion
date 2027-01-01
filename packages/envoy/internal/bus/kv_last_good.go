@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -111,10 +112,10 @@ func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64)
 		if err := kv.askLeader(ctx, "STREAM.MSG.GET", key, ask, &answer); err != nil {
 			return stored{}, err
 		}
-		if err := RefuseCrossed(subject, answer.Message.Subject); err != nil {
-			return stored{}, err
+		if err := cmp.Or(RefuseOutside(subject, answer.Message.Subject), refuseBefore(from, answer.Message.Sequence)); err != nil {
+			return stored{}, kv.leaderReadError(key, 0, err)
 		}
-		return answer.Message, refuseOlder(from, answer.Message.Sequence)
+		return answer.Message, nil
 	})
 	if err != nil {
 		return LeaderEntry{}, err

@@ -136,7 +136,7 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 
 func pushImport(t *testing.T, importer *Importer) {
 	t.Helper()
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := handPush(context.Background(), importer, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)

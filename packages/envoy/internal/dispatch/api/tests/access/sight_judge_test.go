@@ -189,6 +189,14 @@ func (j *sightJudge) leak(route core.ApiRouteForTest, field, reader, evidence st
 
 func (j *sightJudge) answer(route core.ApiRouteForTest, reader string, call apitest.SightCall, response *httptest.ResponseRecorder) {
 	j.t.Helper()
+	address, _, _ := strings.Cut(call.Target, " (")
+	for name, values := range response.Header() {
+		for _, leak := range apitest.SightLeaks(strings.Join(values, "\n"), j.markers, call) {
+			if !strings.Contains(address, leak.Marker) {
+				j.leak(route, "(header "+name+")", reader, fmt.Sprintf("%s\t%s\t%.160q", leak.Marker, call.Target, leak.Text))
+			}
+		}
+	}
 	body := j.pastDescribed(route, j.pastOwnSearches(route, reader, pastSentProject(j.t, sightRouteName(route), call, response)))
 	body = j.pastDecided(route, reader, call, j.pastEchoes(route, reader, call, response, body))
 	leaks := apitest.SightLeaks(body, j.markers, call)
@@ -329,7 +337,9 @@ func (j *sightJudge) tells(route core.ApiRouteForTest, reader string, call apite
 	differs := map[string]string{}
 	for _, side := range []map[string]string{here, there} {
 		for field := range side {
-			if here[field] != there[field] {
+			one, inHere := here[field]
+			other, inThere := there[field]
+			if one != other || inHere != inThere {
 				differs[sightStableField(field)] = fmt.Sprintf("%.60q, and %.60q at a made-up name", here[field], there[field])
 			}
 		}
