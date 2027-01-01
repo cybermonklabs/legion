@@ -180,6 +180,7 @@ bun_build(
 
 bun_script_test(
     name = "lint",
+    size = "small",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
@@ -189,6 +190,7 @@ bun_script_test(
         [
             "hooks/**/*.test.ts",
             "src/**/*.test.ts",
+            "tests/**",
         ],
         allow_empty = True,
     ) + ["biome.json"],

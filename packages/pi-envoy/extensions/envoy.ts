@@ -441,11 +441,7 @@ import {
   joinActorWork,
   watchActorWork,
 } from "../src/actor-work";
-import {
-  AdmissionGate,
-  type AdmissionStatus,
-  serveAdmissionSocket,
-} from "../src/admission-socket";
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -12144,7 +12140,10 @@ function installSessionLifecycle(
       logger.warn(text);
       notify(context, text, "warning");
     };
-    if (needsOperatorNotice(error)) return warnOperator(line(messageFor(error)));
+    if (needsOperatorNotice(error)) {
+      warnOperator(line(messageFor(error)));
+      return;
+    }
     if (error instanceof RegistrationError && error.cause instanceof NoRelaySubjectError) {
       const pass = vars.passFailure;
       if (pass === undefined || pass.sessionID !== vars.sessionID) {

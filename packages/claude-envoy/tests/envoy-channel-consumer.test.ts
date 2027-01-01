@@ -1784,7 +1784,9 @@ test("a late notifier failure after recovery does not re-arm the new episode", a
       )
     }, "the stderr recovery log")
     refusing = true
-    lateFailures[0]!.reject(new Error("late failure"))
+    const [held] = lateFailures
+    if (held === undefined) throw new Error("the first notice was not held")
+    held.reject(new Error("late failure"))
     await settled()
     await settled()
     await waitFor(async () => delivered.length >= 2, "the new-episode notice through the notifier")

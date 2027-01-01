@@ -275,7 +275,10 @@ const SCOPED_BODY = [
       ["task_wait.session", "attribution or recipients"],
       ["deadline task_wait.wake_at", "timestamps and cursors"],
       ["disposition", "state or routing tags (received or superseded)"],
-      ["task_wait.end_reason", "state or routing tags (deadline, matched, interrupted or agent_ended)"]
+      [
+        "task_wait.end_reason",
+        "state or routing tags (deadline, matched, interrupted or agent_ended)",
+      ]
     ),
   },
   {

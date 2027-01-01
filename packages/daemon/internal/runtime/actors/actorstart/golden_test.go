@@ -65,6 +65,7 @@ func frameShapes() []struct {
 // bytes in testdata/start-frames. A change to what an actor's role starts with shows there as a
 // change of a file. With LEGION_TEST_ACTOR_START_FRAMES naming a directory it writes the frames
 // there instead of comparing; the committed files were written that way.
+// biome.json excludes these fixtures from formatting because this test compares Go's JSON encoder output byte for byte.
 func TestAnActorsStartFramesAreTheCommittedOnes(t *testing.T) {
 	t.Parallel()
 	out := os.Getenv(actorStartFramesVariable)
