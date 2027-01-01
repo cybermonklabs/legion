@@ -212,7 +212,7 @@ function questionFixture() {
         },
       },
     ],
-    [`/api/v1/issues/${issue}`]: [{ at: "2026-02-01T00:00:00.000Z", value: { title } }],
+    [`/api/v1/issues/${issue}`]: [{ at: "2026-02-01T00:00:00.000Z", value: { key: issue, title } }],
     [`/api/v1/issues/${issue}/comments`]: [
       { at: beforeAsk.created_at, value: [beforeAsk] },
       { at: beforeEdit.created_at, value: [beforeAsk, beforeEdit] },

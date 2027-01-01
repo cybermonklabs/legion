@@ -271,6 +271,10 @@ export async function prepareCase(
   if (item.kind === "questions") item.evidence_at = production.decisionEvidenceCut(item);
   const supportAt = production.decisionEvidenceCut(item);
 
+  const artifactPath =
+    !item.issue && typeof ask.artifact_id === "string"
+      ? `/api/v1/artifacts/${ask.artifact_id}`
+      : undefined;
   const dated =
     (limit: string, tape: DispatchReplay["reads"]): DatedGet =>
     async (path, cut) => {
@@ -286,7 +290,7 @@ export async function prepareCase(
   const projectRequest = (limit: string, tape: DispatchReplay["reads"]): DatedGet => {
     const evidence = dated(limit, tape);
     return async (path, cut) => {
-      if (path !== askPath) return evidence(path, cut);
+      if (path !== askPath) return evidence(path, path === artifactPath ? (cut ?? limit) : cut);
       if (cut !== undefined && compareReplayTimes(cut, at) !== 0)
         throw new Error(
           `${caseId}: the packet builder asked for the target outside its request time`

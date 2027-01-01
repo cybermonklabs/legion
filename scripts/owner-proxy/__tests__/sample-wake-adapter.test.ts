@@ -214,7 +214,14 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
         return refs;
       },
       append: (fields) =>
-        ledger.append(newEntry({ ...fields, session, actor: session, at: clock.toISOString() })),
+        ledger.append(
+          newEntry({
+            ...JSON.parse(JSON.stringify(fields)),
+            session,
+            actor: session,
+            at: clock.toISOString(),
+          })
+        ),
       alwaysAsk: [],
       report: async () => ({ ownerDelivered: true, errors: [], pending: [] }),
     });

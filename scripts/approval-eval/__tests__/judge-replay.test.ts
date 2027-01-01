@@ -603,11 +603,11 @@ test.each([
   ["a non-JSON HTTP 404", path, 404, "404 page not found"],
   [
     "an unmatched v1 route",
-    `/api/v1/comments/${sibling}/versions/1`,
+    `/api/v1/comments/${sibling}`,
     404,
     {
       code: "NOT_FOUND",
-      error: `no route for GET /api/v1/comments/${sibling}/versions/1`,
+      error: `no route for GET /api/v1/comments/${sibling}`,
       hint: "GET /api/v1 lists every route",
     },
   ],

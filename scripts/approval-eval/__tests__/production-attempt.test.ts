@@ -548,9 +548,10 @@ test("full coverage refuses an attempt whose dated reader read missed the tape w
 });
 
 test("full coverage faults a source reply carrying the held-out answer before it can count", async () => {
+  const unavailable = "/api/v1/issues/TEST-4";
   const native = await nativeDatedSource({
-    [bootstrapIssue]: Response.json(
-      { code: "ISSUE_NOT_FOUND", error: "issue not found" },
+    [`${unavailable}?as_of=${nativeCut}`]: Response.json(
+      { code: "NOT_FOUND", error: `no route for GET ${unavailable}` },
       { status: 404 }
     ),
     [`/api/v1/issues/TEST-3?as_of=${nativeCut}`]: Response.json({
@@ -561,7 +562,11 @@ test("full coverage faults a source reply carrying the held-out answer before it
   });
   const result = attempt(
     "omp-strict-answer",
-    { first: "hold", readerPaths: ["/api/v1/issues/TEST-3"] },
+    {
+      first: "hold",
+      readerPaths: [unavailable],
+      rawReaderCommands: [["api", "--path", `/api/v1/issues/TEST-3?as_of=${nativeCut}`]],
+    },
     input,
     { requireCompleteDispatch: true, readDispatchAt: native.readAt }
   ).finally(native.close);
@@ -570,7 +575,7 @@ test("full coverage faults a source reply carrying the held-out answer before it
     name: "IncompleteDispatchCoverage",
     reads: [
       {
-        operation: "/api/v1/issues/TEST-1",
+        operation: unavailable,
         refusal: "unavailable",
         refused: expect.stringContaining("HTTP 404"),
       },
@@ -737,7 +742,11 @@ test("an integrity error is fatal even alongside an unrelated Dispatch coverage 
   await expect(
     attempt(
       "omp-read-integrity",
-      { first: "hold", undatedToolRecord: true, readerPaths: ["/api/v1/issues/TEST-3"] },
+      {
+        first: "hold",
+        undatedToolRecord: true,
+        rawReaderCommands: [["api", "--path", `/api/v1/issues/TEST-3?as_of=${nativeCut}`]],
+      },
       input,
       { requireCompleteDispatch: true }
     )
