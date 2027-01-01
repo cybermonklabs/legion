@@ -5605,3 +5605,80 @@ tests:
               owner: catchup
               summary: For 2 minutes a session's mail has waited for a copy that a server could not be asked for.
       - {eval_time: 13m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+
+  - name: 'envoy_catchup_reader_silent: a single count, one session, and a new replica'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="reader_silent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 1x8 2 2 3 3 4x30'
+      - series: 'envoy_catchup_cases_total{case="copy_damaged",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 1x43'
+      - series: 'envoy_catchup_cases_total{case="reader_silent",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x20 3 5 7 9 11 13x20'
+    promql_expr_test:
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s]))'
+        eval_time: 30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s]))'
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s]))'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 1.5
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s]))'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - eval_time: 7m
+        alertname: envoy_catchup_reader_silent
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+      - eval_time: 7m30s
+        alertname: envoy_catchup_reader_silent
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+      - {eval_time: 8m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - eval_time: 12m30s
+        alertname: envoy_catchup_reader_silent
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+      - {eval_time: 13m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}

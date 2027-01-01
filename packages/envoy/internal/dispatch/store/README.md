@@ -116,6 +116,7 @@ A rollback that runs the down file of `20261223070200` or `20261223070300` must 
 One is the file's own, or the next deploy skips that migration and the columns stay gone.
 The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 A rollback that runs the down file of `20270101053000` must also delete its own `schema_migrations` row, or the next deploy skips that migration and the columns stay gone.
+Before a build whose readers of the event log wait for a notification serves again, run the down files of `20270101082501` and `20270101082500`, in this order: their headers say which builds those are, and how to run the files.
 A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
 A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
 It deletes the row of a later migration that revokes one of the table's columns too, as `20261228154500_request_invocations.down.sql` does: while that row stays, the next deploy makes the column readable to the role.
@@ -557,7 +558,7 @@ A text match (`search @@ query`) is not leakproof in any form, so a statement of
 Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
 
 `AsOwnerIn`, `QueueAsOwner` and `AsOwner` run a statement of a request as the tables' owner, for rows that its caller does not see, such as the check that a new parent link makes no cycle; the answer must name nothing of a hidden row that was reached this way.
-They run only under an `OwnerRule` that the route declares, and a transaction that they cannot give its role back is rolled back.
+They run only under an `ownerrule.Rule` that the route declares, and a transaction that they cannot give its role back is rolled back.
 A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's viewer and role and runs a rule without switching to the owner.
 `dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
 It can execute `search_upkeep_issue_classes`, which answers keys of issues and so must keep its caller's rights: as its owner it would answer the keys of hidden issues.
@@ -839,8 +840,8 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 
-   - Every server has run for 7 days a release that notes which projects a run of the command bar read.
-     An older run names only the projects of its own issues, and its author can read it for 7 days, also after losing a project that it read.
+   - Every server runs a release that notes which projects a run of the command bar read, and keeps back a run without that note.
+     An older server gives its author such a run for 7 days, also after they lost a project that it read.
 
    - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
@@ -1381,6 +1382,22 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
 
 While a document or comment graph is missing and the arms are on, a search that would walk it leaves that slice out and marks its answer `meaning_partial`.
 It reads a slice whose issue, ask or message graph is missing exactly instead, which takes longer.
+
+### The pages of a phrase after a restart
+
+A search with quotes tests the words of every row that holds them all, and long texts lie apart from the table, so it can read hundreds of thousands of pages.
+After a restart of the database's machine all of them are on the disk.
+On a copy of production without uploaded files, two such searches then took 12 s with four worker processes, and about 1 s with the pages in memory.
+
+With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads these pages once after each start of the database (`RunSearchPagesWarm`): the index of the long texts, `search_items_search`, the table and the long texts, in this order.
+It reads them with the mode `read` of `pg_prewarm`, which fills the memory of the machine and leaves shared buffers to the graphs.
+It leaves out the relation with which they would exceed `effective_cache_size`, and each one after it.
+It stops after 10 minutes.
+It cannot tell whether the machine restarted or PostgreSQL alone, so it also reads pages that are still in memory.
+
+The pass needs the extension `pg_prewarm`, as the prewarm below does.
+Where Dispatch's login may not create it, the pass logs that and reads nothing.
+At its end it logs `dispatch: read the pages of search_items into the memory of the database's machine`, with the bytes and the seconds.
 
 ### Shared buffers and the prewarm
 

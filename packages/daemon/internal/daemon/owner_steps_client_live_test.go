@@ -764,8 +764,6 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 	})
 }
 
-// reportRefusals reads the report refusals Dispatch kept for the run (workflow_run_report_answers),
-// each as "<status> <code> <reason, quoted> by <session>".
 func (l *ownerStepsClientLive) reportRefusals(issue, run string) []string {
 	t := l.t
 	t.Helper()
