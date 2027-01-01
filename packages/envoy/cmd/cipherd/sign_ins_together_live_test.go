@@ -54,7 +54,7 @@ func newServicesStand(t *testing.T, cuts, readsTheStop bool, relay func(database
 	}
 	s.start(t, append(settings, services))
 	if readsTheStop {
-		s.holdWriters(t, holdKey)
+		s.bootstrapHold(t, holdKey)
 	}
 	return s
 }
