@@ -126,7 +126,7 @@ func (r *outbox) takesTasksByCommand(agent record.OwedHolder) bool {
 		return false
 	}
 	c := supervise.Claim{Token: agent.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending}
-	if !r.claimByCommand(c) && !supervise.RunsNothingState(held.State) {
+	if !r.claimByCommand(c) && !supervise.RunsNothingState(held.State) && !sjtFault("setting-alone") {
 		// A process that still runs keeps its way when its role leaves the setting.
 		c.Locator = &runtime.Locator{}
 	}
@@ -155,13 +155,13 @@ func waitingStarts(ctx context.Context, tx pgx.Tx, issue string, agent claim.Tok
 func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.StartOf, machine *supervise.Machine) (string, error) {
 	inOrder := func(ctx context.Context, tx pgx.Tx) error {
 		_, before, err := waitingStarts(ctx, tx, row.Issue, of.Agent, row.ID)
-		if err == nil && before {
+		if err == nil && before && !sjtFault("no-order") {
 			err = wait.Routine(wait.Errorf("the words of a start wait for an earlier message to %s", of.Agent))
 		}
 		return err
 	}
 	said := ""
-	if first := row.FirstPublish; first != nil {
+	if first := row.FirstPublish; first != nil && !sjtFault("composed-again") {
 		if said = first.Message; said == "" || first.Payload != noNews {
 			return said, nil
 		}
@@ -185,7 +185,7 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 		return said, nil
 	}
 	var written record.FirstPublish
-	if err := store.TransactScoped(ctx, r.pool, "write what a start says", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := sjtScoped(ctx, r.pool, "write what a start says", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := inOrder(ctx, tx); err != nil {
 			return err
 		}
@@ -194,7 +194,7 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 			return err
 		}
 		words := startNews{task: d.Task}
-		if of.News && issue != nil {
+		if of.News && issue != nil && !(why != "" && sjtFault("news-dropped-with-words")) {
 			if words, err = r.newsOfStart(ctx, tx, *issue, payload, of.Agent); err != nil {
 				return err
 			}
@@ -205,14 +205,17 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 		if d.RetroRun > 0 || d.Phase == phase.Retro {
 			words.task += d.StepGuidance()
 		}
-		composed := record.FirstPublish{Message: words.task, Payload: cmp.Or(string(words.news), noNews), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
+		composed := record.FirstPublish{Message: sjtSaid(words.task, d.Task, len(words.news) > 0), Payload: cmp.Or(string(words.news), noNews), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
 		written, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, nil)
-		if err != nil || written != composed || len(words.news) == 0 {
+		if err != nil || written != composed || len(words.news) == 0 || sjtFault("marks-lost") {
 			return err
 		}
 		return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), words.news, r.now().UTC())
 	}); err != nil {
 		return "", fmt.Errorf("write what the start of outbox row %d says: %w", row.ID, err)
+	}
+	if sjtFault("composed-again") && row.FirstPublish != nil {
+		return sjtAgain(ctx, r, row, of, written.Message), nil
 	}
 	return written.Message, nil
 }
@@ -252,12 +255,15 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		err := machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
 			sent = true
 			return r.reportSender(ctx, notify.Message{Target: held.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-				Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true})
+				Text: text, IdempotencyKey: sjtKey(row), LiveOnly: true})
 		})
 		switch {
 		case errors.Is(err, supervise.ErrMachineBusy):
 			return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
 		case err != nil || sent:
+			if sent && sjtFault("failed-send-ends") {
+				return nil
+			}
 			return err
 		}
 	}

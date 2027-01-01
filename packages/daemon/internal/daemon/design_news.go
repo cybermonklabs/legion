@@ -393,8 +393,8 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			// A start of news would lift the stop of its agent, and reaches none whose claim ended, so there the news
 			// waits as a message for the agent's next session. Of the others, only an agent at rest needs a start beside
 			// a message that waits.
-			message := byCommand && held.GivenEntryOf(start.Role) == start.Entry && (held.StopHolds() || record.ClaimEnded(held.State))
-			if waits && (message || !supervise.RunsNothingState(held.State)) || record.NewsStartQueued(start.Run) || !message &&
+			message := byCommand && held.GivenEntryOf(start.Role) == start.Entry && (held.StopHolds() && !sjtFault("look-starts-stopped") || record.ClaimEnded(held.State) && !sjtFault("look-skips-failed"))
+			if waits && !sjtFault("look-ignores-message") && (message || !supervise.RunsNothingState(held.State) || sjtFault("rest-not-started")) || record.NewsStartQueued(start.Run) || !message &&
 				(!byCommand && record.HoldsUntakenTask(held) || !record.RecordedClaimTakesNews(held, start.Role, start.Entry)) {
 				continue
 			}
