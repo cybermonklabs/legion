@@ -895,8 +895,10 @@ def check(graph, base_graph, head=None, base=None):
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
     deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
-    for tree, tables in ((graph, (now, deadlines, shards)), (base_graph, (before, old_deadlines, old_shards))):
-        for label, (first, *_) in tree.go_shard_suites().items():
+    old_suites = base_graph.go_shard_suites()
+    suites = {label: members for label, members in old_suites.items() if label not in now} | graph.go_shard_suites()
+    for families, tables in ((suites, (now, deadlines, shards)), (old_suites, (before, old_deadlines, old_shards))):
+        for label, (first, *_) in families.items():
             for table in tables:
                 if first in table:
                     table[label] = table.pop(first)

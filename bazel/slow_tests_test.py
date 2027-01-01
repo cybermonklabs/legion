@@ -1186,6 +1186,17 @@ class Limits(unittest.TestCase):
             [f"{label}: its limit rose from 120 s to 121 s (deadline: tag)"],
         )
 
+        limits = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
+        first_rule = rule(first, "small", "short", tags=("go-case-cap", "deadline:40"))
+        second_rule = rule(second, "small", "short", tags=("go-case-cap", "deadline:40"))
+        raised = rule(first, "small", "short", tags=("go-case-cap", "deadline:41"))
+        incomplete = json.loads(suite)
+        incomplete["rule"]["attribute"][1]["stringListValue"] = [second]
+        self.assertEqual(
+            self.check([json.dumps(incomplete), raised, second_rule], [suite, first_rule, second_rule], limits, limits),
+            [f"{label}: its limit rose from 40 s to 41 s (deadline: tag)"],
+        )
+
     def test_an_added_row_is_refused(self):
         rows = LISTED + "//pkg:go_test\tTestOther\t75\tslow\n"
         problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")],

@@ -728,8 +728,10 @@ def comparison_workspace(base):
 
 
 def base_tests(base, packages, related, extra_tests, protected):
+    suites = {}
     labels = query_labels(packages, 'required', cwd=comparison_workspace(base), related=related,
-                          extra_tests=extra_tests)
+                          extra_tests=extra_tests, go_suites=suites)
+    labels |= {family for family in suites if family in related or family[2:].partition(':')[0] in packages}
     return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS) | (labels & protected)
 
 

@@ -319,6 +319,32 @@ class RequiredTest(RequiredFixture):
         self.assertEqual([*numbered, '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
 
+    def test_a_related_go_suite_cannot_lose_its_first_shard_after_migration(self):
+        package = 'packages/envoy/infra/gcp'
+        family = f'//{package}:gcp_test'
+        numbered = [f'{family}_shard_{index}' for index in range(1, 5)]
+        self.write(f'{package}/BUILD.bazel')
+        self.write(f'{package}/fixture')
+        self.base = self.commit()
+        self.write(f'{package}/fixture', 'changed')
+        head = self.commit()
+        source = f'source file //{package}:BUILD.bazel'
+        suite = f'test_suite rule {family}'
+        leaves = [f'sh_test rule {label}' for label in numbered]
+        tags = {family: ['manual'], **{label: ['go-case-cap'] for label in numbered}}
+        workspace = self.comparison('')
+        self.results('\n'.join([source, suite, *leaves]), tags, path=workspace / 'results',
+                     members={family: numbered})
+        for has_suite in (False, True):
+            with self.subTest(has_suite=has_suite):
+                rows = '\n'.join([source, *([suite] if has_suite else []), *leaves[1:]])
+                members = {family: numbered[1:]} if has_suite else {}
+                self.results(rows, tags, path='present', members=members)
+                result = self.select(head, rows, fails=True, tags=tags, members=members)
+                message = ('Required test is no longer small and nonmanual' if has_suite
+                           else 'Removed or renamed a required test that the selector names')
+                self.assertIn(f'{message}: {family}', result.stderr)
+
     def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
         cases = (
