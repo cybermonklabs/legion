@@ -14,7 +14,7 @@ export type DisclosureButtonProps = Omit<
 };
 
 const ROW =
-  "flex h-9 w-full px-4 outline-none hover:bg-page-hair/40 focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset max-md:px-3 pointer-coarse:h-11";
+  "flex h-9 w-full px-4 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset max-md:px-3 pointer-coarse:h-11";
 
 function look(dense: boolean, row: boolean): string {
   if (row) return ROW;
