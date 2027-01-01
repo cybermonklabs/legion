@@ -1,4 +1,4 @@
-import { http } from "msw";
+import { http, type RequestHandler } from "msw";
 
 import type {
   Artifact,
@@ -12,6 +12,23 @@ import type {
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";
 import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
+
+export function emptyTimelineHandler(): RequestHandler {
+  return http.get("/api/v2/issues/:key/timeline", ({ params }) =>
+    Response.json({
+      as_of: "2026-09-09T00:00:00Z",
+      child_issues: [],
+      closed_at: null,
+      due_date: null,
+      estimate_ratio: null,
+      issue_key: String(params.key),
+      omitted_child_issues: 0,
+      omitted_tasks: 0,
+      outputs: [],
+      tasks: [],
+    } satisfies IssueTimeline)
+  );
+}
 
 export function answerIssuePageReads(
   recordOf: (id: string) => Artifact | undefined,
@@ -44,20 +61,7 @@ export function answerIssuePageReads(
         node: resolve?.(to) ?? graphNode({ id: to, kind: "artifact" }),
       } satisfies GraphReferences);
     }),
-    http.get("/api/v2/issues/:key/timeline", ({ params }) =>
-      Response.json({
-        as_of: "2026-09-09T00:00:00Z",
-        child_issues: [],
-        closed_at: null,
-        due_date: null,
-        estimate_ratio: null,
-        issue_key: String(params.key),
-        omitted_child_issues: 0,
-        omitted_tasks: 0,
-        outputs: [],
-        tasks: [],
-      } satisfies IssueTimeline)
-    ),
+    emptyTimelineHandler(),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
     http.get("/api/v1/artifacts/:id/text", () =>
       Response.json({

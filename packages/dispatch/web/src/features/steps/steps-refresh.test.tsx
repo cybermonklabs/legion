@@ -3,6 +3,8 @@ import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { emptyTimelineHandler } from "../../__tests__/issue-page-reads";
+import { answerRequests } from "../../__tests__/network";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -38,6 +40,7 @@ const released: DispatchEvent = {
 };
 
 function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = true) {
+  answerRequests(emptyTimelineHandler());
   const fetchedAt: number[] = [];
   const listSteps = spyOn(api, "listSteps").mockImplementation(async () => {
     fetchedAt.push(Date.now());

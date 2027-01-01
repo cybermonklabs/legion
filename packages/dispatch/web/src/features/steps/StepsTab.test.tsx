@@ -2,6 +2,8 @@ import { expect, spyOn, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { emptyTimelineHandler } from "../../__tests__/issue-page-reads";
+import { answerRequests } from "../../__tests__/network";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-naming";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -11,6 +13,7 @@ import { PlanTab } from "../plan/PlanTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
 
 function renderTab(read: () => Promise<IssueSteps>) {
+  answerRequests(emptyTimelineHandler());
   const listSteps = spyOn(api, "listSteps").mockImplementation(read);
   const view = renderWithQueries(
     <MemoryRouter initialEntries={["/issues/CORE-1/steps"]}>
