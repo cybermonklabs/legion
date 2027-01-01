@@ -1,0 +1,111 @@
+package fixtureenv_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/testcheckout"
+	shared "github.com/sjawhar/envoy/testwait"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+var deadlineBeforeGuard struct {
+	end    string
+	budget string
+}
+
+func TestMain(m *testing.M) {
+	deadlineBeforeGuard.end = os.Getenv("LEGION_DEADLINE_END")
+	deadlineBeforeGuard.budget = os.Getenv("LEGION_DEADLINE_BUDGET")
+	fixtureenv.MustGuard()
+	os.Exit(testwait.Run(m))
+}
+
+const deadlineScript = "bazel/sh/deadline.sh"
+
+func deadlineExports(t *testing.T) []string {
+	t.Helper()
+	if _, err := exec.LookPath("timeout"); err != nil && os.Getenv("TEST_SRCDIR") == "" {
+		t.Skipf("the machine lacks timeout: %s runs its command under timeout; //packages/daemon/internal/fixtureenv:fixtureenv_test runs this test under Bazel", deadlineScript)
+	}
+	path := filepath.Join(testcheckout.RepositoryRoot(t), deadlineScript)
+	cmd := exec.CommandContext(t.Context(), "bash", path, "10", "env")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s 10 env: %v\n%s", path, err, stderr.String())
+	}
+	var names []string
+	for _, line := range strings.Split(string(output), "\n") {
+		if name, _, found := strings.Cut(line, "="); found && strings.HasPrefix(name, "LEGION_") {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		t.Fatalf("%s gave its command no LEGION_ variable, so this test has no variable of the run's deadline to check; the command printed:\n%s", deadlineScript, output)
+	}
+	return names
+}
+
+func TestGuardKeepsTheVariablesOfTheRunsDeadlineThatDeadlineShExports(t *testing.T) {
+	// Not parallel: Guard and t.Setenv change the process environment.
+	names := deadlineExports(t)
+	t.Setenv("PATH", "")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "https")
+	kept := map[string]string{}
+	cleared := []string{"LEGION_ACTION_DEADLINE_MS", "LEGION_BASE_SHA"}
+	for i, name := range names {
+		kept[name] = strconv.Itoa(i + 1)
+		t.Setenv(name, kept[name])
+		cleared = append(cleared, name+"_EXTRA")
+	}
+	for _, name := range cleared {
+		t.Setenv(name, "guarded")
+	}
+	if err := fixtureenv.Guard(); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range kept {
+		if got, set := os.LookupEnv(name); !set || got != want {
+			t.Errorf("after Guard, %s is %q (set %t); want %q kept: %s gives it to the test binary, and testwait reads it after TestMain's Guard", name, got, set, want, deadlineScript)
+		}
+	}
+	for _, name := range cleared {
+		if got, set := os.LookupEnv(name); set {
+			t.Errorf("after Guard, %s is %q; want it unset: Guard keeps the deadline's variables by their exact names, and rules_go's test main reads LEGION_ACTION_DEADLINE_MS before TestMain", name, got)
+		}
+	}
+	fixtureenv.RequireGuarded(t)
+}
+
+func TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TEST_SRCDIR") == "" {
+		t.Skipf("not under Bazel: //packages/daemon/internal/fixtureenv:fixtureenv_test runs this test under %s", deadlineScript)
+	}
+	target := os.Getenv("TEST_TARGET")
+	seconds, err := strconv.ParseInt(deadlineBeforeGuard.end, 10, 64)
+	if err != nil {
+		t.Fatalf("%s has a deadline, so %s gives it LEGION_DEADLINE_END in epoch seconds before TestMain's Guard; TestMain read %q", target, deadlineScript, deadlineBeforeGuard.end)
+	}
+	budget, err := strconv.ParseInt(deadlineBeforeGuard.budget, 10, 32)
+	if err != nil || budget <= 0 {
+		t.Fatalf("%s has a deadline, so %s gives it LEGION_DEADLINE_BUDGET in whole seconds above 0 before TestMain's Guard; TestMain read %q", target, deadlineScript, deadlineBeforeGuard.budget)
+	}
+	fixtureenv.RequireGuarded(t)
+	want := time.Unix(seconds, 0)
+	if got, bounded := shared.OuterDeadline(); !bounded || !got.Equal(want) {
+		t.Errorf("after TestMain's Guard, testwait.OuterDeadline() = %s, %t; want LEGION_DEADLINE_END's %s, true, the end testwait.Run cuts go test's alarm to", got, bounded, want)
+	}
+	if got, bounded := shared.OuterBudget(); !bounded || got != time.Duration(budget)*time.Second {
+		t.Errorf("after TestMain's Guard, testwait.OuterBudget() = %s, %t; want LEGION_DEADLINE_BUDGET's %ds, true", got, bounded, budget)
+	}
+}
