@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -296,7 +297,7 @@ func wantCheckStatesSchemaMarks(t *testing.T, rig *testserver.CheckStatesRig, fa
 		           case check_block_id when 'k3' then 902 when 'k4' then 903 end),
 		       count(*) filter (where ci_superseded = 0 and ci_superseding_run_id = 0)
 		from check_results where id::text = any($1)`,
-		fallback, int16(core.CiSupersededFailureForTest)).Scan(&total, &marked, &unmarked); err != nil {
+		fallback, int16(checkkit.CiSupersededFailureForTest)).Scan(&total, &marked, &unmarked); err != nil {
 		t.Fatalf("read the committed CI supersessions: %v", err)
 	}
 	if total != 2 || marked != want || unmarked != 2-want {

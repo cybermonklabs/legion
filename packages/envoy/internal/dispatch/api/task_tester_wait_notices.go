@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -162,7 +163,7 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 	if err != nil {
 		return 0, nil, err
 	}
-	var notices []core.TaskNoticeMessage
+	var notices []legionkit.TaskNoticeMessage
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
 		latest := a.LatestLaunch()
@@ -170,12 +171,12 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 			latest == nil || latest.Placement == nil {
 			continue
 		}
-		notices = append(notices, core.TaskNoticeMessage{
+		notices = append(notices, legionkit.TaskNoticeMessage{
 			Session: architect, Body: testerWaitNoticeBody(workflow, a, latest.Placement),
 			DedupeID: testerWaitNoticeKeyPrefix + a.Report.ID,
 		})
 	}
-	events, err := core.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, notices)
+	events, err := legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, notices)
 	return len(notices), events, err
 }
 

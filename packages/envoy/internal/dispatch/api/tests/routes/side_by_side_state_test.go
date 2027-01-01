@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -338,7 +339,7 @@ func TestATestHooksStepIsSentOnTheWritesWorldWithTheHooksOnAlone(t *testing.T) {
 func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 	t.Parallel()
 	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	side := &sideBySideServed{WorldParts: testserver.WorldParts{Served: w.served}, database: w.database, outbox: &apitest.RecordingOutboxPublisher{}, agents: api.NewAgentPublishRecorder()}
+	side := &sideBySideServed{WorldParts: testserver.WorldParts{Served: w.served}, database: w.database, outbox: &apitest.RecordingOutboxPublisher{}, agents: conversations.NewAgentPublishRecorder()}
 	resumed := func(what string) []string {
 		t.Helper()
 		if _, err := side.do(t, "POST /settle", nil); err != nil {
