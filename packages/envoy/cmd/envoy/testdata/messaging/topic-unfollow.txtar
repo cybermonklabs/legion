@@ -92,6 +92,5 @@ fake-idle listener
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}}
 ]
