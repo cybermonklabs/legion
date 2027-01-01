@@ -2,7 +2,7 @@ import type { MyReplyRow } from "@legion/contracts";
 import type { ComponentProps, ReactNode } from "react";
 import { ShortRowFrame, type ShortRowPart } from "../../components/list/InboxRowFrame";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { keptNote } from "../writes/useKeyedWrite";
@@ -85,9 +85,7 @@ export function RowWriteNote({
       </div>
     );
   }
-  return out === undefined ? null : (
-    <p className={`pl-6 text-xs ${textMutedOnSurfaceMuted}`}>{out}</p>
-  );
+  return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
 }
 
 export function shortRowMarks(
@@ -209,7 +207,7 @@ export function ThreadShortRow({
           case "owner":
             return (
               <ThreadOwnerLine
-                className={`truncate text-sm ${textMutedOnSurfaceMuted}`}
+                className={`truncate text-sm ${textMutedOnCanvas}`}
                 sizedByKey
                 thread={thread}
               />

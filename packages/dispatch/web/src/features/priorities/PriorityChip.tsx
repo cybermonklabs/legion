@@ -2,13 +2,8 @@ import { CONTROL_TARGET } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { badgePrimary } from "../../theme/classes";
-import {
-  borderStrong,
-  borderTransparent,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { badgePrimary, textMutedOnCanvas } from "../../theme/classes";
+import { borderStrong, borderTransparent, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { orderLabel, priorityName } from "./priorities-model";
 import { priorityPath } from "./priority-routes";
 
@@ -32,7 +27,7 @@ export function PriorityChip({
   const whole = title ?? id;
   const chip = `inline-flex min-h-5 items-center rounded-md border px-1 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline ${
     inherited
-      ? `border-dashed ${borderStrong} ${textMutedOnSurfaceMuted}`
+      ? `border-dashed ${borderStrong} ${textMutedOnCanvas}`
       : `${borderTransparent} ${badgePrimary.bg} ${badgePrimary.text}`
   }`;
   return (

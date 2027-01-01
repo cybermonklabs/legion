@@ -25,7 +25,6 @@ import {
   pageMutedText,
   pageQuietText,
   textMutedOnSurface,
-  textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import {
   ChevronDownIcon,
@@ -109,7 +108,7 @@ export function PriorityEditor({
   const badgeTone =
     page === null
       ? priority === null
-        ? textMutedOnSurfaceMuted
+        ? textMutedOnSurface
         : `${tone.bg} ${tone.text}`
       : priority === null
         ? `${pagePaneBg} ${pageQuietText}`
@@ -405,7 +404,7 @@ export function PriorityBadge({
       {from === null ? null : linkedSource ? (
         <PrioritySource className="ml-1 text-xs" from={from} />
       ) : (
-        <span className={`ml-1 text-xs ${textMutedOnSurfaceMuted}`}>{` · from ${from}`}</span>
+        <span className={`ml-1 text-xs ${textMutedOnSurface}`}>{` · from ${from}`}</span>
       )}
     </span>
   );

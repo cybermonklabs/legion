@@ -1,8 +1,8 @@
 import type { MyReplyRow } from "@legion/contracts";
 import type { MouseEvent, ReactNode } from "react";
 import { isPlainClick } from "../../lib/plain-click";
-import { unreadDotBg } from "../../theme/classes";
-import { textMutedOnSurfaceMuted, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
@@ -79,7 +79,7 @@ export function ThreadTitle({
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);
   const text = `${className} ${
-    thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnSurfaceMuted
+    thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas
   }`;
   const line =
     deletedWords === undefined ? (
@@ -120,7 +120,7 @@ export function ThreadTitle({
       )}
       <EditedMark
         at={thread.edited_at}
-        className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
+        className={`shrink-0 text-xs ${textMutedOnCanvas}`}
         deleted={deleted}
       />
       {thread.unread ? <UnreadDot /> : null}

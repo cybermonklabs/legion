@@ -21,14 +21,13 @@ import type { ControlSize } from "./control-names";
 import {
   type ColumnFilterRenderer,
   DataTable,
-  DataTableCells,
   type DataTableNames,
   type DataTableProps,
+  DataTableRow,
   type RowNoun,
   useDataTable,
 } from "./DataTable";
 import { HAND_OFF_CONTAINER_ATTRIBUTE, ListGroupRow } from "./list/ListFrame";
-import { listRowClass } from "./list/row-class";
 import type { PagerOptions } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
@@ -232,24 +231,22 @@ function Deploys({
               {groupSlot ?? <span>{group.row.getLeafRows().length} deploys</span>}
             </ListGroupRow>
           ) : (
-            <tr
-              className={listRowClass(row.id === highlighted)}
+            <DataTableRow
+              chosen={row.id === highlighted}
               data-deploy-row={row.id}
-              data-index={index}
-              ref={measure}
-              tabIndex={-1}
+              index={index}
+              measure={measure}
+              row={row}
             >
-              <DataTableCells chosen={row.id === highlighted} row={row}>
-                {trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
-                  <button
-                    onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
-                    type="button"
-                  >
-                    Roll back {row.id}
-                  </button>
-                )}
-              </DataTableCells>
-            </tr>
+              {trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
+                <button
+                  onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
+                  type="button"
+                >
+                  Roll back {row.id}
+                </button>
+              )}
+            </DataTableRow>
           )
         }
       </DataTable>
@@ -801,9 +798,13 @@ test("a painted row is painted to its left edge, pinned cells included", async (
   expect(painted[1]).toHaveClass("sticky", "bg-inherit");
   expect(painted[2]).not.toHaveClass("bg-inherit");
   const resting = cells("d1");
-  expect(resting[0]?.parentElement).toHaveClass(surfaceMutedHoverBg);
-  expect(resting[0]).toHaveClass("sticky", "bg-surface", "group-hover:bg-inherit");
-  expect(resting[0]).not.toHaveClass("bg-inherit");
+  expect(resting[0]?.parentElement).toHaveClass(
+    surfaceMutedHoverBg,
+    "hover:*:data-pinned:bg-inherit"
+  );
+  expect(resting[0]).toHaveClass("sticky", "bg-surface");
+  expect(resting[0]).toHaveAttribute("data-pinned");
+  expect(resting[2]).not.toHaveAttribute("data-pinned");
 });
 
 test("a group's heading names the caller's title, with the caller's slot beside it", async () => {
@@ -958,9 +959,7 @@ function Priorities({ layoutKey = "priorities" }: { layoutKey?: string }): React
       >
         {({ row, index, measure }) =>
           row === undefined ? null : (
-            <tr data-priority-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-              <DataTableCells row={row} />
-            </tr>
+            <DataTableRow data-priority-row={row.id} index={index} measure={measure} row={row} />
           )
         }
       </DataTable>

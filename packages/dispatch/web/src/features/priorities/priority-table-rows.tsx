@@ -1,7 +1,6 @@
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import { DataTableCells, type LineProps } from "../../components/DataTable";
-import { listRowClass } from "../../components/list/row-class";
+import { DataTableRow, type LineProps } from "../../components/DataTable";
 
 export function TableBodyRow<Row_>({
   dragging,
@@ -16,14 +15,14 @@ export function TableBodyRow<Row_>({
   onDrop: (onto: string) => void;
   row: Row<Row_>;
 }): ReactNode {
-  const dragged = dragging === row.id;
   return (
-    <tr
+    <DataTableRow
       aria-label={label}
-      className={`align-top ${listRowClass(dragged)}`}
-      data-index={index}
+      chosen={dragging === row.id}
       data-priority-group={row.getParentRow()?.id ?? "ungrouped"}
       data-priority-row={row.id}
+      index={index}
+      measure={measure}
       onDragOver={(event) => {
         if (dragging === undefined) return;
         event.preventDefault();
@@ -34,10 +33,7 @@ export function TableBodyRow<Row_>({
         event.preventDefault();
         if (dragging !== row.id) onDrop(row.id);
       }}
-      ref={measure}
-      tabIndex={-1}
-    >
-      <DataTableCells chosen={dragged} row={row} />
-    </tr>
+      row={row}
+    />
   );
 }

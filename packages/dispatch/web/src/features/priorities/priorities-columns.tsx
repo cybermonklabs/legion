@@ -3,10 +3,10 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
-  textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -148,10 +148,7 @@ function TitleCell({ item }: { item: PriorityItem }) {
         >
           {(excerpt, label) =>
             excerpt === undefined || excerpt === "" ? null : (
-              <p
-                className={`line-clamp-2 break-words text-xs ${textMutedOnSurfaceMuted}`}
-                title={label}
-              >
+              <p className={`line-clamp-2 break-words text-xs ${textMutedOnCanvas}`} title={label}>
                 {excerpt}
               </p>
             )
@@ -190,9 +187,9 @@ function PhoneLine({ item }: { item: PriorityItem }) {
 
 function NewestEvent({ at }: { at: string | null }) {
   return at === null ? (
-    <span className={`text-xs ${textMutedOnSurfaceMuted}`}>{NEVER_MOVED}</span>
+    <span className={`text-xs ${textMutedOnCanvas}`}>{NEVER_MOVED}</span>
   ) : (
-    <Timestamp at={at} className={`text-xs ${textMutedOnSurfaceMuted}`} />
+    <Timestamp at={at} className={`text-xs ${textMutedOnCanvas}`} />
   );
 }
 
@@ -200,8 +197,7 @@ function OwnerCell({ owner }: { owner: string }) {
   return <span className={`block break-words ${textSecondaryOnCanvas}`}>{owner}</span>;
 }
 
-const countTone = (value: number): string =>
-  `tabular-nums ${value === 0 ? textMutedOnSurfaceMuted : ""}`;
+const countTone = (value: number): string => `tabular-nums ${value === 0 ? textMutedOnCanvas : ""}`;
 
 const countCell = (value: number): ReactNode => (
   <span className={`block text-right ${countTone(value)}`}>{value}</span>

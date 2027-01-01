@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { PriorityView } from "../../features/issue/issue-priority";
 import { closestMatching } from "../../features/shell/roving";
-import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { listFocusRing, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
 import { WindowSlotContext } from "./ListFrame";
 import { usePaintMark } from "./paint-mark";
@@ -60,7 +60,7 @@ export function InboxRowShell({
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      className={`rounded-lg ${listRowClass(selected)}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
+      className={`rounded-lg ${onSelect === undefined ? `group ${listFocusRing}` : listRowClass(selected)}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}

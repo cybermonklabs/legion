@@ -14,6 +14,7 @@ import {
   reviewArtifact,
   withOpenedAsk,
 } from "./api";
+import { expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { inboxList, selectRow } from "./inbox-pane";
 import {
@@ -27,7 +28,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { readPresses } from "./press-areas";
-import { expectClear, expectReadable, rowGround, themeGround } from "./row-grounds";
+import { expectClear, expectClearByTouch, rowGround, themeGround } from "./row-grounds";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -342,18 +343,7 @@ test("by touch an Inbox row takes no grey, and the open one is light blue", asyn
     expect(await rowGround(open), "the open row").toBe(
       await themeGround(page, "--color-callout-info")
     );
-    await expect
-      .poll(
-        async () => {
-          await pointed.hover({ position: { x: 4, y: 4 } });
-          return pointed.evaluate((element) => ({
-            ground: getComputedStyle(element).backgroundColor,
-            pointed: element.matches(":hover"),
-          }));
-        },
-        { message: "a row that is pointed at on a touch screen" }
-      )
-      .toEqual({ ground: "rgba(0, 0, 0, 0)", pointed: true });
+    await expectClearByTouch(pointed, "a row that is pointed at on a touch screen");
   } finally {
     await context.close();
   }
