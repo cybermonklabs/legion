@@ -196,7 +196,30 @@ func legBEP(archive *zip.Reader, a artifact) (*zip.File, bool, error) {
 	return bep, false, nil
 }
 
-func checkNativeCache(name string, invocations []cacheInvocation, out *result) {
+const (
+	sharedCacheRequired = "required"
+	sharedCacheNone     = "none"
+)
+
+func checkSharedCacheFlag(value string) error {
+	if value != sharedCacheRequired && value != sharedCacheNone {
+		return errors.New("--shared-cache must be required or none: whether the deployment's CI runs Bazel with a shared remote cache")
+	}
+	return nil
+}
+
+func recordedSharedCache(out *result, setting string) (required, known bool) {
+	switch setting {
+	case "", sharedCacheRequired:
+		return true, true
+	case sharedCacheNone:
+		return false, true
+	}
+	out.unread("the record's shared_cache %q is neither required nor none, so its cache use is unread", setting)
+	return false, false
+}
+
+func checkNativeCache(name string, invocations []cacheInvocation, required bool, out *result) {
 	work := 0
 	for _, invocation := range invocations {
 		if invocation.ID == "" || invocation.Command == "" || invocation.Options == nil {
@@ -209,11 +232,12 @@ func checkNativeCache(name string, invocations []cacheInvocation, out *result) {
 			continue
 		}
 		work++
-		if invocation.Options["remote_cache"] == "" {
+		if remote := invocation.Options["remote_cache"]; !required && remote != "" {
+			out.fail("artifact %s invocation %s names the remote cache %s, and no shared cache is configured", name, invocation.ID, remote)
+		} else if required && remote == "" {
 			out.fail("artifact %s invocation %s has no remote cache", name, invocation.ID)
 		}
-		writes, err := strconv.ParseBool(invocation.Options["remote_upload_local_results"])
-		if err != nil || !writes {
+		if writes, err := strconv.ParseBool(invocation.Options["remote_upload_local_results"]); required && (err != nil || !writes) {
 			out.fail("artifact %s invocation %s has no native writes (--remote_upload_local_results)", name, invocation.ID)
 		}
 		if value, present := invocation.Options["remote_accept_cached"]; present {

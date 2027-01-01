@@ -18,12 +18,14 @@ go_library(
 go_test(
     name = "rerank_test",
     srcs = [
+        "azure_passage_test.go",
         "azure_test.go",
         "rerank_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/rerank/rerank_test.tsv",
     embed = [":rerank"],
     deps = [
+        "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
     ],
