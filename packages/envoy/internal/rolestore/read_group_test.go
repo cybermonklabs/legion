@@ -62,20 +62,6 @@ func (s *readerScene) finds(when string, want roles.Group) {
 	}
 }
 
-func (s *readerScene) written() (last [2]uint64) {
-	s.Helper()
-	for i, stream := range []string{groupsStream, copyStream} {
-		info, err := s.js.StreamInfo(stream)
-		switch {
-		case err == nil:
-			last[i] = info.State.LastSeq
-		case !errors.Is(err, nats.ErrStreamNotFound):
-			s.Fatal(err)
-		}
-	}
-	return last
-}
-
 func (s *readerScene) findsNothing(when string, because error) {
 	s.Helper()
 	for _, key := range bothGroups {
@@ -239,6 +225,19 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		}
 	})
 
+	t.Run("with one record in both that is older than one that was read", func(t *testing.T) {
+		s := newReaderScene(t, r, onService(8))
+		s.finds("at first", onService(8))
+		s.writesBoth(onListener(0))
+		s.finds("without a number", moving)
+		s.tells("without a number", false, told{said: roles.GroupGood}, told{said: roles.GroupGood})
+		for _, key := range bothGroups {
+			if got, err := s.reader.ReadGroup(testwait.Context(t), key); err != nil || got.Contradict {
+				t.Errorf("two stores with one record contradict each other about %s: %+v (%v)", key, got, err)
+			}
+		}
+	})
+
 	t.Run("while a store is made again", func(t *testing.T) {
 		s := newReaderScene(t, r, onService(1))
 		s.finds("at first", onService(1))
@@ -315,67 +314,73 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 
 	for i, bucket := range bothBuckets {
 		stream, other := "KV_"+bucket, bothBuckets[1-i]
-		t.Run("in a process that has read a record of "+bucket+" before the store failed", func(t *testing.T) {
+		for beside, others := range map[string][]roles.Group{"": nil, ", beside a lower number": {onListener(7)}} {
+			t.Run("in a process that has read a record of "+bucket+" before the store failed"+beside, func(t *testing.T) {
+				s := newReaderScene(t, r)
+				relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+stream)
+				s.connectsAs(r.reader, relay.URL())
+				s.finds("with the stores open", moving)
+				s.writes(bucket, bus.RoleGroupRest, onService(8))
+				for _, lower := range others {
+					s.writes(other, bus.RoleGroupRest, lower)
+				}
+				relay.Arm(1000)
+				ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+				defer cancel()
+				got, err := s.reader.ReadGroup(ctx, bus.RoleGroupRest)
+				if (err != nil) != (others == nil) || errors.Is(err, rolestore.ErrNoRoleService) || got.Side != roles.GroupMoving || got.Stores[i].Said != roles.GroupUnread || got.Stores[i].Number != 0 {
+					t.Errorf("the reader finds %+v (%v), want nobody, and an error only without the other record", got, err)
+				}
+				for _, stream := range []string{groupsStream, copyStream} {
+					rolestoretest.Delete(t, r.conn, stream)
+				}
+				s.connects()
+				s.findsNothing("without both stores", nil)
+				for _, stream := range []string{groupsStream, copyStream} {
+					rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[stream])
+				}
+				for _, key := range bothGroups {
+					s.writes(other, key, onListener(7))
+				}
+				if got, err := s.reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest); err != nil || got.Side != roles.GroupMoving || got.Contradict {
+					t.Errorf("with the lower number alone the reader finds %+v (%v), want nobody, and no two records that contradict each other", got, err)
+				}
+				s.writes(bucket, bus.RoleGroupRest, onListener(7))
+				if got, err := s.reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest); err != nil || got.Side != roles.GroupMoving || got.Contradict {
+					t.Errorf("with the lower number in both stores the reader finds %+v (%v), want nobody, and no two records that contradict each other", got, err)
+				}
+			})
+		}
+	}
+
+	for name, keeps := range map[string]int64{"": rolestore.KeptValues, ", and whose settings are wrong too": 1} {
+		t.Run("with a record in a store that somebody still installs"+name, func(t *testing.T) {
 			s := newReaderScene(t, r)
-			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+stream)
-			s.connectsAs(r.reader, relay.URL())
-			s.finds("with the stores open", moving)
-			s.writes(bucket, bus.RoleGroupRest, onService(8))
-			s.writes(other, bus.RoleGroupRest, onListener(7))
-			relay.Arm(1000)
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-			defer cancel()
-			if got, err := s.reader.ReadGroup(ctx, bus.RoleGroupRest); err != nil || got.Side != roles.GroupMoving || got.Stores[i].Said != roles.GroupUnread || got.Stores[i].Number != 0 {
-				t.Errorf("beside a lower number the reader finds %+v (%v), want nobody", got, err)
-			}
 			for _, stream := range []string{groupsStream, copyStream} {
 				rolestoretest.Delete(t, r.conn, stream)
 			}
-			s.connects()
-			s.findsNothing("without both stores", nil)
-			for _, stream := range []string{groupsStream, copyStream} {
-				rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[stream])
-			}
+			config := unwritten()
+			config.MaxMsgsPerSubject = keeps
+			rolestoretest.Make(t, r.cluster, r.conn, config)
+			wrong := onService(9)
+			wrong.LeasesLostAt = time.Now().Truncate(time.Millisecond).UTC()
 			for _, key := range bothGroups {
-				s.writes(other, key, onListener(7))
+				s.writes(firstBucket, key, wrong)
 			}
-			if got, err := s.reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest); err != nil || got.Side != roles.GroupMoving || got.Contradict {
-				t.Errorf("with the lower number alone the reader finds %+v (%v), want nobody, and no two records that contradict each other", got, err)
+			s.findsNothing("at first", rolestore.ErrNoRoleService)
+			s.findsNothing("at the next read", rolestore.ErrNoRoleService)
+			if keeps == rolestore.KeptValues {
+				for _, key := range bothGroups {
+					s.writes(firstBucket, key, onListener(1))
+				}
+				r.marksWritten(t)
+				s.finds("once it is installed, with a lower number", onListener(1))
+			} else {
+				r.lose(t, groupsStream)
 			}
-			s.writes(bucket, bus.RoleGroupRest, onListener(7))
-			if got, err := s.reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest); err != nil || got.Side != roles.GroupMoving || got.Contradict {
-				t.Errorf("with the lower number in both stores the reader finds %+v (%v), want nobody, and no two records that contradict each other", got, err)
-			}
+			rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[copyStream])
 		})
 	}
-
-	t.Run("with a record in a store that somebody still installs", func(t *testing.T) {
-		s := newReaderScene(t, r)
-		for _, stream := range []string{groupsStream, copyStream} {
-			rolestoretest.Delete(t, r.conn, stream)
-		}
-		config := rolestoretest.Configs()[groupsStream]
-		config.Metadata = map[string]string{topology.RoleGroupKeysMetadataKey: topology.RoleGroupKeysUnwritten}
-		rolestoretest.Make(t, r.cluster, r.conn, config)
-		wrong := onService(9)
-		wrong.LeasesLostAt = time.Now().Truncate(time.Millisecond).UTC()
-		for _, key := range bothGroups {
-			s.writes(firstBucket, key, wrong)
-		}
-		s.findsNothing("at first", rolestore.ErrNoRoleService)
-		s.findsNothing("at the next read", rolestore.ErrNoRoleService)
-		for _, key := range bothGroups {
-			s.writes(firstBucket, key, onListener(1))
-		}
-		info, err := r.js.StreamInfo(groupsStream)
-		if err != nil {
-			t.Fatal(err)
-		}
-		delete(info.Config.Metadata, topology.RoleGroupKeysMetadataKey)
-		testnats.UpdateStream(t, r.js, info.Config)
-		s.finds("once it is installed, with a lower number", onListener(1))
-		rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[copyStream])
-	})
 
 	t.Run("in a process that has read no record", func(t *testing.T) {
 		s := newReaderScene(t, r, onService(1))

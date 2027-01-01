@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -70,7 +69,7 @@ type GroupReader struct {
 // and STREAM.MSG.GET of the streams of bus.RoleGroupsBucket and bus.RoleGroupsCopyBucket. Only on the connection of
 // a bus.Client does a read learn that the hub refuses one of them. On any other it waits its whole time for an answer.
 func NewGroupReader(conn func() *nats.Conn) *GroupReader {
-	return &GroupReader{conn: conn, seen: NewSeen(time.Now)}
+	return &GroupReader{conn: conn, seen: &Seen{}}
 }
 
 // ReadGroup asks the leaders of both stores for the record under bus.RoleGroupSmall or bus.RoleGroupRest. It waits
@@ -110,7 +109,7 @@ func (r *GroupReader) hasRead(stores ...storedGroup) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, stored := range stores {
-		if stored.Revision > 0 {
+		if stored.found {
 			r.read = true
 		}
 	}
@@ -144,21 +143,7 @@ func (r *GroupReader) groupsOn(conn *nats.Conn) groups {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.on != conn {
-		r.on, r.groups = conn, looksAt(conn, r.seen, unfit)
+		r.on, r.groups = conn, looksAt(conn, r.seen, nil, slog.New(slog.DiscardHandler))
 	}
 	return r.groups
-}
-
-func looksAt(conn *nats.Conn, seen *Seen, unfit func(bucket string, config jetstream.StreamConfig) error) groups {
-	g := groups{seen: seen}
-	for i, name := range groupBuckets {
-		g.stores[i] = &groupStore{name: name, unfit: unfit, open: func(ctx context.Context) (*Bucket, error) {
-			bucket, err := openBucket(ctx, conn, name, nil, slog.New(slog.DiscardHandler))
-			if err == nil {
-				bucket.looks, bucket.ask = true, seen.judges(i)
-			}
-			return bucket, err
-		}}
-	}
-	return g
 }

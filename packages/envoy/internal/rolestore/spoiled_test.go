@@ -113,6 +113,7 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 	for answer := range answers {
 		t.Run("under "+answer, func(t *testing.T) {
 			r.empty(t, leasesStream, linksStream)
+			r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
 			log, registry := new(logtest.Buffer), metrics.New()
 			signals := roleservice.NewSignals(registry)
 			engine := func() *roleservice.Engine {
@@ -149,8 +150,8 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 				t.Errorf("the log has a value: %s", text)
 			}
 			const replaced = "envoy_role_service_foreign_messages_total"
-			if text := string(registry.Text(replaced)); !strings.Contains(text, replaced+" 3\n") {
-				t.Errorf("the signal says %q, want the 3 replaced values", text)
+			if text := string(registry.Text(replaced)); !strings.Contains(text, replaced+" 1\n") {
+				t.Errorf("the signal says %q, want the lease alone replaced", text)
 			}
 		})
 	}
@@ -315,7 +316,7 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	for key, value := range want {
 		r.put(t, bus.RoleLeasesBucket, key, []byte(value))
 	}
-	seen := rolestore.NewSeen(time.Now)
+	seen := &rolestore.Seen{}
 	follow := func() roleservice.HeldLeases {
 		stores, end, err := rolestore.Open(testwait.Context(t), client, seen, nil, slog.New(slog.DiscardHandler))
 		if err != nil {

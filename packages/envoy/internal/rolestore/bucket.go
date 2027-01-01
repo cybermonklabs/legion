@@ -3,7 +3,6 @@
 package rolestore
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -14,7 +13,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
@@ -34,8 +32,6 @@ type Bucket struct {
 	kv      bus.KeyValue
 	signals *roleservice.Signals
 	logger  *slog.Logger
-	ask     func(key string) (judge func(revision uint64, value []byte) error)
-	looks   bool
 }
 
 func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *roleservice.Signals, logger *slog.Logger) (*Bucket, error) {
@@ -49,10 +45,8 @@ func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *ro
 	if err != nil {
 		return nil, fmt.Errorf("open bucket %s: %w", bucket, err)
 	}
-	return &Bucket{conn: conn, kv: kv, signals: signals, logger: logger, ask: believesAll}, nil
+	return &Bucket{conn: conn, kv: kv, signals: signals, logger: logger}, nil
 }
-
-func believesAll(string) func(uint64, []byte) error { return func(uint64, []byte) error { return nil } }
 
 func (b *Bucket) stream() string { return "KV_" + b.kv.Bucket() }
 
@@ -60,28 +54,17 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 	return streamInfo(ctx, b.conn, b.stream(), "")
 }
 
-// Read puts the last good value of a spoiled key back before it answers, or leaves the key empty if it had
-// none. That write expects the spoiled revision, so a read that asks again after a lost answer does nothing
-// twice. It puts back nothing that is older than this process has seen, and does not answer with it.
-//
-// What was seen is asked for first, and anew before each try: a write that came in between would make a right
-// answer look old, and what another call has learned since makes an old one look right.
-//
-// With an error that says that the values are spoiled or older, the answer has the newest revision, for a write
-// of a record from elsewhere, and the older value. A bucket that looks alone gives the revision of the good value.
+// Read puts the last good value of a spoiled key back before it answers, or leaves the key empty if it had none. That write expects the spoiled
+// revision, so a read that asks again after a lost answer does nothing twice.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
-			judge := b.ask(key)
 			last, newest, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
-			if err == nil {
-				err = judge(last.Revision, last.Value)
-			}
 			if err != nil {
-				return roleservice.Record{Value: last.Value, Revision: newest}, err
+				return roleservice.Record{}, err
 			}
-			if last.Revision == newest || b.looks {
-				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: cmp.Or(last.Revision, newest)}, nil
+			if last.Revision == newest {
+				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}, nil
 			}
 			var landed bool
 			if last.Kind == bus.LeaderPut {
@@ -98,15 +81,11 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 			}
 		}
 	})
-	if nobodyKnows(err) {
+	if errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) {
 		b.logger.ErrorContext(ctx, "a stored record cannot be read", "bucket", b.kv.Bucket(), "key", key, "error", err)
 		b.signals.UnreadableRecord()
 	}
 	return record, err
-}
-
-func nobodyKnows(err error) bool {
-	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, roles.ErrOlderGroup)
 }
 
 func (b *Bucket) ours(key string, value []byte) bool {
@@ -131,11 +110,7 @@ func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {
 func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
-	judge := b.ask(key)
-	revision, err := b.kv.UpdateWithin(ctx, key, value, read)
-	if err == nil {
-		err = judge(revision, value)
-	}
+	_, err := b.kv.UpdateWithin(ctx, key, value, read)
 	return landed(err)
 }
 

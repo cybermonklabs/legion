@@ -111,7 +111,7 @@ func TestNoOwnerHearsOfASuspendedSession(t *testing.T) {
 		s.world.Pass(time.Minute)
 	}
 	slices.Sort(written)
-	if want := []string{"Groups.MakeWhole ", "Groups.MakeWhole ", "Links.Write suspended.ACME.reviewer", "Links.Write suspended.ACME.tester"}; !slices.Equal(written, want) {
+	if want := []string{"Links.Write suspended.ACME.reviewer", "Links.Write suspended.ACME.tester"}; !slices.Equal(written, want) {
 		t.Errorf("two passes write %q, want %q alone", written, want)
 	}
 }

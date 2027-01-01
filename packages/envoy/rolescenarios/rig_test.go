@@ -90,7 +90,7 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
 	series := metrics.New()
-	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series), seen: rolestore.NewSeen(r.clock.Now), change: change}
+	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series), seen: &rolestore.Seen{}, change: change}
 	p.opens(r.cluster.URL())
 	return p
 }

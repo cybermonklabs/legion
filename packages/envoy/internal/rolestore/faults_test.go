@@ -223,7 +223,7 @@ func TestTheStoresDoNotOpenOnAMemberThatIsStillStarting(t *testing.T) {
 	r := start(t)
 	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
 	member.Answers(func(bool) bool { return true })
-	stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, member.URL()), rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+	stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, member.URL()), &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
 	if err == nil {
 		end()
 	}

@@ -47,7 +47,7 @@ type Shifts struct {
 	Sends   *Sends
 	Options roleservice.Options
 
-	seen     *rolestore.Seen
+	seen     rolestore.Seen
 	on       atomic.Pointer[shift]
 	reported atomic.Pointer[string]
 }
@@ -170,7 +170,7 @@ func (s *Shifts) storesOn(ctx context.Context, on *shift, conn *nats.Conn) (role
 	if err := s.follow(ctx, on, conn); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	return s.Open(ctx, conn, s.seen, s.Options.Signals, s.Options.Logger)
+	return s.Open(ctx, conn, &s.seen, s.Options.Signals, s.Options.Logger)
 }
 
 func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {

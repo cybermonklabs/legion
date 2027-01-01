@@ -40,25 +40,14 @@ func (e *Engine) Run(ctx context.Context) {
 // are 72 hours old, tells whoever can take the others, keeps the keys of suspended roles in step with
 // the leases, and cleans up once an hour. An error at one role stops nothing at another, and is returned
 // at the end: the pass was not whole then. An engine runs one pass at a time.
-//
-// It makes the groups' records whole too, whoever serves the roles, and also if nobody can say who does. With a
-// clock that is too far from the store's it does nothing at all: a record's new number comes from that clock.
 func (e *Engine) Pass(ctx context.Context) error {
-	groupsErr := e.passGroups(ctx)
-	if errors.Is(groupsErr, errClock) {
-		return groupsErr
-	}
-	wholeErr := e.stores.Groups.MakeWhole(ctx)
-	if wholeErr != nil {
-		wholeErr = fmt.Errorf("make the groups' records whole: %w", wholeErr)
-	}
-	if groupsErr != nil {
-		return errors.Join(groupsErr, wholeErr)
+	if err := e.passGroups(ctx); err != nil {
+		return err
 	}
 	mailErr := e.passMail(ctx)
 	standing, marksErr := e.standingMarks(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err := errors.Join(wholeErr, mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held))
+	err := errors.Join(mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held))
 	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
 		e.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
@@ -76,20 +65,16 @@ func (e *Engine) passGroups(ctx context.Context) error {
 		return e.stores.Groups.Read(ctx)
 	})
 	if err != nil {
-		err = fmt.Errorf("read who serves the roles: %w", err)
-	} else {
-		e.signals.sideOf("small", answer.Small.Side)
-		e.signals.sideOf("rest", answer.Rest.Side)
-	}
-	if answer.StoreTime.IsZero() {
-		return err
+		return fmt.Errorf("read who serves the roles: %w", err)
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
 	e.signals.clock.Set(apart.Seconds())
+	e.signals.sideOf("small", answer.Small.Side)
+	e.signals.sideOf("rest", answer.Rest.Side)
 	if apart > ClockLimit {
-		return errors.Join(errClock, err)
+		return errClock
 	}
-	return err
+	return nil
 }
 
 type mailSight struct {

@@ -1,7 +1,6 @@
 package rolestore
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -31,21 +30,19 @@ type groups struct {
 	logger  *slog.Logger
 }
 
-var errUnfit = errors.New("the settings of the bucket are wrong")
-
 type groupStore struct {
 	name   string
 	open   func(ctx context.Context) (*Bucket, error)
-	unfit  func(bucket string, config jetstream.StreamConfig) error
+	ask    func(key string) (judge func(revision uint64, text []byte) error)
 	bucket atomic.Pointer[Bucket]
 }
 
-// storedGroup is what a store gave of a group. Its Revision is the newest one of the key where the record does not
-// count, for a write over it.
+// storedGroup is what a store gave of a group. found says that it has a value of the key, also if the store failed
+// after it gave that one, and covered that a spoiled value lies over the record.
 type storedGroup struct {
 	roles.GroupAnswer
-	text []byte
-	why  error
+	why            error
+	found, covered bool
 }
 
 type groupsRead struct {
@@ -57,28 +54,34 @@ var sides = map[roles.GroupSide]roleservice.Side{
 	roles.GroupMoving: roleservice.SideMoving, roles.GroupListener: roleservice.SideListener, roles.GroupService: roleservice.SideService,
 }
 
-func openGroups(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (groups, error) {
+// looksAt reads the stores of the groups' records, each of which is opened at its first read.
+func looksAt(conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) groups {
 	g := groups{seen: seen, signals: signals, logger: logger}
-	var away []error
 	for i, name := range groupBuckets {
-		g.stores[i] = &groupStore{name: name, unfit: unfit, open: func(ctx context.Context) (*Bucket, error) {
-			bucket, err := openBucket(ctx, conn, name, signals, logger)
-			if err == nil {
-				bucket.ask = seen.judges(i)
-			}
-			return bucket, err
-		}}
-		info, err := g.stores[i].info(ctx)
+		g.stores[i] = &groupStore{
+			name: name,
+			open: func(ctx context.Context) (*Bucket, error) { return openBucket(ctx, conn, name, signals, logger) },
+			ask:  func(key string) func(uint64, []byte) error { return seen.groups.Ask(i, key) },
+		}
+	}
+	return g
+}
+
+func openGroups(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (groups, error) {
+	g := looksAt(conn, seen, signals, logger)
+	var away []error
+	for _, store := range g.stores {
+		info, err := store.info(ctx)
 		switch {
 		case err == nil:
-			if err := unfit(name, info.Config); err != nil {
+			if err := unfit(store.name, info.Config); err != nil {
 				return groups{}, err
 			}
-			if name == bus.RoleGroupsBucket {
+			if store.name == bus.RoleGroupsBucket {
 				seen.groupsWritten.Store(true)
 			}
 			continue
-		case name == bus.RoleGroupsBucket && !bus.BucketMissing(err) && !seen.groupsWritten.Load():
+		case store.name == bus.RoleGroupsBucket && !bus.BucketMissing(err) && !seen.groupsWritten.Load():
 			return groups{}, fmt.Errorf("nobody can say whether the records of the groups are written yet: %w", err)
 		}
 		away = append(away, err)
@@ -109,20 +112,19 @@ func (s *groupStore) info(ctx context.Context) (jetstream.StreamInfo, error) {
 }
 
 // Read asks both stores at once, and each for its clock last, so its answer is never older than the records. A
-// store that is away, or whose settings would lose a record, says nothing of either group. Bucket.Read has
-// logged and counted what it could not read. The answer has the store's clock beside an error too, if one gave it.
+// store that is away, or whose settings would lose a record, says nothing of either group. It writes nothing: a
+// spoiled value stays where it lies, and the log and the signal name it.
 func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
 	read, joined := g.both(ctx, groupKeys)
 	if ctx.Err() == nil {
 		g.compare(ctx, read, joined)
 	}
-	now := roleservice.Groups{StoreTime: cmp.Or(read[0].at, read[1].at)}
 	for _, key := range groupKeys {
 		if joined[key].Unread {
-			return now, fmt.Errorf("read %s: %w", key, errors.Join(read[0].records[key].why, read[1].records[key].why))
+			return roleservice.Groups{}, fmt.Errorf("read %s: %w", key, errors.Join(read[0].records[key].why, read[1].records[key].why))
 		}
 	}
-	small := joined[bus.RoleGroupSmall].Group
+	now, small := roleservice.Groups{StoreTime: cmp.Or(read[0].at, read[1].at)}, joined[bus.RoleGroupSmall].Group
 	if small.Side == "" {
 		return now, nil
 	}
@@ -178,7 +180,7 @@ func (s *groupStore) read(ctx context.Context, keys []string) (groupsRead, error
 		return read, err
 	}
 	for _, key := range keys {
-		if read.records[key], err = bucket.group(ctx, key); err != nil {
+		if read.records[key], err = s.record(ctx, bucket, key); err != nil {
 			return read, err
 		}
 	}
@@ -186,42 +188,52 @@ func (s *groupStore) read(ctx context.Context, keys []string) (groupsRead, error
 	if err != nil {
 		return read, err
 	}
-	err = s.unfit(s.name, info.Config)
-	switch {
-	case errors.Is(err, ErrGroupsUnwritten):
-		clear(read.records)
-	case err == nil:
-		read.at = info.TimeStamp
-		return read, nil
+	if err := unfit(s.name, info.Config); err != nil {
+		if errors.Is(err, ErrGroupsUnwritten) {
+			clear(read.records)
+		}
+		return read, fmt.Errorf("the settings of the bucket are wrong: %w", err)
 	}
-	return read, fmt.Errorf("%w: %w", errUnfit, err)
+	read.at = info.TimeStamp
+	return read, nil
 }
 
-func (b *Bucket) group(ctx context.Context, key string) (storedGroup, error) {
-	record, err := b.Read(ctx, key)
-	stored := storedGroup{GroupAnswer: roles.GroupAnswer{Revision: record.Revision}, text: record.Value, why: err}
-	switch {
-	case errors.Is(err, roles.ErrOlderGroup):
-		stored.Said = roles.GroupOlder
-		stored.Group, _ = roles.DecodeGroup(key, record.Value)
-	case errors.Is(err, bus.ErrNoGoodValue):
-		stored.Said = roles.GroupSpoiled
-	case errors.Is(err, bus.ErrUnreadableSubject):
-		stored.Said = roles.GroupUnread
-	case err != nil:
-		return storedGroup{}, fmt.Errorf("read %s of bucket %s: %w", key, b.kv.Bucket(), err)
-	case record.Found:
-		stored.Said = roles.GroupGood
-		if stored.Group, stored.why = roles.DecodeGroup(key, record.Value); stored.why == nil {
-			break
+// record asks what was seen before, and anew before each try: a write that came in between would make a right
+// answer look old, and what another call has learned since makes an old one look right.
+func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (storedGroup, error) {
+	stored, err := atLeader(ctx, func(ctx context.Context) (storedGroup, error) {
+		judge := s.ask(key)
+		last, newest, err := bucket.kv.LastGood(ctx, key, func(value []byte) bool { return bucket.ours(key, value) })
+		switch {
+		case errors.Is(err, bus.ErrNoGoodValue):
+			return storedGroup{GroupAnswer: roles.GroupAnswer{Said: roles.GroupSpoiled}, why: err, found: true}, nil
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return storedGroup{GroupAnswer: roles.GroupAnswer{Said: roles.GroupUnread}, why: err}, nil
+		case err != nil:
+			return storedGroup{}, err
 		}
-		b.signals.UnreadableRecord()
-		stored.Said = roles.GroupSpoiled
-		if errors.Is(stored.why, roles.ErrNewerGroup) {
-			stored.Said = roles.GroupNewer
+		stored := storedGroup{GroupAnswer: roles.GroupAnswer{Revision: last.Revision}, found: newest > 0}
+		switch {
+		case last.Kind == bus.LeaderPut:
+			stored.Said, stored.covered = roles.GroupGood, newest != last.Revision
+			if stored.Group, stored.why = roles.DecodeGroup(key, last.Value); errors.Is(stored.why, roles.ErrNewerGroup) {
+				stored.Said = roles.GroupNewer
+			} else if stored.why != nil {
+				stored.Said = roles.GroupSpoiled
+			}
+		case newest > 0:
+			stored.Said, stored.why = roles.GroupSpoiled, bus.ErrNoGoodValue
 		}
-	case record.Revision > 0:
-		stored.Said, stored.why = roles.GroupSpoiled, bus.ErrNoGoodValue
+		if older := judge(last.Revision, last.Value); older != nil {
+			stored.Said, stored.why = roles.GroupOlder, older
+		}
+		return stored, nil
+	})
+	if err != nil {
+		return storedGroup{}, fmt.Errorf("read %s of bucket %s: %w", key, s.name, err)
+	}
+	if stored.why != nil {
+		bucket.signals.UnreadableRecord()
 	}
 	return stored, nil
 }
@@ -229,12 +241,13 @@ func (b *Bucket) group(ctx context.Context, key string) (storedGroup, error) {
 func (g groups) compare(ctx context.Context, read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
 	differ := false
 	for _, key := range groupKeys {
-		if joined[key].Whole {
-			continue
-		}
-		differ = true
 		for i, store := range g.stores {
-			if why := read[i].records[key].differs(joined[key].Group); why != "" {
+			stored := read[i].records[key]
+			if joined[key].Whole && !stored.covered {
+				continue
+			}
+			differ = true
+			if why := stored.differs(joined[key].Group); why != "" {
 				g.logger.ErrorContext(ctx, "the two stores of the groups' records do not agree", "bucket", store.name, "key", key, "why", why)
 			}
 		}
@@ -252,72 +265,8 @@ func (s storedGroup) differs(counts roles.Group) string {
 		return "its record cannot be followed beside that of the other store, or is older than one that was seen"
 	case !s.Group.Equal(counts):
 		return "its record is not the one that counts"
+	case s.covered:
+		return "a spoiled value lies over its record"
 	}
 	return ""
-}
-
-// MakeWhole brings each store up to the record that counts. Where nobody may serve a group, only a person can
-// say which record is right, so it leaves that one alone, and a store that it could not read as well.
-//
-// A record without a number goes by its revision (roles.GroupMemory), and in a store that was made again that
-// one starts anew: no process that has read the former store follows it. So after such a write MakeWhole looks
-// again, and gives the record a number.
-//
-// After a write it reads both stores once more, so that the signal and the log say what they hold now.
-func (g groups) MakeWhole(ctx context.Context) error {
-	wrote, err := g.repair(ctx)
-	if errors.Is(err, roles.ErrOlderGroup) {
-		wrote, err = g.repair(ctx)
-	}
-	if wrote {
-		_, readErr := g.Read(ctx)
-		err = errors.Join(err, readErr)
-	}
-	return err
-}
-
-func (g groups) repair(ctx context.Context) (wrote bool, err error) {
-	read, joined := g.both(ctx, groupKeys)
-	var failed []error
-	for _, key := range groupKeys {
-		if counts := joined[key]; counts.Group.Side != "" && !counts.Whole {
-			landed, err := g.write(ctx, key, counts.Group, read[0].records[key], read[1].records[key])
-			wrote, failed = wrote || landed, append(failed, err)
-		}
-	}
-	return wrote, errors.Join(failed...)
-}
-
-func (g groups) write(ctx context.Context, key string, counts roles.Group, stored ...storedGroup) (wrote bool, err error) {
-	var text []byte
-	for _, s := range stored {
-		if text == nil && s.Said == roles.GroupGood && s.Group.Equal(counts) {
-			text = s.text
-		}
-	}
-	for _, s := range stored {
-		if s.Said == roles.GroupOlder && bytes.Equal(s.text, text) {
-			text = nil
-		}
-	}
-	if text == nil {
-		counts.Number = max(uint64(g.seen.now().Unix()), counts.Number+1)
-		if text, err = roles.EncodeGroup(key, counts); err != nil {
-			return false, err
-		}
-	}
-	for i, s := range stored {
-		if s.Said == roles.GroupUnread || s.Said == roles.GroupGood && bytes.Equal(s.text, text) {
-			continue
-		}
-		landed, err := g.stores[i].bucket.Load().Write(ctx, key, text, s.Revision)
-		if err != nil {
-			return wrote, fmt.Errorf("write %s in bucket %s: %w", key, g.stores[i].name, err)
-		}
-		if !landed {
-			return wrote, nil
-		}
-		wrote = true
-	}
-	return wrote, nil
 }

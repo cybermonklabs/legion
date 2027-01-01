@@ -15,7 +15,7 @@ import (
 
 func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 	r := start(t)
-	seen := rolestore.NewSeen(time.Now)
+	seen := &rolestore.Seen{}
 	opens := func(url string, seen *rolestore.Seen) roleservice.Stores {
 		t.Helper()
 		stores, end, err := rolestore.Open(testwait.Context(t), r.client(t, url), seen, nil, slog.New(slog.DiscardHandler))
@@ -72,7 +72,7 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 		}
 	}
 	refuses("the leader names the older records")
-	names("a process that has read nothing", opens(r.cluster.URL(), rolestore.NewSeen(time.Now)), roleservice.SideListener)
+	names("a process that has read nothing", opens(r.cluster.URL(), &rolestore.Seen{}), roleservice.SideListener)
 	last := map[string]uint64{}
 	for stream := range stores {
 		r.spoil(t, stream, bus.RoleGroupSmall, "an error")

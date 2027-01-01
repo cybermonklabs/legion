@@ -27,9 +27,8 @@ var ErrNoGoodValue = errors.New("no value that the bucket still has of the key i
 //
 // newest is the revision that key has now, 0 for none. If it is not last.Revision, the newest value is
 // spoiled, and a caller that may write puts last back with a write that expects newest. last is LeaderAbsent
-// if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know that, and newest
-// is given with it, for a caller that has the record from elsewhere. It is ErrUnreadableSubject if the leader
-// lists a value that it does not return.
+// if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know that, and
+// ErrUnreadableSubject if the leader lists a value that it does not return.
 func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []byte) bool) (last LeaderEntry, newest uint64, err error) {
 	isGood := func(e LeaderEntry) bool { return e.Kind == LeaderPut && good(e.Value) }
 	for range 2 {
@@ -59,7 +58,7 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 		switch {
 		case read < listed:
 		case last.Kind == LeaderAbsent && listed >= most:
-			return LeaderEntry{}, newest, fmt.Errorf("key %s of KV bucket %s: %w", key, kv.Bucket(), ErrNoGoodValue)
+			return LeaderEntry{}, 0, fmt.Errorf("key %s of KV bucket %s: %w", key, kv.Bucket(), ErrNoGoodValue)
 		default:
 			return last, newest, nil
 		}

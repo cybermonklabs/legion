@@ -47,7 +47,7 @@ func TestRecordsOfOthers(t *testing.T) {
 func refusalWritesItsLine(t *testing.T, r *rig) {
 	rolestoretest.Delete(t, r.conn, native.RoleMailboxStream)
 	lines := eventlinetest.Install(t, eventline.RoleService, "stores", time.Hour)
-	_, end, err := rolestore.Open(testwait.Context(t), r.client(t, r.cluster.URL()), rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+	_, end, err := rolestore.Open(testwait.Context(t), r.client(t, r.cluster.URL()), &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
 	if err == nil {
 		end()
 		t.Fatal("the stores open without the stream of the mailboxes")
@@ -72,9 +72,9 @@ func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 	}{
 		"both are there":                        {small: small, rest: rest, want: roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}},
 		"the rest has none":                     {small: small, want: roleservice.Groups{Small: service, InSmall: inSmall}},
-		"the rest was deleted":                  {small: small, rest: "-", want: roleservice.Groups{Small: service, InSmall: inSmall}},
+		"the rest was deleted":                  {small: small, rest: "-", fails: true},
 		"the small group has none":              {rest: rest},
-		"the small group was deleted":           {small: "-", rest: rest},
+		"the small group was deleted":           {small: "-", rest: rest, fails: true},
 		"a later release wrote the small group": {small: `{"v":2}`, rest: rest},
 		"a later release wrote the rest":        {small: small, rest: `{"v":2,"side":"service"}`, want: roleservice.Groups{Small: service, InSmall: inSmall}},
 		"the small group is unreadable":         {small: rest, rest: rest, fails: true},
@@ -269,7 +269,7 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 	refused := func(t *testing.T, stream, why string) {
 		t.Helper()
-		_, _, err := rolestore.Open(testwait.Context(t), client, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+		_, _, err := rolestore.Open(testwait.Context(t), client, &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
 		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) || !strings.Contains(err.Error(), why) {
 			t.Errorf("Open says %v, want an error that names %s and says %q", err, stream, why)
 		}

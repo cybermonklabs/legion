@@ -304,27 +304,11 @@ func TestAnErrorAtOneStoreCallStopsNoOtherRole(t *testing.T) {
 			if roles := left(all); len(roles) > 1 {
 				t.Errorf("%s leaves the work of %v (Pass = %v)", what, roles, err)
 			}
-			if call.Name == "Groups.MakeWhole" && (err == nil || left(all) != nil) {
-				t.Errorf("%s: Pass = %v, and it leaves the work of %v, want an error and no work left", what, err, left(all))
-			}
 			s.world.Pass(time.Hour)
 			if err := engine.Pass(t.Context()); err != nil || left(all) != nil {
 				t.Errorf("the pass after %s = %v, and leaves the work of %v", what, err, left(all))
 			}
 		}
-	}
-}
-
-func TestThePassMakesTheGroupsWholeIfNoStoreSaysItsTime(t *testing.T) {
-	s, made := newPassScene(t), 0
-	err := s.on(storetest.Around(s.world.Stores(), func(ctx context.Context, call storetest.Call, do func() error) error {
-		if call.Name == "Groups.MakeWhole" {
-			made++
-		}
-		return refuses("Groups.Read")(ctx, call, do)
-	})).Pass(t.Context())
-	if err == nil || made != 1 {
-		t.Errorf("Pass = %v, and it made the records whole %d times, want an error and once", err, made)
 	}
 }
 
