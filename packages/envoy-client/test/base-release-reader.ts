@@ -3,7 +3,7 @@ import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const BASE_RELEASE_COMMIT = "280d0af413871e545b9f3bf81afdeb3483d7f64b";
+export const BASE_RELEASE_COMMIT = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705";
 
 export interface BaseReleaseReader {
   readonly DispatchTargetedFrameSchema: {

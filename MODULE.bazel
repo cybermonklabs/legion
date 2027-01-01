@@ -703,6 +703,10 @@ dispatch_release_sources.release(
     pin = "RELEASE_ONE_BASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_release_one_listener_source",
+    pin = "RELEASE_ONE_LISTENER_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_owner_source",
     commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
     include_pi_shared = True,
@@ -729,6 +733,7 @@ use_repo(
     "dispatch_previous_release_source",
     "dispatch_recipient_order_previous_source",
     "dispatch_release_recipes",
+    "dispatch_release_one_listener_source",
     "dispatch_release_one_source",
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",

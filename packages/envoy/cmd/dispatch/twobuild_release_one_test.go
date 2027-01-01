@@ -746,11 +746,13 @@ func releaseOnePatternMatches(pattern, path string) bool {
 // TestTheBaseAnswersNoRouteAtEachNewPath: release 1 first writes the five kinds of direct post to S
 // (a post that starts a conversation, a reply in it, a broadcast copy, an Ask Rewrite side
 // question, and a Define side question, by its definition's id). Each method, on each post's id,
-// at /api/v1 and /api/v2 comments/{id}/direct-replies and at /api/v2 agents/{session_id}/comments
-// and comments/{id}/deliveries/{attempt}/state, on the pinned base answers 404 (NOT_FOUND at
-// /api/v1, NO_ROUTE at /api/v2) with an error that starts "no route for " and Connection: close,
+// at /api/v2 comments/{id}/direct-replies, agents/{session_id}/comments and
+// comments/{id}/deliveries/{attempt}/state, and a POST at /api/v1 comments/{id}/direct-replies, where
+// a client sends an answer, on the pinned base answers 404 (NOT_FOUND at /api/v1, NO_ROUTE at /api/v2)
+// with an error that starts "no route for ", which a client sends again. Each other method at that
+// /api/v1 path, which no client calls, answers 410 API_V1_ENDED. Each answer has Connection: close,
 // and no row changes; the base's route list (GET /api/v2) holds no pattern that matches any of
-// these paths under any method. The base's answers on the first post are the base half of
+// the /api/v2 paths under any method. The base's 404 answers on the first post are the base half of
 // packages/contracts/fixtures/no_route_answers.json: under -update-no-route-answers, before its
 // assertions run, the row rewrites that half from them, and otherwise a run whose answers differ from
 // it fails.
@@ -775,13 +777,26 @@ func TestTheBaseAnswersNoRouteAtEachNewPath(t *testing.T) {
 
 	quiet := releaseOneQuietTables(t, roll.database, 3*releaseOneSweep)
 	var recorded []releaseOneNoRouteAnswer
-	type failure struct{ what, answer string }
+	type refusal struct {
+		status      int
+		code, error string
+	}
+	type failure struct {
+		what, answer string
+		want         refusal
+	}
 	var failures []failure
 	for _, kind := range slices.Sorted(maps.Keys(posts)) {
 		for _, version := range []string{"v1", "v2"} {
-			wantCode := map[string]string{"v1": "NOT_FOUND", "v2": "NO_ROUTE"}[version]
 			for _, path := range releaseOneNewPaths(version, posts[kind], s) {
 				for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+					want := refusal{http.StatusNotFound, "NO_ROUTE", "no route for "}
+					switch {
+					case version == "v1" && method == http.MethodPost:
+						want.code = "NOT_FOUND"
+					case version == "v1":
+						want = refusal{http.StatusGone, "API_V1_ENDED", "Dispatch does not serve "}
+					}
 					answer, closes := releaseOneCallClosing(t, base, method, path, map[string]any{}, agentBearer())
 					connection := ""
 					if closes {
@@ -789,15 +804,15 @@ func TestTheBaseAnswersNoRouteAtEachNewPath(t *testing.T) {
 					}
 					var body map[string]string
 					_ = json.Unmarshal(answer.body, &body)
-					if kind == "root" {
+					if kind == "root" && want.status == http.StatusNotFound {
 						recorded = append(recorded, releaseOneNoRouteAnswer{
 							Method: method, Path: strings.ReplaceAll(strings.ReplaceAll(path, posts[kind], releaseOneFixturePost), s, "s-fixture"),
 							Status: answer.status, Connection: connection,
 							Body: map[string]string{"code": body["code"], "error": strings.ReplaceAll(strings.ReplaceAll(body["error"], posts[kind], releaseOneFixturePost), s, "s-fixture"), "hint": body["hint"]},
 						})
 					}
-					if answer.status != http.StatusNotFound || body["code"] != wantCode || !strings.HasPrefix(body["error"], "no route for ") || !closes {
-						failures = append(failures, failure{fmt.Sprintf("%s %s (%s)", method, path, kind), fmt.Sprintf("%s Connection=%q", answer, connection)})
+					if answer.status != want.status || body["code"] != want.code || !strings.HasPrefix(body["error"], want.error) || !closes {
+						failures = append(failures, failure{fmt.Sprintf("%s %s (%s)", method, path, kind), fmt.Sprintf("%s Connection=%q", answer, connection), want})
 					}
 				}
 			}
@@ -809,7 +824,7 @@ func TestTheBaseAnswersNoRouteAtEachNewPath(t *testing.T) {
 		requireReleaseOneFixtureHalf(t, "the base's no-route answers", recorded, readReleaseOneFixture(t).Base)
 	}
 	for _, f := range failures {
-		t.Errorf("%s answered %s, want the base's 404 no route with Connection: close", f.what, f.answer)
+		t.Errorf("%s answered %s, want the base's %d %s with Connection: close", f.what, f.answer, f.want.status, f.want.code)
 	}
 	requireReleaseOneTablesUnchanged(t, roll.database, quiet, "the base's answers at release 1's new paths")
 

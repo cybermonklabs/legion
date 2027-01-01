@@ -36,8 +36,6 @@ harness_test(
     tags = ["block-network"],
 )
 
-_RELEASE_ONE_COMMIT = PINS["RELEASE_ONE_BASE_COMMIT"] if PINS["RELEASE_ONE_BASE_COMMIT"] == PINS["RELEASE_ONE_LISTENER_COMMIT"] else fail("RELEASE_ONE_BASE_COMMIT and RELEASE_ONE_LISTENER_COMMIT must match: the release-1 builds share one source")
-
 tool_harness_test(
     name = "daemon_release_gate_test",
     size = "small",
@@ -1020,7 +1018,7 @@ filegroup(
 
 dispatch_release_build(
     name = "dispatch_release_one_base_release",
-    commit = _RELEASE_ONE_COMMIT,
+    commit = PINS["RELEASE_ONE_BASE_COMMIT"],
     source = "@dispatch_release_one_source//:release",
     tags = ["manual"],
     visibility = [
@@ -1031,8 +1029,8 @@ dispatch_release_build(
 
 dispatch_release_listener_build(
     name = "dispatch_release_one_listener_release",
-    commit = _RELEASE_ONE_COMMIT,
-    source = "@dispatch_release_one_source//:release",
+    commit = PINS["RELEASE_ONE_LISTENER_COMMIT"],
+    source = "@dispatch_release_one_listener_source//:release",
     tags = ["manual"],
     visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
