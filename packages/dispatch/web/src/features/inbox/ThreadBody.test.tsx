@@ -1789,6 +1789,99 @@ test("a reply box drawn before its comment thread's read stays with its words an
   expect(failure.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+const SEND_WAITS = "Send waits until the thread loads.";
+
+const EARLIER_READ: MessageRead = {
+  message: message("message-0", "An earlier word to the planner"),
+  replies: [
+    message("reply-0", "Noted.", {
+      author: { id: "planner", kind: "session" },
+      in_reply_to: "message-0",
+    }),
+  ],
+};
+
+const NEWER_READ: MessageRead = {
+  message: message("message-1", "Have a look at the build"),
+  replies: [
+    message("reply-1", "Looked at it.", {
+      author: { id: "planner", kind: "session" },
+      created_at: "2026-10-12T01:00:00Z",
+      in_reply_to: "message-1",
+    }),
+  ],
+};
+
+interface HeldAgentList {
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (reads: MessageRead[]) => void;
+}
+
+async function lettersOnWarmList(): Promise<{
+  readonly body: HTMLElement;
+  readonly box: HTMLTextAreaElement;
+  readonly list: HeldAgentList;
+}> {
+  listed([session]);
+  const list = Promise.withResolvers<MessageRead[]>();
+  restores.push(spyOn(api, "listAgentMessages").mockReturnValue(list.promise));
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(agentMessagesQuery("planner").queryKey, [EARLIER_READ], { updatedAt: 1 });
+  renderCard(plannerAgentRow(), client);
+  const body = await screen.findByTestId("inbox-thread-agent");
+  const box = await waitFor(() => {
+    const found = body.querySelector<HTMLTextAreaElement>("[data-inbox-agent-composer] textarea");
+    if (found === null) throw new Error("the conversation draws no reply box");
+    return found;
+  });
+  act(() => box.focus());
+  await userEvent.setup().keyboard("half a reply");
+  return { body, box, list };
+}
+
+test("an agent conversation whose session's list is cached without it draws its reply box while the list is read again, and the box keeps its element, words and caret when the list brings it", async () => {
+  const { body, box, list } = await lettersOnWarmList();
+  expect(within(body).getByText(SEND_WAITS)).toBeVisible();
+  await act(async () => list.resolve([EARLIER_READ, NEWER_READ]));
+  await waitFor(() => expect(within(body).queryByText(SEND_WAITS)).toBeNull());
+  expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a reply");
+  expect(within(body).getByRole("button", { name: "Send" })).not.toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+});
+
+test("an agent conversation's reply box drawn on a cached list goes when the list comes back without the conversation, and gives the focus to the first turn", async () => {
+  const { body, list } = await lettersOnWarmList();
+  await act(async () => list.resolve([EARLIER_READ]));
+  await waitFor(() =>
+    expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBeNull()
+  );
+  expect(document.activeElement).toBe(body.querySelector("[data-inbox-thread-turn]"));
+});
+
+test("an agent conversation's reply box drawn on a cached list goes when the list is refused with 403, and gives the focus to the first turn", async () => {
+  const { body, list } = await lettersOnWarmList();
+  await act(async () => list.reject(new ApiError(403, {})));
+  await waitFor(() =>
+    expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBeNull()
+  );
+  expect(document.activeElement).toBe(body.querySelector("[data-inbox-thread-turn]"));
+});
+
+test("an agent conversation's reply box drawn on a cached list stays with its words and caret when the list read fails with 500, under the failure and its Retry", async () => {
+  const { body, box, list } = await lettersOnWarmList();
+  await act(async () => list.reject(new ApiError(500, {})));
+  const failure = await within(body).findByRole("alert");
+  expect(within(failure).getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(body.querySelector("[data-inbox-agent-composer] textarea")).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a reply");
+  expect(within(body).getByText(SEND_WAITS)).toBeVisible();
+});
+
 function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReplyRow[]) => void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });

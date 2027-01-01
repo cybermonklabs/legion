@@ -459,7 +459,10 @@ interface StaleRead {
 
 const REPLY_BOX_ROOM = "h-36 touch-floor:h-38";
 
+const BOX_BEFORE_READ = "data-reply-box-before-read";
+
 function ThreadTurns({
+  boxBeforeRead = false,
   composer,
   marked,
   opening,
@@ -471,6 +474,7 @@ function ThreadTurns({
   turnActions,
   unread,
 }: {
+  boxBeforeRead?: boolean;
   composer: ReactNode;
   marked: { readonly id: string | undefined; readonly ref: DwellRef };
   opening: FirstRead | undefined;
@@ -492,8 +496,8 @@ function ThreadTurns({
   const turns = useRef<HTMLDivElement>(null);
   const firstTurn = () => turns.current?.querySelector<HTMLElement>("[data-inbox-thread-turn]");
   const readNoteLeft = useFocusHandOff((left) => stopUnlessPressed(left, firstTurn()));
-  const replyBoxLeft = useFocusHandOff(() => {
-    const turn = opening?.failed === true ? firstTurn() : null;
+  const replyBoxLeft = useFocusHandOff((left) => {
+    const turn = left.hasAttribute(BOX_BEFORE_READ) ? firstTurn() : null;
     return turn == null ? undefined : ownStopOf(turn);
   });
   const firstUnread = useRef<HTMLDivElement>(null);
@@ -539,7 +543,11 @@ function ThreadTurns({
   );
   const box =
     composer === null ? null : (
-      <div key={`reply-box:${threadId}`} ref={replyBoxLeft}>
+      <div
+        data-reply-box-before-read={boxBeforeRead ? "" : undefined}
+        key={`reply-box:${threadId}`}
+        ref={replyBoxLeft}
+      >
         {composer}
       </div>
     );
@@ -694,6 +702,7 @@ function QuotableReplyThread({
       }
     >
       <ThreadTurns
+        boxBeforeRead={root === undefined}
         composer={composer}
         marked={{ id: newest?.id, ref: markNewest }}
         opening={opening}
@@ -1117,7 +1126,7 @@ function AgentThreadBody({
       ? undefined
       : read !== undefined && newest !== undefined
         ? agentReplyTo(agent, read, newest)
-        : messages.data === undefined && !gone
+        : opening !== undefined && !gone
           ? unreadAgentReplyTo(agent, thread.reply)
           : undefined;
   const turn = (message: MessageWithTrees): ThreadTurn => {
@@ -1165,6 +1174,7 @@ function AgentThreadBody({
         }
       >
         <ThreadTurns
+          boxBeforeRead={read === undefined}
           composer={
             agent === undefined || replyTo === undefined ? null : (
               <div data-inbox-agent-composer="" key={`composer:${thread.thread_id}`}>

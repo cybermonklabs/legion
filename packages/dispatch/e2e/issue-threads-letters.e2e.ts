@@ -870,6 +870,154 @@ for (const surface of SURFACES) {
   }
 }
 
+const AGENT_LIST_READS = /\/api\/v1\/agents\/[^/]+\/messages/;
+
+type ListAnswer = "whole" | "without" | 403 | 500;
+
+interface HeldList {
+  readonly answer: (how: ListAnswer) => void;
+  readonly asked: Promise<void>;
+}
+
+function leaveOut(body: unknown, id: string): unknown {
+  const keep = (entry: unknown) =>
+    (entry as { readonly message?: { readonly id?: string } }).message?.id !== id;
+  if (Array.isArray(body)) return body.filter(keep);
+  if (typeof body !== "object" || body === null) return body;
+  return Object.fromEntries(
+    Object.entries(body).map(([name, value]) => [
+      name,
+      Array.isArray(value) ? value.filter(keep) : value,
+    ])
+  );
+}
+
+async function holdAgentListReads(page: Page, newer: () => string): Promise<HeldList> {
+  const asked = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let how: ListAnswer = "whole";
+  await page.route(AGENT_LIST_READS, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    asked.resolve();
+    await gate.promise;
+    if (how === "whole") await route.fallback();
+    else if (how === "without") {
+      const response = await route.fetch();
+      await route.fulfill({ json: leaveOut(await response.json(), newer()), response });
+    } else {
+      await route.fulfill({
+        json: { code: "TEST_REFUSED", error: "the session's list is refused" },
+        status: how,
+      });
+    }
+  });
+  return {
+    answer: (next) => {
+      how = next;
+      gate.resolve();
+    },
+    asked: asked.promise,
+  };
+}
+
+const EARLIER_WORDS = "Warm list: is the canary still green?";
+const NEWER_WORDS = "Warm list: which region goes next?";
+const NEWER_REPLY = "The west region.";
+
+const LIST_ANSWERS: readonly { readonly how: ListAnswer; readonly name: string }[] = [
+  {
+    how: "whole",
+    name: "brings the conversation: the box keeps its element, words and caret, Send is free, and nothing is sent by itself",
+  },
+  {
+    how: "without",
+    name: "comes back without the conversation: the box goes, the words stay as its draft, and the focus goes to its first turn",
+  },
+  {
+    how: 403,
+    name: "is refused with 403: the box goes, the words stay as its draft, and the focus goes to its first turn",
+  },
+  {
+    how: 500,
+    name: "fails with 500: the box stays with its words and caret under the failure and its Retry, and Send stays held",
+  },
+];
+
+for (const answer of LIST_ANSWERS) {
+  // SLOW(>=2s): two conversations of one agent seeded, the second one after the first one's list is read, and the next list read held past the letters.
+  test(`on the Inbox, r on a newly listed conversation of an agent whose list is already read without it takes the letters typed 60 ms apart while the next list read is held, and that read ${answer.name}`, async ({
+    page,
+  }) => {
+    await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    const sent = watchSends(page);
+    const earlier = await seedAgentThread({ body: EARLIER_WORDS, replies: ["Still green."] });
+    await page.goto("/");
+    const pane = page.locator(SURFACES[0].pane);
+    await clickRow(page, SURFACES[0], agentRowId(earlier));
+    await expect(inThread(pane, "Still green.").first()).toBeVisible();
+    let newer = "";
+    const list = await holdAgentListReads(page, () => newer);
+    newer = await seedAgentThread({ body: NEWER_WORDS, replies: [NEWER_REPLY] });
+    const row = page.locator(SURFACES[0].root).locator(`[data-inbox-row="${agentRowId(newer)}"]`);
+    await expect(row.first()).toBeVisible({ timeout: 30_000 });
+    await clickRow(page, SURFACES[0], agentRowId(newer));
+    await list.asked;
+    await expect(pane.getByText(NEWER_WORDS).first()).toBeVisible();
+    await page.keyboard.press("r");
+    await page.keyboard.type("half a reply", { delay: 60 });
+    await expect(replyBox(page, SURFACES[0]), "the list read is still held").toHaveValue(
+      "half a reply"
+    );
+    await expect(replyBox(page, SURFACES[0])).toBeFocused();
+    await expect(pane.getByText(SEND_WAITS, { exact: true })).toBeVisible();
+    await page.keyboard.press("Control+Enter");
+    await page.waitForTimeout(300);
+    expect(sent(), "nothing is sent while the list read is held").toBe(0);
+    await boxState(page, SURFACES[0].pane, true);
+    list.answer(answer.how);
+    if (answer.how === "whole") {
+      await expect(pane.getByText(SEND_WAITS, { exact: true })).toHaveCount(0);
+      expect(await boxState(page, SURFACES[0].pane)).toEqual({
+        caret: "half a reply".length,
+        focused: true,
+        same: true,
+        value: "half a reply",
+      });
+      await expect(sendButton(pane)).not.toHaveAttribute("aria-disabled", "true");
+      await page.waitForTimeout(1_000);
+      expect(sent(), "the landing read sends nothing by itself").toBe(0);
+      return;
+    }
+    if (answer.how === 500) {
+      const failure = pane.getByRole("alert").filter({ hasText: "Could not load" });
+      await expect(failure).toBeVisible({ timeout: 30_000 });
+      expect(await boxState(page, SURFACES[0].pane)).toEqual({
+        caret: "half a reply".length,
+        focused: true,
+        same: true,
+        value: "half a reply",
+      });
+      await expect(pane.getByText(SEND_WAITS, { exact: true })).toBeVisible();
+      expect(sent()).toBe(0);
+      return;
+    }
+    await expect(replyBox(page, SURFACES[0])).toHaveCount(0, { timeout: 30_000 });
+    await expect
+      .poll(() => draftsOf(page, newer), "the letters stay as the conversation's draft")
+      .toEqual([expect.stringContaining("half a reply")]);
+    await expect(
+      pane.locator("[data-inbox-thread-turn]").first(),
+      "the focus goes to the conversation's first turn"
+    ).toBeFocused();
+    expect(sent()).toBe(0);
+  });
+}
+
 for (const surface of SURFACES) {
   // SLOW(>=2s): one question with a reply seeded, its read held past r.
   test(`on ${surface.name}, a question's thread still draws no reply box while its read is held: this change leaves the box in the question's card`, async ({
