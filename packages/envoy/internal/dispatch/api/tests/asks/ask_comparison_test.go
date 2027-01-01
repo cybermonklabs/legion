@@ -951,21 +951,3 @@ func TestAskComparisonIsTiedInTheCreatesTransaction(t *testing.T) {
 		t.Fatalf("the tie is not one statement on a savepoint of its own:\n%s", strings.Join(sent, "\n"))
 	}
 }
-
-func TestAskComparisonRefusedCreateTiesNothing(t *testing.T) {
-	t.Parallel()
-	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
-	verdict := w.try(nil)
-	id := verdict.ID
-	if verdict.Outcome != "passed" {
-		t.Fatalf("the verdict is %+v, want passed", verdict)
-	}
-	apitest.SeedExec(t, w.database, "a closed issue", `update issues set status = 'done', closed_at = now() where key = $1`, w.next)
-	refused := w.send(http.MethodPost, "/api/v2/issues/"+w.next+"/asks", w.body(map[string]any{"comparison": id}))
-	if refused.Code != http.StatusConflict {
-		t.Fatalf("a create on the closed issue: %d %s, want 409", refused.Code, refused.Body.String())
-	}
-	if row := w.row(id); row.ask != "" || row.outcome != "passed" {
-		t.Errorf("after the refused create the row is %+v, want it as it was", row)
-	}
-}

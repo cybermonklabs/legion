@@ -87,7 +87,7 @@ func (s *Server) ViewerNow(r *http.Request) (now model.Viewer, refusal, err erro
 	if !admitted || !mounted {
 		return model.Viewer{}, nil, core.ErrNoAdmittedCaller
 	}
-	if err := s.CallerResolvesAgain(r); core.RefusesCaller(err) {
+	if err := s.CallerResolvesAgain(r); core.CredentialEnded(err) {
 		return model.Viewer{}, &core.WriteCredentialRefusal{Err: err}, nil
 	} else if err != nil {
 		return model.Viewer{}, nil, err

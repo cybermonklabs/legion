@@ -69,7 +69,7 @@ func (held *WriteCredential) Committed() {
 // transaction, which names the daemon's project, does not replace this one (FenceRefusal). An
 // outage ends no credential, so its refusal keeps them.
 func ForgetEndedCaller(ctx context.Context, header http.Header, refusal error) {
-	if !credentialEnded(refusal) {
+	if !CredentialEnded(refusal) {
 		return
 	}
 	header.Del(TokenExpiresHeader)
@@ -77,19 +77,14 @@ func ForgetEndedCaller(ctx context.Context, header http.Header, refusal error) {
 	forgetFenceRefusal(ctx)
 }
 
-func credentialEnded(refusal error) bool {
+// CredentialEnded says whether refusal says that the caller's credential has ended. Any other error
+// that a check of it gives, such as an outage, says that the check could not be made.
+func CredentialEnded(refusal error) bool {
 	var refused *apicode.Refused
 	if errors.As(refusal, &refused) {
 		return refused.Code.Status() == http.StatusUnauthorized
 	}
 	return errors.Is(refusal, identity.ErrNoIdentity)
-}
-
-// RefusesCaller says whether err, which CallerResolvesAgain gave, refuses the caller. Any other error
-// says that the check could not be made.
-func RefusesCaller(err error) bool {
-	var refused *apicode.Refused
-	return credentialEnded(err) || errors.As(err, &refused) && refused.Code.Status() == http.StatusForbidden
 }
 
 type KeyRecordKey struct{}
