@@ -60,7 +60,8 @@ func atefakeClient(t *testing.T) substrate.Client {
 //
 // Controls (run first): the same actor with the wait ended, with a wait on CI (own_job false), and with a wait whose
 // own_job is not known suspends after the quiet period, so the test sees a suspend; a read that ignores own_job
-// keeps running the actor of the wait on CI, and the case fails.
+// keeps running the actor of the wait on CI; a read that counts no wait suspends the actor of the wait for the
+// agent's own job; each fails its case.
 func TestAnActorWhoseAgentWaitsForItsOwnJobDoesNotSuspend(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -89,11 +90,13 @@ func TestAnActorWhoseAgentWaitsForItsOwnJobDoesNotSuspend(t *testing.T) {
 		t.Fatal("the daemon runs no quiet decision for the actor runtime")
 	}
 	timers := &quiettest.ManualTimers{}
-	// The agents' launchers are played: the actor's PID 1 runs no launcher in atefake.
-	quietCfg.Admit, quietCfg.Timers = &quiettest.Launchers{}, timers
+	// The agents' launchers are played, and so are their connections: the actor's PID 1 runs no launcher in atefake,
+	// so no fence reads them.
+	quietCfg.Admit, quietCfg.Timers, quietCfg.Fence = &quiettest.Launchers{}, timers, nil
 	life, end := context.WithCancel(ctx)
 	t.Cleanup(end)
 	d := startQuiet(life, quietCfg, p.ownJobPods, &taskwayRuns{})
+	waitReady(t, d)
 
 	owners := actorOwners{st: st, project: testpg.Project}
 	atespace, err := actors.Atespace(testpg.Project)

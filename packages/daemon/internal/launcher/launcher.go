@@ -397,6 +397,9 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 		}
 		managers = append(managers, m)
 	}
+	for _, m := range managers {
+		m.slots = managers
+	}
 	return managers, nil
 }
 
@@ -528,10 +531,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	commands := newCommandQueue()
 	admissions := m.answerAdmissions(writer)
 	defer admissions.end()
-	go func() {
-		commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
-		m.agentCallsEnded(calls)
-	}()
+	go m.readCommands(commands, reader, calls, admissions)
 	defer func() {
 		_ = conn.Close()
 		<-commands.ended
@@ -576,6 +576,16 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			return true, fmt.Errorf("answer %T: %w", answer, err)
 		}
 	}
+}
+
+// readCommands reads the connection's commands until it ends. Then no agent call and no admission order of the
+// connection goes on, also while the teardown of the connection still runs: an order that was handed out and has not
+// applied, also one that waits for the order before it, never applies. The daemon counts an order whose answer never
+// came as not applied.
+func (m *manager) readCommands(commands *commandQueue, reader *shimwire.Reader, calls *agentCalls, admissions *admissions) {
+	commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
+	m.agentCallsEnded(calls)
+	admissions.end() // The line ends with its reader.
 }
 
 type readCommand struct {
@@ -939,6 +949,8 @@ type manager struct {
 	reportTries map[string]error
 	reportTried chan struct{} // Closed at the next result. See nextTry.
 	child       *child
+	// slots are the managers of every slot of the launcher, itself among them; nil for a launcher of one role.
+	slots []*manager
 	// spaces are the namespaces of the role-inits of the run in a microVM.
 	spaces             map[*roleSpace]bool
 	lastExit           *shimwire.LauncherExit

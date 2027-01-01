@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/quiet"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc/codes"
 )
 
 // sleepOwners adds the record of a quiet suspend to the rig's owner store, as the daemon's store keeps it.
@@ -28,6 +30,10 @@ type sleepOwners struct {
 	mu     sync.Mutex
 	sleeps map[string]Sleep // by actor UID
 	writes []Sleep
+	// failSuspended fails that many writes of an actor suspended with no transition.
+	failSuspended int
+	// onWrite runs before each write.
+	onWrite func(Sleep)
 }
 
 func (s *sleepOwners) RecordSleep(ctx context.Context, uid string, _ int64, sleep Sleep) (Owner, error) {
@@ -36,7 +42,17 @@ func (s *sleepOwners) RecordSleep(ctx context.Context, uid string, _ int64, slee
 		return Owner{}, errors.Join(ErrNoOwner, err)
 	}
 	s.mu.Lock()
+	on := s.onWrite
+	s.mu.Unlock()
+	if on != nil {
+		on(sleep)
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
+	if sleep.Suspended && sleep.Transition == "" && s.failSuspended > 0 {
+		s.failSuspended--
+		return Owner{}, errors.New("the owner store did not take the write")
+	}
 	if s.sleeps == nil {
 		s.sleeps = map[string]Sleep{}
 	}
@@ -70,6 +86,18 @@ func (s *sleepOwners) sleepOf(uid string) Sleep {
 	return s.sleeps[uid]
 }
 
+func (s *sleepOwners) written() []Sleep {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.writes)
+}
+
+func (s *sleepOwners) set(change func(*sleepOwners)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change(s)
+}
+
 // quietRig is a rig with a running actor of LEGION-208 whose tester runs, and a quiet decision over the actor
 // runtime, with the tester's launcher played for its admission orders.
 type quietRig struct {
@@ -99,7 +127,24 @@ func newQuietRig(t *testing.T) *quietRig {
 	q.tester = quiet.Agent{Token: spec.Claim, PodUID: q.actor.UID, Generation: 1}
 	q.d = quiet.New(quiet.Config{Sleeper: q.r, Admit: q.launchers, Hold: q.r.SuspendHold, Timers: q.timers})
 	t.Cleanup(q.d.Close)
+	if err := q.d.Boot(q.ctx); err != nil {
+		t.Fatal(err)
+	}
 	return q
+}
+
+// cut plays what a suspend does to the actor's connections: it cuts the link of its PID 1, and the next resume
+// starts a new PID 1 link, as the launcher's reconnect does.
+func (q *quietRig) cut() {
+	q.t.Helper()
+	link := q.r.links.Link(q.actor.UID, q.actor.UID)
+	if link == nil {
+		q.t.Fatal("the actor has no launcher link to cut")
+	}
+	link.Close()
+	q.mu.Lock()
+	q.launched[q.actor.UID] = false
+	q.mu.Unlock()
 }
 
 func (q *quietRig) quietPeriod() {
@@ -275,8 +320,8 @@ func TestTheActorRuntimeRefusesToSuspendWhileAnAgentWaitsForItsOwnJob(t *testing
 	if err := q.r.RecordIssueSleep(q.ctx, testIssue, "t-1"); !errors.Is(err, runtime.ErrSleepHeld) {
 		t.Fatalf("RecordIssueSleep while the agent waits for its own job = %v, want ErrSleepHeld", err)
 	}
-	if err := q.r.SleepIssue(q.ctx, testIssue, "t-1"); !errors.Is(err, runtime.ErrSleepHeld) {
-		t.Fatalf("SleepIssue while the agent waits for its own job = %v, want ErrSleepHeld", err)
+	if err := q.r.SleepIssue(q.ctx, testIssue, runtime.SleepOrder{Transition: "t-1"}); !errors.Is(err, runtime.ErrSleepHeld) || !errors.Is(err, runtime.ErrSleepRefused) {
+		t.Fatalf("SleepIssue while the agent waits for its own job = %v, want ErrSleepHeld, which says the actor runs", err)
 	}
 	q.quietPeriod()
 	if state := q.state(); state.State != substrate.StateRunning {
@@ -302,12 +347,13 @@ func TestTheActorRuntimeReadsWhatItRecordedOfASuspend(t *testing.T) {
 	if err != nil || len(sleeps) != 1 || sleeps[0] != (runtime.IssueSleep{Issue: testIssue, Transition: "t-1"}) {
 		t.Fatalf("IssueSleeps = %+v, %v, want the transition t-1 of %s", sleeps, err, testIssue)
 	}
-	if err := q.r.SleepIssue(q.ctx, testIssue, "t-1"); err != nil {
+	deadline := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	if err := q.r.SleepIssue(q.ctx, testIssue, runtime.SleepOrder{Transition: "t-1", Deadline: deadline}); err != nil {
 		t.Fatal(err)
 	}
 	sleeps, err = q.r.IssueSleeps(q.ctx)
-	if err != nil || len(sleeps) != 1 || sleeps[0] != (runtime.IssueSleep{Issue: testIssue, Asleep: true}) {
-		t.Fatalf("IssueSleeps = %+v, %v, want %s asleep", sleeps, err, testIssue)
+	if err != nil || len(sleeps) != 1 || sleeps[0] != (runtime.IssueSleep{Issue: testIssue, Asleep: true, Deadline: deadline}) {
+		t.Fatalf("IssueSleeps = %+v, %v, want %s asleep with the deadline %s", sleeps, err, testIssue, deadline)
 	}
 	if err := q.r.WakeIssue(q.ctx, testIssue); err != nil {
 		t.Fatal(err)
@@ -323,4 +369,193 @@ func orderNames(orders []quiettest.Order) []string {
 		out[i] = order.String()
 	}
 	return out
+}
+
+// An actor that Agent Substrate suspended stays recorded suspended when the first record of it fails: the record is
+// written again, against the same actor, and the decision holds the issue asleep.
+//
+// Control (run first): a SleepIssue that returns on the first failed record leaves the outcome unknown to the
+// decision, which wakes the actor, and the case fails.
+func TestARecordThatFailsAfterTheSuspendIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	q := newQuietRig(t)
+	q.sleeps.set(func(s *sleepOwners) { s.failSuspended = 1 })
+	q.quietPeriod()
+	if state := q.state(); state.State != substrate.StateSuspended {
+		t.Fatalf("the actor is %s, want suspended", state.State)
+	}
+	if got := q.d.Phase(testIssue); got != "asleep" {
+		t.Errorf("the decision holds the issue %s, want asleep", got)
+	}
+	if sleep := q.sleeps.sleepOf(q.actor.UID); !sleep.Suspended || sleep.Transition != "" {
+		t.Errorf("the owner record holds %+v, want the actor suspended with no transition", sleep)
+	}
+}
+
+// A suspend whose outcome is not known does not count as running: the decision wakes the actor and records it
+// running only once Agent Substrate confirms the resume.
+//
+// Control (run first): a decision that takes such an error for a refusal records the actor running while Agent
+// Substrate holds it suspended, and the case fails.
+func TestASuspendWithAnUnknownOutcomeIsResumedBeforeItCountsAsRunning(t *testing.T) {
+	t.Parallel()
+	q := newQuietRig(t)
+	closed := make(chan struct{})
+	var once sync.Once
+	q.sleeps.set(func(s *sleepOwners) {
+		s.failSuspended = 1 << 20
+		s.onWrite = func(sleep Sleep) {
+			if sleep.Suspended && sleep.Transition == "" {
+				// The decision ends after the actor was suspended, while the record of it fails.
+				once.Do(func() { go func() { q.d.Close(); close(closed) }() })
+			}
+		}
+	})
+	q.quietPeriod()
+	<-closed
+	if state := q.state(); state.State != substrate.StateSuspended {
+		t.Fatalf("the actor is %s after a decision that ended during the record of its suspend, want suspended", state.State)
+	}
+	if sleep := q.sleeps.sleepOf(q.actor.UID); sleep.Transition == "" {
+		t.Fatalf("the owner record holds %+v after a suspend whose record did not come, want its transition kept for the boot", sleep)
+	}
+	q.sleeps.set(func(s *sleepOwners) { s.onWrite, s.failSuspended = nil, 0 })
+	q.cut()
+	q.d = quiet.New(quiet.Config{Sleeper: q.r, Admit: q.launchers, Hold: q.r.SuspendHold, Timers: q.timers})
+	t.Cleanup(q.d.Close)
+	if err := q.d.Boot(q.ctx); err != nil {
+		t.Fatal(err)
+	}
+	q.d.Wait()
+	if state := q.state(); state.State != substrate.StateRunning || state.UID != q.actor.UID {
+		t.Fatalf("after the boot the actor is %s with uid %s, want the same actor running", state.State, state.UID)
+	}
+	if sleep := q.sleeps.sleepOf(q.actor.UID); sleep.Suspended || sleep.Transition != "" {
+		t.Errorf("the owner record holds %+v, want the actor running once its resume is confirmed", sleep)
+	}
+}
+
+// A wake whose resume Agent Substrate refuses leaves the actor recorded suspended, so the wake that comes again, or
+// the next boot, resumes it.
+//
+// Control (run first): a WakeIssue that records the actor running before it resumes it leaves the record running
+// and the actor suspended, and the case fails.
+func TestAFailedResumeKeepsTheActorRecordedSuspended(t *testing.T) {
+	t.Parallel()
+	q := newQuietRig(t)
+	q.quietPeriod()
+	if state := q.state(); state.State != substrate.StateSuspended {
+		t.Fatalf("the actor is %s, want suspended", state.State)
+	}
+	q.cut()
+	q.ate.FailNext("ResumeActor", codes.FailedPrecondition)
+	if err := q.d.Wake(q.ctx, testIssue); err == nil {
+		t.Fatal("a wake whose resume was refused answered nil, so it would be acknowledged")
+	}
+	if sleep := q.sleeps.sleepOf(q.actor.UID); !sleep.Suspended {
+		t.Fatalf("the owner record holds %+v after a refused resume, want the actor suspended", sleep)
+	}
+	if got := q.d.Phase(testIssue); got != "asleep" {
+		t.Errorf("the decision holds the issue %s after a refused resume, want asleep", got)
+	}
+	if err := q.d.Wake(q.ctx, testIssue); err != nil {
+		t.Fatalf("the wake that comes again: %v", err)
+	}
+	if state := q.state(); state.State != substrate.StateRunning {
+		t.Fatalf("the actor is %s after the wake that came again, want running", state.State)
+	}
+}
+
+// A wake that comes after the last status and before SuspendActor calls the suspend off: SuspendActor is never sent.
+//
+// Control (run first): a decision that does not check again right before the call sends SuspendActor, and the
+// record of the actor suspended shows it.
+func TestAWakeJustBeforeSuspendActorCallsItOff(t *testing.T) {
+	t.Parallel()
+	q := newQuietRig(t)
+	var woke error
+	q.sleeps.set(func(s *sleepOwners) {
+		s.onWrite = func(sleep Sleep) {
+			if sleep.Phase == SleepSuspending {
+				woke = q.d.Wake(context.Background(), testIssue)
+			}
+		}
+	})
+	q.quietPeriod()
+	if !errors.Is(woke, quiet.ErrInTransition) {
+		t.Fatalf("the wake right before SuspendActor answered %v, want ErrInTransition", woke)
+	}
+	if state := q.state(); state.State != substrate.StateRunning {
+		t.Fatalf("the actor is %s, want running", state.State)
+	}
+	if slices.ContainsFunc(q.sleeps.written(), func(sleep Sleep) bool { return sleep.Suspended && sleep.Transition == "" }) {
+		t.Errorf("the owner records were %+v, want no record of the actor suspended: SuspendActor must not be sent", q.sleeps.written())
+	}
+	if status := q.launchers.Status(q.tester.Token); status.Closed || status.Released {
+		t.Errorf("the tester's gate is %+v, want open", status)
+	}
+}
+
+// A suspend holds the actor's lock, which a launch and a delete of the actor take: none of them comes between the
+// suspend's record and its call.
+//
+// Control (run first): a SleepIssue that does not take the lock writes its record while a launch holds it.
+func TestASuspendWaitsForTheLockOfItsActor(t *testing.T) {
+	t.Parallel()
+	q := newQuietRig(t)
+	if err := q.r.RecordIssueSleep(q.ctx, testIssue, "t-1"); err != nil {
+		t.Fatal(err)
+	}
+	unlock := q.r.lock(testIssue)
+	done := make(chan error, 1)
+	go func() { done <- q.r.SleepIssue(q.ctx, testIssue, runtime.SleepOrder{Transition: "t-1"}) }()
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("SleepIssue returned %v while a launch held the actor's lock", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if sleep := q.sleeps.sleepOf(q.actor.UID); sleep.Phase == SleepSuspending {
+		unlock()
+		t.Fatalf("the owner record holds %+v while a launch held the actor's lock, want the suspend's record after it", sleep)
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if state := q.state(); state.State != substrate.StateSuspended {
+		t.Fatalf("the actor is %s, want suspended once the lock was free", state.State)
+	}
+}
+
+// A cleanup and a rescued delete of an actor that a quiet suspend left suspended resume it for their checks: its
+// launcher connects again, lists its saved reports, and the delete goes on.
+//
+// Control (run first): a delete that does not resume the actor finds no launcher, holds the actor for ever, and the
+// case fails.
+func TestADeleteResumesASuspendedActorForItsChecks(t *testing.T) {
+	t.Parallel()
+	for _, rescued := range []bool{false, true} {
+		t.Run(map[bool]string{false: "cleanup", true: "rescued delete"}[rescued], func(t *testing.T) {
+			t.Parallel()
+			q := newQuietRig(t)
+			q.quietPeriod()
+			if state := q.state(); state.State != substrate.StateSuspended {
+				t.Fatalf("the actor is %s, want suspended", state.State)
+			}
+			q.cut()
+			var err error
+			if rescued {
+				err = q.r.DeleteRescuedIssueActor(q.ctx, testIssue)
+			} else {
+				err = q.r.CleanupTree(q.ctx, testTree)
+			}
+			if err != nil {
+				t.Fatalf("the delete of a suspended actor = %v, want it resumed for its checks and deleted", err)
+			}
+			if _, held := q.actorState(q.actor); held {
+				t.Error("Agent Substrate still holds the actor after the delete")
+			}
+		})
+	}
 }

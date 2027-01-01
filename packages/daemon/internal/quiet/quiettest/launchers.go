@@ -17,6 +17,7 @@ type Launchers struct {
 	orders  []Order
 	onOrder func(Order)
 	fail    map[Order]error
+	refuses map[claim.Token]bool
 }
 
 // Order is one admission order that an agent's launcher got.
@@ -66,6 +67,23 @@ func (l *Launchers) Fail(token claim.Token, op shimwire.AdmissionOp, err error) 
 		l.fail = map[Order]error{}
 	}
 	l.fail[Order{token, op}] = err
+}
+
+// RefuseRelease makes the agent's launcher one that does not take the orders of a suspend: it takes no release.
+func (l *Launchers) RefuseRelease(token claim.Token) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.refuses == nil {
+		l.refuses = map[claim.Token]bool{}
+	}
+	l.refuses[token] = true
+}
+
+// TakesRelease says whether the agent's launcher takes the orders of a suspend.
+func (l *Launchers) TakesRelease(token claim.Token, _ string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.refuses[token]
 }
 
 // Orders are the orders that the launchers got, in their order.

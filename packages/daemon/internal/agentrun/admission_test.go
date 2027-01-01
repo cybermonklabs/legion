@@ -15,10 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
 
+// wantAdmission compares the earliest deadline as an instant, and the rest of the status field by field.
 func wantAdmission(t *testing.T, got, want agentrun.Admission) {
 	t.Helper()
-	if got != want {
-		t.Fatalf("the runner says %+v, want %+v", got, want)
+	deadlines := got.EarliestDeadline.Equal(want.EarliestDeadline)
+	got.EarliestDeadline, want.EarliestDeadline = time.Time{}, time.Time{}
+	if got != want || !deadlines {
+		t.Fatalf("the runner says %+v (deadlines equal: %t), want %+v", got, deadlines, want)
 	}
 }
 
@@ -625,9 +628,10 @@ func TestTheGateCountsATurnOfTheProgramBeforeTheJournalHasIt(t *testing.T) {
 		release := holdEnds(t, r)
 		close(first)
 		pass(time.Second)
-		// holdEnds makes the saved requests unreadable, so the gate says that a wait and a report may still wait.
+		// holdEnds makes the saved requests unreadable, so the gate says that a wait, a report and a wait for the
+		// agent's own job may still wait.
 		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true,
-			WaitsUnsent: true, ReportsUnsent: true})
+			WaitsUnsent: true, ReportsUnsent: true, OwnJobWait: true})
 		release()
 		close(second)
 		pass(time.Minute)

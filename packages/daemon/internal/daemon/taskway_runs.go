@@ -318,7 +318,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if issue, ok := token.Issue(); ok && reread != nil {
 		reread(issue)
 	}
-	t.quietTold(token, podUID, child)
+	t.quietTold(token, podUID, connection, child)
 	if child.Generation == 0 {
 		return
 	}

@@ -73,10 +73,12 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 			return false
 		}
 	}
+	held := r.savedHolds()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	unsent := len(r.journal.Unconfirmed()) > 0
-	if r.conversation != "" && r.endsUnsent != unsent {
+	if r.conversation != "" && (r.endsUnsent != unsent || r.waitsUnsent != held.waits || r.reportsUnsent != held.reports) {
+		r.waitsUnsent, r.reportsUnsent = held.waits, held.reports
 		r.announce()
 	}
 	if r.free() && !unsent {

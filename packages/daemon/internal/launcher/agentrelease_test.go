@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAReleaseTakesAClosedGateAndAnOpenEndsIt(t *testing.T) {
@@ -261,4 +263,87 @@ func agentPID(t *testing.T, file string) int {
 		t.Fatal(err)
 	}
 	return pid
+}
+
+// When the reader of a connection ends, no admission order of the connection applies any more, though the teardown
+// of the connection has not run: an order that waits for the gate behind one that applies never applies.
+//
+// Controls (run first): a reader that leaves the end of the line to the teardown, and an end that waits for the gate
+// before it ends the line, each let the waiting order apply or never end the line, and the case fails.
+func TestNoAdmissionOrderAppliesAfterTheReaderOfItsConnectionEnds(t *testing.T) {
+	t.Parallel()
+	gate := &toldOrders{}
+	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{},
+		child: &child{generation: 7, runEnded: make(chan struct{}), orders: gate}}
+	line := &admissions{gate: &m.admitting}
+	line.more.L = &line.mu
+	applying, finish := make(chan struct{}), make(chan struct{})
+	go line.apply(func() shimwire.LauncherAdmissionAnswer {
+		close(applying)
+		<-finish
+		return shimwire.LauncherAdmissionAnswer{}
+	})
+	<-applying
+	waited := make(chan bool, 1)
+	go func() {
+		_, applied := line.apply(func() shimwire.LauncherAdmissionAnswer {
+			return m.admission(shimwire.LauncherAdmission{ID: "a-2", Generation: 7, Op: shimwire.AdmissionOpClose})
+		})
+		waited <- applied
+	}()
+	daemonEnd, launcherEnd := net.Pipe()
+	t.Cleanup(func() { _ = launcherEnd.Close() })
+	_ = daemonEnd.Close()
+	read := make(chan struct{})
+	go func() {
+		m.readCommands(newCommandQueue(), shimwire.NewReader(launcherEnd), nil, line)
+		close(read)
+	}()
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the line to end when its reader ends", func() bool {
+		line.mu.Lock()
+		defer line.mu.Unlock()
+		return line.ended
+	})
+	close(finish)
+	if <-waited {
+		t.Error("an order that waited for the gate applied after the reader of its connection ended")
+	}
+	<-read
+	if slices.Contains(gate.ops, "close") {
+		t.Errorf("the runner was told %q, want no close of the ended connection", gate.ops)
+	}
+}
+
+// The launcher counts work of its own in each of its slots, which no agent's turn counts: a command that it runs for a
+// role, such as the warming of CodeGraph, or the reports that a slot's last agent left and that it still sends. The
+// admission answer of one slot names the work of another, and a launcher with none names none.
+//
+// Controls (run first): a launcher that reads only the slot of the order, or one that ignores its role commands,
+// answers with no work of its own, and a case fails.
+func TestTheGateCountsTheLaunchersOwnWorkInEachSlot(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		set  func(*manager)
+		want string
+	}{
+		"nothing":                     {set: func(*manager) {}},
+		"a role command":              {set: func(m *manager) { m.roleCommands = map[*roleCommandHold]bool{{}: true} }, want: "reviewer"},
+		"reports that it still sends": {set: func(m *manager) { m.sender = &reportSender{} }, want: "reviewer"},
+	} {
+		tester := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{},
+			child: &child{generation: 7, runEnded: make(chan struct{}), orders: &toldOrders{}}}
+		reviewer := &manager{role: "reviewer", private: t.TempDir(), requests: map[string]request{}}
+		tester.slots = []*manager{tester, reviewer}
+		reviewer.slots = tester.slots
+		tc.set(reviewer)
+		answer := tester.admission(shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: shimwire.AdmissionOpStatus})
+		switch {
+		case answer.Status == nil:
+			t.Errorf("%s: the launcher answered %#v, want a status", name, answer)
+		case tc.want == "" && answer.Status.LauncherWork != "":
+			t.Errorf("%s: the launcher names work of its own %q, want none", name, answer.Status.LauncherWork)
+		case !strings.Contains(answer.Status.LauncherWork, tc.want):
+			t.Errorf("%s in another slot: the launcher names work of its own %q, want the %s slot named", name, answer.Status.LauncherWork, tc.want)
+		}
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/quiet"
 	"github.com/sjawhar/legion/daemon/internal/quiet/quiettest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // admittingPods is the fake pod runtime with agents whose launchers take admission orders: a pod runtime that
@@ -54,11 +56,19 @@ func startQuietPods(t *testing.T, rt runtime.Runtime, own *ownJobPods, sleeper *
 		t.Fatalf("the daemon runs no quiet decision for %T", rt)
 	}
 	q := &quietPods{t: t, sleeper: sleeper, launchers: launchers, timers: &quiettest.ManualTimers{}, own: own}
-	cfg.Sleeper, cfg.Admit, cfg.Timers = sleeper, launchers, q.timers
+	// The launchers are played, and so are their connections: no fence reads them.
+	cfg.Sleeper, cfg.Admit, cfg.Timers, cfg.Fence = sleeper, launchers, q.timers, nil
 	life, end := context.WithCancel(context.Background())
 	t.Cleanup(end)
 	q.d = startQuiet(life, cfg, own, &taskwayRuns{})
+	waitReady(t, q.d)
 	return q
+}
+
+// waitReady waits for the boot read of the decision, which startQuiet runs beside the daemon's start.
+func waitReady(t *testing.T, d *quiet.Decider) {
+	t.Helper()
+	testwait.Receive(t, "the quiet decision's boot read", d.Ready())
 }
 
 func newQuietPods(t *testing.T) *quietPods {
@@ -73,6 +83,7 @@ func (q *quietPods) quietReport(issue string) {
 	if err != nil {
 		q.t.Fatal(err)
 	}
+	q.sleeper.ScriptIssuePod(issue, "pod-"+issue)
 	q.d.Told(quiet.Report{Agent: quiet.Agent{Token: token, PodUID: "pod-" + issue, Generation: 3}, Admits: true})
 	q.d.Wait()
 }
@@ -84,7 +95,11 @@ func (q *quietPods) pass(d time.Duration) {
 
 func (q *quietPods) wantAsleep(issue string, asleep bool, when string) {
 	q.t.Helper()
-	if got := q.sleeper.IssueAsleep(issue); got != asleep {
+	got, known := q.sleeper.IssueAsleep(issue)
+	if !known {
+		q.t.Fatalf("%s: the fake runtime has no pod of %s, so whether it sleeps is UNKNOWN", when, issue)
+	}
+	if got != asleep {
 		q.t.Fatalf("%s: the pod of %s sleeps = %t, want %t (runtime calls %q)", when, issue, got, asleep, q.sleeper.Methods())
 	}
 }
@@ -206,11 +221,13 @@ func TestTheOwnJobReadTellsEachChangeOfItsHoldOnce(t *testing.T) {
 }
 
 // The quiet decision takes what each launcher reports of the run that the daemon ordered: an agent in a turn or a
-// compaction, or with an end of a turn still to send, is busy; a child that is not an agent run takes no admission
-// order; a report of another generation or pod is not the run's; the end of the run forgets the agent.
+// compaction, or with an end of a turn, a declared wait or a report still to send, is busy; a child that is not an
+// agent run takes no admission order; a report of another generation or pod than the ordered run holds the issue
+// awake, since no transition could close it; the end of the run forgets the agent.
 //
-// Controls (run first): a mapping that ignores the compaction, or the end of a turn still to send, arms the timer
-// of a busy agent, and the case fails.
+// Controls (run first): a mapping that ignores the compaction, or any of the three sends, arms the timer of a busy
+// agent; one that drops a report of a run the daemon did not order leaves the timer of the ordered run armed; each
+// fails its case.
 func TestTheQuietDecisionTakesWhatEachLauncherReportsOfTheOrderedRun(t *testing.T) {
 	t.Parallel()
 	token, err := claim.AgentToken("legion", "LEGION-503", "tester")
@@ -230,6 +247,8 @@ func TestTheQuietDecisionTakesWhatEachLauncherReportsOfTheOrderedRun(t *testing.
 		{"an agent in a turn", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.Turn = "turn-1"; return c }, false},
 		{"an agent that compacts", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.Compacting = true; return c }, false},
 		{"an agent with an end of a turn still to send", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.EndsUnsent = true; return c }, false},
+		{"an agent with a declared wait still to send", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.WaitsUnsent = true; return c }, false},
+		{"an agent with a report still to send", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.ReportsUnsent = true; return c }, false},
 		{"a child that is not an agent run", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent = nil; return c }, false},
 		{"a generation that the daemon did not order", "pod-1", func() shimwire.LauncherChild { c := between(); c.Generation = 2; return c }, false},
 		{"another pod", "pod-2", between, false},
@@ -240,15 +259,28 @@ func TestTheQuietDecisionTakesWhatEachLauncherReportsOfTheOrderedRun(t *testing.
 			runs.runs.Ordered(token, taskway.Run{Generation: 3, PodUID: "pod-1"})
 			d := quiet.New(quiet.Config{Sleeper: fake.NewRuntime(), Admit: &quiettest.Launchers{}, Timers: &quiettest.ManualTimers{}, Log: quietLogger()})
 			t.Cleanup(d.Close)
+			if err := d.Boot(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 			runs.setQuiet(d)
-			runs.quietTold(token, tc.pod, tc.child())
+			runs.quietTold(token, tc.pod, 1, tc.child())
 			if got := d.Armed("LEGION-503"); got != tc.armed {
 				t.Errorf("after the report of %s the quiet timer runs = %t, want %t", tc.name, got, tc.armed)
 			}
 			if !tc.armed {
 				return
 			}
-			runs.quietTold(token, "pod-1", shimwire.LauncherChild{})
+			other := between()
+			other.Generation = 2
+			runs.quietTold(token, "pod-1", 2, other)
+			if d.Armed("LEGION-503") {
+				t.Error("the quiet timer runs after the launcher reported a run the daemon did not order, want it stopped")
+			}
+			runs.quietTold(token, "pod-1", 2, between())
+			if !d.Armed("LEGION-503") {
+				t.Fatal("the quiet timer does not run after the ordered run reported again")
+			}
+			runs.quietTold(token, "pod-1", 2, shimwire.LauncherChild{})
 			if d.Armed("LEGION-503") {
 				t.Error("the quiet timer runs after the agent's run ended, want it stopped")
 			}
@@ -282,9 +314,11 @@ func TestAWakeDuringATransitionComesAgainAndWakesTheIssue(t *testing.T) {
 	life, end := context.WithCancel(context.Background())
 	t.Cleanup(end)
 	d := startQuiet(life, cfg, own, runs)
+	waitReady(t, d)
+	sleeper.ScriptIssuePod("LEGION-504", "pod-1")
 	w := &workflowRuntime{agentRuns: runs}
 	var woke error
-	sleeper.HoldSleepIssue(func(issue string) { woke = w.issueWake(context.Background(), issue) })
+	sleeper.HoldSuspend(func(issue string) { woke = w.issueWake(context.Background(), issue) })
 	token, err := claim.AgentToken("legion", "LEGION-504", "tester")
 	if err != nil {
 		t.Fatal(err)
@@ -293,14 +327,96 @@ func TestAWakeDuringATransitionComesAgainAndWakesTheIssue(t *testing.T) {
 	timers.Advance(quiet.Period)
 	d.Wait()
 	var later *intake.RetryLater
-	if !errors.As(woke, &later) || !later.Waiting || later.After != quietWakeRetry || !errors.Is(woke, quiet.ErrInTransition) {
-		t.Fatalf("the wake during the transition = %v, want a RetryLater wait of %s", woke, quietWakeRetry)
+	if !errors.As(woke, &later) || !later.Waiting || !later.Keep || later.After != quietWakeRetry || !errors.Is(woke, quiet.ErrInTransition) {
+		t.Fatalf("the wake during the transition = %v, want a RetryLater wait of %s that no count of deliveries gives up", woke, quietWakeRetry)
 	}
-	if sleeper.IssueAsleep("LEGION-504") {
-		t.Fatalf("the issue sleeps after a wake came while it went to sleep (runtime calls %q)", sleeper.Methods())
+	if asleep, known := sleeper.IssueAsleep("LEGION-504"); asleep || !known {
+		t.Fatalf("the issue sleeps = %t (pod known %t) after a wake came while it went to sleep (runtime calls %q)", asleep, known, sleeper.Methods())
 	}
-	sleeper.HoldSleepIssue(nil)
+	if calls := sleeper.CallsOf("SuspendPod"); len(calls) != 1 {
+		t.Fatalf("the runtime was called %q, want the pod suspended once: the wake came during its suspend", sleeper.Methods())
+	}
+	sleeper.HoldSuspend(nil)
 	if err := w.issueWake(context.Background(), "LEGION-504"); err != nil {
 		t.Fatalf("the wake that comes again = %v, want it acknowledged", err)
+	}
+}
+
+// The fence of an actor's transition reads its launchers' connections: it names a launcher in the agents' pod that
+// runs an agent the transition did not close, and an agent whose launcher runs another generation, runs on another
+// connection, or is not connected. A launcher that runs no agent, and the agents as they reported, pass it.
+//
+// Controls (run first): a fence that ignores the launchers outside the transition, or one that reads only whether
+// each agent's launcher is connected, passes a change, and its case fails.
+func TestTheFenceNamesEachChangeOfTheAgentsThatTheLaunchersShow(t *testing.T) {
+	t.Parallel()
+	tester, err := claim.AgentToken("legion", "LEGION-505", "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer, err := claim.AgentToken("legion", "LEGION-505", "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := []quiet.Agent{{Token: tester, PodUID: "uid-505", Generation: 3, Connection: 7}}
+	for _, tc := range []struct {
+		name   string
+		runs   map[claim.Token]launcherconn.PodRun
+		fenced bool
+	}{
+		{"the agents as they reported", map[claim.Token]launcherconn.PodRun{tester: {Generation: 3, Connection: 7}}, false},
+		{"a launcher beside them that runs no agent", map[claim.Token]launcherconn.PodRun{
+			tester: {Generation: 3, Connection: 7}, reviewer: {Connection: 8}}, false},
+		{"a launcher beside them that runs an agent", map[claim.Token]launcherconn.PodRun{
+			tester: {Generation: 3, Connection: 7}, reviewer: {Generation: 1, Connection: 8}}, true},
+		{"another generation", map[claim.Token]launcherconn.PodRun{tester: {Generation: 4, Connection: 7}}, true},
+		{"another connection", map[claim.Token]launcherconn.PodRun{tester: {Generation: 3, Connection: 9}}, true},
+		{"no launcher", map[claim.Token]launcherconn.PodRun{}, true},
+	} {
+		fence := launcherFence(func(pod string) map[claim.Token]launcherconn.PodRun {
+			if pod != "uid-505" {
+				return nil
+			}
+			return tc.runs
+		})
+		if got := fence("LEGION-505", agents); (got != "") != tc.fenced {
+			t.Errorf("the fence with %s = %q, want fenced %t", tc.name, got, tc.fenced)
+		}
+	}
+}
+
+// The boot read of the issues recorded asleep is tried again after it fails, until it is read: until then each wake
+// stays unacknowledged, and after it the wake of the issue recorded asleep resumes it.
+//
+// Control (run first): a start that reads once leaves the decision unread, and the case fails.
+//
+//nolint:paralleltest // it shortens quietBootRetry, which each start of a decision reads.
+func TestTheQuietBootReadIsTriedAgainUntilItIsRead(t *testing.T) {
+	defer func(was time.Duration) { quietBootRetry = was }(quietBootRetry)
+	quietBootRetry = 20 * time.Millisecond
+	sleeper, launchers := fake.NewRuntime(), &quiettest.Launchers{}
+	sleeper.ScriptIssuePod("LEGION-506", "pod-506")
+	sleeper.ScriptIssueSleep(runtime.IssueSleep{Issue: "LEGION-506", Asleep: true})
+	sleeper.FailIssueSleeps(errors.New("the store does not answer"))
+	cfg, ok := quietConfig(admittingPods{Runtime: sleeper, launchers: launchers}, &ownJobPods{}, quietLogger())
+	if !ok {
+		t.Fatal("the daemon runs no quiet decision for a pod runtime that puts an issue to sleep")
+	}
+	cfg.Timers = &quiettest.ManualTimers{}
+	life, end := context.WithCancel(context.Background())
+	defer end()
+	runs := &taskwayRuns{}
+	d := startQuiet(life, cfg, &ownJobPods{}, runs)
+	w := &workflowRuntime{agentRuns: runs}
+	if err := w.issueWake(context.Background(), "LEGION-506"); !errors.Is(err, quiet.ErrNotRead) {
+		t.Fatalf("a wake before the boot read = %v, want it kept for later with ErrNotRead", err)
+	}
+	sleeper.FailIssueSleeps(nil)
+	testwait.ReceiveWithin(t, 10*time.Second, "the quiet decision's boot read", "a read that failed must be tried again", d.Ready())
+	if err := w.issueWake(context.Background(), "LEGION-506"); err != nil {
+		t.Fatalf("the wake after the boot read = %v, want it acknowledged", err)
+	}
+	if calls := sleeper.CallsOf("WakeIssue"); len(calls) != 1 {
+		t.Errorf("the runtime was called %q, want one resume of the issue recorded asleep", sleeper.Methods())
 	}
 }

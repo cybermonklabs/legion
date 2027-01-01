@@ -40,7 +40,9 @@ func TestASleepKeepsItsTransitionStartAndAddsHowLongTheActorSlept(t *testing.T) 
 
 // The actor runtime's owner store records a quiet suspend in the store's record of the actor, each phase at the
 // record's revision, and reads each issue record intended suspended or in a transition, so that a daemon that
-// starts again finds them.
+// starts again finds them, with the earliest deadline of the actor that sleeps.
+//
+// Control (run first): a record that does not keep the deadline gives a boot no wake to arm, and the case fails.
 func TestTheActorOwnerStoreRecordsAQuietSuspend(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -109,21 +111,23 @@ func TestTheActorOwnerStoreRecordsAQuietSuspend(t *testing.T) {
 	if now := held().TransitionStartedAt; now == nil || !now.Equal(*started) {
 		t.Fatalf("the transition started at %v in the suspending phase, want %v kept", now, started)
 	}
-	asleep, err := owners.RecordSleep(ctx, "uid-1", suspending.Revision, actors.Sleep{Suspended: true})
+	deadline := time.Date(2027, 1, 2, 9, 30, 0, 0, time.UTC)
+	asleep, err := owners.RecordSleep(ctx, "uid-1", suspending.Revision, actors.Sleep{Suspended: true, Deadline: deadline})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owner := held(); owner.IntendedState != store.ActorSuspended || owner.TransitionID != "" || owner.SuspendedSince == nil {
-		t.Fatalf("the record of the actor that sleeps is %+v", owner.ActorOwnerState)
+	if owner := held(); owner.IntendedState != store.ActorSuspended || owner.TransitionID != "" || owner.SuspendedSince == nil ||
+		owner.EarliestTimerAt == nil || !owner.EarliestTimerAt.Equal(deadline) {
+		t.Fatalf("the record of the actor that sleeps is %+v, want it suspended with the earliest deadline %s", owner.ActorOwnerState, deadline)
 	}
-	if found := sleeps(); len(found) != 1 || found[0].Sleep != (actors.Sleep{Suspended: true}) {
-		t.Fatalf("Sleeps of the actor that sleeps = %+v", found)
+	if found := sleeps(); len(found) != 1 || !found[0].Sleep.Suspended || found[0].Sleep.Transition != "" || !found[0].Sleep.Deadline.Equal(deadline) {
+		t.Fatalf("Sleeps of the actor that sleeps = %+v, want it suspended with the deadline %s, which a boot arms again", found, deadline)
 	}
 	if _, err := owners.RecordSleep(ctx, "uid-1", asleep.Revision, actors.Sleep{}); err != nil {
 		t.Fatal(err)
 	}
-	if owner := held(); owner.IntendedState != store.ActorRunning || owner.SuspendedSince != nil {
-		t.Fatalf("the record of the actor that runs again is %+v", owner.ActorOwnerState)
+	if owner := held(); owner.IntendedState != store.ActorRunning || owner.SuspendedSince != nil || owner.EarliestTimerAt != nil {
+		t.Fatalf("the record of the actor that runs again is %+v, want running with no deadline", owner.ActorOwnerState)
 	}
 	if found := sleeps(); len(found) != 0 {
 		t.Fatalf("Sleeps after the wake = %+v, want none", found)

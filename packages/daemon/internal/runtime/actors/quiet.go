@@ -27,6 +27,9 @@ type Sleep struct {
 	Suspended  bool
 	Transition string
 	Phase      string
+	// Deadline is the earliest timer deadline of the actor's agents that the suspend holds, and zero when there is
+	// none: the daemon resumes the actor before it.
+	Deadline time.Time
 }
 
 // OwnerSleep is a live issue record with what it holds of a quiet suspend.
@@ -44,7 +47,8 @@ type SleepRecords interface {
 	Sleeps(ctx context.Context) ([]OwnerSleep, error)
 }
 
-// suspendRetryLongest bounds the wait between two SuspendActor calls that got no response.
+// suspendRetryLongest bounds the wait between two SuspendActor calls that got no response, and between two records
+// of an actor that was suspended.
 const suspendRetryLongest = 30 * time.Second
 
 func (r *Runtime) sleepRecords() (SleepRecords, error) {
@@ -76,8 +80,10 @@ func (r *Runtime) sleeper(ctx context.Context, issue string) (SleepRecords, Owne
 }
 
 // RecordIssueSleep records that transition starts to suspend the issue's actor, before the daemon closes turn
-// admission. It refuses while SuspendHold names a hold.
+// admission. It refuses while SuspendHold names a hold. It holds the actor's lock, so no launch or delete of the
+// actor comes between its read and its write.
 func (r *Runtime) RecordIssueSleep(ctx context.Context, issue, transition string) error {
+	defer r.lock(issue)()
 	if hold := r.SuspendHold(issue); hold != "" {
 		return fmt.Errorf("%w: %s", runtime.ErrSleepHeld, hold)
 	}
@@ -91,20 +97,30 @@ func (r *Runtime) RecordIssueSleep(ctx context.Context, issue, transition string
 	return nil
 }
 
-// SleepIssue records the call and calls SuspendActor with the actor's UID, synchronously. A call that gets no
-// response is sent again until one comes; a refusal is ErrSleepRefused, and the actor runs. It then records the
-// actor suspended. It reads no actor state.
-func (r *Runtime) SleepIssue(ctx context.Context, issue, transition string) error {
+// SleepIssue records the call and calls SuspendActor with the actor's UID, synchronously, under the actor's lock, so
+// no launch or delete of the actor comes between. Right before the call it asks the order's Proceed with that UID.
+// A call that gets no response is sent again until one comes or ctx ends; a refusal is ErrSleepRefused, and the
+// actor runs, as after any step before the call. Once the actor is suspended, the record of it is written until it
+// is written or ctx ends, against the same actor. Any error after the first call leaves the transition recorded: the
+// caller wakes the actor, and the next boot does when the caller cannot. It reads no actor state.
+func (r *Runtime) SleepIssue(ctx context.Context, issue string, order runtime.SleepOrder) error {
+	defer r.lock(issue)()
+	refused := func(err error) error { return fmt.Errorf("%w: %w", runtime.ErrSleepRefused, err) }
 	if hold := r.SuspendHold(issue); hold != "" {
-		return fmt.Errorf("%w: %w: %s", runtime.ErrSleepRefused, runtime.ErrSleepHeld, hold)
+		return refused(fmt.Errorf("%w: %s", runtime.ErrSleepHeld, hold))
 	}
 	records, owner, err := r.sleeper(ctx, issue)
 	if err != nil {
-		return err
+		return refused(err)
 	}
-	recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Suspended: true, Transition: transition, Phase: SleepSuspending})
+	recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Suspended: true, Transition: order.Transition, Phase: SleepSuspending, Deadline: order.Deadline})
 	if err != nil {
-		return fmt.Errorf("record the call to suspend the actor of %s: %w", issue, err)
+		return refused(fmt.Errorf("record the call to suspend the actor of %s: %w", issue, err))
+	}
+	if order.Proceed != nil {
+		if err := order.Proceed(owner.UID); err != nil {
+			return refused(fmt.Errorf("the suspend of the actor of %s is called off before its call: %w", issue, err))
+		}
 	}
 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
 	for failures := 0; ; failures++ {
@@ -113,20 +129,37 @@ func (r *Runtime) SleepIssue(ctx context.Context, issue, transition string) erro
 			break
 		}
 		if substrate.Answered(err) {
-			return fmt.Errorf("%w: %w", runtime.ErrSleepRefused, err)
+			return refused(err)
 		}
 		wait := min(time.Second<<min(failures, 5), suspendRetryLongest)
 		r.log.Warn("actor runtime: SuspendActor got no response; the same call goes again", "issue", issue, "actor", owner.Name, "in", wait, "error", err)
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("SuspendActor of %s got no response before the transition's bound: %w", owner.Name, errors.Join(ctx.Err(), err))
+			return fmt.Errorf("SuspendActor of %s got no response before its caller ended; the actor may be suspended: %w", owner.Name, errors.Join(ctx.Err(), err))
 		case <-time.After(wait):
 		}
 	}
-	if _, err := records.RecordSleep(ctx, owner.UID, recorded.Revision, Sleep{Suspended: true}); err != nil {
-		return fmt.Errorf("record the actor of %s suspended: %w", issue, err)
+	for failures := 0; ; failures++ {
+		_, err := records.RecordSleep(ctx, recorded.UID, recorded.Revision, Sleep{Suspended: true, Deadline: order.Deadline})
+		if err == nil {
+			break
+		}
+		current, live, readErr := r.owners.Live(ctx, OwnerIssue, issue)
+		switch {
+		case readErr == nil && (!live || current.UID != owner.UID):
+			return fmt.Errorf("the actor %s of %s was suspended, and its record no longer names it: %w", owner.Name, issue, err)
+		case readErr == nil:
+			recorded = current
+		}
+		wait := min(time.Second<<min(failures, 5), suspendRetryLongest)
+		r.log.Warn("actor runtime: the record of a suspended actor failed; it is written again", "issue", issue, "actor", owner.Name, "in", wait, "error", errors.Join(err, readErr))
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the actor %s of %s was suspended, and the record of it failed: %w", owner.Name, issue, errors.Join(ctx.Err(), err))
+		case <-time.After(wait):
+		}
 	}
-	r.log.Info("actor runtime: the actor of a quiet issue is suspended", "issue", issue, "actor", owner.Name, "uid", owner.UID)
+	r.log.Info("actor runtime: the actor of a quiet issue is suspended", "issue", issue, "actor", owner.Name, "uid", owner.UID, "deadline", order.Deadline)
 	return nil
 }
 
@@ -142,12 +175,12 @@ func (r *Runtime) MarkIssueAwake(ctx context.Context, issue string) error {
 	return nil
 }
 
-// WakeIssue records the resume of the issue's actor, and then resumes it: the same actor, with its processes.
+// WakeIssue resumes the issue's actor, the same actor with its processes, under the actor's lock, and then records
+// that it runs: the record keeps the actor suspended, or its transition, until Agent Substrate has confirmed the
+// resume. A resume of an actor that runs succeeds.
 func (r *Runtime) WakeIssue(ctx context.Context, issue string) error {
-	if err := r.MarkIssueAwake(ctx, issue); err != nil {
-		return err
-	}
-	_, owner, err := r.sleeper(ctx, issue)
+	defer r.lock(issue)()
+	records, owner, err := r.sleeper(ctx, issue)
 	if err != nil {
 		return err
 	}
@@ -157,6 +190,9 @@ func (r *Runtime) WakeIssue(ctx context.Context, issue string) error {
 	}
 	if _, err := r.substrate.ResumeActor(ctx, ref); err != nil {
 		return fmt.Errorf("resume actor %s: %w", owner.Name, err)
+	}
+	if _, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{}); err != nil {
+		return fmt.Errorf("record the actor of %s running after its resume: %w", issue, err)
 	}
 	r.log.Info("actor runtime: the actor of a woken issue is resumed", "issue", issue, "actor", owner.Name, "uid", owner.UID)
 	return nil
@@ -178,7 +214,7 @@ func (r *Runtime) IssueSleeps(ctx context.Context) ([]runtime.IssueSleep, error)
 			continue
 		}
 		out = append(out, runtime.IssueSleep{Issue: sleep.Owner.Key, Transition: sleep.Sleep.Transition,
-			Asleep: sleep.Sleep.Suspended && sleep.Sleep.Transition == ""})
+			Asleep: sleep.Sleep.Suspended && sleep.Sleep.Transition == "", Deadline: sleep.Sleep.Deadline})
 	}
 	return out, nil
 }

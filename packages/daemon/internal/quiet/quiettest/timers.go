@@ -14,6 +14,16 @@ type ManualTimers struct {
 	timers []*manualTimer
 }
 
+// Start is the time of the clock before any Advance.
+var Start = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// Now is the time of the timers' clock: Start moved by each Advance.
+func (m *ManualTimers) Now() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return Start.Add(m.now)
+}
+
 type manualTimer struct {
 	at             time.Duration
 	f              func()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,6 +96,12 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 		owner = bound
 	}
 	if !owner.Deleting() {
+		resumed, err := r.resumeSuspended(ctx, owner)
+		if err != nil {
+			r.alert(ctx, "actor-cleanup-held", owner.Key, "actor-cleanup-held/"+owner.UID, err.Error())
+			return err
+		}
+		owner = resumed
 		if err := r.holds(ctx, owner, reason == DeleteCleanup); err != nil {
 			var hold *runtime.ActorHeldError
 			if errors.As(err, &hold) {
@@ -129,6 +136,46 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 	r.mu.Unlock()
 	r.log.Info("actor runtime: deleted an issue's actor and its volume", "issue", owner.Key, "actor", owner.Name, "uid", owner.UID, "reason", reason)
 	return nil
+}
+
+// resumeSuspended resumes the owner's actor when its record holds a quiet suspend, or a transition to one, so that
+// its launcher connects and the checks of the delete can read its saved reports and its workspace. The caller
+// holds the actor's lock, so no suspend comes between. Once its launcher has connected, it records the actor
+// running, and returns the record. A resume that fails holds the actor (*runtime.ActorHeldError).
+func (r *Runtime) resumeSuspended(ctx context.Context, owner Owner) (Owner, error) {
+	records, ok := r.owners.(SleepRecords)
+	if !ok || owner.Kind != OwnerIssue || owner.UID == "" {
+		return owner, nil
+	}
+	held := func(err error) (Owner, error) {
+		return owner, &runtime.ActorHeldError{Issue: owner.Key, Reason: fmt.Sprintf(
+			"its actor %s is suspended, and its resume for the checks of the delete failed: %v", owner.Name, err)}
+	}
+	sleeps, err := records.Sleeps(ctx)
+	if err != nil {
+		return held(fmt.Errorf("read whether it is suspended: %w", err))
+	}
+	if !slices.ContainsFunc(sleeps, func(sleep OwnerSleep) bool { return sleep.Owner.UID == owner.UID }) {
+		return owner, nil
+	}
+	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
+	if err := r.substrate.PutEgressPolicy(ctx, ref, r.rules); err != nil {
+		return held(fmt.Errorf("write its egress policy: %w", err))
+	}
+	if _, err := r.substrate.ResumeActor(ctx, ref); err != nil {
+		return held(fmt.Errorf("resume it: %w", err))
+	}
+	connecting, cancel := context.WithTimeout(ctx, launchBound)
+	defer cancel()
+	if _, err := r.links.Await(connecting, owner.UID, owner.UID); err != nil {
+		return held(fmt.Errorf("wait for its launcher: %w", err))
+	}
+	running, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{})
+	if err != nil {
+		return held(fmt.Errorf("record it running: %w", err))
+	}
+	r.log.Info("actor runtime: a suspended actor is resumed for the checks of its delete", "issue", owner.Key, "actor", owner.Name, "uid", owner.UID)
+	return running, nil
 }
 
 // holds reads what keeps the owner's actor: its launcher's saved-report list, and with unpushed,

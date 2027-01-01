@@ -25,15 +25,16 @@ func TestTheGateCountsWhatTheRunnerStillHasToSend(t *testing.T) {
 			r := start(t)
 			r.mayStart(firstLaunch)
 			r.daemon.dispatchAway(true)
+			deadline := time.Now().Add(24 * time.Hour)
 			key := r.save(waitFor(24 * time.Hour))
 			r.declareWait(key)
 			pass(time.Minute)
 			gate := r.daemon.orders()
-			wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{WaitsUnsent: true})
-			wantAdmission(t, gate.CloseAdmission(), agentrun.Admission{Closed: true, WaitsUnsent: true})
+			wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{WaitsUnsent: true, EarliestDeadline: deadline})
+			wantAdmission(t, gate.CloseAdmission(), agentrun.Admission{Closed: true, WaitsUnsent: true, EarliestDeadline: deadline})
 			r.daemon.dispatchAway(false)
 			pass(5 * time.Minute)
-			wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true})
+			wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true, EarliestDeadline: deadline})
 		})
 	})
 	t.Run("a report and the end of its turn", func(t *testing.T) {
@@ -106,6 +107,64 @@ func TestTheGateCountsATurnOwedForAMessageThatTheModelDidNotRead(t *testing.T) {
 		got := r.daemon.orders().AdmissionStatus()
 		if !got.WorkOwed || got.TurnOpen {
 			t.Fatalf("the gate says %+v after a turn that ended with a message that the model did not read, want work owed and no turn", got)
+		}
+	})
+}
+
+// A declared wait for the agent's own job holds a suspend while it stands, answered or not: from the moment the agent
+// saves it, before the daemon's read of Dispatch can see it, until its time passes. The gate also says the earliest
+// wake time of the waits that stand, which the daemon wakes a suspended actor before.
+//
+// Control (run first): a gate that counts a wait for the agent's own job only until Dispatch answers it lets the
+// daemon suspend the actor before its own read sees the wait, and the case fails.
+func TestTheGateHoldsAWaitForTheAgentsOwnJobWhileItStands(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.mayStart(firstLaunch)
+		deadline := time.Now().Add(2 * time.Hour)
+		saved := waitFor(2 * time.Hour)
+		saved.OwnJob = true
+		r.declareWait(r.save(saved))
+		pass(time.Minute)
+		gate := r.daemon.orders()
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{OwnJobWait: true, EarliestDeadline: deadline})
+		pass(2 * time.Hour)
+		if got := gate.AdmissionStatus(); got.OwnJobWait || !got.EarliestDeadline.IsZero() {
+			t.Fatalf("the runner says %+v after the time of the wait passed, want no wait for the agent's own job and no deadline", got)
+		}
+	})
+}
+
+// The daemon is told of each change of what the runner still has to send of its saved requests: a declared wait that
+// Dispatch has not answered, and its answer. A suspend that the unsent wait held back can then come once it is sent,
+// with no other report of the agent.
+//
+// Control (run first): a runner that tells the daemon only of a change of the ends of turns it has to send never says
+// that the wait went out, and the case fails.
+func TestTheDaemonIsToldWhenASavedWaitGoesOut(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.mayStart(firstLaunch)
+		told := func() (agentrun.State, bool) {
+			r.daemon.mu.Lock()
+			defer r.daemon.mu.Unlock()
+			if len(r.daemon.states) == 0 {
+				return agentrun.State{}, false
+			}
+			return r.daemon.states[len(r.daemon.states)-1], true
+		}
+		r.daemon.dispatchAway(true)
+		r.declareWait(r.save(waitFor(24 * time.Hour)))
+		pass(time.Minute)
+		if state, ok := told(); !ok || !state.WaitsUnsent {
+			t.Fatalf("the daemon was last told %+v (%t) while Dispatch is away, want a declared wait still to send", state, ok)
+		}
+		r.daemon.dispatchAway(false)
+		pass(5 * time.Minute)
+		if state, _ := told(); state.WaitsUnsent {
+			t.Fatalf("the daemon was last told %+v after the wait went out, want no wait still to send", state)
 		}
 	})
 }

@@ -239,6 +239,10 @@ type runner struct {
 	cut          []journal.Held
 	dead         bool
 	gotAt        map[string]time.Time
+
+	// waitsUnsent and reportsUnsent are what the last send of the saved requests left unanswered, as the daemon
+	// was last told.
+	waitsUnsent, reportsUnsent bool
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -516,7 +520,8 @@ func (r *runner) announce() {
 		return
 	}
 	r.endsUnsent = len(r.journal.Unconfirmed()) > 0
-	state := State{Conversation: r.conversation, WantsTask: r.wantsTask, EndsUnsent: r.endsUnsent}
+	state := State{Conversation: r.conversation, WantsTask: r.wantsTask, EndsUnsent: r.endsUnsent,
+		WaitsUnsent: r.waitsUnsent, ReportsUnsent: r.reportsUnsent}
 	if r.turn != nil {
 		state.Turn, state.Compacting = r.turn.id, r.turn.kind == journal.KindCompact
 	}

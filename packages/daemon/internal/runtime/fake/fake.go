@@ -103,6 +103,8 @@ type Runtime struct {
 	gatewayDifferencesErr error
 	sleeps                map[string]issueSleep
 	holdSleep             func(issue string)
+
+	holdSuspend func(issue string)
 }
 
 type gatewayWrite struct {

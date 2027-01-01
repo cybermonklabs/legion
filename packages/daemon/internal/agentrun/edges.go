@@ -132,13 +132,18 @@ type StartAnswer struct {
 // that it is a compaction.
 // WantsTask says that the agent's last question for a task that went to the daemon got no may-start, so
 // it waits for the message that a task is there. EndsUnsent says that the journal holds the end of a
-// turn that the daemon has not confirmed: a planned replacement of the pod waits for it.
+// turn that the daemon has not confirmed: a planned replacement of the pod waits for it. WaitsUnsent and
+// ReportsUnsent say that a declared wait or a report saved on the disk has no answer of Dispatch yet, as the
+// last send of them left it; the daemon is told again when either changes, so a suspend that they held back
+// can come once they are sent.
 type State struct {
-	Conversation string
-	Turn         string
-	WantsTask    bool
-	EndsUnsent   bool
-	Compacting   bool
+	Conversation  string
+	Turn          string
+	WantsTask     bool
+	EndsUnsent    bool
+	WaitsUnsent   bool
+	ReportsUnsent bool
+	Compacting    bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then

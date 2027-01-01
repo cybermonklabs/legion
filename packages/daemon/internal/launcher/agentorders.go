@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var controllerOrders = []string{shimwire.LauncherOrderCancelTurn, shimwire.LauncherOrderCompact, shimwire.LauncherOrderAdmission}
+var controllerOrders = []string{shimwire.LauncherOrderCancelTurn, shimwire.LauncherOrderCompact, shimwire.LauncherOrderAdmission,
+	shimwire.LauncherOrderRelease}
 
 // controllerOrder gives an order of the controller to the agent of its generation, and answers it. It
 // runs beside the loop of commands: a compaction can take minutes, and a stop must not wait for it.
@@ -83,8 +84,9 @@ type admissions struct {
 	more   sync.Cond
 	orders []shimwire.LauncherAdmission
 	ended  bool
-	// gate is the manager's admitting lock. An order applies under it, and end takes it, so an order that
-	// next handed out just before its connection ended cannot apply after an order of the next connection.
+	// gate is the manager's admitting lock. An order applies under it when the line has not ended, and end takes it
+	// after it ends the line, so an order that next handed out just before its connection ended cannot apply after
+	// an order of the next connection.
 	gate *sync.Mutex
 }
 
@@ -121,14 +123,15 @@ func (a *admissions) take(order shimwire.LauncherAdmission) {
 	a.more.Signal()
 }
 
-// end ends the line. It waits for an order that applies now, and no order of the line applies after it.
+// end ends the line. No order of the line applies after it, also not one that waits for the gate now, and it waits
+// for an order that applies now.
 func (a *admissions) end() {
-	a.gate.Lock()
-	defer a.gate.Unlock()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.ended = true
 	a.more.Signal()
+	a.mu.Unlock()
+	a.gate.Lock()
+	defer a.gate.Unlock()
 }
 
 func (a *admissions) next() (shimwire.LauncherAdmission, bool) {
@@ -208,7 +211,38 @@ func (m *manager) admission(order shimwire.LauncherAdmission) shimwire.LauncherA
 		Closed: status.Closed, TurnOpen: status.TurnOpen, JobsRunning: status.JobsRunning,
 		ResultWaiting: status.ResultWaiting, WorkOwed: status.WorkOwed, InputSinceClose: status.InputSinceClose,
 		EndsUnsent: status.EndsUnsent, WaitsUnsent: status.WaitsUnsent, ReportsUnsent: status.ReportsUnsent, Released: released,
+		OwnJobWait: status.OwnJobWait, LauncherWork: m.launcherWork(), EarliestDeadline: status.EarliestDeadline,
 	}}
+}
+
+// launcherWork names work of the launcher itself, in any of its slots, that no agent's turn counts, and is empty when
+// there is none: a command that the launcher runs for a role, such as the warming of CodeGraph, the reports that an
+// earlier run of a slot left and that the launcher still sends, or such reports that no sender holds yet.
+func (m *manager) launcherWork() string {
+	slots := m.slots
+	if len(slots) == 0 {
+		slots = []*manager{m}
+	}
+	for _, slot := range slots {
+		slot.mu.Lock()
+		commands, sending, reporting := len(slot.roleCommands), slot.sender != nil, slot.reporting != nil
+		slot.mu.Unlock()
+		switch {
+		case commands > 0:
+			return fmt.Sprintf("role %s runs %d command(s) of the launcher, such as the warming of CodeGraph", slot.role, commands)
+		case sending:
+			return fmt.Sprintf("role %s still sends the reports that its last agent left", slot.role)
+		case reporting:
+			continue // The runner of its agent counts its reports.
+		}
+		switch count, _ := slot.countReports(); {
+		case count.unknown != "":
+			return fmt.Sprintf("role %s cannot read the reports that its last agent left: %s", slot.role, count.unknown)
+		case count.unsent > 0:
+			return fmt.Sprintf("role %s holds %d report(s) of its last agent that Dispatch has not answered", slot.role, count.unsent)
+		}
+	}
+	return ""
 }
 
 func (m *manager) admissionOf(order shimwire.LauncherAdmission) (agentrun.TurnAdmission, *child, shimwire.LauncherAdmissionAnswer) {

@@ -38,11 +38,15 @@ const (
 )
 
 // The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
-// and LauncherAdmission.
+// and LauncherAdmission. A launcher that names LauncherOrderRelease also takes AdmissionOpRelease, and its
+// close and status count what the agent and the launcher still have to send (LauncherAdmissionStatus): the
+// daemon gives AdmissionOpClose and AdmissionOpRelease only to such a launcher, so an older one never has its
+// gate closed for a suspend.
 const (
 	LauncherOrderCancelTurn = "cancel-turn"
 	LauncherOrderCompact    = "compact"
 	LauncherOrderAdmission  = "admission"
+	LauncherOrderRelease    = "admission-release"
 )
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
@@ -100,13 +104,19 @@ type LauncherToolServer struct {
 // launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
 // daemon that restarted knows of no such end until it reads this. A launcher from before this field
 // leaves it out.
+//
+// WaitsUnsent and ReportsUnsent say that a declared wait or a report that the agent saved on the disk has no
+// answer of Dispatch yet; the launcher sends its state again when either changes, as it does for EndsUnsent.
+// A launcher from before these fields leaves them out.
 type LauncherAgent struct {
-	Session      string `json:"session"`
-	Conversation string `json:"conversation"`
-	Turn         string `json:"turn,omitempty"`
-	WantsTask    bool   `json:"wantsTask,omitempty"`
-	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
-	Compacting   bool   `json:"compacting,omitempty"`
+	Session       string `json:"session"`
+	Conversation  string `json:"conversation"`
+	Turn          string `json:"turn,omitempty"`
+	WantsTask     bool   `json:"wantsTask,omitempty"`
+	EndsUnsent    bool   `json:"endsUnsent,omitempty"`
+	WaitsUnsent   bool   `json:"waitsUnsent,omitempty"`
+	ReportsUnsent bool   `json:"reportsUnsent,omitempty"`
+	Compacting    bool   `json:"compacting,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
@@ -309,17 +319,27 @@ type LauncherAdmissionAnswer struct {
 // turn that the daemon has not confirmed, and a declared wait or a report saved on the disk that Dispatch has not
 // answered. The daemon does not suspend an actor while one of them holds. Released says that the programs beside
 // the agent gave back its roles and registration at a release, and stays until the open starts them again.
+//
+// OwnJobWait says that the agent has a declared wait for a job of its own that still counts on the disk, answered
+// or not: the launcher holds the actor for it before the daemon's own read of Dispatch (OwnJobPods) has seen it.
+// LauncherWork names work of the launcher itself, in any of its slots, that no agent's turn counts: a command the
+// launcher runs for a role, such as the warming of CodeGraph, or the reports that an earlier run of a slot left and
+// that the launcher still sends. It is empty when there is none. EarliestDeadline is the earliest wake time of the
+// declared waits that still count on the disk, and zero when none has one.
 type LauncherAdmissionStatus struct {
-	Closed          bool `json:"closed"`
-	TurnOpen        bool `json:"turnOpen"`
-	JobsRunning     bool `json:"jobsRunning"`
-	ResultWaiting   bool `json:"resultWaiting"`
-	WorkOwed        bool `json:"workOwed"`
-	InputSinceClose bool `json:"inputSinceClose"`
-	EndsUnsent      bool `json:"endsUnsent"`
-	WaitsUnsent     bool `json:"waitsUnsent"`
-	ReportsUnsent   bool `json:"reportsUnsent"`
-	Released        bool `json:"released"`
+	Closed           bool      `json:"closed"`
+	TurnOpen         bool      `json:"turnOpen"`
+	JobsRunning      bool      `json:"jobsRunning"`
+	ResultWaiting    bool      `json:"resultWaiting"`
+	WorkOwed         bool      `json:"workOwed"`
+	InputSinceClose  bool      `json:"inputSinceClose"`
+	EndsUnsent       bool      `json:"endsUnsent"`
+	WaitsUnsent      bool      `json:"waitsUnsent"`
+	ReportsUnsent    bool      `json:"reportsUnsent"`
+	Released         bool      `json:"released"`
+	OwnJobWait       bool      `json:"ownJobWait,omitempty"`
+	LauncherWork     string    `json:"launcherWork,omitempty"`
+	EarliestDeadline time.Time `json:"earliestDeadline,omitzero"`
 }
 
 type LauncherOrderError struct {

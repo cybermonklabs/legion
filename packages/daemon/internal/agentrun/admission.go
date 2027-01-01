@@ -3,6 +3,7 @@ package agentrun
 import (
 	"errors"
 	"slices"
+	"time"
 )
 
 // ErrAdmissionClosed refuses the start of a turn while turn admission is closed. What asked for the
@@ -41,16 +42,24 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // counts (its time passed, a later request of its launch is saved, or its launch is not the agent's) and a
 // report of an earlier launch do not count. When the runner cannot read every saved request, it says that
 // both may wait.
+//
+// OwnJobWait says that a declared wait for the agent's own job stands on the disk, answered or not: its time has
+// not passed, nothing later of its launch is saved, its launch is the agent's, and Dispatch did not refuse it. It
+// holds the actor from the moment the agent saves the wait, before the daemon's own read of Dispatch has seen it.
+// EarliestDeadline is the earliest wake time of the declared waits that stand, and zero when none has one. When the
+// runner cannot read every saved request, OwnJobWait is true.
 type Admission struct {
-	Closed          bool
-	TurnOpen        bool
-	JobsRunning     bool
-	ResultWaiting   bool
-	WorkOwed        bool
-	InputSinceClose bool
-	EndsUnsent      bool
-	WaitsUnsent     bool
-	ReportsUnsent   bool
+	Closed           bool
+	TurnOpen         bool
+	JobsRunning      bool
+	ResultWaiting    bool
+	WorkOwed         bool
+	InputSinceClose  bool
+	EndsUnsent       bool
+	WaitsUnsent      bool
+	ReportsUnsent    bool
+	OwnJobWait       bool
+	EarliestDeadline time.Time
 }
 
 // TurnAdmission is the gate of the turns of a running agent. Legion's daemon closes it before it suspends
@@ -92,24 +101,48 @@ func (r *runner) AdmissionStatus() Admission {
 	return r.admission(func() {})
 }
 
-func (r *runner) admission(change func()) Admission {
+// savedHolds is what the saved requests hold back from a suspend.
+type savedHolds struct {
+	waits, reports, ownJob bool
+	deadline               time.Time
+}
+
+// savedHolds reads the saved requests: a declared wait or a report that Dispatch has not answered, a wait for the
+// agent's own job that stands, and the earliest wake time of the waits that stand. When the runner cannot read every
+// saved request, each of the first three may hold.
+func (r *runner) savedHolds() savedHolds {
 	requests, all := r.savedRequests()
-	waits := !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.wait() && s.unsent() })
-	reports := !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.report() && s.unsent() })
+	held := savedHolds{
+		waits:   !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.wait() && s.unsent() }),
+		reports: !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.report() && s.unsent() }),
+		ownJob:  !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.stands() && s.ownJob }),
+	}
+	for _, s := range requests {
+		if s.stands() && !s.wakeAt.IsZero() && (held.deadline.IsZero() || s.wakeAt.Before(held.deadline)) {
+			held.deadline = s.wakeAt
+		}
+	}
+	return held
+}
+
+func (r *runner) admission(change func()) Admission {
+	held := r.savedHolds()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	change()
 	_, unread := r.journal.Unread()
 	return Admission{
-		Closed:          r.gate.closed,
-		TurnOpen:        !r.free(),
-		JobsRunning:     len(r.running) > 0 || r.dead,
-		ResultWaiting:   slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !(it.told && it.read) }),
-		WorkOwed:        r.owes() || r.triesAgain() || unread && r.free(),
-		InputSinceClose: r.gate.input,
-		EndsUnsent:      len(r.journal.Unconfirmed()) > 0,
-		WaitsUnsent:     waits,
-		ReportsUnsent:   reports,
+		Closed:           r.gate.closed,
+		TurnOpen:         !r.free(),
+		JobsRunning:      len(r.running) > 0 || r.dead,
+		ResultWaiting:    slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !(it.told && it.read) }),
+		WorkOwed:         r.owes() || r.triesAgain() || unread && r.free(),
+		InputSinceClose:  r.gate.input,
+		EndsUnsent:       len(r.journal.Unconfirmed()) > 0,
+		WaitsUnsent:      held.waits,
+		ReportsUnsent:    held.reports,
+		OwnJobWait:       held.ownJob,
+		EarliestDeadline: held.deadline,
 	}
 }
 

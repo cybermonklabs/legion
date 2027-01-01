@@ -61,6 +61,10 @@ func (s savedRequest) unsent() bool {
 	return s.request != nil && !s.answered && !s.earlier && s.over == "" && !errors.Is(s.failure, ErrNoLogin)
 }
 
+// stands says of a wait that it still counts: its time has not passed, nothing later of its launch is saved, its
+// launch is the agent's, and Dispatch did not refuse it. An unanswered wait stands too.
+func (s savedRequest) stands() bool { return s.wait() && s.over == "" && !s.refused }
+
 func (s savedRequest) undecided() bool { return s.unsent() && !errors.Is(s.failure, ErrNotYet) }
 
 func (s savedRequest) countsNot() bool {
