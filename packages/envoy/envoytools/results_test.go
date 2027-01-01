@@ -286,37 +286,3 @@ func TestUnsubscribeGivesTheSocketsKeptList(t *testing.T) {
 		t.Errorf("%s, want the socket's removed and kept %s (row P10)", got, answer)
 	}
 }
-
-func description(t *testing.T, session *mcp.ClientSession, name string) string {
-	t.Helper()
-	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range tools.Tools {
-		if tool.Name == name {
-			return tool.Description
-		}
-	}
-	t.Fatalf("the server lists no %s: UNKNOWN", name)
-	return ""
-}
-
-func TestEachDescriptionSaysWhatTheToolGivesWithoutASocket(t *testing.T) {
-	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
-	session := open(t, r)
-	for _, name := range envoytoolstest.Local {
-		if text := description(t, session, name); !strings.Contains(text, "NO_SOCKET") {
-			t.Errorf("the %s description does not say that it refuses with NO_SOCKET without a socket (R41):\n%s", name, text)
-		}
-	}
-	whoami := description(t, session, "envoy_whoami")
-	if strings.Contains(whoami, "NO_SOCKET") {
-		t.Errorf("the envoy_whoami description says that it refuses without a socket, which row P9 does not give:\n%s", whoami)
-	}
-	for _, source := range []string{"ENVOY_MACHINE_ID", "AGENTBOX_HOST", "CLAUDE_PROJECT_DIR"} {
-		if !strings.Contains(whoami, source) {
-			t.Errorf("the envoy_whoami description does not name %s, a source of its result without a socket (row P9):\n%s", source, whoami)
-		}
-	}
-}

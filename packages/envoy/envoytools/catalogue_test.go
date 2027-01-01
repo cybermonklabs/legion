@@ -124,6 +124,58 @@ func TestTheServerListsTodaysToolsWithTheirArgumentsAndTheAddedTools(t *testing.
 	}
 }
 
+func TestEachKeptToolGivesTodaysDescription(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "today", "descriptions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var today struct {
+		Source       string            `json:"source"`
+		Descriptions map[string]string `json:"descriptions"`
+	}
+	if err := json.Unmarshal(data, &today); err != nil || today.Source == "" {
+		t.Fatalf("testdata/today/descriptions.json: %v; want a source and the descriptions", err)
+	}
+	if len(today.Descriptions) == 0 {
+		t.Fatal("testdata/today/descriptions.json holds no description, so nothing was compared: UNKNOWN")
+	}
+	for _, rig := range []struct {
+		name string
+		r    *envoyopstest.Rig
+	}{
+		{"with a socket", envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))},
+		{"without a socket", envoyopstest.New(t)},
+	} {
+		listed, err := open(t, rig.r).ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		served := map[string]string{}
+		var kept []string
+		for _, tool := range listed.Tools {
+			served[tool.Name] = tool.Description
+			if !slices.Contains(envoytoolstest.Added, tool.Name) {
+				kept = append(kept, tool.Name)
+			}
+		}
+		slices.Sort(kept)
+		if named := slices.Sorted(maps.Keys(today.Descriptions)); !slices.Equal(named, kept) {
+			t.Errorf("%s: the server lists the kept tools %v; today's descriptions name %v", rig.name, kept, named)
+		}
+		for _, name := range slices.Sorted(maps.Keys(today.Descriptions)) {
+			got, want := served[name], today.Descriptions[name]
+			if got == want {
+				continue
+			}
+			at := 0
+			for at < len(got) && at < len(want) && got[at] == want[at] {
+				at++
+			}
+			t.Errorf("%s: the %s description first differs from today's at byte %d:\n got …%q\nwant …%q", rig.name, name, at, got[at:min(len(got), at+120)], want[at:min(len(want), at+120)])
+		}
+	}
+}
+
 func problemLines(t *testing.T, got, tool string, lines [][]string) {
 	t.Helper()
 	header := fmt.Sprintf("%s was not called: %d problem", tool, len(lines))
