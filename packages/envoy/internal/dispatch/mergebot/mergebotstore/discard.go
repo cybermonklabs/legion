@@ -58,6 +58,9 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 		where repo=$1 and id=$2`, repo, id); err != nil {
 		return false, err
 	}
+	if err := appendDiscardedMainIntent(ctx, tx, `from merge_bot_stagings s`, `s.repo=$1 and s.id=$2`, repo, id); err != nil {
+		return false, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
