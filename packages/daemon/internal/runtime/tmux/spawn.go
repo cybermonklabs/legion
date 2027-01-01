@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -256,18 +257,10 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add := func(name, value string) { pairs = append(pairs, "-e", name+"="+value) }
 	codex := runtime.Of(spec.Backend) == runtime.BackendCodex
 	controller := spec.Role == claim.RoleController
-	if controller {
-		add("LEGION_CONTROLLER", "1")
-	} else {
-		add("LEGION_TREE", spec.Tree)
-		add("LEGION_ISSUE", spec.Issue)
-		if spec.IssueTrailer != "" {
-			add("LEGION_ISSUE_TRAILER", spec.IssueTrailer)
-		}
+	kind, role := rolestart.AgentEnvironment(spec)
+	for _, pair := range slices.Concat(kind, role) {
+		pairs = append(pairs, "-e", pair)
 	}
-	add("LEGION_ROLE", string(spec.Role))
-	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
-	add("LEGION_PROJECT", spec.Project)
 	add("LEGION_DAEMON_URL", in.DaemonURL)
 	add("LEGION_STATE_DIR", cmp.Or(in.PaneStateDir, in.StateDir))
 	if !controller {

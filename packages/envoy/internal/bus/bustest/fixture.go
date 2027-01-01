@@ -2,8 +2,10 @@ package bustest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -25,8 +27,11 @@ func Connect(t testing.TB, uri string) *natsgo.Conn {
 	return Fixture(testnats.Connect(t, uri))
 }
 
+// Fixture marks conn as a fixture's, on which the bus creates the operator-managed buckets. It
+// creates none there in a build without the tag testhooks: a test that runs in that build too and
+// needs one calls ProvisionOn.
 func Fixture(conn *natsgo.Conn) *natsgo.Conn {
-	bus.CreateCopiedBucketsOn(conn)
+	markFixture(conn)
 	return conn
 }
 
@@ -94,15 +99,6 @@ func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 	return err
 }
 
-func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
-	config, ok := bus.CopiedBucketConfig(bucket, replicas)
-	if !ok {
-		return fmt.Errorf("bucket %q is outside the operator-managed set", bucket)
-	}
-	_, err := bus.EnsureKeyValue(ctx, conn, js, &config)
-	return err
-}
-
 func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
 	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
@@ -138,8 +134,34 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
 	testnats.AwaitJetStream(t, client.Connection())
-	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
+	if err := provision(testwait.Context(t), client.Connection(), replicas, createCopied, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the operator-managed buckets: %v", uri, err)
+	}
+}
+
+// AgeRegistration dates the stored registration of session back by age. A listener judges by that
+// registration alone whether a session is live, unresponsive or gone.
+func AgeRegistration(t testing.TB, js natsgo.JetStreamContext, session string, age time.Duration) {
+	t.Helper()
+	sessions, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.SessionBucket, err)
+	}
+	entry, err := sessions.Get(session)
+	if err != nil {
+		t.Fatalf("read the registration of %s: %v", session, err)
+	}
+	var registration map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &registration); err != nil {
+		t.Fatalf("read the registration of %s: %v", session, err)
+	}
+	registration["updated_at"] = json.RawMessage(strconv.FormatInt(time.Now().Add(-age).UnixMilli(), 10))
+	aged, err := json.Marshal(registration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessions.Update(session, aged, entry.Revision()); err != nil {
+		t.Fatalf("date the registration of %s back: %v", session, err)
 	}
 }
 
