@@ -631,7 +631,7 @@ def replay_closure(tree, checkout, deadline):
                 for name in package.get("EmbedFiles") or []:
                     files.add(posixpath.join(place, name))
                 # The files go compiles into the package. A test variant's GoFiles hold its test files too.
-                for name in (package.get("GoFiles") or []) + (package.get("CgoFiles") or []):
+                for name in ([] if " [" in package["ImportPath"] else (package.get("GoFiles") or []) + (package.get("CgoFiles") or [])):
                     source = os.path.join(package["Dir"], name)
                     if source not in scanned and inside(source, where) is not None:
                         scanned.add(source)
