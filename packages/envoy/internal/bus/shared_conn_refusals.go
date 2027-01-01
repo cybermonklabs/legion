@@ -209,9 +209,11 @@ func SendsSafelyTwice(msg *nats.Msg) bool { return sendsSafelyTwice(msg) }
 // has the form of the one nats.go gives a request on nc (the inbox prefix, an id and a token, or the
 // bare inbox where nc sends requests of the old style), so a grant of nc's request replies admits it. A
 // reply, or the no-responders answer (nats.ErrNoResponders), that came in before nc or ctx ended is its
-// answer, also where nc is lost before AskDefinitely reads it. A refusal of its reply subscription that
-// the server sent before nc or ctx ended is its answer, also where the PING's answer or a reply never
-// came. On a connection that DefiniteOn did not open it answers nothing (ErrNoDefiniteAnswer).
+// answer at once, also where the PING's answer has not come, and where nc is lost before AskDefinitely
+// reads it. A refusal of its reply subscription that the server sent before nc or ctx ended is its
+// answer, also where the PING's answer or a reply never came, unless the PING's answer confirmed a
+// refusal of its publish, which wins also where nc is lost before nats.go reports it. On a connection
+// that DefiniteOn did not open it answers nothing (ErrNoDefiniteAnswer).
 func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
 	if nc.Opts.UseOldRequestStyle {
 		return askDefinitely(ctx, nc, msg, nil)
