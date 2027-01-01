@@ -446,6 +446,38 @@ func TestParseNATSServicesRefusesInvalidSessionMoveEntries(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheSessionWatchKind(t *testing.T) {
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	const raw = "session-watch/-/*=" + account
+	services, err := ParseNATSServices(raw, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: NATSSessionWatch, Account: inCluster(account), AllProjects: true, Text: raw}}, services)
+	require.Equal(t, NATSServiceKind("session-watch"), NATSSessionWatch)
+	require.Equal(t, "session-watch/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+	require.Contains(t, NATSServiceKinds(), NATSSessionWatch)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestParseNATSServicesRefusesInvalidSessionWatchEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	const entry = "session-watch/-/*=" + account
+	const second = "session-watch/-/*=system:serviceaccount:example-sessions:second-watch"
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "session-watch/host-a/*=" + account, "names a machine id, which a session-watch's grant does not take"},
+		{"exchange scope", "session-watch/-/-=" + account, "holds the session watch to its exchange projects"},
+		{"project scope", "session-watch/-/EXAMPLE=" + account, "must be <kind>/<machine id or ->/<scope>=<account>"},
+		{"Google account", "session-watch/-/*=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
+		{"a second watch", entry + " " + second, "lists a second session-watch entry"},
+		{"one account twice", entry + " jsread/-/*=" + account, "one account connects as one service for each CONNECT user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
+	}
+}
+
 func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-roles"
 	const storage, other = "role-storage/-/*=" + account, "jsread/-/*=" + account
@@ -516,6 +548,39 @@ func TestParseNATSServicesReadsTheConnectionCutKind(t *testing.T) {
 		_, err := ParseNATSServices("connection-cut"+entry, noIssuers)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", "connection-cut"+entry)
 	}
+}
+
+func TestParseNATSServicesReadsBothFanoutKindsFromOneServiceAccount(t *testing.T) {
+	const account, other = "system:serviceaccount:example-ns:example-fanout", "system:serviceaccount:example-ns:example-other"
+	const store, answer = "fanout/-/*=" + account, "fanout-answer/-/*=" + account
+	services, err := ParseNATSServices(store+" "+answer, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSFanout, Account: inCluster(account), AllProjects: true, Text: store},
+		{Kind: NATSFanoutAnswer, Account: inCluster(account), AllProjects: true, Text: answer},
+	}, services)
+	for i, user := range []string{"fanout", "fanout-answer"} {
+		require.Equal(t, user, services[i].User())
+		for entry, why := range map[string]string{
+			user + "/host-a/*=" + account:                           "names a machine id",
+			user + "/-/-=" + account:                                "scopes fan-out to exchange projects",
+			user + "/-/EXAMPLE=" + account:                          "scope * or - where allowed",
+			user + "/-/*=google:" + measureAccount:                  "must name a Kubernetes ServiceAccount",
+			user + "/-/*=" + account + " " + user + "/-/*=" + other: "lists a second " + user + " entry",
+		} {
+			_, err := ParseNATSServices(entry, noIssuers)
+			require.ErrorContains(t, err, why, "ParseNATSServices(%q)", entry)
+		}
+	}
+	for _, raw := range []string{store + " fanout-answer/-/*=" + other, answer + " fanout/-/*=" + other} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, "name the same in both", "another account than fan-out's signs in for it")
+	}
+	issuers := issuersOf(t, twoIssuers)
+	_, err = ParseNATSServices(store+"=second,first "+answer+"=first,second", issuers)
+	require.NoError(t, err)
+	_, err = ParseNATSServices(store+" "+answer+"=first,second", issuers)
+	require.ErrorContains(t, err, "name the same in both", "a token of an issuer that fan-out's store login does not take signs in for its answers")
 }
 
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
@@ -780,8 +845,12 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	}
 	for _, other := range []NATSServiceKind{NATSDispatch, NATSDaemon, NATSJSRead, NATSStepDown, NATSProbe, NATSConsumerAge} {
 		entry := NATSService{Kind: other}
-		require.Equal(t, []string{entry.User()}, entry.Users(), "the CONNECT users of a %s entry", other)
-		for _, user := range candidates {
+		users := []string{entry.User()}
+		if other == NATSJSRead {
+			users = []string{"service", "jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-store"}
+		}
+		require.Equal(t, users, entry.Users(), "the CONNECT users of a %s entry", other)
+		for _, user := range append(slices.Clone(candidates), "jsread-store", "jsread-unknown") {
 			require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q) of a %s entry", user, other)
 		}
 	}

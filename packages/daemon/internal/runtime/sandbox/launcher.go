@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
@@ -452,9 +453,13 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
 	if l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
-		values = append(values,
-			workspace.TaskRepositoryVariable+"="+l.spec.Repository.String(),
-			workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
+		values = append(values, workspace.TaskRepositoryVariable+"="+l.spec.Repository.String())
+	}
+	if l.spec.TaskWorktree != nil || l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
+		values = append(values, workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
+	}
+	if task := l.spec.TaskWorktree; task != nil {
+		values = append(values, workspace.TaskWorktreeNameVariable+"="+task.Name, workspace.TaskWorktreeHeadVariable+"="+task.Revision)
 	}
 	if r.captureSessionEvidence && l.runsOMP() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
@@ -469,12 +474,12 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
-	if l.spec.UsesOMPWorkerSettings() {
+	if l.runsOMP() {
 		name := runtime.OMPWorkerSettingsFile
 		files[name] = runtime.OMPWorkerSettingsYAML
 		overlays := dir + "/" + name
 		if configured := shimwire.EnvValue(values, settingsOverlays); configured != "" {
-			overlays = configured + ":" + overlays
+			overlays += ":" + configured
 		}
 		values = append(shimwire.WithoutEnv(values, settingsOverlays), settingsOverlays+"="+overlays)
 	}
@@ -507,9 +512,15 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if l.spec.AgentProgram != "" {
 		command.Argv = agentArgv
 		command.Agent = agentOrder(l, r)
+		if l.spec.Role != claim.RoleController {
+			command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")
+		}
 		return command
 	}
-	if !l.runsCodex() {
+	switch {
+	case l.runsClaude() && l.spec.ResumeSessionFile == "" && l.spec.ResumeSession != "":
+		command.ResumeFile = l.claudeTranscript()
+	case !l.runsCodex():
 		command.ResumeFile = l.spec.ResumeSessionFile
 		if !l.spec.ResumeByAgent {
 			command.ResumeSession = l.spec.ResumeSession
@@ -522,6 +533,16 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		}
 	}
 	return command
+}
+
+func (l launch) claudeTranscript() string {
+	dir := l.workspace
+	if task := l.spec.TaskWorktree; task != nil {
+		if taskDir, err := workspace.TaskDir(l.workspace, task.Name); err == nil {
+			dir = taskDir
+		}
+	}
+	return claudelaunch.TranscriptPath(rolestart.ClaudeConfigDir(l.slot()), dir, l.spec.ResumeSession)
 }
 
 func (l launch) checkStartFrame(command shimwire.LauncherStart) error {

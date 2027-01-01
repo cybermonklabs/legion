@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +13,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
+
+// FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
+// Without source inputs, the labels cannot name a member or clear the group.
+func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
+	stream, err := ReadBazelFailureStream(r)
+	if err != nil {
+		return nil, err
+	}
+	return stream.File, nil
+}
 
 func TestRunCauseProjectionPreservesMetadataAndNeverMutatesInputs(t *testing.T) {
 	t.Parallel()
@@ -248,7 +259,7 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			staged, err := stagingCauseOf(t.Context(), reads, "acme/widgets", run, members, &causeCache{}, nil)
+			staged, err := stagingCauseOf(t.Context(), reads, "acme/widgets", run, members, &causeCache{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -265,30 +276,5 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestBaseDispatchRequiresReadableNonExecutionInputs(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		inputs   string
-		eligible bool
-	}{
-		{`{}`, true},
-		{`{"request_id":"r","migration-base":"previous","fresh":false,"daily-comparison":"false","job":"","two-builds-previous":""}`, true},
-		{`{"fresh":true}`, false},
-		{`{"fresh":"true"}`, false},
-		{`{"daily-comparison":true}`, false},
-		{`{"job":"ci"}`, false},
-		{`{"two-builds-previous":"previous"}`, false},
-		{`{"job":null}`, false},
-		{`{"new-input":false}`, false},
-		{``, false},
-		{`null`, false},
-		{`[]`, false},
-	} {
-		if got := eligibleMainInputs(json.RawMessage(tc.inputs)); got != tc.eligible {
-			t.Errorf("inputs %q: eligible = %t, want %t", tc.inputs, got, tc.eligible)
-		}
 	}
 }

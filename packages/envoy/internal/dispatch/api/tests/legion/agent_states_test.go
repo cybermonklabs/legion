@@ -88,7 +88,7 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 		}
 	}
 
-	paged := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=200", nil, "alice")
+	paged := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=200&sort=-last_seen", nil, "alice")
 	if paged.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/agents: status %d: %s", paged.Code, paged.Body.String())
 	}
@@ -262,6 +262,9 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 		{name: "a named session's registration names a machine label", target: named, seed: seeds(a, b),
 			change: apitest.SessionSet("ses-named-b", "machine_label", "example-devpods"), moves: true,
 			shows: holds("ses-named-b", "machine_label", "example-devpods")},
+		{name: "a named session is known by its record alone", target: named, seed: seeds(a, b),
+			change: apitest.SessionSet("ses-named-b", "from_record", true), moves: true,
+			shows: holds("ses-named-b", "from_record", true)},
 		{name: "a session takes up a named role", target: "/api/v2/agents/states?id=ses-named-a&role=" + statesRole, seed: seeds(a, other),
 			change: apitest.SessionSet("ses-other", "roles", []string{statesRole}), moves: true, shows: lists("ses-named-a", "ses-other")},
 		{name: "the holder of a role named alone is replaced", target: roleAlone,

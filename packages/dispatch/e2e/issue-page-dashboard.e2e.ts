@@ -113,7 +113,7 @@ import {
   viewportAt,
 } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusThePage, nodeRow, tree } from "./issue-page-g";
-import { childrenSection, focusedNodeId } from "./issue-page-i";
+import { childrenSection, focusedNodeId, identityBlockBottom } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -483,7 +483,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
     const waiting = waitingOf(issuePage(page));
-    const counted = (items: number) => `Waiting on you (${items})`;
+    const counted = (items: number) => `Waiting on you · ${items}`;
 
     await gotoIssue(page, presetPath(key, "dashboard"));
     await expectDashboard(page, "/dashboard");
@@ -536,7 +536,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       .click();
     await gone(stale);
 
-    const changed: WaitingItem = { id: seed.decisions.second.id, kind: "decision" };
+    const changed: WaitingItem = { id: seed.decisions.second.node, kind: "decision" };
     const changedCard = itemOf(waiting, changed).locator("[data-decision-card]");
     await changedCard.getByRole("button", { exact: true, name: "Change" }).click();
     await changedCard
@@ -545,7 +545,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     await changedCard.getByRole("button", { exact: true, name: "Send change" }).click();
     await gone(changed);
 
-    const kept: WaitingItem = { id: seed.decisions.first.id, kind: "decision" };
+    const kept: WaitingItem = { id: seed.decisions.first.node, kind: "decision" };
     await itemOf(waiting, kept)
       .locator("[data-decision-card]")
       .getByRole("button", { exact: true, name: "Keep" })
@@ -1057,7 +1057,7 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
     await drawEveryItem(waiting, seed);
     await expectItemsDrawn(waiting, seed.items, "every item");
 
-    const card = itemOf(waiting, { id: seed.decisions.first.id, kind: "decision" }).locator(
+    const card = itemOf(waiting, { id: seed.decisions.first.node, kind: "decision" }).locator(
       "[data-decision-card]"
     );
     const ask = itemOf(waiting, { id: seed.asks.byOption.id, kind: "question" }).locator(
@@ -1242,6 +1242,59 @@ test("when another person answers the last question left, the page of a reader w
       await expect(itemsOf(waiting)).toHaveCount(5);
       await expect(itemsOf(waiting).last(), "the last item has the focus").toBeFocused();
       expect(await top(), "the page moved under the reader").toBe(0);
+    }
+  );
+});
+
+// SLOW(>=2s): 6 questions and 14 children seeded, one load of Dashboard, then a live answer from another person.
+test("when another person answers the last question left, the page of a reader who left Show the next five behind the title stays where it is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      const seed = await seedQuestions(6);
+      for (let index = 1; index <= 14; index += 1) {
+        const child = await createIssue({
+          parent: seed.key,
+          project: "CORE",
+          title: `Part ${index}`,
+        });
+        await patchIssue(child.key, { status: "done" });
+      }
+      return seed;
+    },
+    async (page, { key, oldest }) => {
+      await page.setViewportSize({ height: 500, width: 1280 });
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const view = issuePage(page);
+      const waiting = waitingOf(view);
+      const more = nextFive(waiting);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+      const read = view.getByRole("link", { name: /Part 7$/ });
+      await expect(read).toBeVisible();
+      await more.focus();
+      const edge = async (part: Locator, side: "bottom" | "top") =>
+        part.evaluate((element, at) => element.getBoundingClientRect()[at], side);
+      const underTitle = async () =>
+        (await edge(more, "bottom")) - ((await identityBlockBottom(page)) ?? Number.NaN);
+      await page.mouse.move(640, 250);
+      await page.mouse.wheel(0, Math.ceil(await underTitle()) + 4);
+      await expect.poll(underTitle, "the title hides the button").toBeLessThanOrEqual(0);
+      await afterPress(page);
+      await expect(more, "the button stands in the window, behind the title").toBeInViewport();
+      const before = await edge(read, "top");
+      await answerAsk(
+        oldest,
+        { expected_edited_at: null, selected: [], text: "Yes." },
+        { login: "bob" }
+      );
+      await expect(more, "no item is left").toHaveCount(0);
+      await afterPress(page);
+      await expect(itemsOf(waiting).last(), "the last item has the focus").toBeFocused();
+      const moved = Math.abs((await edge(read, "top")) - before);
+      expect(moved, "pixels that the page moved under the reader").toBeLessThan(2);
     }
   );
 });
@@ -1448,7 +1501,7 @@ test("Cancel of a decision's Change pressed by key gives the focus back to Chang
       await gotoIssue(page, presetPath(seed.key, "dashboard"));
       const waiting = waitingOf(issuePage(page));
       await drawEveryItem(waiting, seed);
-      const decision = itemOf(waiting, { id: seed.decisions.second.id, kind: "decision" });
+      const decision = itemOf(waiting, { id: seed.decisions.second.node, kind: "decision" });
       const change = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.change });
       const cancel = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.cancel });
       for (const words of ["", "Half a change"]) {

@@ -254,8 +254,10 @@ export async function openThread(page: Page, threadId: string): Promise<Locator>
   return inboxPane(page);
 }
 
-export function sidebarInbox(page: Page): Locator {
-  return page.getByRole("navigation", { name: "Navigation" }).getByRole("link", { name: /^Inbox/ });
+export function sidebarInbox(page: Page, includeHidden = false): Locator {
+  return page
+    .getByRole("navigation", { includeHidden, name: "Navigation" })
+    .getByRole("link", { includeHidden, name: /^Inbox/ });
 }
 
 export async function expectSidebarInboxCount(page: Page, count: number): Promise<void> {
@@ -273,8 +275,10 @@ export function compactInboxLink(page: Page): Locator {
 
 export const COMPACT_VIEWPORT_WIDTH = 1280;
 
-export function inboxCountBadge(page: Page): Locator {
-  if ((page.viewportSize()?.width ?? 0) >= COMPACT_VIEWPORT_WIDTH) return sidebarInbox(page);
+export function inboxCountBadge(page: Page, includeHidden = false): Locator {
+  if ((page.viewportSize()?.width ?? 0) >= COMPACT_VIEWPORT_WIDTH) {
+    return sidebarInbox(page, includeHidden);
+  }
   return page
     .locator("header")
     .first()
@@ -285,8 +289,12 @@ export function inboxCountText(count: number): RegExp {
   return count === 0 ? /^Inbox$/ : new RegExp(`^Inbox\\s*${count}$`);
 }
 
-export async function expectInboxCount(page: Page, count: number): Promise<void> {
-  await expect(inboxCountBadge(page)).toHaveText(inboxCountText(count));
+export async function expectInboxCount(
+  page: Page,
+  count: number,
+  includeHidden = false
+): Promise<void> {
+  await expect(inboxCountBadge(page, includeHidden)).toHaveText(inboxCountText(count));
 }
 
 export function newestDeliveryOf(items: readonly Pick<Message, "deliveries">[]) {

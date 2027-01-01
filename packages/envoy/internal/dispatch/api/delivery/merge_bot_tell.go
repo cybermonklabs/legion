@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -22,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type MergeBotTeller struct{ s *apiMoveCore.Server }
+type MergeBotTeller struct{ s *core.Server }
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
@@ -38,6 +39,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 
 func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (told bool, err error) {
 	s := t.s
+	defer s.Detached.Wait()
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return false, err
@@ -50,7 +52,7 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 			if left.IssueKey == "" {
 				return nil
 			}
-			return core.LockPatchOwners(ctx, tx, left.IssueKey)
+			return issuekit.LockPatchOwners(ctx, tx, left.IssueKey)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 			tx = docs.FenceTransactionSchema(ctx, tx)
@@ -65,7 +67,8 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 				return err
 			}
 			if !inserted {
-				return tx.Rollback(ctx)
+				_ = tx.Rollback(ctx)
+				return nil
 			}
 			told = true
 			if quiet {
@@ -82,7 +85,7 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 				return err
 			}
 			writes := writequeue.New(tx, writequeue.Hooks{})
-			created, stored, err = s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
+			created, stored, err = conversationkit.Of(s).QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
 			if err != nil {
 				return err
 			}
@@ -105,7 +108,7 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	}
 	if created != nil {
 		s.Publish(ctx, core.AppendedEvents(created)...)
-		s.StoreBodyDisplayTrees(ctx, commentID, stored)
+		conversationkit.Of(s).StoreBodyDisplayTrees(ctx, commentID, stored)
 	}
 	return told, nil
 }
@@ -131,7 +134,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftUnknown:
 		reason = "this unit failed when tested alone on main. The cause is unknown"
 	case mergebot.LeftStalled:
-		reason = "this staging did not finish within its time limit"
+		reason = "this staging ended without a result that lets it merge"
 	case mergebot.LeftStaleStack:
 		reason = "this stacked pull request does not include its current lower layer"
 	case mergebot.LeftNotReady:
@@ -140,6 +143,8 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause"
 	case mergebot.LeftLayerBelow:
 		reason = "the layer it stands on left this staging, and a layer cannot stay in a group without it"
+	case mergebot.LeftCheckNotProven:
+		reason = "the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
@@ -163,13 +168,24 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftCancelledThrice:
 		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
 	case mergebot.LeftNotReady:
-		body += mergeBotTellRunLine(left) + "Not ready:\n"
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "Not ready:\n"
 	case mergebot.LeftFailedAlone:
 		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
 	case mergebot.LeftLayerBelow:
 		body += mergeBotTellRunLine(left) + "Layer below:\n"
-	default:
-		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
+	case mergebot.LeftCheckNotProven:
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "The merge bot holds this head until it changes.\nCheck:\n"
+	case mergebot.LeftOwnFailure:
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "Failed test:\n"
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {
@@ -191,6 +207,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 }
 
 func mergeBotTellRunLine(left mergebot.StagingLeft) string {
+	if left.BuildPush > 0 {
+		run := mergebot.BuildTargetRun(mergebot.Staging{ID: left.Staging}, left.BuildPush)
+		return "Run: build:" + run + "\n"
+	}
 	if left.Run > 0 {
 		return fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
 	}
@@ -201,7 +221,7 @@ func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
 	if left.RetryAfter.IsZero() {
 		return ""
 	}
-	return fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("The merge bot may test this pull request at this head again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 }
 
 func mergeBotTellEvidence(items []string, limit int) string {

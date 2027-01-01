@@ -22,7 +22,7 @@ type levelMarks struct {
 }
 
 func loginLevels() []levelMarks {
-	zero, one, two, three, four := 0, 1, 2, 3, 4
+	zero, one, two, three, four, five, six, seven, eight := 0, 1, 2, 3, 4, 5, 6, 7, 8
 	return []levelMarks{
 		{name: "none", entry: "$SYS.REQ.USER.AUTH"},
 		{"0", "$SYS.REQ.USER.AUTH envoy-auth", "envoy-login-level-0", "0", &zero},
@@ -30,6 +30,10 @@ func loginLevels() []levelMarks {
 		{"2", "$SYS.REQ.USER.AUTH envoy-auth-2", "envoy-login-level-2", "2", &two},
 		{"3", "$SYS.REQ.USER.AUTH envoy-auth-3", "envoy-login-level-3", "3", &three},
 		{"4", "$SYS.REQ.USER.AUTH envoy-auth-4", "envoy-login-level-4", "4", &four},
+		{"5", "$SYS.REQ.USER.AUTH envoy-auth-5", "envoy-login-level-5", "5", &five},
+		{"6", "$SYS.REQ.USER.AUTH envoy-auth-6", "envoy-login-level-6", "6", &six},
+		{"7", "$SYS.REQ.USER.AUTH envoy-auth-7", "envoy-login-level-7", "7", &seven},
+		{"8", "$SYS.REQ.USER.AUTH envoy-auth-8", "envoy-login-level-8", "8", &eight},
 	}
 }
 
@@ -72,7 +76,7 @@ func loginLevelRenders(t *testing.T) []levelRender {
 		a := kindedRenderInput(t)
 		a.Layout = step
 		if step != natslayout.StepNone {
-			a.EdgeMachines = []string{stepEdgeMachine}
+			a.EdgeMachines, a.StaticPublishDeny = []string{stepEdgeMachine}, fanoutDenies
 		}
 		renders = append(renders, levelRender{"step=" + string(step), a})
 	}
@@ -220,8 +224,8 @@ func TestLoginLevelRefusals(t *testing.T) {
 
 		{"a numbered queue without a level", both(unset, serviceEntries("$SYS.REQ.USER.AUTH envoy-auth-1")), service,
 			`users[2] "example-auth": subscribe.allow[0] "$SYS.REQ.USER.AUTH envoy-auth-1" names the queue of login level 1 without loginLevel`},
-		{"an unknown level's queue on a wildcard, without a level", both(unset, serviceEntries("$SYS.REQ.USER.AUTH", "$SYS.REQ.USER.* envoy-auth-7")), service,
-			`users[2] "example-auth": subscribe.allow[1] "$SYS.REQ.USER.* envoy-auth-7" names the queue of login level 7 without loginLevel`},
+		{"an unknown level's queue on a wildcard, without a level", both(unset, serviceEntries("$SYS.REQ.USER.AUTH", "$SYS.REQ.USER.* envoy-auth-99")), service,
+			`users[2] "example-auth": subscribe.allow[1] "$SYS.REQ.USER.* envoy-auth-99" names the queue of login level 99 without loginLevel`},
 
 		{"another user by the subject's name", other([]string{"_INBOX.>", "$SYS.REQ.USER.AUTH"}, nil), level, reaches},
 		{"another user by $SYS.>", other([]string{"$SYS.>"}, nil), level, reaches},

@@ -17,13 +17,13 @@ func TestADashboardURLOfEitherOriginIsAReference(t *testing.T) {
 		{"dispatch://ABC-1", []string{"https://a.example.test/issues/ABC-1", "https://b.example.test/issues/ABC-1"}},
 		{"dispatch://ABC-1/spec#b-x", []string{"https://a.example.test/issues/ABC-1/spec#b-x", "https://b.example.test/issues/ABC-1/spec#b-x"}},
 	} {
-		want := text.Extract(tc.dispatch, twoOrigins)
+		want := text.Refs(text.ExtractAt(tc.dispatch, twoOrigins))
 		if len(want) != 1 || want[0].Kind == "url" {
-			t.Fatalf("Extract(%q) = %+v, want one reference", tc.dispatch, want)
+			t.Fatalf("ExtractAt(%q) = %+v, want one reference", tc.dispatch, want)
 		}
 		for _, page := range tc.pages {
-			if got := text.Extract("see "+page+" now", twoOrigins); !reflect.DeepEqual(got, want) {
-				t.Errorf("Extract(%q) = %+v, want %+v, as %s reads", page, got, want, tc.dispatch)
+			if got := text.Refs(text.ExtractAt("see "+page+" now", twoOrigins)); !reflect.DeepEqual(got, want) {
+				t.Errorf("ExtractAt(%q) = %+v, want %+v, as %s reads", page, got, want, tc.dispatch)
 			}
 			if got, ok := text.ParseRef(page, twoOrigins); !ok || !reflect.DeepEqual(got, want[0]) {
 				t.Errorf("ParseRef(%q) = %+v, %t; want %+v", page, got, ok, want[0])

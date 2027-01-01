@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154 # the leg that sources this file sets work, tools, here, project, nonce, probe_env
+# shellcheck disable=SC2154 # the leg that sources this file sets work, secrets, tools, here, project, nonce, probe_env
 
 peer_prompt="You are the peer session of an automated check. Follow these instructions exactly and take no other action. Wait for Envoy messages. When a message 'outside-e2e ping <N> at <T>' arrives from a session, call envoy_send to send that session exactly 'outside-e2e pong <N>', and then call envoy_send again to send it exactly 'outside-e2e hello <N>'. When a message 'outside-e2e reply <N> at <T>' arrives from a session, call envoy_send to send that session exactly 'outside-e2e done <N>'. Then wait again."
 
@@ -28,7 +28,8 @@ peer_setup() {
 peer_home_make() {
   local source=${OUTSIDE_PEER_AGENT_DIR:-$HOME/.omp/agent} name copied=''
   peer_home="$work/peer-home"
-  if ! mkdir -p "$peer_home/.omp/agent" || ! chmod 700 "$peer_home"; then
+  if ! mkdir -p "$peer_home/.omp" "$secrets/peer-agent" || ! chmod 700 "$peer_home" ||
+    ! ln -s "$secrets/peer-agent" "$peer_home/.omp/agent"; then
     peer_problem="the peer's HOME could not be made"
     return
   fi

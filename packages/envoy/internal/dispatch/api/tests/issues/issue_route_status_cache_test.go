@@ -122,7 +122,7 @@ func TestAnIssueReadAfterTheTTLAsksTheListenerAgain(t *testing.T) {
 	if got := apitest.DetailReach(t, handler, key); got != "live ses-sre" {
 		t.Fatalf("first read: %s, want live ses-sre", got)
 	}
-	testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage of the listener's answer to end", served.Hooks.ReadWorkers.Wait)
 	if sent, expires := storedRosterTimes(t, served); expires.Sub(sent) != served.Rosters.Ttl {
 		t.Fatalf("the answer is stored for %s from its send, want the answered TTL %s, not the silence TTL %s",
 			expires.Sub(sent), served.Rosters.Ttl, served.Rosters.SilenceTTL)
@@ -182,7 +182,7 @@ func TestAListenerThatFailedIsAskedAgainOnceItsSilenceWindowPasses(t *testing.T)
 	if got := apitest.DetailReach(t, handler, key); got != "unknown null" {
 		t.Fatalf("read with the listener down: %s, want unknown null", got)
 	}
-	testwait.Returns(t, "the storage of the listener's failure to end", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage of the listener's failure to end", served.Hooks.ReadWorkers.Wait)
 	sent, expires := storedRosterTimes(t, served)
 	if window := expires.Sub(sent); window < served.Rosters.SilenceTTL || window >= served.Rosters.Ttl {
 		t.Fatalf("the failure is stored for %s from its send, want its %s silence window from when it was known, shorter than the %s answered TTL",
@@ -463,7 +463,10 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	read := func(ctx context.Context) <-chan core.RouteRosterForTest {
 		answer := make(chan core.RouteRosterForTest, 1)
 		go func() {
-			roster, _ := api.ServerReadRouteRosterForTest(served, ctx)
+			roster, err := api.ServerReadRouteRosterForTest(served, ctx)
+			if err != nil && ctx.Err() == nil {
+				t.Errorf("a read whose request is still open: %v", err)
+			}
 			answer <- roster
 		}()
 		return answer
@@ -686,7 +689,7 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 	handler, _, served := testserver.CachedRouteStatusServer(t, roster)
 	served.Rosters.Ttl, served.Rosters.SilenceTTL = aheadTTL, apitest.PastTheRun
 	before := roster.Lookups.Load()
-	fetchesEnded := func(what string) { testwait.Returns(t, what, served.ReadWorkers.Wait) }
+	fetchesEnded := func(what string) { testwait.Returns(t, what, served.Hooks.ReadWorkers.Wait) }
 
 	if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-sre" {
 		t.Fatalf("first read: %s, want live ses-sre", got)
@@ -1041,7 +1044,7 @@ func TestTheAskReadsAnswerWhileALockHoldsTheStorageOfTheListenersAnswer(t *testi
 	requireOneStorageHeld("after a second answer")
 
 	release()
-	testwait.Returns(t, "the storage to end once the lock is released", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage to end once the lock is released", served.Hooks.ReadWorkers.Wait)
 	other, _ := secondRouteStatusServer(t, served)
 	if got := apitest.DetailReach(t, other, issue); got != "live ses-sre" || calls.Load() != 2 {
 		t.Fatalf("another server reads %s with %d listener calls in all, want the stored live ses-sre with 2", got, calls.Load())
@@ -1052,11 +1055,11 @@ func TestTheAskReadsAnswerWhileALockHoldsTheStorageOfTheListenersAnswer(t *testi
 	apitest.HoldLock(t, database, lockTheRow)
 	requireLive(targets[0], start(targets[0]))
 	requireOneStorageHeld("before the shutdown")
-	if !apitest.WorkRunning(&served.Detached) {
+	if !apitest.WorkRunning(&served.ReadWork) {
 		t.Fatal("the storage of a listener answer is no part of the server's background work")
 	}
 	shutdown()
-	testwait.Returns(t, "the shutdown to end the storage that the lock holds", served.Detached.Wait)
+	testwait.Returns(t, "the shutdown to end the storage that the lock holds", served.ReadWork.Wait)
 }
 
 func startRosterRequest(t *testing.T, handler http.Handler, ctx context.Context, target string) <-chan *httptest.ResponseRecorder {
@@ -1421,7 +1424,7 @@ func TestQueuedRosterAnswersShareOneStoreAndReadersFollowTheNewest(t *testing.T)
 			} else {
 				release()
 			}
-			testwait.Returns(t, "all roster storage work to end", served.Detached.Wait)
+			testwait.Returns(t, "all roster storage work to end", served.ReadWork.Wait)
 			testwait.Receive(t, "the superseded answer's storage to end", core.RosterStorageStoredForTest(superseded))
 			requireWholeRoster(t, testwait.Receive(t, "the read behind the superseded answer", first), "ses-6")
 			requireWholeRoster(t, testwait.Receive(t, "the read behind the newest answer", second), "ses-6")
@@ -1504,7 +1507,7 @@ func stateReach(t *testing.T, served *api.ServerForTest) string {
 
 func awaitRosterStorage(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
-	testwait.Returns(t, "the storage of the listener's answers to end", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage of the listener's answers to end", served.Hooks.ReadWorkers.Wait)
 }
 
 func refuseRosterStores(t *testing.T, served *api.ServerForTest) {

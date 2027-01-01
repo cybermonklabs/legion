@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 )
 
@@ -76,6 +77,10 @@ func Kind(path string) (script, compiled bool, err error) {
 		return false, false, err
 	}
 	defer file.Close()
+	return kindOf(file)
+}
+
+func kindOf(file io.Reader) (script, compiled bool, err error) {
 	head := make([]byte, 4)
 	n, err := io.ReadFull(file, head)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -89,26 +94,65 @@ func Kind(path string) (script, compiled bool, err error) {
 	return len(head) >= 2 && string(head[:2]) == "#!", compiled, nil
 }
 
+// ErrReplaced marks an installed backing file that changed identity during inspection.
+var ErrReplaced = errors.New("changed while it was checked")
+var observeBacking func(stage, backing string)
+var openHeldData = readHeld
+
+func backingStage(stage, backing string) {
+	if observeBacking != nil {
+		observeBacking(stage, backing)
+	}
+}
+
+// resolveAttempts bounds the checks of one entry: an upgrade that renames a new omp.real over the
+// old one while it is checked makes the check start again.
+const resolveAttempts = 3
+
 // ResolveSessionAgent returns the program that runs for the Oh My Pi entry at path.
 // Behind a marked wrapper it is a compiled omp.real: the one beside the wrapper, or, where an
 // image wraps Oh My Pi twice and that one is a script, the one beside path.
+// A file replaced while it is checked is checked again; when it is replaced during each of
+// resolveAttempts checks, the error wraps ErrReplaced.
+//
+// For the memory guard: where the entry the start names resolves to no such file, because a file
+// the launcher checks is missing or unsafe, or is replaced while the launcher checks it in each of
+// three checks in a row (after a replacement, as in an upgrade, it checks again), because the
+// launcher cannot read the entry, cannot read the omp.real beside the wrapper and may not take it
+// as execute-only (as root, or where an ACL or a security module refuses the read), or cannot read
+// the omp.real beside the entry where it checks that file, or because neither file is compiled, the
+// launcher expects no executable, and that role has no agent.
 func ResolveSessionAgent(path string) (string, error) {
+	var err error
+	for range resolveAttempts {
+		var agent string
+		if agent, err = resolveSessionAgentOnce(path); !errors.Is(err, ErrReplaced) {
+			return agent, err
+		}
+	}
+	return "", err
+}
+
+func resolveSessionAgentOnce(path string) (string, error) {
+	if _, err := os.Stat(path); err != nil {
+		return "", err
+	}
 	agent, err := filepath.EvalSymlinks(path)
 	if err != nil || filepath.Base(agent) != "omp" {
 		return agent, err
 	}
-	wrapper, err := os.Stat(agent)
+	entry, err := os.OpenFile(agent, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer entry.Close()
+	wrapper, err := entry.Stat()
 	if err != nil {
 		return "", err
 	}
 	if !wrapper.Mode().IsRegular() {
 		return "", fmt.Errorf("OMP entry %s is not a regular file", agent)
 	}
-	entry, err := os.Open(agent)
-	if err != nil {
-		return "", err
-	}
-	defer entry.Close()
 	const marker = "#!/bin/sh\n# agent-session omp wrapper:"
 	var header [len(marker)]byte
 	if _, err := io.ReadFull(entry, header[:]); err != nil {
@@ -120,27 +164,11 @@ func ResolveSessionAgent(path string) (string, error) {
 	if string(header[:]) != marker {
 		return agent, nil
 	}
-
-	wrapperStat, wrapperOK := wrapper.Sys().(*syscall.Stat_t)
-	compiledAt := func(backing string) (bool, error) {
-		binary, err := os.Lstat(backing)
-		if err != nil {
-			return false, err
-		}
-		binaryStat, binaryOK := binary.Sys().(*syscall.Stat_t)
-		if !wrapperOK || !binaryOK || wrapperStat.Uid != binaryStat.Uid ||
-			wrapper.Mode().Perm()&0o022 != 0 || binary.Mode().Perm()&0o022 != 0 ||
-			!binary.Mode().IsRegular() || binary.Mode().Perm()&0o111 == 0 {
-			return false, fmt.Errorf("installed OMP wrapper %s must name a regular executable of the same owner at %s; neither file may be group- or world-writable", agent, backing)
-		}
-		_, compiled, err := Kind(backing)
-		return compiled, err
-	}
 	runs := agent + ".real"
-	switch compiled, err := compiledAt(runs); {
+	switch selected, err := inspectBacking(agent, wrapper, runs, true); {
 	case err != nil:
 		return "", err
-	case compiled:
+	case selected:
 		return runs, nil
 	}
 	parent, _ := filepath.Split(path)
@@ -149,12 +177,111 @@ func ResolveSessionAgent(path string) (string, error) {
 		return "", err
 	}
 	if beside := filepath.Join(dir, "omp.real"); beside != runs {
-		switch compiled, err := compiledAt(beside); {
-		case compiled:
+		switch selected, err := inspectBacking(agent, wrapper, beside, false); {
+		case selected:
 			return beside, nil
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			return "", err
 		}
 	}
 	return "", fmt.Errorf("installed OMP wrapper %s runs %s, which is not a compiled executable, and the entry %s has no compiled omp.real beside it", agent, runs, path)
+}
+
+func inspectBacking(agent string, wrapper os.FileInfo, backing string, legacy bool) (bool, error) {
+	snap, err := os.Lstat(backing)
+	if err != nil {
+		return false, err
+	}
+	backingStage("lstat", backing)
+	if err := checkBacking(agent, wrapper, backing, snap); err != nil {
+		return false, err
+	}
+	descriptor, err := holdNoFollow(backing)
+	if errors.Is(err, syscall.ELOOP) {
+		current, _ := os.Lstat(backing)
+		return false, replacedBacking(agent, backing, snap, current)
+	}
+	if err != nil {
+		return false, err
+	}
+	defer descriptor.Close()
+	held, err := descriptor.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !held.Mode().IsRegular() || !os.SameFile(snap, held) {
+		return false, replacedBacking(agent, backing, snap, held)
+	}
+	if err := checkBacking(agent, wrapper, backing, held); err != nil {
+		return false, err
+	}
+	backingStage("held", backing)
+	data, err := openHeldData(descriptor)
+	var selected bool
+	switch {
+	case err == nil:
+		if data != descriptor {
+			defer data.Close()
+		}
+		backingStage("read", backing)
+		if _, selected, err = kindOf(data); err != nil {
+			return false, err
+		}
+	case legacy && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)) && executeOnly(held):
+		selected = true
+	default:
+		return false, err
+	}
+	backingStage("final", backing)
+	current, err := os.Lstat(backing)
+	if err != nil || !os.SameFile(snap, current) {
+		return false, replacedBacking(agent, backing, snap, current)
+	}
+	return selected, nil
+}
+
+func checkBacking(agent string, wrapper os.FileInfo, backing string, info os.FileInfo) error {
+	wrapperID, wrapperOK := wrapper.Sys().(*syscall.Stat_t)
+	backingID, backingOK := info.Sys().(*syscall.Stat_t)
+	if wrapperOK && backingOK && wrapperID.Uid == backingID.Uid &&
+		wrapper.Mode().Perm()&0o022 == 0 && info.Mode().Perm()&0o022 == 0 &&
+		info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+		return nil
+	}
+	return fmt.Errorf("installed OMP wrapper %s must name a regular executable of the same owner at %s; neither file may be group- or world-writable", agent, backing)
+}
+
+func replacedBacking(agent, backing string, original, current os.FileInfo) error {
+	before := original.Sys().(*syscall.Stat_t)
+	if current == nil {
+		return fmt.Errorf("installed OMP wrapper %s names %s, which %w: it was device %d inode %d and could not be read again",
+			agent, backing, ErrReplaced, before.Dev, before.Ino)
+	}
+	after := current.Sys().(*syscall.Stat_t)
+	return fmt.Errorf("installed OMP wrapper %s names %s, which %w: it was device %d inode %d and is now %s device %d inode %d",
+		agent, backing, ErrReplaced, before.Dev, before.Ino, current.Mode().Type(), after.Dev, after.Ino)
+}
+
+func executeOnly(info os.FileInfo) bool {
+	id := info.Sys().(*syscall.Stat_t)
+	mode := info.Mode().Perm()
+	switch os.Geteuid() {
+	case 0:
+		return false
+	case int(id.Uid):
+		mode >>= 6
+	default:
+		if os.Getegid() == int(id.Gid) {
+			mode >>= 3
+		} else {
+			groups, err := os.Getgroups()
+			if err != nil {
+				return false
+			}
+			if slices.Contains(groups, int(id.Gid)) {
+				mode >>= 3
+			}
+		}
+	}
+	return mode&0o5 == 0o1
 }

@@ -56,7 +56,7 @@ func pluginsLine(cfg config.Config) string {
 }
 
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
-	cfg, err := config.LoadForValidation(configPath, nil)
+	cfg, err := config.LoadForConfigCheck(configPath, nil)
 	if err == nil {
 		applyLinkedPlugins(&cfg)
 	}
@@ -144,12 +144,7 @@ func designGateSteps(steps []record.DesignStep) string {
 }
 
 func productionCheckLine(key string, project config.Project) string {
-	effect := "no production check"
-	if role := project.ProductionCheck; role != "" {
-		effect = fmt.Sprintf("a production check the %s works", role)
-	}
-	return fmt.Sprintf("projects.%s.production_check: %s — a merge that closes one of its issues opens %s",
-		key, project.ProductionCheckWord(), effect)
+	return fmt.Sprintf("projects.%s.production_check: %s — accepted for compatibility, ignored", key, project.ProductionCheckWord())
 }
 
 func modelsLine(cfg config.Config) string {

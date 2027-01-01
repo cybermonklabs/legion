@@ -18,6 +18,7 @@ import {
   snoozeAsk,
   withOpenedAsk,
 } from "./api";
+import { readsDocument } from "./document-reads";
 import { documentEditor, holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
@@ -1134,11 +1135,9 @@ test("an option key's pick whose decision block draws after a live update took a
     await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     const row = inboxRow(page, seed.decisionAskId);
     await expect(row).toBeVisible();
-    const documentRead = await holdFirstRequest(
-      page,
-      new RegExp(`/api/v1/artifacts/${documentId}(\\?|$)`),
-      { method: "GET" }
-    );
+    const documentRead = await holdFirstRequest(page, (url) => readsDocument(url, documentId), {
+      method: "GET",
+    });
     const textRead = page.waitForResponse((response) =>
       new RegExp(`/api/v1/artifacts/${documentId}/text(\\?|$)`).test(response.url())
     );
@@ -1656,6 +1655,7 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
             let edge = 0;
             let overlap = false;
             for (const part of bar.children) {
+              if (getComputedStyle(part).clipPath === "inset(50%)") continue;
               const rect = part.getBoundingClientRect();
               if (rect.width === 0 || rect.height === 0) continue;
               if (rect.left < edge - 0.5) overlap = true;
@@ -1791,12 +1791,20 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
-    let held = 0;
+    const held = { ask: 0, inbox: 0 };
     await page.route(inboxRead, async (route) => {
-      held += 1;
+      held.inbox += 1;
       await release.promise;
       await route.continue();
     });
+    await page.route(
+      (url) => url.pathname === `/api/v1/asks/${seed.askId}`,
+      async (route) => {
+        held.ask += 1;
+        await release.promise;
+        await route.continue();
+      }
+    );
     await newVersion(seed.verification, "a second.", "a second and a third.");
     await expect
       .poll(async () =>
@@ -1816,7 +1824,8 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     await expect(
       page.getByRole("alert").filter({ hasText: "a document of this request changed" })
     ).toBeVisible();
-    expect(held).toBeGreaterThan(0);
+    expect(held.inbox).toBeGreaterThan(0);
+    await expect.poll(() => held.ask).toBeGreaterThan(0);
     expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
     expect((await getArtifact(seed.spec, { login: "alice" })).approval?.ask_id).not.toBe(
       seed.askId

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
@@ -112,7 +113,7 @@ var decisionEntriesOnSpec = `
 	where exists (
 		select 1 from (` + graphstore.CurrentTupleRead(
 	`t.to_kind, t.to_id`, `t.asserted`,
-	`t.from_kind = m.kind and t.from_id = m.id and t.kind = '`+refs.TupleShaped+`'
+	`t.from_kind = m.kind and t.from_id = m.id and t.kind = '`+graphstore.TupleShaped+`'
 				and t.to_kind = '`+refs.BlockNodeKind+`' and split_part(t.to_id, '#', 1) = $5`,
 ) + `) links where links.asserted
 	)`
@@ -427,25 +428,25 @@ func (s *Server) entryBlockSources(
 			wholes = append(wholes, *reading.Text)
 		}
 	}
-	placements, err := s.DocumentBlockPlacements(ctx, blocks, wholes)
+	placements, err := graphkit.Of(s.Server).DocumentBlockPlacements(ctx, blocks, wholes)
 	if err != nil {
 		return nil, nil, err
 	}
 	var keys []decisionEntryNode
-	var texts map[decisionEntryNode]core.DrawnText
-	hold := func(node decisionEntryNode, text core.DrawnText) {
+	var texts map[decisionEntryNode]graphkit.DrawnText
+	hold := func(node decisionEntryNode, text graphkit.DrawnText) {
 		if _, held := texts[node]; held || !text.Ambiguous && !text.Unplaced && !strings.Contains(text.Text, "[^") {
 			return
 		}
 		if texts == nil {
-			texts = map[decisionEntryNode]core.DrawnText{}
+			texts = map[decisionEntryNode]graphkit.DrawnText{}
 		}
 		keys = append(keys, node)
 		texts[node] = text
 	}
 	for _, entry := range entries {
 		if entry.Document != nil {
-			hold(entry.Node, core.DrawnText{
+			hold(entry.Node, graphkit.DrawnText{
 				Block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
 				Text:  entry.Text,
 			})
@@ -455,12 +456,12 @@ func (s *Server) entryBlockSources(
 	for at, node := range readings {
 		placement := placements[at]
 		prefixes[node] = placement.Prefix
-		hold(node, core.DrawnText{Block: blocks[at], Text: wholes[at], Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced})
+		hold(node, graphkit.DrawnText{Block: blocks[at], Text: wholes[at], Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced})
 	}
 	for _, entry := range entries {
 		for _, link := range entry.Shaped {
 			if link.ToArtifactID != "" {
-				hold(linkedNode(link), core.DrawnText{
+				hold(linkedNode(link), graphkit.DrawnText{
 					Block: refs.DocumentBlock{ArtifactID: link.ToArtifactID, BlockID: link.To.BlockID},
 					Text:  link.To.Text,
 				})
@@ -470,8 +471,8 @@ func (s *Server) entryBlockSources(
 	if len(keys) == 0 {
 		return nil, prefixes, nil
 	}
-	var budget core.FootnoteDocuments
-	called, placed, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
+	var budget graphkit.FootnoteDocuments
+	called, placed, err := graphkit.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
 	budget.WarnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
 	if err != nil {
 		return nil, nil, err

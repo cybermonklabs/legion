@@ -276,7 +276,7 @@ if selected queue-withdrawal-negative-control; then
       const source = readFileSync(path, "utf8");
       const call = "context.withdrawQueued(tags, { forInterrupt: true })";
       if (source.split(call).length !== 2) throw new Error("expected exactly one host withdrawal invocation");
-      writeFileSync(path, source.replace(call, "({ withdrawn: [] })"));
+      writeFileSync(path, source.replace(call, "({ withdrawn: [], taken: [] })"));
     ' "$source"
     diff -u -- "$saved" "$source" >"$evidence/queue-control.patch" || [ "$?" -eq 1 ]
     pack queue-control head

@@ -13,9 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,14 +44,14 @@ func itemBlockRefusal(target stateTarget, asked string) error {
 
 type stateTarget struct {
 	kind, address string
-	end           core.StoredEnd
+	end           graphkit.StoredEnd
 }
 
 const askBlockQuery = `
 	select artifact_id::text, block_id from document_blocks
 	where node_kind = $1 and node_address = $2 and type = any($3)`
 
-func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
+func askHoldsState(ctx context.Context, q store.Queryer, reads model.Viewer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
 	if graphstore.AddressKind(target.end.Kind, target.end.Id) != refs.BlockNodeKind {
 		return nil
 	}
@@ -64,7 +68,7 @@ func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target
 		return fmt.Errorf("read the ask of the block %s %s: %w", target.end.Kind, target.end.Id, err)
 	}
 	if questions.HasPendingCopies() {
-		if questions, err = refs.QuestionMapCopies(ctx, q, who, questions); err != nil {
+		if questions, err = refs.QuestionMapCopies(ctx, q, reads, who, questions); err != nil {
 			return fmt.Errorf("read the copied ask of the block %s %s: %w", target.end.Kind, target.end.Id, err)
 		}
 	}
@@ -94,42 +98,51 @@ var goneNodeUnderIssueQuery = `
 	  and ` + refs.GoneStandingIssueSQL(`held.kind`, `held.id`, `$5`) + ` = $3
 	  and ` + refs.VisibleGoneRow("held", "$4")
 
-func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, core.StoredEnd, error) {
+func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, graphkit.StoredEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
 	var refusal *apicode.Refused
 	if err == nil || !errors.As(err, &refusal) || refusal.Code.V1Status() != http.StatusNotFound {
 		return node, end, err
 	}
-	kind, address, ok := core.DecodeNodeAddress(id)
+	kind, address, ok := graphkit.DecodeNodeAddress(id)
 	if !ok {
-		return model.GraphNode{}, core.StoredEnd{}, err
+		return model.GraphNode{}, graphkit.StoredEnd{}, err
 	}
-	stored := core.StoredEnd{Kind: kind, Id: address}.Stored()
+	stored := graphkit.StoredEnd{Kind: kind, Id: address}.Stored()
 	viewer, viewerErr := refs.ViewerArg(who)
 	if viewerErr != nil {
-		return model.GraphNode{}, core.StoredEnd{}, viewerErr
+		return model.GraphNode{}, graphkit.StoredEnd{}, viewerErr
 	}
 	var gone bool
 	stop := core.AuthTimeOf(ctx).Span()
 	readErr := q.QueryRow(ctx, goneNodeUnderIssueQuery, stored.Kind, stored.Id, key, refs.VisibilityArg(who), viewer).Scan(&gone)
 	stop()
 	if errors.Is(readErr, pgx.ErrNoRows) {
-		return model.GraphNode{}, core.StoredEnd{}, err
+		return model.GraphNode{}, graphkit.StoredEnd{}, err
 	}
 	if readErr != nil {
-		return model.GraphNode{}, core.StoredEnd{}, fmt.Errorf("read whether %s %s is gone under %s: %w", stored.Kind, stored.Id, key, readErr)
+		return model.GraphNode{}, graphkit.StoredEnd{}, fmt.Errorf("read whether %s %s is gone under %s: %w", stored.Kind, stored.Id, key, readErr)
 	}
-	return model.GraphNode{}, core.StoredEnd{}, core.NodeGone(kind, id)
+	return model.GraphNode{}, graphkit.StoredEnd{}, graphkit.NodeGone(kind, id)
 }
 
 type nodeStateWritten struct {
-	Node     core.ReasoningEnd `json:"node"`
-	Previous string            `json:"previous" enum:"live,gone,proposed,settled,overtaken"`
+	Node     graphkit.ReasoningEnd `json:"node"`
+	Previous string                `json:"previous" enum:"live,gone,proposed,settled,overtaken"`
 }
+
+func (written *nodeStateWritten) nodes() (live, gone []string) {
+	if written.Node.State == graphstore.StateGone {
+		return nil, []string{written.Node.Address}
+	}
+	return []string{written.Node.Address}, nil
+}
+
+var withholdsStoredNodeState = graphkit.WithholdsStoredGraphNodes((*nodeStateWritten).nodes)
 
 func stateWritten(target stateTarget, node graphstore.Node, previous string) nodeStateWritten {
 	return nodeStateWritten{
-		Node:     core.ReasoningEnd{Address: target.address, Kind: target.kind, State: node.State, Visibility: node.Visibility},
+		Node:     graphkit.ReasoningEnd{Address: target.address, Kind: target.kind, State: node.State, Visibility: node.Visibility},
 		Previous: previous,
 	}
 }
@@ -140,10 +153,9 @@ type nodeStateRule struct {
 }
 
 func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor, asked string, rule nodeStateRule) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.writeNodeStateAs(w, r, supplied, asked, rule)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.writeNodeStateAs(w, r, supplied, asked, rule)
+	}) {
 		return
 	}
 	proving, _, ok := s.AdmittedCaller(w, r)
@@ -164,23 +176,23 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	ctx, key, id := r.Context(), r.PathValue("key"), r.PathValue("id")
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	at, err := core.TransactionNow(ctx, tx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	reader, err := s.GraphReader(ctx, proving)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	reader = reader.Reader()
+	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	at, err := issuekit.TransactionNow(ctx, tx)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -195,7 +207,12 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := askHoldsState(ctx, tx, reader, target, s.QuestionBlocksCache); err != nil {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := askHoldsState(ctx, tx, viewer, reader, target, s.QuestionBlocksCache); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -229,7 +246,7 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	s.Publish(ctx, changed...)
-	core.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
+	routing.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 
 type nodeStateInput struct {
@@ -268,12 +285,12 @@ func (s *Server) writeNodeStateFrom(w http.ResponseWriter, r *http.Request, acto
 				return err
 			}
 			if asked == graphstore.StateGone {
-				if !graphstore.IsConversationKind(stored.Kind) && !proving.Credential.Holds(model.ScopePerson) {
+				if !graphstore.IsConversationKind(stored.Type.Kind()) && !proving.Credential.Holds(model.ScopePerson) {
 					return goneNotPermitted(target)
 				}
 				return nil
 			}
-			if takesTheSettleRule(stored.State, asked) && !graphstore.IsConversationKind(stored.Kind) && !maySettle(proving, stored.MadeBy) {
+			if takesTheSettleRule(stored.State, asked) && !graphstore.IsConversationKind(stored.Type.Kind()) && !maySettle(proving, stored.MadeBy) {
 				return core.Errorf(apicode.StateNotPermitted,
 					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
 					target.kind, target.address, stored.State, asked)
@@ -304,11 +321,11 @@ func maySettle(proving, author model.Actor) bool {
 }
 
 func conversationStateAllowed(ctx context.Context, tx pgx.Tx, stored graphstore.Node, asked string, proving model.Actor) error {
-	held, found, err := graphstore.ReadConversationNode(ctx, tx, stored.Kind, stored.ID)
+	held, found, err := graphstore.ReadConversationNode(ctx, tx, stored.Type.Kind(), stored.ID)
 	if err != nil || !found {
 		return err
 	}
-	err = graphstore.ConversationStateRefusal(stored.Kind, stored.ID, &held, asked, proving, false)
+	err = graphstore.ConversationStateRefusal(stored.Type.Kind(), stored.ID, &held, asked, proving, false)
 	var permission *graphstore.ConversationPermissionError
 	switch {
 	case errors.As(err, &permission) && asked == graphstore.StateSettled:
@@ -339,7 +356,7 @@ func (s *Server) settleNodeFrom(w http.ResponseWriter, r *http.Request, actor *m
 			if stored.State != graphstore.StateProposed {
 				return notProposed(target, stored.State)
 			}
-			if !graphstore.IsConversationKind(stored.Kind) && !maySettle(proving, stored.MadeBy) {
+			if !graphstore.IsConversationKind(stored.Type.Kind()) && !maySettle(proving, stored.MadeBy) {
 				return core.Errorf(apicode.SettleNotPermitted,
 					"this credential may not settle the %s %s: a person settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
 					target.kind, target.address)
@@ -351,8 +368,8 @@ func (s *Server) settleNodeFrom(w http.ResponseWriter, r *http.Request, actor *m
 }
 
 type proposedNode struct {
-	Node    model.GraphNode           `json:"node"`
-	Excerpt *core.ProposedExcerptRead `json:"excerpt"`
+	Node    model.GraphNode      `json:"node"`
+	Excerpt *ProposedExcerptRead `json:"excerpt"`
 }
 
 type issueProposed struct {
@@ -380,7 +397,7 @@ func (s *Server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(targets) == 0 {
-		if err := s.RequireIssueExists(ctx, key); err != nil {
+		if err := checkkit.Of(s.Server).RequireIssueExists(ctx, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -390,7 +407,7 @@ func (s *Server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, issueProposed{Issue: key, Nodes: nodes})
+	routing.WriteJSON(w, http.StatusOK, issueProposed{Issue: key, Nodes: nodes})
 }
 
 func (s *Server) readIssueProposed(ctx context.Context, reader model.Actor, key string) ([]refs.Target, map[refs.Target]refs.ExcerptedNode, error) {
@@ -445,8 +462,8 @@ func (s *Server) proposedNodes(r *http.Request, route string, targets []refs.Tar
 			node := resolved[target]
 			nodes[index].Node = node.Node
 			if node.Excerpt != nil {
-				nodes[index].Excerpt = &core.ProposedExcerptRead{GraphExcerpt: *node.Excerpt}
-				core.RegisterGraphText(trees, node.Node, node.Excerpt.BlockID, &nodes[index].Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
+				nodes[index].Excerpt = &ProposedExcerptRead{GraphExcerpt: *node.Excerpt}
+				graphkit.RegisterGraphText(trees, node.Node, node.Excerpt.BlockID, &nodes[index].Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
 			}
 		}
 	})
@@ -458,7 +475,7 @@ func (s *Server) proposedFootnotes(ctx context.Context, route string, targets []
 		return nil, nil
 	}
 	var keys []refs.Target
-	var texts map[refs.Target]core.DrawnText
+	var texts map[refs.Target]graphkit.DrawnText
 	for _, target := range targets {
 		node := resolved[target]
 		if node.Excerpt == nil || !strings.Contains(node.Excerpt.Text, "[^") {
@@ -469,16 +486,20 @@ func (s *Server) proposedFootnotes(ctx context.Context, route string, targets []
 			continue
 		}
 		if texts == nil {
-			texts = map[refs.Target]core.DrawnText{}
+			texts = map[refs.Target]graphkit.DrawnText{}
 		}
 		keys = append(keys, target)
-		texts[target] = core.DrawnText{Block: cutFrom, Text: node.Excerpt.Text}
+		texts[target] = graphkit.DrawnText{Block: cutFrom, Text: node.Excerpt.Text}
 	}
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	var documents core.FootnoteDocuments
-	called, _, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
+	var documents graphkit.FootnoteDocuments
+	called, _, err := graphkit.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
 	documents.WarnUnread(route)
 	return called, err
 }
+
+// written (writeNodeState, refuseDeletedStandingDocument), as the pointer route's write out of
+
+type ProposedExcerptRead graphkit.GraphExcerptRead

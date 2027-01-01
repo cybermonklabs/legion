@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -228,7 +227,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
-		rig.requireEndedByTheServer(t, records, 0, sqlstate.TransactionTimeout)
+		rig.requireEndedByTheServer(t, records, 0, store.TransactionTimeout)
 	})
 }
 
@@ -479,7 +478,8 @@ func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 func newLifetimeRigOn(t *testing.T, database *store.Store, serviceClock clock.Clock) *lifetimeRig {
 	t.Helper()
 	rig := &lifetimeRig{facts: requirePostgres18(t, database), database: database, server: openServerLog(t)}
-	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{Clock: serviceClock, NoCompactionQueue: true})
+	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{Clock: serviceClock})
+	rig.service.ShutCompactionQueueForTest()
 	rig.test = &taskProgressTest{taskProgressSeams: taskProgressSeams{afterTransaction: func(record taskProgressTransaction) {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()

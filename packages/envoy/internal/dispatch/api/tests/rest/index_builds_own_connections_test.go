@@ -28,7 +28,7 @@ import (
 // check starts once the build's lock watch has armed its second reading, which it arms only after
 // its first reading has ended on the connection it keeps. The shared pool then has one connection
 // free. The check reads through it and writes the overdue line of t_k, owed 7 hours. The owed and
-// the search index build take nothing of the shared pool, which holds 3 connections. A meaning graph
+// the search index build take nothing of the shared pool, which holds 5 connections. A meaning graph
 // build takes one there for its statement and one for its watch, and has a watch only in a pool of
 // 6 or more. Beside the watch, the graph pass sets one more timer, to read its builds' progress,
 // which comes long before the watch's.
@@ -42,12 +42,12 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 		setUp              func(t *testing.T, database *store.Store) (table string)
 		build              func(ctx context.Context, database *store.Store) error
 	}{
-		{"owed index build", 3, 0, 1, func(*testing.T, *store.Store) string { return "t" },
+		{"owed index build", 5, 0, 1, func(*testing.T, *store.Store) string { return "t" },
 			func(ctx context.Context, database *store.Store) error {
 				_, err := database.BuildOwedIndexes(ctx, nil, nil)
 				return err
 			}},
-		{"search index build", 3, 0, 1, func(t *testing.T, database *store.Store) string {
+		{"search index build", 5, 0, 1, func(t *testing.T, database *store.Store) string {
 			if _, err := database.Pool.Exec(context.Background(), "drop index search_items_kind_written_at"); err != nil {
 				t.Fatal(err)
 			}

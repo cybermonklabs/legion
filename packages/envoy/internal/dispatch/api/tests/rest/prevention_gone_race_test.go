@@ -104,6 +104,6 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Errorf("after the index pass marked %s gone, the risk %s is prevented by %v, a check no version holds "+
 			"(the append answered %d)", rig.OtherIssueCheck, risk.Address, held, appended.Code)
 	}
-	apitest.RequireRefusedNaming(t, "the append to "+rig.OtherIssueCheck+", a check the index pass marked gone", appended,
+	apitest.RequireRefused(t, appended,
 		http.StatusNotFound, "NOT_FOUND", rig.OtherIssueCheck, rig.Issue)
 }

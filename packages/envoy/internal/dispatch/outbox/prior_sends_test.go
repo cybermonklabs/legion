@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -94,11 +95,11 @@ func (s *laneScene) requireOneCoveredBatch(t *testing.T, since int, written []mo
 	t.Helper()
 	calls, _ := s.publisher.snapshot()
 	calls = calls[since:]
-	if len(calls) != 1 || len(calls[0].items) != 2*len(written) || calls[0].outcome.Err != nil || calls[0].outcome.Stored != len(calls[0].items) {
+	if len(calls) != 1 || len(calls[0].items) != len(written) || calls[0].outcome.Err != nil || calls[0].outcome.Stored != len(calls[0].items) {
 		t.Fatalf("batches %+v, want one covered batch of the %d events no process had sent", calls, len(written))
 	}
 	for index, item := range calls[0].items {
-		if want := fmt.Sprint(written[index/2].ID); item.SourceEventID != want {
+		if want := fmt.Sprint(written[index].ID); item.SourceEventID != want {
 			t.Fatalf("batch item %d is of event %s, want %s", index, item.SourceEventID, want)
 		}
 	}
@@ -112,8 +113,8 @@ func (s *laneScene) requireUnmarked(t *testing.T, written []model.Event) {
 			t.Fatalf("event %d has published_at %v, attempt_count %d and next_attempt_at %v, want it unmarked with nothing scheduled",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
 		}
-		if _, _, reached := eventState(t, s.database, event.ID); len(reached) != 0 {
-			t.Fatalf("event %d records %v reached, want nothing", event.ID, reached)
+		if len(row.destinations) != 0 {
+			t.Fatalf("event %d records %v reached, want nothing", event.ID, row.destinations)
 		}
 	}
 }
@@ -172,7 +173,7 @@ func TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {
 	if !run.end.failed {
 		t.Fatalf("the pass whose record was refused ended %+v, want it failed", run.end)
 	}
-	scene.requireCovered(t, 40)
+	scene.requireCovered(t, 20)
 	scene.requireUnmarked(t, written)
 	allow()
 	before := scene.mark()
@@ -318,8 +319,8 @@ func TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass(t *testing
 				t.Fatalf("the pass whose batch %s ended = %+v, want %+v", row.name, run.end, row.want)
 			}
 			calls, singles := scene.publisher.snapshot()
-			if len(calls) != 1 || len(calls[0].items) != 40 || calls[0].outcome.Sent != 1 || calls[0].outcome.Stored != 0 || len(singles) != 0 {
-				t.Fatalf("setup: the pass made batches %+v and %d single publishes, want one batch of 40 that handed NATS its first message alone", calls, len(singles))
+			if len(calls) != 1 || len(calls[0].items) != 20 || calls[0].outcome.Sent != 1 || calls[0].outcome.Stored != 0 || len(singles) != 0 {
+				t.Fatalf("setup: the pass made batches %+v and %d single publishes, want one batch of 20 that handed NATS its first message alone", calls, len(singles))
 			}
 			if row.want.fenced {
 				scene.requireUnmarked(t, written)
@@ -351,7 +352,7 @@ func TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane(t *testing.T) {
 	}
 	scene.scan(t).await(t)
 	written := scene.append(t, 20, 0, 0, 0)
-	answer := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
+	answer := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 20)
 	defer answer.Drop()
 	if _, err := stall.Exec(t.Context(), `lock table events in access exclusive mode`); err != nil {
 		t.Fatal(err)
@@ -389,7 +390,7 @@ func TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane(t *testing.T) {
 	answer.Release()
 	pings.Release()
 	run.await(t)
-	scene.requireCovered(t, 40)
+	scene.requireCovered(t, 20)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
 }
@@ -402,13 +403,13 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 			if new.published_at is not null then raise exception 'the record fails'; end if;
 			return new;
 		end $$;
-		create trigger refuse_mark before update on events for each row execute function refuse_mark();
+		create trigger refuse_mark before update on event_delivery_state for each row execute function refuse_mark();
 	`); err != nil {
 		t.Fatalf("make the records fail: %v", err)
 	}
 	return func() {
 		t.Helper()
-		if _, err := s.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on events`); err != nil {
+		if _, err := s.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on event_delivery_state`); err != nil {
 			t.Fatalf("let the records succeed: %v", err)
 		}
 	}
@@ -416,7 +417,7 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 
 func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{s.url})
+	client, err := envoybustest.Connect([]string{s.url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the successor's publisher: %v", err)
 	}
@@ -435,9 +436,9 @@ func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) 
 
 func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	allow := scene.refuseMarks(t)
-	held := scene.proxy.WithholdFrom(laneSubjects()[1], "lane-event-005-only")
+	held := scene.proxy.WithholdFrom(laneSubjects()[0], "lane-event-005-only")
 	defer held.Drop()
 	scene.outbox.holdClock = clocktest.New(time.Now().Add(time.Hour))
 	stopped := takeHold(t, scene.outbox)
@@ -470,7 +471,7 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	}
 	held.Release()
 	testwait.Receive(t, "the first holder's scan to return", late.done)
-	scene.requireCovered(t, 10)
+	scene.requireCovered(t, 5)
 	if !late.end.fenced {
 		t.Fatalf("the first holder's scan ended %+v, want it fenced by its record", late.end)
 	}
@@ -487,7 +488,7 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
-	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 20)
 	defer held.Drop()
 	first := takeHold(t, scene.outbox)
 	written := scene.append(t, 20, 0, 0, 0)
@@ -505,9 +506,9 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	if end := testwait.Receive(t, "the first take's scan", ended); !end.fenced {
 		t.Fatalf("the first take's scan ended %+v, want it fenced by its record", end)
 	}
-	scene.requireCovered(t, 40)
+	scene.requireCovered(t, 20)
 	scene.requireUnmarked(t, written)
-	scene.requireCounted(t, 40, 0)
+	scene.requireCounted(t, 20, 0)
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the second take's read of the events before it ended %q", end)
 	}
@@ -518,7 +519,7 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	scene.requireSentAlone(t, before, written)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
-	scene.requireCounted(t, 80, 20)
+	scene.requireCounted(t, 40, 20)
 }
 
 func TestARecordMarksNoEventAfterItsReadOfTheHold(t *testing.T) {
@@ -526,25 +527,26 @@ func TestARecordMarksNoEventAfterItsReadOfTheHold(t *testing.T) {
 	scene := newLaneScene(t)
 	hold := takeHold(t, scene.outbox)
 	event := scene.append(t, 1, 0, 0, 0)[0]
-	var ended time.Time
+	ended := false
+	var before *time.Time
+	reads := storetest.NewCommitBetweenReads("from duty_holds")
+	reads.Arm(func() {
+		lapseHold(t, scene.database, scene.outbox.instance)
+		before, ended = publishedAt(t, scene.database, event.ID), true
+	})
 	deps := scene.outbox.deps
 	deps.take = hold.TakeID()
-	deps.Store = tracedStore(t, scene.database, &afterFirstQuery{fragment: "from duty_holds", then: func() {
-		lapseHold(t, scene.database, scene.outbox.instance)
-		if err := scene.database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&ended); err != nil {
-			t.Fatalf("read when the hold ended: %v", err)
-		}
-	}})
+	deps.Store = tracedStore(t, scene.database, reads)
 	held, _, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, reached: laneSubjects(), batched: laneSubjects()}}, scene.outbox.instance, graphWrite{})
-	if err != nil || ended.IsZero() {
-		t.Fatalf("the record answered %v, and the hold ended behind its read at %v; want no error and a hold that ended", err, ended)
+	if err != nil || !ended {
+		t.Fatalf("the record answered %v, and the hold ended behind its read: %t; want no error and a hold that ended", err, ended)
 	}
 	marked := publishedAt(t, scene.database, event.ID)
 	if held != (marked != nil) {
 		t.Errorf("the record answered that it held the hold: %t, and the event was marked at %v; want it marked only under the hold", held, marked)
 	}
-	if marked != nil && !marked.Before(ended) {
-		t.Errorf("the event was marked at %s, after the hold had ended at %s", marked, ended)
+	if marked != nil && before == nil {
+		t.Errorf("the event was not marked as the hold ended behind the record's read of it, and is marked now")
 	}
 }
 
@@ -629,22 +631,15 @@ func (f *failingRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 	return ctx
 }
 
-func (*failingRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-type afterFirstQuery struct {
-	fragment string
-	then     func()
-	once     sync.Once
-}
-
-type followedQuery struct{}
-
-func (f *afterFirstQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, followedQuery{}, strings.Contains(data.SQL, f.fragment))
-}
-
-func (f *afterFirstQuery) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if followed, _ := ctx.Value(followedQuery{}).(bool); followed {
-		f.once.Do(f.then)
+func (f *failingRead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		ctx = f.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
 	}
+	return ctx
 }
+
+func (*failingRead) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*failingRead) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (*failingRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

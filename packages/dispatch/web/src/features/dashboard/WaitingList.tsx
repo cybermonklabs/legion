@@ -1,3 +1,4 @@
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   type FocusEvent,
   type ReactNode,
@@ -29,7 +30,7 @@ import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
-import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
+import { DETAILS_OR_PHONE_THREAD } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
@@ -83,7 +84,7 @@ function AskItem({
     if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
-    if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
+    if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
     setFocusedNode(undefined);
   };
   return (
@@ -102,7 +103,7 @@ function StaleItem({
   issue: IssueDetails;
 }): ReactNode {
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className={`flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`}>
       <span className={`text-sm font-medium ${pageInkText}`} {...pageChrome}>
         {document.id === issue.primary_artifact_id ? PRESET_NAMES.spec : PRESET_NAMES.verification}
       </span>

@@ -42,6 +42,7 @@ import {
   sql,
   sqlAt,
 } from "./psql";
+import { joinErrors, messageOf, tearDown } from "./teardown-errors";
 
 const execFileAsync = promisify(execFile);
 
@@ -461,22 +462,40 @@ async function startCluster(
       join(dir, "pg_ctl.log"),
       { env: server, killSignal: "SIGINT", signal }
     );
+    // `pg_ctl -D` reads the data directory's postmaster.pid, so the run keeps it while this is held.
     reapIfAbandoned(clusterKey(data), {
       awaits: starting.pid,
       commands: [stop],
+      keeps: data,
       needs: join(data, "postmaster.pid"),
       start: startTimeOf(starting.pid),
     });
     await starting.ended;
-    reapIfAbandoned(clusterKey(data), { commands: [stop] });
+    reapIfAbandoned(clusterKey(data), { commands: [stop], keeps: data });
   } catch (error) {
-    await execFileAsync(pgCtl, stopArgs).catch(() => {});
+    const stopFailure = await execFileAsync(pgCtl, stopArgs).then(
+      () => undefined,
+      (failure: unknown) =>
+        new Error(`the stop of ${what}, which did not start, failed: ${messageOf(failure)}`, {
+          cause: failure,
+        })
+    );
     if (signal?.aborted === true) killServersOf(data);
-    stopReaping(clusterKey(data));
-    if (signal?.aborted === true) throw interruptedBefore(`${what} took connections`, since);
-    throw new Error(
-      `The Dispatch e2e harness cannot start: ${what} did not start ` +
-        `(${join(dir, "postgres.log")}): ${error instanceof Error ? error.message : String(error)}`
+    // A server pg_ctl could not stop stays with the reaper, which stops it once this process ends.
+    if (stopFailure === undefined) stopReaping(clusterKey(data));
+    if (signal?.aborted === true) {
+      // An interrupted start ends as Interrupted (stackOf), so the stop's failure goes to stderr.
+      if (stopFailure !== undefined)
+        console.error(`e2e/harness-postgres.ts: ${stopFailure.message}`);
+      throw interruptedBefore(`${what} took connections`, since);
+    }
+    throw joinErrors(
+      new Error(
+        `The Dispatch e2e harness cannot start: ${what} did not start ` +
+          `(${join(dir, "postgres.log")}): ${messageOf(error)}`
+      ),
+      stopFailure === undefined ? [] : [stopFailure],
+      `${what} did not start`
     );
   } finally {
     waited();
@@ -529,8 +548,11 @@ async function startPrivateCluster(
     ]);
     return { socketDirectory: dir, url, stop };
   } catch (error) {
-    await stop();
-    throw new Error(`${what} did not start (${log}): ${error}`, { cause: error });
+    return await tearDown(
+      { error: new Error(`${what} did not start (${log}): ${error}`, { cause: error }) },
+      [[`the stop of ${what}, which did not start`, stop]],
+      `${what} did not start`
+    );
   }
 }
 
@@ -603,12 +625,12 @@ function binariesProvider(
     data: string,
     signal?: AbortSignal
   ): Promise<void> => {
-    const [extracted, built] = await Promise.allSettled([
-      untar(archive, data, signal),
-      stall?.built(),
-    ]);
-    if (extracted.status === "rejected") throw extracted.reason;
-    if (built.status === "rejected") throw built.reason;
+    const settled = await Promise.allSettled([untar(archive, data, signal), stall?.built()]);
+    const failures = settled.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : []
+    );
+    const [first, ...rest] = failures;
+    if (failures.length > 0) throw joinErrors(first, rest, `the extraction of ${archive}`);
   };
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
@@ -647,8 +669,11 @@ function binariesProvider(
         );
       }
     } catch (error) {
-      await stop().catch(() => {});
-      throw error;
+      return await tearDown(
+        { error },
+        [["the stop of the stacks' Postgres template, which was not made", stop]],
+        "the stacks' Postgres template was not made"
+      );
     }
     await stop().catch((error: unknown) => {
       throw new Error(
@@ -720,9 +745,20 @@ function binariesProvider(
               await seed(db.url, url, signal);
             }
           } catch (error) {
-            await db?.stop(true);
-            removeScratch();
-            throw error;
+            return await tearDown(
+              { error },
+              [
+                [
+                  `the stop of the ${databaseSource} PostgreSQL, which did not start`,
+                  async () => {
+                    await db?.stop(true);
+                    // Only after the stop: the reaper removes the data of a server left running.
+                    removeScratch();
+                  },
+                ],
+              ],
+              `stack ${index}'s ${databaseSource} PostgreSQL did not start`
+            );
           }
           const stopDatabase = db.stop;
           return {
@@ -760,8 +796,11 @@ function binariesProvider(
             );
           }
         } catch (error) {
-          await stop().catch(() => {});
-          throw error;
+          return await tearDown(
+            { error },
+            [[`the stop of ${what}, which did not start`, stop]],
+            what
+          );
         }
         return { socketDirectory: stackDir, url, stop };
       }),
@@ -1016,8 +1055,6 @@ export const restoreNotices: readonly RestoreNotice[] = [
   { channel: "dispatch_delivery_intents", payload: "''", tables: ["delivery_intents"] },
   { channel: "dispatch_delivery_settings", payload: "''", tables: ["delivery_settings"] },
   { channel: "dispatch_edit_notices", payload: "''", tables: ["document_edit_notices"] },
-  { channel: "dispatch_embeddings", payload: "''", tables: ["artifact_versions", "issues"] },
-  { channel: "dispatch_events", payload: "''", tables: ["events", "search_items_queue"] },
   { channel: "dispatch_excerpts_owed", payload: "''", tables: ["refs"] },
   { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },
   {

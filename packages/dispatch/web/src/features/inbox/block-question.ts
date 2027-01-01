@@ -1,8 +1,7 @@
+import type { ArtifactText } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
-
 import { api } from "../../api/client";
-import type { ArtifactText } from "../../api/types";
 import type { CitedBlock } from "./citation-label";
 
 export function blockQuestionMarkdown(
@@ -30,10 +29,16 @@ interface BlockQuestionAsk {
   readonly block_artifact?: { readonly id: string } | null;
 }
 
+export function blockQuestionKey(
+  artifactId: string | undefined
+): readonly [string, string | undefined, string] {
+  return ["artifact", artifactId, "text-with-blocks"];
+}
+
 interface BlockQuestionRead {
   enabled: boolean;
   queryFn: () => Promise<ArtifactText>;
-  queryKey: readonly [string, string | undefined, string];
+  queryKey: ReturnType<typeof blockQuestionKey>;
 }
 
 function blockQuestionRead(ask: BlockQuestionAsk): BlockQuestionRead {
@@ -41,7 +46,7 @@ function blockQuestionRead(ask: BlockQuestionAsk): BlockQuestionRead {
   return {
     enabled: artifactId !== undefined && ask.block_id != null,
     queryFn: () => api.getArtifactTextWithBlocks(artifactId ?? ""),
-    queryKey: ["artifact", artifactId, "text-with-blocks"],
+    queryKey: blockQuestionKey(artifactId),
   };
 }
 

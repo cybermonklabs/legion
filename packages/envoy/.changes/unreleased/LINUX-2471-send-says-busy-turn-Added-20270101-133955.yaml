@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  In an agent's live view, a Send that waits while the agent is busy in a turn says so on its own
+  line: "Sent to this session (Send), not yet accepted. The agent is busy in a turn". The reason
+  shows once the Send has waited 10 s while the live stream reports a running turn, so the Send that
+  starts a turn itself never reads as busy. It goes as soon as the turn ends or the stream is not
+  live. With no running turn an unaccepted Send gets its line at 30 s, as before. When the session
+  also reports that its record cannot be saved, that reason and its count show instead, at once. A
+  Send that failed, was withdrawn or is answered gives no reason.
+time: 2027-01-01T13:39:55Z
+custom:
+  Issue: LINUX-2471

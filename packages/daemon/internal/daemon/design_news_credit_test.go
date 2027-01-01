@@ -189,6 +189,11 @@ func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T)
 	r.wantTold("after the tester's task was sent, before its turn took it", pathRoot, record.AudienceHolder, 4, false)
 	r.startTurn(tester)
 	r.wantTold("after the tester's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
+	// The write that confirmed the task also queued a look at the news, which finds that the task told all of it.
+	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
+		t.Fatalf("design_changes rows after the tester took its task = %d, want the one look that the take queued", len(got))
+	}
+	r.wantTold("after the look that the take queued", pathRoot, record.AudienceHolder, 5, false)
 
 	endTurn(r.ctx, t, tester, token)
 	if pending := tester.Claim().Pending; pending != nil {
@@ -207,5 +212,8 @@ func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T)
 	r.sweepNews()
 	if got := r.held(ofKind(record.OutboxKindDesignChanges)); len(got) != 0 {
 		t.Fatalf("the sweep queued %d design_changes rows after the tester's turn ran, want none: nothing is news again", len(got))
+	}
+	if starts := r.held(startOf(pathRoot, claim.RoleTester, true)); len(starts) != 0 || len(conn.Prompts()) != 1 {
+		t.Fatalf("after its turn the tester has %d starts of news and %d prompts, want no start and the one prompt of its task", len(starts), len(conn.Prompts()))
 	}
 }

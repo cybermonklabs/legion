@@ -3,12 +3,14 @@
 # must fail: TestARecordWaitsForAnAnswerWhereItsDeliveryDoes
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -135,7 +135,7 @@
- 	recorded := visible.RecordedFacts{
- 		OriginFamily: visible.OriginFamily(facts.OriginFamily), Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),
- 		MentionedProjects: facts.Referenced, MentionErr: recordedError(facts.ReferencesUnread),
--		Unplaced: asks.Unplaced, Quote: asks.Quote, Results: asks.Results, ResultErr: recordedError(asks.ResultsUnread), Undelivered: asks.Undelivered,
-+		Unplaced: asks.Unplaced, Results: asks.Results, ResultErr: recordedError(asks.ResultsUnread), Undelivered: asks.Undelivered,
+@@ -119,5 +119,10 @@
+ 	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
+ 		return framePasses()
  	}
- 	if facts.PrivateRecord {
- 		recorded.Private = &visible.PrivateName{Err: recorded.ProjectErr}
++	if facts.Asks != nil {
++		asks := *facts.Asks
++		asks.Quote = false
++		facts.Asks = &asks
++	}
+ 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
+ }

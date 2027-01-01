@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
@@ -237,20 +237,35 @@ test.each([
   }
 );
 
-test("a member's kind that nobody confirmed says so, and what picking it again does", async () => {
+test("a member's kind that nobody confirmed says so, and its Retry sends the same change under the same key", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
-  const save = spyOn(api, "putMember").mockRejectedValue(new SendStoppedError());
+  const sent: { readonly key: string; readonly kind: string }[] = [];
+  const save = spyOn(api, "putMember").mockImplementation((email, input, { key, sent: told }) => {
+    told?.({ body: input, method: "PUT", path: `/api/v2/members/${encodeURIComponent(email)}` });
+    sent.push({ key, kind: input.member_kind });
+    return sent.length === 1
+      ? Promise.reject(new SendStoppedError())
+      : Promise.resolve({ email, member_kind: input.member_kind });
+  });
   answerOneMember();
   try {
     renderPage();
     const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
     await pickIn(user, () => kind, "Limited member");
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Dispatch has not confirmed the member change: it may have been saved. Picking a kind again " +
-        "is a new write, so check first that nobody has made a newer change."
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(
+      "Dispatch has not confirmed the member change: it may have been saved. Retry sends it " +
+        "again. If you retry within 24 hours of the first try, Dispatch makes this change only " +
+        "once. After 24 hours, a Retry is a new write, so check first that nobody has made a " +
+        "newer change."
     );
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    const [first] = sent;
+    expect(first?.kind).toBe("restricted");
+    expect(sent).toEqual([first, first]);
   } finally {
     cleanup();
     save.mockRestore();
@@ -355,26 +370,30 @@ test("the Members pager keeps focus while loading an unread page", async () => {
   }
 });
 
-test("a Members pager whose page could not be read again says so on both its steps until Retry reads it", async () => {
+test("a Members pager whose page could not be read again says so on both its steps, offers no Retry while Dispatch refuses, and Retry reads it", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   let member = { email: "first@example.com", member_kind: "full" };
-  let broken = false;
+  let broken: 400 | 503 | undefined;
   answerRequests(
     http.get("/api/v2/members", () =>
-      broken
-        ? Response.json({ code: "INVALID", error: "the members are out of reach" }, { status: 400 })
+      broken !== undefined
+        ? Response.json(
+            { code: "UNAVAILABLE", error: "the members are out of reach" },
+            { status: broken }
+          )
         : Response.json({ items: [member], total: 101, offset: 0, limit: 100 })
     ),
     http.put("/api/v2/members/:email", () => {
-      broken = true;
+      broken = 400;
       member = { ...member, member_kind: "restricted" };
       return Response.json(member);
     })
   );
   try {
-    renderPage();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage(queryClient);
     const kind = await screen.findByRole("combobox", { name: `Member kind for ${member.email}` });
     await pickIn(user, () => kind, "Limited member");
     const words = "the members are out of reach";
@@ -388,8 +407,12 @@ test("a Members pager whose page could not be read again says so on both its ste
       expect(step).toHaveAccessibleDescription(words);
     }
 
-    broken = false;
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    broken = 503;
+    await act(() => queryClient.refetchQueries({ queryKey: ["members"] }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    broken = undefined;
+    await user.click(retry);
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(steps[0]).toHaveAccessibleDescription("This is the first page.");
     expect(steps[1]).not.toHaveAttribute("aria-disabled");

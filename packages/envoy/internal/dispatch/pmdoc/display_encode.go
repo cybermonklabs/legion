@@ -1,13 +1,7 @@
 package pmdoc
 
 func (n *Node) toDisplayJSON() *jsonNode {
-	return n.toDisplayJSONWithWork(nil)
-}
-
-func (n *Node) toDisplayJSONWithWork(work *displayJSONWork) *jsonNode {
-	if work != nil {
-		work.nodes++
-	}
+	countDisplayNode()
 	j := &jsonNode{Type: n.Type, Attrs: jsonSafeAttrs(n.Attrs.asMap(n.Type, true)), Text: n.Text}
 	if len(n.Marks) > 0 {
 		j.Marks = make([]jsonMark, len(n.Marks))
@@ -18,7 +12,7 @@ func (n *Node) toDisplayJSONWithWork(work *displayJSONWork) *jsonNode {
 	if len(n.Children) > 0 {
 		j.Content = make([]*jsonNode, len(n.Children))
 		for index, child := range n.Children {
-			j.Content[index] = child.toDisplayJSONWithWork(work)
+			j.Content[index] = child.toDisplayJSON()
 		}
 	}
 	return j

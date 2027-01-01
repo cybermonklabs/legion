@@ -1,5 +1,15 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import {
+  type Artifact,
+  type Comment,
+  type Decision,
+  type DisplayTree,
+  ID_AMBIGUOUS,
+  type IDCandidate,
+  type IssueDecisions,
+  type IssueDetails,
+  type MessageRead,
+} from "@legion/contracts";
 import { armListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
@@ -53,16 +63,6 @@ import {
   issueStepsQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
-import type {
-  Artifact,
-  Comment,
-  Decision,
-  DisplayTree,
-  IDCandidate,
-  IssueDecisions,
-  IssueDetails,
-  MessageRead,
-} from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
@@ -82,7 +82,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { focusPageMain } from "../shell/roving";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
   DetailsDrawerPane,
@@ -7848,6 +7848,34 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
   tree.redraw(thread([theirs, mine]));
   await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
   expect(rowsFor(container, "comment-2")).toHaveLength(1);
+  expect(tree.writer()?.landing).toBeUndefined();
+});
+
+test("a write that lands after a live update drew its row gives that row the focus at once", async () => {
+  setViewport(1440);
+  const comment = (id: string) =>
+    node({ author: { id: "alice", kind: "user" }, id, text: id, type: "comment" });
+  const root = node({
+    children: [comment("comment-1"), comment("comment-2")],
+    id: KEY,
+    type: "issue",
+  });
+  const tree = renderPageTree(root, "alice");
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  tree.redraw({
+    ...root,
+    children: [...root.children, comment("comment-3"), comment("comment-4")],
+  });
+  await act(async () =>
+    tree.writer()?.land({
+      made: "comment-3",
+      to: "newest",
+      under: undefined,
+    })
+  );
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
   expect(tree.writer()?.landing).toBeUndefined();
 });
 

@@ -344,7 +344,7 @@ test("rule 9: a gap that was put off comes again after its five seconds, though 
   expect(gaps()).toBe(2);
 });
 
-test("rule 9: so it does where the copies around it are put off and have to be read again", () => {
+test("GP11 and rule 9: so it does where the copies around it are put off and have to be read again", () => {
   const rig = new Rig().start().answer("mail", page([copy(5)]));
   reconnect(rig).answer("mail", page([copy(3), copy(5)], 5n, { gaps: [gap()] }));
   rig.word("m3", "not-now");

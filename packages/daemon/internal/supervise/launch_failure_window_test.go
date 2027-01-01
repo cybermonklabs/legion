@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -56,11 +56,11 @@ func wantWaitingOutTheHour(h *harness, starts int, until time.Time) {
 	}
 }
 
-func TestAnArchitectRetriesPastTheLaunchFailureLimitUntilAStopEndsIt(t *testing.T) {
+func TestLaunchFailuresExhaustAWorkerWhileArchitectsContinueUntilStopped(t *testing.T) {
 	t.Parallel()
 	child := rootClaim()
 	child.Token, child.Issue = "legion-legion-legion-209-architect", "LEGION-209"
-	for name, c := range map[string]Claim{"a root architect": rootClaim(), "a child architect": child} {
+	for name, c := range map[string]Claim{"a root architect": rootClaim(), "a child architect": child, "a worker": queuedClaim()} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := windowHarnessOf(t, c, true)
@@ -73,6 +73,12 @@ func TestAnArchitectRetriesPastTheLaunchFailureLimitUntilAStopEndsIt(t *testing.
 			}
 			failedAt = append(failedAt, h.clock.Now())
 			h.observe(runtime.Gone)
+			if c.Role != claim.RoleArchitect {
+				h.advance(3 * time.Hour)
+				h.wantStarts(h.token, failureLimit)
+				h.wantState(StateExhausted)
+				return
+			}
 			wantWaitingOutTheHour(h, failureLimit, failedAt[0].Add(time.Hour))
 
 			h.advance(failedAt[0].Add(time.Hour).Sub(h.clock.Now()))
@@ -86,54 +92,6 @@ func TestAnArchitectRetriesPastTheLaunchFailureLimitUntilAStopEndsIt(t *testing.
 			h.wantStarts(h.token, failureLimit+1)
 			if got := h.claim().State; IsGone(got) || got == StateLaunching {
 				t.Fatalf("the stopped architect is %s, want it neither ended nor launching", got)
-			}
-		})
-	}
-}
-
-func TestAnArchitectsIssueIsToldEachTimeItsFailedLaunchesReachTheLimit(t *testing.T) {
-	t.Parallel()
-	const limit = 3
-	for name, tc := range map[string]struct {
-		c    Claim
-		want []int
-	}{
-		"an architect": {rootClaim(), []int{limit, 2 * limit}},
-		"a worker":     {queuedClaim(), nil},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			h := newBareHarness(t)
-			h.pace = pacedDeps(wakeRate)
-			h.pace(&h.deps)
-			h.deps.Limits.LaunchFailures = limit
-			var told []int
-			h.deps.ArchitectLaunchesFailing = func(c Claim) {
-				if stored := h.store.load(c.Token); stored.Budgets.LaunchFailures != c.Budgets.LaunchFailures {
-					t.Errorf("told at %d failed launches while the store holds %d: the issue is told only after the claim's write",
-						c.Budgets.LaunchFailures, stored.Budgets.LaunchFailures)
-				}
-				told = append(told, c.Budgets.LaunchFailures)
-			}
-			h.token = tc.c.Token
-			if _, err := h.store.PutClaim(h.ctx, tc.c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(tc.c)
-			h.launch()
-			for failures := 1; failures <= 2*limit && !IsGone(h.claim().State); failures++ {
-				h.observe(runtime.Gone)
-				if wake := h.m.View().WakeWaiting; wake != nil && wake.Kind == WakeLaunchHeld {
-					h.advance(wake.At.Sub(h.clock.Now()))
-					continue
-				}
-				h.advance(wakeInterval + wakePart)
-			}
-			if !slices.Equal(told, tc.want) {
-				t.Fatalf("the issue was told at %v failed launches, want %v", told, tc.want)
-			}
-			if tc.want == nil {
-				h.wantState(StateExhausted)
 			}
 		})
 	}

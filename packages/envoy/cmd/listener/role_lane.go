@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -29,9 +30,11 @@ type roleForward struct {
 	item        contracts.Envelope
 	sessionID   string
 	holderEpoch uint64
+	attempt     dedupe.Attempt
 	resolvedAt  time.Time
 	origin      string
 	frame       copyrules.StoredFrame
+	sequence    uint64
 }
 
 type roleForwarder struct {
@@ -95,7 +98,7 @@ func (f *roleForwarder) publish(sessionID string) {
 		f.queues[sessionID] = queue[1:]
 		f.mu.Unlock()
 
-		if roles.ResolutionTooOld(forward.resolvedAt, f.cfg.now()) {
+		if roles.ResolutionTooOld(forward.resolvedAt, f.cfg.now()) || !f.cfg.sides.of(roleframe.RoleOf(forward.item)).listener() {
 			refreshed, ok := refreshStaleRoleForward(f.cfg, forward)
 			if !ok {
 				f.release()
@@ -106,7 +109,7 @@ func (f *roleForwarder) publish(sessionID string) {
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
 		item, keep := forward.forwarded(), bus.ForwardKeep(forward.origin, bus.Keep{})
 		keep.OriginDropped = originDropReport(f.cfg, originCopyLane, forward.origin)
-		wait, err := f.cfg.forwardRole(context.Background(), subject, item, forward.msgID(subject), listenerLaneForwardTimeout, keep)
+		wait, err := f.cfg.forwardRole(context.Background(), subject, item, forward.storedAs(keep, item, forward.msgID(subject)), listenerLaneForwardTimeout, keep)
 		if originCopyTooLarge(err) {
 			go f.endTooLarge(forward, err)
 			continue
@@ -117,17 +120,21 @@ func (f *roleForwarder) publish(sessionID string) {
 		}
 		go func() {
 			ack, err := wait()
-			err = lateForwardFailure(f.cfg, forward, err)
-			finishRoleForward(f.cfg, forward, err)
-			if err == nil {
-				recordLaneForward(f.cfg, forward, item, ack)
+			if err = lateForwardFailure(f.cfg, forward, err); err != nil {
+				f.finish(forward, err)
+				return
 			}
+			var recorded []dedupe.Forward
+			if forward.attempt.Verdict == dedupe.Proceed {
+				recorded = laneForwardRecord(f.cfg, forward, item, ack)
+			}
+			finishRoleForward(f.cfg, forward, nil, recorded)
 			f.release()
 		}()
 	}
 }
 
-func recordLaneForward(cfg listenerDeliveryHandlerConfig, forward roleForward, forwarded contracts.Envelope, ack bus.StoredAck) {
+func laneForwardRecord(cfg listenerDeliveryHandlerConfig, forward roleForward, forwarded contracts.Envelope, ack bus.StoredAck) []dedupe.Forward {
 	if ack.Duplicate && !publisherNamesMessage(forward.item) {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleForwardTimeout)
 		defer cancel()
@@ -138,11 +145,11 @@ func recordLaneForward(cfg listenerDeliveryHandlerConfig, forward roleForward, f
 				slog.String("session_id", forward.sessionID),
 				slog.Uint64("sequence", ack.Sequence),
 				slog.String("error", err.Error()))
-			return
+			return nil
 		}
 		forwarded = held
 	}
-	recordForwarded(cfg, forward.sessionID, forward.item, forwarded, ack.Sequence)
+	return forwardRecord(forward.sessionID, forward.item, forwarded, ack.Sequence)
 }
 
 func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, err error) error {
@@ -155,13 +162,13 @@ func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, 
 
 func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward) (roleForward, bool) {
 	item := forward.item
-	cfg.attemptCache.Clear(bus.MsgIDKey(item), forward.sessionID)
+	clearLedgerAttempt(cfg, item, forward.attempt)
 	cfg.logger.LogEvent(slog.LevelInfo, "listener role forward resolves its role's holder again: its resolution is too old to forward on",
 		slog.String("event_id", item.EventID),
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item, forward.frame)
+	return resolveRoleForward(cfg, deliveryMessage{mode: coreDelivery}, item, forward.frame, forward.sequence)
 }
 
 func (f *roleForwarder) release() {
@@ -169,15 +176,24 @@ func (f *roleForwarder) release() {
 	f.pending.Done()
 }
 
+// finish keeps a message whose role left the listener after its holder was resolved: nobody sends it again, since it
+// came over core NATS.
 func (f *roleForwarder) finish(forward roleForward, err error) {
-	finishRoleForward(f.cfg, forward, err)
-	f.release()
+	defer f.release()
+	if away, ok := awayOf(err); ok {
+		clearLedgerAttempt(f.cfg, forward.item, forward.attempt)
+		f.cfg.noteLaneMessageElsewhere(away.role, forward.item)
+		if keepRoleLaneMessage(f.cfg, away.role, forward.item, forward.origin, forward.sequence, roleClaimUnread, "") {
+			return
+		}
+	}
+	finishRoleForward(f.cfg, forward, err, nil)
 }
 
 func (f *roleForwarder) endTooLarge(forward roleForward, err error) {
-	f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
+	clearLedgerAttempt(f.cfg, forward.item, forward.attempt)
 	role, _ := roleframe.RoleOfTopic(forward.item.Topic)
-	endLaneMessage(f.cfg, role, forward.origin, forward.item, err)
+	endLaneMessage(f.cfg, role, forward.origin, forward.sequence, forward.item, err)
 	f.release()
 }
 
@@ -189,10 +205,18 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 	return f.pending.wait(ctx)
 }
 
-func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
+func startRoleForward(client *bus.Client, clk clock.Timeouts, serves func(role string) error) roleForwardStart {
+	start := func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (*bus.PendingForward, error) {
+		if role := roleframe.RoleOf(item); role != "" {
+			if err := serves(role); err != nil {
+				return nil, err
+			}
+		}
+		return client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
+	}
 	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		ctx, cancel := clock.WithShownTimeout(clk, context.WithoutCancel(ctx), timeout)
-		forward, err := client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
+		forward, err := start(ctx, subject, item, msgID, keep)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -202,7 +226,7 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 				if forward == nil {
 					var err error
-					if forward, err = client.StartRequestStoredWithin(ctx, subject, item, msgID, keep); err != nil {
+					if forward, err = start(ctx, subject, item, msgID, keep); err != nil {
 						return bus.StoredAck{}, err
 					}
 				}

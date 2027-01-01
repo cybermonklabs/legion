@@ -10,6 +10,7 @@ import (
 	"math"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -48,19 +50,90 @@ func pasteParagraph(txn *crdt.Transaction, text string) *crdt.YXmlText {
 	return run
 }
 
-func alternateRows(writers, n int) [][]byte {
+func alternateRows(writers, n int) [][]byte { return deletedRows(writers, n, 2) }
+
+func deletedRows(writers, n, every int) [][]byte {
 	rows := make([][]byte, 0, 2*writers)
 	for range writers {
 		doc := crdt.New()
 		insert := docspeer.Transact(doc, func(txn *crdt.Transaction) { pasteParagraph(txn, strings.Repeat("ab", n/2)) })
 		deletes := binary.AppendUvarint([]byte{0, 1}, uint64(doc.ClientID()))
-		deletes = binary.AppendUvarint(deletes, uint64(n/2))
-		for at := 1; at < n; at += 2 {
+		deletes = binary.AppendUvarint(deletes, uint64(n/every))
+		for at := every - 1; at < n; at += every {
 			deletes = append(binary.AppendUvarint(deletes, uint64(2+at)), 1)
 		}
 		rows = append(rows, insert, deletes)
 	}
 	return rows
+}
+
+func cutList(n, at int) [][]byte {
+	doc := crdt.New()
+	list := doc.GetArray(marksMapName)
+	insert := docspeer.Transact(doc, func(txn *crdt.Transaction) { list.Insert(txn, 0, make([]any, n)) })
+	return [][]byte{insert, docspeer.Transact(doc, func(txn *crdt.Transaction) { list.Delete(txn, at, 1) })}
+}
+
+func deletionsAlone(n int) []byte {
+	deletes := binary.AppendUvarint([]byte{0}, uint64(n))
+	for client := range n {
+		deletes = append(binary.AppendUvarint(deletes, uint64(1<<30+client)), 1, 0, 1)
+	}
+	return deletes
+}
+
+func mergedRow(t *testing.T, rows [][]byte) [][]byte {
+	t.Helper()
+	merged, err := mergeUpdates(rows)
+	if err != nil {
+		t.Fatalf("merge the rows of a document: %v", err)
+	}
+	return [][]byte{merged}
+}
+
+func interleavedRow(t *testing.T, n int) [][]byte {
+	t.Helper()
+	first := crdt.New()
+	rows := [][]byte{docspeer.Transact(first, func(txn *crdt.Transaction) { pasteParagraph(txn, strings.Repeat("a", n)) })}
+	second := first.Clone(crdt.WithClientID(first.ClientID() + 1))
+	run := documentTexts(second)[0]
+	rows = append(rows, docspeer.Transact(second, func(txn *crdt.Transaction) {
+		for index := n - 1; index > 0; index-- {
+			run.Insert(txn, index, "b", nil)
+		}
+	}))
+	return mergedRow(t, rows)
+}
+
+func elementsRow(elements int, write func(txn *crdt.Transaction, paragraph *crdt.YXmlElement, index int)) [][]byte {
+	return [][]byte{docspeer.Transact(crdt.New(), func(txn *crdt.Transaction) {
+		for index := range elements {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+			write(txn, paragraph, index)
+		}
+	})}
+}
+
+func attributeRow(elements int, value func(int) any) [][]byte {
+	return elementsRow(elements, func(txn *crdt.Transaction, paragraph *crdt.YXmlElement, index int) {
+		paragraph.SetAttributeValue(txn, "blockId", value(index))
+	})
+}
+
+func paragraphOfAWord(txn *crdt.Transaction, paragraph *crdt.YXmlElement, index int) {
+	paragraph.SetAttributeValue(txn, "blockId", fmt.Sprintf("block-%08d", index))
+	run := crdt.NewYXmlText()
+	paragraph.InsertText(txn, 0, run)
+	run.Insert(txn, 0, "A short line of prose.", nil)
+}
+
+func smallObjects(int) any {
+	objects := make([]any, 1_000)
+	for index := range objects {
+		objects[index] = map[string]any{"a": nil}
+	}
+	return objects
 }
 
 func openQuietPage(t *testing.T, serverURL, id string) *gws.Conn {
@@ -128,15 +201,29 @@ func TestDocumentsThatOpenTogetherStayWithinTheLimit(t *testing.T) {
 
 const processHoldsAtMost = 1 << 20
 
+// A close makes the last page leave, and a last page that leaves settles the document. That settlement
+// loads the document again, into a room that these tests keep open for an hour. So the document is
+// settled first, in the way that a leaving page does it.
+func closeSettledRoom(t *testing.T, service *Service, id string) {
+	t.Helper()
+	testwait.Until(t, "the document to owe no settlement", func() (string, bool) {
+		service.settleLastPeer(context.Background(), id)
+		underway := settlementUnderway(service, id)
+		return fmt.Sprintf("settlement underway %t", underway), !underway
+	})
+	closeDocumentRoom(t, service, id)
+}
+
 func openAndCloseFirstDocument(t *testing.T, service *Service, serverURL, id string) {
 	t.Helper()
+	service.srv.OnLastPeer = nil
 	before := heldHeap(service)
 	openQuietPage(t, serverURL, id)
 	writeAsPage(t, service, serverURL, id, func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000) })
 	waitForLandedAppends(t, service, id)
 	foldAgedRows(t, service, id)
 	rereadRooms(t, service)
-	closeDocumentRoom(t, service, id)
+	closeSettledRoom(t, service, id)
 	held := heldHeap(service) - before
 	t.Logf("CHARGE|%s|the first document closed|heap %d", t.Name(), held)
 	if held > processHoldsAtMost {
@@ -190,7 +277,16 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		}, ""},
 		{"500,000 characters, every other one deleted", func() [][]byte { return alternateRows(1, 500_000) }, ""},
 		{"150 writers of 126 characters each, every other one deleted", func() [][]byte { return alternateRows(150, 126) }, ""},
+		{"20,000 writers of 4 characters each, every other one deleted", func() [][]byte { return mergedRow(t, alternateRows(20_000, 4)) }, ""},
+		{"40,000 characters, each one an item of its own", func() [][]byte { return interleavedRow(t, 20_000) }, ""},
+		{"10,000 elements of one attribute each", func() [][]byte { return attributeRow(10_000, func(index int) any { return fmt.Sprint(index) }) }, ""},
+		{"100,000 elements of one attribute each", func() [][]byte { return attributeRow(100_000, func(index int) any { return fmt.Sprint(index) }) }, ""},
+		{"100,000 empty elements", func() [][]byte { return elementsRow(100_000, func(*crdt.Transaction, *crdt.YXmlElement, int) {}) }, ""},
+		{"20,000 short paragraphs", func() [][]byte { return elementsRow(20_000, paragraphOfAWord) }, ""},
+		{"100,000 objects of one name each", func() [][]byte { return attributeRow(100, smallObjects) }, ""},
+		{"1 MB of edits from many sessions", func() [][]byte { return [][]byte{editedHistory(t, 1_000_000)} }, ""},
 		{"an empty document", func() [][]byte { return markdownRows(t, "") }, ""},
+		{"an empty document and 100,000 deletions", func() [][]byte { return append(markdownRows(t, ""), deletionsAlone(100_000)) }, ""},
 		{"a document whose history was replaced, with 115,000 earlier clients", func() [][]byte { return markdownRows(t, "") }, retiredClientRows},
 		{"a document that refuses 115,000 clients", func() [][]byte { return markdownRows(t, "") }, refusedClientRows},
 	} {
@@ -210,13 +306,23 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			service.roomSlots.limit = 2*reserved + firstOpensToSettle
 			before := heldHeap(service)
 			openQuietPage(t, server.URL, id)
-			if charge := chargeCoversHeap(t, service, id, "after its load", before); charge > reserved {
-				t.Errorf("the load raised the charge from %d to %d", reserved, charge)
+			loaded := chargeCoversHeap(t, service, id, "after its load", before)
+			if held := heldHeap(service) - before; held > reserved {
+				t.Errorf("the loaded document holds %d bytes of heap and was charged %d before its load, want at least what it holds", held, reserved)
 			}
 			editOnServer(t, service, id)
-			chargeCoversHeap(t, service, id, "after an edit", before)
+			edited := chargeCoversHeap(t, service, id, "after an edit", before)
+			if _, _, err := service.readDocumentMode(context.Background(), id, readRendered); err != nil {
+				t.Logf("read the document as an agent does: %v", err)
+			}
+			if read := chargeCoversHeap(t, service, id, "after an agent's read", before); read-edited > 2*(edited-loaded) {
+				editOnServer(t, service, id)
+				if charge := chargeCoversHeap(t, service, id, "after an edit that drops the read", before); charge >= read {
+					t.Errorf("an edit that drops an agent's read leaves the charge at %d, want less than the %d with the read", charge, read)
+				}
+			}
 			if shape.clients != "" {
-				closeDocumentRoom(t, service, id)
+				closeSettledRoom(t, service, id)
 				closedDocumentLeavesNothing(t, service, before)
 			}
 		})
@@ -270,6 +376,57 @@ func TestTheChargeOfAFoldedDocumentCoversItsHeap(t *testing.T) {
 }
 
 //nolint:paralleltest // it reads the heap of the whole process.
+func TestTheChargeCoversDeletionsThatSplitALoadedPiece(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		rows           func() [][]byte
+		deletionsFirst bool
+	}{
+		{"4 texts of 16,000 characters, every other one deleted", func() [][]byte { return deletedRows(4, 16_000, 2) }, false},
+		{"a text of 1,000,000 characters, one of each 15,000 deleted", func() [][]byte { return deletedRows(1, 1_000_000, 15_000) }, false},
+		{"a text of 100,000 characters that comes after the deletion of every other one", func() [][]byte { return deletedRows(1, 100_000, 2) }, true},
+		{"a list of 1,000,000 values, one of them deleted", func() [][]byte { return cutList(1_000_000, 300_000) }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			service, server := newTestServiceInstance(t, database)
+			service.srv.RoomIdleTimeout = time.Hour
+			ids := createDocuments(t, database, 2)
+			openAndCloseFirstDocument(t, service, server.URL, ids[0])
+			id := ids[1]
+			var stored, sent [][]byte
+			for pair := range slices.Chunk(test.rows(), 2) {
+				if test.deletionsFirst {
+					slices.Reverse(pair)
+				}
+				stored, sent = append(stored, pair[0]), append(sent, pair[1])
+			}
+			storeRows(t, database, id, append(markdownRows(t, ""), mergedRow(t, stored)...))
+			before := heldHeap(service)
+			openQuietPage(t, server.URL, id)
+			writeAsPage(t, service, server.URL, id, func(t *testing.T, page *docstest.Peer) {
+				for index, update := range sent {
+					if err := crdt.ApplyUpdateV1(page.Doc, update, nil); err != nil {
+						t.Fatalf("apply update %d: %v", index, err)
+					}
+					if err := page.Write(ygsync.EncodeUpdate(update)); err != nil {
+						t.Fatalf("send update %d: %v", index, err)
+					}
+				}
+			})
+			chargeCoversHeap(t, service, id, "with its deletions", before)
+			if _, _, err := service.readDocumentMode(context.Background(), id, readRendered); err != nil {
+				t.Fatalf("read the document as an agent does: %v", err)
+			}
+			chargeCoversHeap(t, service, id, "after an agent's read", before)
+			foldAgedRows(t, service, id)
+			rereadRooms(t, service)
+			chargeCoversHeap(t, service, id, "folded", before)
+		})
+	}
+}
+
+//nolint:paralleltest // it reads the heap of the whole process.
 func TestTheChargeCoversPastesThatArriveInOneRelay(t *testing.T) {
 	database := storetest.Open(t)
 	here, hereServer := newTestServiceInstance(t, database)
@@ -293,11 +450,44 @@ func TestTheChargeCoversPastesThatArriveInOneRelay(t *testing.T) {
 		t.Fatalf("the relay left the document at %v, want %v", held, written)
 	}
 	foldAgedRows(t, there, id)
-	closeDocumentRoom(t, there, id)
+	closeSettledRoom(t, there, id)
 	rereadRooms(t, here)
 	chargeCoversHeap(t, here, id, "folded", before)
 	if here.srv.GetDoc(id) != live {
 		t.Error("the document closed, want it open throughout")
+	}
+}
+
+//nolint:paralleltest // it reads the heap of the whole process.
+func TestWhatOneKeptDocumentTakes(t *testing.T) {
+	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	paragraph := strings.TrimSpace(strings.Repeat("A sentence of the prose that agents and people write in a specification here. ", 6)) + "\n\n"
+	for _, size := range []int{30 << 10, 100 << 10, 1 << 20} {
+		t.Run(fmt.Sprintf("%d KiB", size>>10), func(t *testing.T) {
+			database := storetest.Open(t)
+			service, _ := newIdleClockService(t, database)
+			id := createDocuments(t, database, 1)[0]
+			storeRows(t, database, id, markdownRows(t, strings.Repeat(paragraph, size/len(paragraph))))
+			before := heldHeap(service)
+			openByRead(t, service, id)
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "An agent's edit."}}
+				if _, err := service.ApplyOps(ctx, id, ops, agent, nil); err != nil {
+					return err
+				}
+				_, err := service.SnapshotVersion(ctx, id, agent)
+				return err
+			}); err != nil {
+				t.Fatalf("edit the document: %v", err)
+			}
+			settleCurrentGeneration(t, service, id)
+			held, charge := heldHeap(service)-before, chargeOf(service, id)
+			requireOpen(t, service, id, "after an agent's edit and its save")
+			t.Logf("KEPT|%d KiB of text|stored %d|heap %d|charged %d", size>>10, storedBytes(t, service, id), held, charge)
+			if held > charge {
+				t.Errorf("the document holds %d bytes of heap and is charged %d, want at least what it holds", held, charge)
+			}
+		})
 	}
 }
 

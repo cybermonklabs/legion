@@ -10,5 +10,5 @@
 -    "notifications.envoy.github_rate.>",
 +
      "$KV.envoy_presence.>",
-     "$KV.envoy_waiting_items.>",
-     "$KV.envoy_private_projects.>",
+     "$KV.envoy_private_projects.>"
+   ],

@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,7 +33,7 @@ func TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked(t *testing
 			apitest.SeedExec(t, database, "the key", apitest.KeyedBookkeepingSeed, key)
 			var running atomic.Bool
 			running.Store(true)
-			keyed := store.WithBeforeCommit(ctx, api.MarkRequestKeyCommittedForTest(testserver.ReadSeededRequestKeyClaim(t, database, "alice", key, 1), &running, func() string { return "" }))
+			keyed := store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommittedForTest(testserver.ReadSeededRequestKeyClaim(t, database, "alice", key, 1), &running, func() string { return "" }))
 			storetest.DropTextTreePartition(t, database, version)
 			if leftover != "" {
 				apitest.SeedExec(t, database, "a table that holds the partition's name", leftover)

@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && testhooks
 
 package main
 
@@ -15,7 +15,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -612,9 +613,9 @@ func unreadableConversationRetractions(t *testing.T, rig *e2eRig, servers [2]*e2
 			token := "unreadable-rows-conversation-retractions-" + e2eRandom(t)
 			rig.broker.Says(token, ciphertoken.Introspection{
 				Active: true, Session: unreadablePersonSession, Person: e2ePerson,
-				ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
+				ProjectScope: cipheroauth.ProjectScopePerson, Scope: "dispatch.write",
 				ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-				ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
+				ClientID: cipheroauth.ExchangeClientID, Thumbprint: rig.agent.JKT(),
 			})
 			caller := unreadableCaller{name: "person-broker", headers: func(t *testing.T, method, path string) http.Header {
 				return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
@@ -643,7 +644,7 @@ func unreadableConversationRetractions(t *testing.T, rig *e2eRig, servers [2]*e2
 				}](t, identity)
 				t.Logf("conversation-retractions identity side=%d member_kind=%s body=%s", index, member, identity.body)
 				if me.Kind != "agent" || me.Person != e2ePerson || me.Session == nil || *me.Session != unreadablePersonSession ||
-					me.Project != nil || me.ProjectScope == nil || *me.ProjectScope != ciphertoken.ProjectScopePerson ||
+					me.Project != nil || me.ProjectScope == nil || *me.ProjectScope != cipheroauth.ProjectScopePerson ||
 					me.Member != member || len(me.Scopes) != 1 || me.Scopes[0] != "person" {
 					t.Fatalf("side %d did not resolve the original person-broker credential class: %s", index, identity.body)
 				}

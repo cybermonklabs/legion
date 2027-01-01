@@ -81,6 +81,50 @@ test("rule 14: a second heartbeat answer changes neither presence nor session ma
   bench.mail.crash();
 });
 
+test.each([
+  { when: "while no newer one is out", isNewerOut: false, reads: 1 },
+  { when: "after a newer one went out", isNewerOut: true, reads: 0 },
+])(
+  "rule 14: the late mail part of a heartbeat $when asks for $reads read",
+  async ({ isNewerOut, reads }) => {
+    const bench = new Bench();
+    bench.start();
+    await bench.run(100);
+    bench.service.plan("heartbeat", { answer: "lost" }, { answer: "lost" });
+    const before = bench.calls("heartbeat").length;
+    await bench.run(89_910 + (isNewerOut ? 1_100 : 500));
+    expect(bench.calls("heartbeat")).toHaveLength(before + (isNewerOut ? 2 : 1));
+    const sent = bench.sent.filter(({ subject }) =>
+      subject.startsWith("envoy.catchup.v1.heartbeat.")
+    )[before];
+    if (sent === undefined) throw new Error("no heartbeat");
+    const { request_id } = decodeHeartbeatRequest(sent.data, SESSION);
+    const context = tokenAnswerContextId(rightsTo("ACME"), SESSION);
+    const list = bench.service.list(SESSION);
+    const mail: HeartbeatMail = {
+      state: "known",
+      mailbox_id: "mailbox-1",
+      log_id: "log-1",
+      list_seq: list?.list_seq ?? 1n,
+      list_write: list?.write ?? "",
+      list_read: true,
+      newest: new Map([[SESSION, 999n]]),
+      taken_off: new Map(),
+      gaps: false,
+      given_again: false,
+      replaces_wanted: false,
+    };
+    const count = bench.calls("mail").length;
+    bench.server.publish(
+      `${sessionServiceReplyPrefix(SESSION, context)}.${request_id}`,
+      encodeHeartbeatAnswer({ request_id, result: { presence: "stands", mail } })
+    );
+    await bench.run(20);
+    expect(bench.calls("mail")).toHaveLength(count + reads);
+    bench.mail.crash();
+  }
+);
+
 test("a read that the service has called wrong goes again as a regular heartbeat goes out, not at its answer", async () => {
   const b = new Bench();
   b.service.plan("mail", { answer: "bad_request" });

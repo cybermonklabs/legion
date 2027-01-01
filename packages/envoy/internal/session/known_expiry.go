@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // ExpiryWalkKey holds the stream walk's place. A session id has no dot, so it names no session.
@@ -29,7 +30,11 @@ type ExpiryKey struct {
 }
 
 // ExpirySettled is a consumer's floor with the stream's first sequence at the floor's read. The
-// messages below FirstSequence were gone already, so the floor says nothing of them.
+// messages below FirstSequence were gone already, so the floor says nothing of them. Before a
+// consumer's delete, the listener saves its floor; the saved floor covers no mail before the first
+// message that the position proves (ExpiryProof.From), or before the consumer's start where the
+// position proves nothing, so a consumer that was made again settles no mail from before it (the
+// listener's sessionRelays.judgeStop).
 type ExpirySettled struct {
 	StreamID      string `json:"stream_id"`
 	FirstSequence uint64 `json:"first_sequence"`
@@ -42,22 +47,27 @@ type ExpiryFollow struct {
 }
 
 // ExpiryAccessRule is one check the edge's frame rule makes of a message: a project or
-// repository the session must hold, or a reason no session may read it.
+// repository the session must hold, projects of which it must hold one (Login), or a reason no
+// session may read it. A rule with Login has a Reason and no Project, so a reader that does not
+// know Login takes it for one that no session may pass.
 type ExpiryAccessRule struct {
-	Project        string `json:"project,omitempty"`
-	Repository     string `json:"repository,omitempty"`
-	ReadRepository bool   `json:"read_repository,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	Project        string            `json:"project,omitempty"`
+	Repository     string            `json:"repository,omitempty"`
+	ReadRepository bool              `json:"read_repository,omitempty"`
+	Login          native.LoginEntry `json:"login,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
 }
 
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
 // message asks. With PrivateRecord the first of Projects is the project of the message's private name, so
-// the list must keep its order.
+// the list must keep its order. With PrivateRecord and no Projects nobody gets the message, for the reason
+// in Unread. Login is what the message asks of the session's login, and facts without it ask nothing.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
+	Login            native.LoginEntry  `json:"login,omitempty"`
 	EdgeRules        []ExpiryAccessRule `json:"edge_rules,omitempty"`
 	Referenced       []string           `json:"referenced,omitempty"`
 	ReferencesUnread string             `json:"references_unread,omitempty"`
@@ -68,7 +78,8 @@ type ExpiryAccessFacts struct {
 
 // ExpiryAsks is what a Dispatch event asks of its reader beside the projects it is of and refers to. Unplaced says that
 // it names another session, or an item whose project it does not tell, and Quote that such an item is a quote. Results are the projects that its results were
-// recorded in, and Undelivered those of the event that reached no session. Neither names the event's own project, and
+// recorded in, and Undelivered those of the event that reached no session, or that the role's name gives in an event of what became of
+// a delivery to a role. Neither names the event's own project, and
 // "" stands for one that the event does not tell. ResultsUnread is why the event cannot be shown without one of its
 // results, so that only a reader from whom one is hidden does not get it.
 type ExpiryAsks struct {
@@ -81,7 +92,7 @@ type ExpiryAsks struct {
 
 func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
 	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread && f.PrivateRecord == other.PrivateRecord &&
-		slices.Equal(f.EdgeRules, other.EdgeRules) &&
+		f.Login == other.Login && slices.Equal(f.EdgeRules, other.EdgeRules) &&
 		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread &&
 		f.OriginFamily == other.OriginFamily &&
 		f.Asks.equal(other.Asks)
@@ -233,6 +244,22 @@ type KnownExpiry struct {
 	Returning       bool              `json:"-"`
 }
 
+// KnownReturn is what the listener has done for a session in the stay with the number Stay, which the session has come
+// back to from the new path. Ready says that the session's project was told that its deliveries reach it again. Letter
+// names the one letter to the session about what may be missing, with LostSince and WentToSince, the two times by which
+// a later letter is another one, and Told says that it was sent or that there is nothing to tell. A letter's identity
+// and its two times stand here before it is first sent, so that each listener which sends it sends the same one. It is
+// no part of KnownExpiry, since an earlier build drops what it does not know there and keeps what it does not know
+// beside it.
+type KnownReturn struct {
+	Stay        uint64              `json:"stay"`
+	Ready       bool                `json:"ready,omitempty"`
+	Told        bool                `json:"told,omitempty"`
+	LostSince   time.Time           `json:"lost_since,omitzero"`
+	WentToSince time.Time           `json:"went_to_since,omitzero"`
+	Letter      *bus.NoticeIdentity `json:"letter,omitempty"`
+}
+
 // ExpiryWalk is how far the expiry walk has read a stream: it has accounted for each sequence from KnownFrom through
 // Through. A session whose position is before KnownFrom can have lost mail that no record names. PassedAt is when the
 // last message that the walk passed was stored. EarlyDrop says that a setting of the stream could remove messages
@@ -260,9 +287,9 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 	return &next
 }
 
-func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64) {
+func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
 	requested := k.Expiry
-	k.Expiry = held.Expiry
+	k.Expiry, k.Returned = held.Expiry, held.Returned
 	if registration && requested != nil {
 		next := KnownExpiry{StreamID: requested.StreamID, RegisteredAfter: requested.RegisteredAfter}
 		known := held.SessionID != ""
@@ -276,7 +303,7 @@ func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedR
 				next.StreamID, next.RegisteredAfter, next.Follows = requested.StreamID, 0, nil
 			}
 		}
-		if damagedRevision == 0 {
+		if !unreadTopics {
 			for _, topic := range k.Topics {
 				if known && !slices.Contains(held.Topics, topic) {
 					next.Follows = slices.DeleteFunc(next.Follows, func(f ExpiryFollow) bool { return f.Topic == topic })
@@ -319,58 +346,41 @@ type knownExpiryWrite struct {
 	Previous uint64 `json:"previous"`
 }
 
-type knownPrior struct {
-	record          KnownSession
-	unknown         map[string]json.RawMessage
-	layout          kvchunk.Layout
-	revision        uint64
-	origin          uint64
-	damagedRevision uint64
-}
-
-func headRecord(sessionID string, stored bus.LeaderEntry) KnownSession {
-	var record KnownSession
-	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
-		return KnownSession{}
-	}
-	record.SessionID = sessionID
-	record.keepUnknownHolder(stored.Value)
-	return record
-}
-
 func sameKnownSource(before, after []byte) bool {
 	var read, written map[string]json.RawMessage
 	if json.Unmarshal(before, &read) != nil || json.Unmarshal(after, &written) != nil {
 		return false
 	}
 	delete(read, "expiry")
+	delete(read, "returned")
 	delete(read, knownExpiryWriteKey)
 	delete(written, "expiry")
+	delete(written, "returned")
 	delete(written, knownExpiryWriteKey)
 	return maps.EqualFunc(read, written, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
 
-func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (knownPrior, error) {
-	if stored.Kind != bus.LeaderPut {
-		return knownPrior{revision: stored.Revision, origin: stored.Revision}, nil
+func knownSourceOrigin(stored bus.LeaderEntry, unknown map[string]json.RawMessage, revision uint64) uint64 {
+	if revision != stored.Revision {
+		return 0
 	}
-	record, unknown, layout, revision, err := readKnownWhole(ctx, kv, sessionID, stored)
-	if errors.Is(err, errKnownUndecodable) {
-		return knownPrior{}, fmt.Errorf("%w: the known-session record of %s: %w", kvchunk.ErrDamaged, sessionID, err)
-	}
-	if err != nil {
-		return knownPrior{}, err
-	}
-	record.SessionID = sessionID
-	prior := knownPrior{record: record, unknown: unknown, layout: layout, revision: revision, origin: revision}
 	var written knownExpiryWrite
-	if revision == stored.Revision && json.Unmarshal(prior.unknown[knownExpiryWriteKey], &written) == nil &&
+	if json.Unmarshal(unknown[knownExpiryWriteKey], &written) == nil &&
 		written.Origin != 0 && written.Origin <= written.Previous && written.Previous < revision {
 		if previous, err := strconv.ParseUint(stored.Header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64); err == nil && previous == written.Previous {
-			prior.origin = written.Origin
+			return written.Origin
 		}
 	}
-	return prior, nil
+	return revision
+}
+
+func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
+	held, err := readStored(ctx, knownHeld{kv: kv}, sessionID, stored)
+	if errors.Is(err, errKnownUndecodable) {
+		return knownHeld{}, fmt.Errorf("%w: the known-session record of %s: %w", kvchunk.ErrDamaged, sessionID, err)
+	}
+	held.record.SessionID = sessionID
+	return held, err
 }
 
 // ReadExpiry is the expiry part of the record that the bucket's leader holds, read from all of its chunks, and nil

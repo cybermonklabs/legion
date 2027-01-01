@@ -9,6 +9,7 @@ import {
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
 } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
+import type { JSHandle } from "@playwright/test";
 
 import {
   createProject,
@@ -91,7 +92,7 @@ async function breakHistory(id: string, broken: Broken): Promise<void> {
 
 async function rebuild(page: Page, id: string): Promise<void> {
   const origin = new URL(page.url()).origin;
-  const rebuilt = await page.request.post(`${origin}/api/v1/artifacts/${id}/rebuild`, {
+  const rebuilt = await page.request.post(`${origin}/api/v2/artifacts/${id}/rebuilds`, {
     data: {},
     headers: { "Content-Type": "application/json", Origin: origin },
   });
@@ -137,20 +138,33 @@ async function textTimes(id: string, pages: readonly Page[]) {
   };
 }
 
+interface OldPage {
+  readonly editor: JSHandle<Element>;
+  readonly transport: DocumentTransport;
+}
+
+async function oldPage(page: Page, transport: DocumentTransport): Promise<OldPage> {
+  return { editor: await documentEditor(page).evaluateHandle((dom): Element => dom), transport };
+}
+
 async function textStandsOnce(
   id: string,
   pages: readonly Page[],
-  open: readonly DocumentTransport[]
+  old: readonly OldPage[]
 ): Promise<void> {
   await expect
     .poll(
       async () => {
+        const gone = await Promise.all(
+          old.map(({ editor }) => editor.evaluate((dom) => !dom.isConnected))
+        );
         const { markdown, pages: shown, stored } = await textTimes(id, pages);
         const counts = [markdown, stored, ...shown];
         return (
           counts.some((count) => count > 1) ||
-          (counts.every((count) => count === 1) &&
-            open.every((transport) => rebuiltCloses(transport).length > 0) &&
+          (gone.every(Boolean) &&
+            counts.every((count) => count === 1) &&
+            old.every(({ transport }) => rebuiltCloses(transport).length > 0) &&
             (await Promise.all(pages.map((page) => connectedDot(page).isVisible()))).every(Boolean))
         );
       },
@@ -164,7 +178,7 @@ async function textStandsOnce(
     ).toEqual({ markdown: 1, pages: pages.map(() => 1), stored: 1 });
     await sleep(250);
   }
-  for (const transport of open) {
+  for (const { transport } of old) {
     expect(rebuiltCloses(transport), "the server closed the open page as rebuilt").toHaveLength(1);
   }
 }
@@ -222,6 +236,9 @@ for (const broken of HISTORIES) {
       const loadTimes = () =>
         Promise.all(pages.map((page) => page.evaluate(() => performance.timeOrigin)));
       const loaded = await loadTimes();
+      const opened = await Promise.all(
+        [idle, unsent].map(({ page, transport }) => oldPage(page, transport))
+      );
 
       await rebuild(idle.page, document.id);
       for (const { transport } of old) await transport.release();
@@ -235,11 +252,7 @@ for (const broken of HISTORIES) {
           "the page was already visible when its window gained the focus"
         ).toBe("visible");
       }
-      await textStandsOnce(
-        document.id,
-        pages,
-        [idle, unsent].map(({ transport }) => transport)
-      );
+      await textStandsOnce(document.id, pages, opened);
 
       const after = "Written after the rebuild.";
       await editArtifact(
@@ -288,9 +301,10 @@ for (const { quote, where } of [
       transport.hold();
       await transport.sever();
       await breakHistory(document.id, "its one update");
+      const opened = await oldPage(page, transport);
       await rebuild(page, document.id);
       await transport.release();
-      await textStandsOnce(document.id, [page], [transport]);
+      await textStandsOnce(document.id, [page], [opened]);
       const { markdown } = await getArtifactText(document.id);
 
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
