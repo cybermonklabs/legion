@@ -67,6 +67,7 @@ go_library(
         "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",

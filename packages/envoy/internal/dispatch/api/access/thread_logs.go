@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,14 +24,14 @@ func SeenIssueV2(ctx context.Context, q store.Queryer, path core.PathValues) (co
 	if err != nil {
 		return ctx, err
 	}
-	found, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathIssueForAPI, path, viewer)
+	found, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathIssue, path, viewer)
 	if err != nil || found && sees {
 		return ctx, err
 	}
 	if access.SeesEveryRow(viewer) {
 		return ctx, core.IssueNotFoundV2(path.PathValue("key"))
 	}
-	code, message := SightNotFound(core.ProjectPathIssueForAPI, nil)
+	code, message := SightNotFound(routing.ProjectPathIssue, nil)
 	return ctx, core.Errorf(code, "%s", message)
 }
 
