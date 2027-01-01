@@ -23,6 +23,12 @@ const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
 
 const DefaultIssueStreamRunForTest = defaultIssueStreamRun
 
+func EncodeIssuesForTest(ctx apicontext.Context, origins *core.StreamOrigins, issues []displaymodel.IssueSummary) ([]byte, error) {
+	stream := &IssueStream{origins: origins}
+	err := stream.encode(ctx, nil, issues, true)
+	return stream.encoder.out, err
+}
+
 type DecisionReadingForTest = decisionReading
 
 func EntryJSONErrForTest(v *entryJSON) error { return v.err }
