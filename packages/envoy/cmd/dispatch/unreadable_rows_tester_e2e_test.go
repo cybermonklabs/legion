@@ -90,7 +90,7 @@ type unreadableProof struct {
 func unreadableStart(t *testing.T, rig *e2eRig, build dispatchOptions, databaseURL string, settings map[string]string, hooks bool) *e2eServer {
 	t.Helper()
 	build.Env = settings
-	build.Without = []string{"DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
+	build.Without = append(hookSettingNames(), "DISPATCH_IDENTITY_HEADER_TRUSTED")
 	if !hooks {
 		build.Without = append(build.Without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP")
 	}

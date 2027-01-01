@@ -232,7 +232,7 @@ func (s *bootReadsServer) seed() {
 func (s *bootReadsServer) start(label string) *dispatchProcess {
 	s.t.Helper()
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
-		Binary: s.binary, Without: []string{"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
+		Binary: s.binary, Without: append(hookSettingNames(), "DISPATCH_TEST_HOOKS")})
 	if process.budget > 0 {
 		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}

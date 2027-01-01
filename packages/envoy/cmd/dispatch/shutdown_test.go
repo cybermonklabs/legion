@@ -1735,6 +1735,15 @@ func environmentList(environment map[string]string) []string {
 	return list
 }
 
+var defaultHookSettings = map[string]string{
+	"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
+	"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
+}
+
+func hookSettingNames() []string {
+	return append(slices.Sorted(maps.Keys(defaultHookSettings)), "DISPATCH_TEST_POOL_BUDGET")
+}
+
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{})
 }
@@ -1788,17 +1797,16 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	environment := homeEnvironment(home)
 	maps.Copy(environment, map[string]string{
-		"DATABASE_URL":                      databaseURL,
-		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
-		"DISPATCH_IDENTITY":                 "header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED":  "1",
-		"DISPATCH_LISTEN_HOST":              "127.0.0.1",
-		"DISPATCH_PORT":                     strconv.Itoa(port),
-		"DISPATCH_WEB_DIST":                 webDist,
-		"DISPATCH_TEST_HOOKS":               "1",
-		"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
-		"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
+		"DATABASE_URL":                     databaseURL,
+		"DISPATCH_AGENT_TOKEN":             dispatchTestAgentToken,
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
+		"DISPATCH_PORT":                    strconv.Itoa(port),
+		"DISPATCH_WEB_DIST":                webDist,
+		"DISPATCH_TEST_HOOKS":              "1",
 	})
+	maps.Copy(environment, defaultHookSettings)
 	if options.NATSURL == "" {
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
@@ -1851,7 +1859,6 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		cmd.Env = append(cmd.Env, "DISPATCH_LISTEN_FD="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.ListenFile)
 	}
-	slices.Sort(cmd.Env)
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
