@@ -2227,7 +2227,7 @@ function provedMeasuredDay() {
 
 const idItem = "/api/v2/activity/experiments/forest-exp-a";
 const cutLimit =
-  "Tool time may include writes after the cut. This affects totals by class and role, session tool times, model cost coverage, and cost per delivered proof.";
+  "Tool time may include writes after the cut. This affects totals by class and role, session tool times, model cost coverage, and the work and cost per point theorem and per proved function.";
 
 test("the item's verified tool time has no tool-day cut-limit note, and no reason where no source is short", async () => {
   using model = provedMeasuredDay();

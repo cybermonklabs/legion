@@ -1327,7 +1327,7 @@ export function readExperimentWithCost(
                 host: null,
                 through: read.receipt.window.to,
                 state: "partial" as const,
-                detail: `${toolDayCutLimit} This affects totals by class and role, session tool times, model cost coverage, and cost per delivered proof.`,
+                detail: `${toolDayCutLimit} This affects totals by class and role, session tool times, model cost coverage, and the work and cost per point theorem and per proved function.`,
               },
             ]
           : []),

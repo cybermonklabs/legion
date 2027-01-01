@@ -59,7 +59,8 @@ Ask uses the same store configuration as other Activity reads. Configure a store
 Set `ACTIVITY_ASK_SCOPE_NAMES` to comma-separated names that Ask refuses as wider scopes, such as the deployment's own company name; the built-in list holds only common words.
 
 The Experiment page shows the record that each experiment writes of itself in MLflow.
-Without these settings that record reads unknown, and the page names the missing setting.
+The delivered proofs come from that record: the point theorem and proved function counts, the work and cost per point theorem and per proved function, and the values of a comparison's proof rates.
+Without these settings the record and all of those read unknown, and the page names the missing setting.
 
 - `ACTIVITY_MLFLOW_URL`: HTTPS address of the MLflow server, for example `https://mlflow.example.com`.
 - `ACTIVITY_MLFLOW_EXPERIMENT`: name of the MLflow experiment that holds one run for each experiment ID.
