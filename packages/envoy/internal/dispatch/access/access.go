@@ -32,13 +32,15 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // ErrUnresolvedActor is Resolve's refusal of an actor that carries no credential: one a write
-// recorded (model.Actor.Recorded), or the person actingPerson answers. What a caller may see is
+// recorded (model.Actor.Recorded), or the person ActingPerson answers. What a caller may see is
 // read off the request's credential - its list of projects, and whether the broker proved its
 // session - so such an actor has nothing to resolve, and answering it as a credential that lists
 // nothing would quietly widen or narrow what it sees.
@@ -440,6 +442,26 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 
 const rosterIDs = `(select $1::text[])::text[]`
 
+// SeenSessions answers which of the sessions ids viewer sees, by RosterSessionsSQL. The statement runs as the tables' owner:
+// the policy of agent_sessions hides from a request the row that places an agent in a hidden project, and the policy of
+// projects hides from a limited person that the project is there, so an agent that also worked in it would show.
+func SeenSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, RosterSessionsSQL, ids, VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		var id string
+		_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
+			seen[id] = true
+			return nil
+		})
+		return err
+	})
+	return seen, err
+}
+
 // SessionContentClause passes a session whose whole conversation the viewer bound at viewerParam may
 // read: the agent view's transcript, and each file and message of a conversation (PartyClause). It
 // can hold whatever the session read.
@@ -615,12 +637,12 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 }
 
 // Resolve answers what actor may see, in one read of VisibleProjectsSQL. actor is the request's
-// caller as optionalActor resolved it, with its credential: one that carries none is refused with
+// caller as OptionalActor resolved it, with its credential: one that carries none is refused with
 // ErrUnresolvedActor before any read. The person is a browser's login or the person an agent
 // credential acts for; a broker token is the credential whose session the broker proved; the list
 // is the credential's Projects. A caller is a browser when it is a person at their own sign-in: one
 // acting with no agent, or a run of the command bar started there, which no token, session or list
-// bounds. A person-scope token acting for its person (actingPerson) is a user that carries an act,
+// bounds. A person-scope token acting for its person (ActingPerson) is a user that carries an act,
 // and it sees what its own list lets it see, never everything its person sees.
 //
 // A list decides what its credential reads (CredentialCovers): for a restricted member's

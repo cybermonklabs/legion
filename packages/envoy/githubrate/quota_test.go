@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestGitHubQuotaConcurrentResetWindows(t *testing.T) {
@@ -369,7 +370,7 @@ func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	header.Set("X-RateLimit-Used", "25")
 	header.Set("X-RateLimit-Remaining", "75")
 	header.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(time.Minute).Unix(), 10))
-	transport := counter.CountingTransport("", nativeTransport(func(*http.Request) (*http.Response, error) {
+	transport := counter.CountingTransport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		clockMu.Lock()
 		readsUntilAccounting = 2
 		clockMu.Unlock()

@@ -27,6 +27,7 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
+import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -88,8 +89,10 @@ import {
   NetworkError,
   RequestTimeoutError,
 } from "../../api/client";
+import { credentialPendingQuery } from "../../api/credential-pending";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
+  artifactRowQuery,
   dismissedThreadsQuery,
   inboxThreadsQuery,
   myAnswersQuery,
@@ -113,7 +116,6 @@ import type {
   Project,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
-import { credentialPendingQuery } from "../credentials/pending";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -10915,25 +10917,27 @@ test("a drawer card reads its request's documents once it nears the screen, and 
   });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([request]);
   const getAsk = mockAskReads([request]);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue(
+    SPEC_DOCUMENT
+  );
   const { unmount } = renderInbox("/", { pane: false });
   try {
     await screen.findByText("Approve the spec and its verification?");
     await afterFrameAndTasks();
-    expect(getArtifact).not.toHaveBeenCalled();
+    expect(getArtifactWithVersions).not.toHaveBeenCalled();
 
     act(() => {
       for (const target of watched.observed()) watched.show(target);
     });
     await waitFor(() =>
-      expect(new Set(getArtifact.mock.calls.map(([id]) => id))).toEqual(
+      expect(new Set(getArtifactWithVersions.mock.calls.map(([id]) => id))).toEqual(
         new Set(["artifact-1", "artifact-2"])
       )
     );
   } finally {
     unmount();
     watched.restore();
-    getArtifact.mockRestore();
+    getArtifactWithVersions.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -10958,7 +10962,7 @@ test("the answer keys act on the selected decision block, not the first one in t
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -11050,7 +11054,7 @@ function decisionRow(id: string, blockId: string, question: string): InboxRow {
 }
 
 function mockDocumentColumnReads(rows: readonly InboxRow[]) {
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([...rows]),
     mockAskReads(rows),
@@ -11135,13 +11139,15 @@ test("a question's document whose later read fails stays drawn where the reader 
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
-    expect(queryClient.getQueryState(["artifact", "artifact-1"])?.status).toBe("error");
+    expect(queryClient.getQueryState(artifactRowQuery("artifact-1").queryKey)?.status).toBe(
+      "error"
+    );
     await afterFrameAndTasks();
     expect(fake.connections[0]?.destroyed).toBe(false);
     expect(scroller.contains(editor.root)).toBe(true);
     expect(scroller.scrollTop).toBe(240);
 
-    reads.getArtifact.mockResolvedValue(SPEC_DOCUMENT);
+    reads.getArtifact.mockResolvedValue(documentRow(SPEC_DOCUMENT));
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
@@ -11218,7 +11224,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const people = mockPeople();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -12195,13 +12201,93 @@ function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () =>
   const mocks = [
     mockAskReads(rows),
     mockIssueReads(),
-    spyOn(api, "getArtifact").mockResolvedValue(REVIEWED_DOCUMENT),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(REVIEWED_DOCUMENT),
     spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {})),
   ];
   return () => {
     for (const mock of mocks) mock.mockRestore();
   };
 }
+
+test("Reviews opened from a row stays open, and its row stays, when a read drops the approval", async () => {
+  const width = movableReadingPaneWidth(1440);
+  const user = userEvent.setup();
+  const first = approvalRow("ask-c", "CORE-3");
+  const second = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([first, second])
+    .mockResolvedValue([second]);
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+  const restoreReads = mockReviewColumnReads([first, second]);
+  const { queryClient, unmount } = renderInbox("/?item=ask-c", { pane: false });
+
+  try {
+    const card = within(await screen.findByTestId("ask-ask-c"));
+    const before = rowIds();
+    expect(before).toContain("ask-c");
+    await user.click(await card.findByRole("button", { name: /^More for CORE-3/u }));
+    await user.click(await screen.findByRole("menuitem", { name: "Reviews" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await user.hover(dialog);
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["inbox"] });
+    });
+    expect(getInbox).toHaveBeenCalledTimes(2);
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(before);
+    expect(screen.getByRole("dialog", { name: "Reviews" })).toBe(dialog);
+  } finally {
+    unmount();
+    width.restore();
+    restoreReads();
+    reviews.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Reviews opened from the column leaves the record on the row the reader came from", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?"), approvalRow("ask-c", "CORE-3")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([]);
+  const restoreReads = mockReviewColumnReads(rows);
+  const { unmount } = renderInbox();
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    await user.keyboard("j");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
+    shortRow("ask-a").focus();
+    await user.keyboard("l");
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+
+    const more = await waitFor(() => {
+      const found = screen
+        .getByTestId("inbox-pane")
+        .querySelector<HTMLElement>("[data-ask-card-head] [data-ask-more]");
+      if (found === null) throw new Error("the card head has no More");
+      return found;
+    });
+    await user.click(more);
+    await user.click(await screen.findByRole("menuitem", { name: "Reviews" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(more).toHaveFocus());
+    await user.keyboard("{Escape}");
+    expect(shortRow("ask-a")).toHaveFocus();
+    expect(selectedIds()).toEqual(["ask-c"]);
+  } finally {
+    unmount();
+    narrow();
+    restoreReads();
+    reviews.mockRestore();
+    getInbox.mockRestore();
+  }
+});
 
 test("Inbox list summaries are batched while the selected approval's document is pending", async () => {
   const restoreWidth = widenToReadingPane();
