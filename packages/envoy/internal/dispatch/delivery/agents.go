@@ -19,10 +19,8 @@ import (
 // trigger). The plan test of this package holds the read there (session_titles_plan_test.go).
 const ResolveSessionTitlesQuery = `select session_id, title from session_titles where session_id = any($1)`
 
-// ResolveSessionTitles answers the newest title each session stamped, which the delivery
-// timeline shows a session by (LEGION-567): a subagent's own commit trailer carries no parent-session
-// reference, so a pull request's Parent agent is the first session its Omp-Session trailers name,
-// shown by that title, unless a session group holds it (ParentAgents, parent_agent.go; LEGION-682).
+// ResolveSessionTitles answers the newest title each session stamped, which a reader shows the
+// session by.
 //
 // Every write stamps a model.Actor (including its ActorOrigin.SessionTitle) as JSONB onto the row
 // it wrote and onto the matching events row, and the trigger on events (migration
