@@ -261,7 +261,7 @@ test("an unavailable external credential directory remains UNKNOWN and exits 3 w
   );
   expect(out).toContain("hits: 0");
   expect(out + err).not.toContain("synthetic-readable-value");
-}, 5_000);
+});
 
 test("sensitive matches reject without contents through duplicate binds and file aliases", () => {
   const run = runIn(works.aliases, {});
