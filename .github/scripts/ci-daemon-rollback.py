@@ -278,7 +278,7 @@ def go_string(literal):
     for escape in GO_ESCAPE.finditer(text):
         value += text[start:escape.start()].encode()
         named, octal, byte, short, long, other = escape.groups()
-        code = None if other is not None else GO_ESCAPED[named] if named else int(octal, 8) if octal else int(byte or short or long, 16)
+        code = ord(other or "\\") if other is not None else GO_ESCAPED[named] if named else int(octal, 8) if octal else int(byte or short or long, 16)
         if code is None or (octal and code > 255) or ((short or long) and (code > 0x10FFFF or 0xD800 <= code <= 0xDFFF)):
             raise ClosureError(f"the string literal {literal[:80]!r} holds an escape that go refuses: {escape[0]!r}")
         if short or long:
