@@ -3,6 +3,7 @@ package nativeclient
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -418,6 +419,30 @@ func TestLostProjects_RI16_AWordWaitsForANewerOneOfItsProject(t *testing.T) {
 	w.isGoneOf(2)
 }
 
+func TestLostProjects_RI16_AWordWaitsForANewerOneOfADroppedPage(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 150, "12:00:00", "P", "Q")
+	w.brings(removalOf(1, "10:00:00"))
+	w.saves()
+	w.hears(5)
+	w.signsInAlone()
+	w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
+	w.brings(removalOf(5, "11:30:00"))
+	w.isGoneOf(1, "Q")
+	w.saves()
+	w.stores()
+	w.hasTold()
+	w.brings(of("Q", 6)...)
+	w.hasGiven()
+	w.saves()
+	w.hasTold(lost("11:30:00"))
+	w.isGoneOf(2, "Q")
+	w.signsIn("P", "Q")
+	w.brings(of("Q", 6)...)
+	w.hasGiven("copy 6")
+	w.hasTold(lost("11:30:00"), back("10:00:00", "12:00:00"))
+}
+
 func TestLostProjects_RI16_TheNextStartSettlesAnOpenWord(t *testing.T) {
 	t.Parallel()
 	w := lostRights(t, 900, "12:00:00", "P", "Q")
@@ -556,4 +581,97 @@ func TestLostProjects_MailGivenAgainWaitsForTheReturn(t *testing.T) {
 	w.page(p)
 	w.hasGiven(first, second, first)
 	w.hasTold(lost("09:00:00"), back("09:00:00", "10:00:10"))
+}
+
+func TestLostProjects_RI3_WhatIsLeftOutAsksForNoRead(t *testing.T) {
+	t.Parallel()
+	w := fullOfBoth(t)
+	w.comes(8, removalOf(9, "09:00:00"))
+	before := len(w.reads)
+	w.comes(9, of("P", 10)[0])
+	w.passes(time.Minute)
+	if len(w.reads) != before {
+		t.Fatalf("%d reads go out while the messages of a lost project are left out, want none", len(w.reads)-before)
+	}
+}
+
+func TestLostProjects_RI16_ALossWhileTheReturnWaitsForItsSaveStands(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 90, "10:00:00", "P", "Q")
+	w.brings()
+	w.comes(0, removalOf(1, "09:00:00"))
+	w.saves()
+	w.signsInAlone()
+	other := removalOf(2, "09:30:00")
+	other.OriginProject = "P"
+	w.comes(1, other)
+	if w.save == nil {
+		t.Fatal("the loss of P has nothing to save")
+	}
+	w.seq++
+	w.answer(coreList(native.SessionListStatusStored, w.seq))
+	w.changesRights(false, "P")
+	w.saves()
+	w.stores()
+	w.comes(2, removalOf(3, "10:00:00"))
+	w.saves()
+	if want := []string{"Q", "P"}; !slices.Equal(w.gone, want) {
+		t.Fatalf("the host hears that %q are gone, want %q once each", w.gone, want)
+	}
+}
+
+func TestLostProjects_RI3_MailThatIsLeftOutIsMissing(t *testing.T) {
+	t.Parallel()
+	for _, isLost := range []bool{false, true} {
+		w := lostRights(t, 90, "10:00:00", "P", "Q")
+		w.c.box.limits.open = 2
+		mail := of("P", 1, 2)
+		if isLost {
+			mail = inOrder(mail, of("Q", 3), []native.SessionMailCopy{removalOf(4, "09:00:00")})
+		}
+		w.brings(mail...)
+		w.handles("copy 1")
+		w.handles("copy 2")
+		w.confirmed()
+		w.passes(time.Minute)
+		w.beat(listAt(w.seq), w.now, true, false)
+		if isMissing := !w.c.box.nothingMissing.Equal(w.now); isMissing != isLost {
+			t.Fatalf("a message of a lost project is left out %t, and mail is missing %t", isLost, isMissing)
+		}
+	}
+}
+
+func TestLostProjects_RI11_ALossIsToldOnceAlsoAfterAStart(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 90, "10:00:00", "P", "Q")
+	w.changesRights(false, "P")
+	w.stores()
+	w.hasTold(lost("10:00:00"))
+	w.begins("11:00:00", "P")
+	w.brings(removalOf(2, "10:30:00"))
+	w.saves()
+	w.isGoneOf(1)
+	w.hasTold(lost("10:00:00"))
+}
+
+func TestLostProjects_RI4_AClosedWordIsForgottenAfterThreeDays(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 90, "10:00:00", "P", "Q")
+	w.brings()
+	w.comes(0, removalOf(1, "09:00:00"))
+	w.saves()
+	w.signsIn("P", "Q")
+	for _, run := range []struct {
+		after time.Duration
+		keeps bool
+	}{{71 * time.Hour, true}, {2 * time.Hour, false}} {
+		w.now = w.now.Add(run.after)
+		w.changesRights(true, "P")
+		w.stores()
+		w.changesRights(true, "P", "Q")
+		w.stores()
+		if keeps := strings.Contains(w.disk.record, nameOf(1)); keeps != run.keeps {
+			t.Fatalf("%v later the record is %s, want the closed word in it %t", run.after, w.disk.record, run.keeps)
+		}
+	}
 }
