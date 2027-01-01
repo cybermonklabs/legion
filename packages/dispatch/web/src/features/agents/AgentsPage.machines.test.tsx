@@ -71,14 +71,16 @@ function Address() {
 
 async function openAgents(
   address: string,
-  { asks = [], listed = roster() }: { asks?: SessionAskCount[]; listed?: Agent[] } = {}
+  { asks = [], listed = roster() }: { asks?: SessionAskCount[] | "failed"; listed?: Agent[] } = {}
 ) {
   const registry = answerRegistry(listed);
   const spies = [
     registry.listAgents,
     registry.listAgentStates,
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getSessionAskCounts").mockResolvedValue({ sessions: asks }),
+    asks === "failed"
+      ? spyOn(api, "getSessionAskCounts").mockRejectedValue(new Error("no counts"))
+      : spyOn(api, "getSessionAskCounts").mockResolvedValue({ sessions: asks }),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listAgentPods").mockResolvedValue([]),
@@ -182,6 +184,17 @@ for (const [narrowing, address] of [
     }
   });
 }
+
+test("a machine says how many match and who needs the reader only once the reads that decide it have answered", async () => {
+  const { close, region } = await openAgents("/agents?by=machine&q=ada", { asks: "failed" });
+  try {
+    expect(machinesDrawn(region)).toEqual([
+      { link: "/machines/devbox", open: true, says: "3 sessions · 2 in a pane" },
+    ]);
+  } finally {
+    close();
+  }
+});
 
 test("the machines go back to how the reader left them when the search is emptied", async () => {
   const user = userEvent.setup();

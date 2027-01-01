@@ -215,6 +215,7 @@ const oneMachine = fixtured(endpoints, () => ({
 }));
 
 test.describe("@machines-in-agents", () => {
+  // SLOW(>=2s): Opens the page, searches it and follows a link at each of two widths.
   test("/machines opens Agents grouped by machine at 1440 and 390 px, each machine with its two counts and a link to its page, and a search opens the machine with the match", async ({
     page,
   }) => {

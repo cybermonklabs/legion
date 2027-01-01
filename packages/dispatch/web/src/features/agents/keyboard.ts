@@ -52,6 +52,14 @@ export function listItemKey(node: Element | null): string | undefined {
   return closestMatching(node, AGENT_LIST_ITEM_SELECTOR)?.dataset.rowKey;
 }
 
+export function listItemNode(list: HTMLElement | null, key: string): HTMLElement | null {
+  const item = list?.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
+  return (
+    item?.querySelector<HTMLElement>(`${AGENT_ROW_SELECTOR}, [${AGENT_FOLD_ATTRIBUTE}] button`) ??
+    null
+  );
+}
+
 function stopBeside(items: readonly AgentListItem[], at: number, delta: 1 | -1): string | null {
   const ahead =
     delta === 1 ? items.slice(at + 1) : items.slice(0, at === -1 ? undefined : at).reverse();

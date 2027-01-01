@@ -113,6 +113,7 @@ import {
   groupAgents,
 } from "./agent-groups";
 import {
+  AGENT_GROUPING_LABELS,
   AGENT_GROUPINGS,
   type AgentFilters,
   filterOptions,
@@ -136,6 +137,7 @@ import {
   foldToggleOf,
   leaveAgentComposer,
   listItemKey,
+  listItemNode,
   useAgentsKeymap,
 } from "./keyboard";
 import { type ListSection, machineSections, stateSections } from "./logic/agent-sections";
@@ -983,10 +985,10 @@ type BoundedFilter = Exclude<OpenFilter, "group">;
  * The control bar the page's controls sit in (`ControlRow`), handed each control as its props:
  * the search box, **Filter** over the three narrowings that are no column of a table here -
  * group, machine and role - and the chips of the values that are on, which the trigger's panel
- * lists at its top too. Each narrowing is still a multi-select whose panel holds a text box that
- * narrows its own options, because forty machines cannot be read in a list that does not search;
- * all three sit behind one trigger rather than three of their own. The page has no **Clear
- * filters**: each chip takes its own value off.
+ * lists at its top too - and **View**, which picks what the list is grouped by. Each narrowing is
+ * still a multi-select whose panel holds a text box that narrows its own options, because forty
+ * machines cannot be read in a list that does not search; all three sit behind one trigger rather
+ * than three of their own. The page has no **Clear filters**: each chip takes its own value off.
  * A pick that would take the machine or the role list past what the address keeps is refused, in
  * words under that list (`boundedList`).
  *
@@ -1081,10 +1083,10 @@ function AgentFilterBar({
             label: "Group by",
             onChange: (next) =>
               onFilters({ grouping: AGENT_GROUPINGS.find((grouping) => grouping === next) }),
-            options: [
-              { label: "State", value: "state" },
-              { label: "Machine", value: "machine" },
-            ],
+            options: AGENT_GROUPINGS.map((grouping) => ({
+              label: AGENT_GROUPING_LABELS[grouping],
+              value: grouping,
+            })),
             value: filters.grouping,
           },
         ],
@@ -1234,15 +1236,8 @@ function rowNode(list: HTMLElement | null, sessionID: string): HTMLElement | nul
   );
 }
 
-function listItemNode(list: HTMLElement | null, key: string): HTMLElement | null {
-  const item = list?.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
-  return (
-    item?.querySelector<HTMLElement>(`${AGENT_ROW_SELECTOR}, [data-agent-fold] button`) ?? null
-  );
-}
-
 /** The rows `list` draws now, in the order the page shows them: a row kept mounted but hidden in
- *  a collapsed group is none of them. */
+ *  a collapsed section is none of them. */
 function drawnRows(list: HTMLElement | null): HTMLElement[] {
   return [...(list?.querySelectorAll<HTMLElement>(AGENT_ROW_SELECTOR) ?? [])].filter(
     (node) => !node.hidden
@@ -1599,8 +1594,8 @@ export function AgentsPage(): ReactNode {
   // Whether the grouping is the answered one. Until the session counts and the agent state have
   // each answered, no session is put in Needs you (`grouped`), and each group heading is drawn
   // without its count rather than with one taken from a read that has not come in (or whose first
-  // read failed). Every row pill is absent at zero, so none of them draws a number from such a read
-  // either. The rows themselves wait for both reads while `useGroupingHold` holds them
+  // read failed). A machine's heading leaves out how many of its agents match. Every pill of a row
+  // or of a machine is absent at zero, so none of them draws a number from such a read either. The rows themselves wait for both reads while `useGroupingHold` holds them
   // (`groupingHeld`), so a row is first drawn in the group their answers put it in. A row drawn
   // before the grouping is answered is placed in Active, Idle or Quiet by its own activity.
   const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
@@ -1625,7 +1620,6 @@ export function AgentsPage(): ReactNode {
   // host ticked, and `/agents?role=<token>` is the page a `dispatch://role/<token>` reference
   // opens, which is that filter with one role ticked.
   const [filters, setFilters] = useAgentFilters();
-  const search = filters.search;
   // The picked roles no live session carries, which the empty state names rather than letting
   // the reader read this list as every role there is: a role is here only while a session
   // holds it.
@@ -1657,7 +1651,7 @@ export function AgentsPage(): ReactNode {
   if (selected.size === 0 && chosenOpen) setChosenOpen(false);
   // Not memoised: the grouping is a function of the clock, and is recomputed on every render of
   // this page. Every listed session is grouped, the ones the filters exclude included: their
-  // rows stay mounted, hidden, like a collapsed group's. Needs you takes both reads: while either
+  // rows stay mounted, hidden, like a collapsed section's. Needs you takes both reads: while either
   // has not answered, neither puts a session there, so no row is drawn there from half of what
   // places it.
   const grouped = groupingAnswered
@@ -1678,7 +1672,7 @@ export function AgentsPage(): ReactNode {
    *  list drew, until the render that moves it. A pin no longer moves a row out of its group
    *  (D3), but it does move it within one - pinned rows come first - and React moves its node,
    *  which can drop focus to the document. Focus follows the row to where it lands, or to its
-   *  group's heading when the row is hidden there, as `IssueBoard`'s `moveFocus` lands on a
+   *  section's heading when the row is hidden there, as `IssueBoard`'s `moveFocus` lands on a
    *  collapsed rail, so the next `j`/`k` go on from the reader's place rather than from the top
    *  (`useAgentsKeymap` steps from a heading too). The place is the one the row after it moves
    *  into, which takes the focus where the moved row's own control ends out of the reader's
@@ -1711,7 +1705,7 @@ export function AgentsPage(): ReactNode {
   // starts, and clearing the query hands them back to the reader's own state, untouched by the
   // search.
   const [folds, setFolds] = useState<SectionFolds>({});
-  const searching = byMachine ? narrowed : search.trim() !== "";
+  const searching = byMachine ? narrowed : words.length > 0;
   const [searchFolds, setSearchFolds] = useState<SectionFolds>({});
   const [wasSearching, setWasSearching] = useState(searching);
   if (searching !== wasSearching) {
@@ -1803,8 +1797,8 @@ export function AgentsPage(): ReactNode {
     const { place, sessionID } = pin;
     const row = rowNode(listRef.current, sessionID);
     if (row === null) return;
-    // A row the pin leaves hidden is in a collapsed group: it held focus, so the filters match
-    // it, and a pin changes neither what they read nor which group the row is in.
+    // A row the pin leaves hidden is in a collapsed section: it held focus, so the filters match
+    // it, and a pin changes neither what they read nor which section the row is in.
     const target = row.hidden ? foldToggleOf(row) : row;
     // Only the focus the move took is the page's to give back: still on the row, now hidden, or
     // dropped to the document.
@@ -1875,7 +1869,7 @@ export function AgentsPage(): ReactNode {
       <MachineHeading
         {...fold}
         machine={heading.machine}
-        matching={narrowed ? matching.length : undefined}
+        matching={narrowed && groupingAnswered ? matching.length : undefined}
         needsYou={heading.needsYou}
         section={id}
       />

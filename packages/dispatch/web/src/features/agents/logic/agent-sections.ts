@@ -27,22 +27,20 @@ export function stateSections(grouped: GroupedAgents, matches: Matches): readonl
 }
 
 export function machineSections(grouped: GroupedAgents, matches: Matches): readonly ListSection[] {
-  const inStateOrder = AGENT_GROUPS.flatMap((group) =>
-    grouped[group].map((agent) => ({ agent, group }))
-  );
-  return machineList(inStateOrder.map(({ agent }) => agent)).map((machine) => {
-    const onMachine = inStateOrder.filter(({ agent }) => sessionMachine(agent) === machine.machine);
+  const states = stateSections(grouped, matches);
+  const agents = states.flatMap((state) => state.agents);
+  const matching = states.flatMap((state) => state.matching);
+  return machineList(agents).map((machine) => {
+    const onMachine = (agent: Agent) => sessionMachine(agent) === machine.machine;
     return {
-      agents: onMachine.map(({ agent }) => agent),
+      agents: agents.filter(onMachine),
       heading: {
         kind: "machine",
         machine,
-        needsYou: onMachine.filter(({ group }) => group === "needs-you").length,
+        needsYou: grouped["needs-you"].filter(onMachine).length,
       },
       id: `machine:${machine.machine}`,
-      matching: onMachine
-        .filter(({ agent, group }) => matches(agent, group))
-        .map(({ agent }) => agent),
+      matching: matching.filter(onMachine),
     };
   });
 }

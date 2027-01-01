@@ -14,7 +14,12 @@ import { AGENT_GROUPS, type AgentGroup } from "./agent-groups";
 
 export const AGENT_GROUPINGS = ["state", "machine"] as const;
 
-export type AgentGrouping = (typeof AGENT_GROUPINGS)[number];
+type AgentGrouping = (typeof AGENT_GROUPINGS)[number];
+
+export const AGENT_GROUPING_LABELS: Record<AgentGrouping, string> = {
+  machine: "Machine",
+  state: "State",
+};
 
 export interface AgentFilters {
   readonly grouping: AgentGrouping;
