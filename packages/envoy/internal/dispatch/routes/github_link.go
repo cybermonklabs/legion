@@ -255,9 +255,15 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, req *http.Request) {
 	_, _ = io.WriteString(w, githubLinkRelayPage)
 }
 
+func (r *router) endingGitHubLinkFlow(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		setNoStoreNoReferrer(w.Header())
+		http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
+		next(w, req)
+	}
+}
+
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
-	setNoStoreNoReferrer(w.Header())
-	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
 	requestkit.NameCredential(&r.ctx.apiDeps, req)
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		apirefusal.Write(w, req, refusalform.V1, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
@@ -337,8 +343,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 			apirefusal.Write(w, req, refusalform.V1, apicode.GitHubLinkEnded, "the GitHub link was ended while it completed; start again in Settings")
 			return
 		}
-		slog.Error("dispatch: record a GitHub account link failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
-		apirefusal.Write(w, req, refusalform.V1, apicode.GitHubLinkFailed, "the link could not be recorded")
+		refuseFailure(w, req, refuseWait, err, apicode.GitHubLinkFailed, "the link could not be recorded", "dispatch: record a GitHub account link failed", "email", email)
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)

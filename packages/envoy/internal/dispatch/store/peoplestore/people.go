@@ -56,9 +56,10 @@ const lastRequestIsStale = `(last_request_at is null or last_request_at < now() 
 // stood owes a request, and only that opens a transaction and waits for the row's lock
 // (writeStaleRequest), whose write asks again, since two requests can both read an old row. Neither
 // write is part of the request's own change (store.AsideFromRequest), so the limits on the request's
-// waits for its turn and for a connection stay in force. The create can wait only for another
-// transaction that creates the same person or for a lock on the table, as a migration takes. It does
-// work of its own, so it keeps the role's default bound.
+// waits for its turn and for a connection stay in force, and a write whose attempt resolves the person
+// can still run again. The create can wait only for another transaction that creates the same person or
+// for a lock on the table, as a migration takes. It does work of its own, so it keeps the role's
+// default bound.
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 	ctx = store.AsideFromRequest(ctx)
 	var stale bool
@@ -82,10 +83,11 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 const recordRequestSQL = `update people set last_request_at = now() where email = $1 and ` + lastRequestIsStale
 
 // RecordRequest only updates the existing person: sign-in records the person before issuing a cookie.
-// It waits for the row under the role's default bound, since the joined identity read that calls it
-// has a shorter bound of its own.
+// It is no part of the request's own change (store.AsideFromRequest), and it waits for the row under
+// the role's default bound, since the joined identity read that calls it has a shorter bound of its own.
 func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(store.AsideFromRequest(ctx), recordRequestSQL, email); err != nil {
+	ctx = store.AsideFromRequest(ctx)
+	if _, err := s.pool.Exec(ctx, recordRequestSQL, email); err != nil {
 		return fmt.Errorf("record the last authenticated request: %w", err)
 	}
 	return nil

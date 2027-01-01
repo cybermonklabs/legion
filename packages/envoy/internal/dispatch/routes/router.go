@@ -459,11 +459,14 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	r.sourceMap = background.SourceMap
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
-	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
+	write := func(pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
+		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, remedy, handler), shares))
+	}
+	authLogoutPath.HandleFunc(mux, usecases.NameCaller(write(authLogoutPath.Pattern(), api.SendAgain, r.authLogout)))
+	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(write(githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart)))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
+	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete))))
 	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
 	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
@@ -627,7 +630,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 			if refuseWait(w, req, err) {
 				return
 			}
-			if !accesslog.ClosedByClient(w, err) {
+			if !core.AnswersConflict(req, err) && !accesslog.ClosedByClient(w, err) {
 				slog.Warn("dispatch: revoke sessions failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 			}
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "revoke session")

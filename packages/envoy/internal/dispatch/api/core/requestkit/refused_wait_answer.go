@@ -14,8 +14,7 @@ import (
 // AnswerRefusedWait answers a request with the refusal of its wait for a database connection, whatever
 // next answers after that wait. Many reads log their error and leave out what they could not read, so
 // without it an overloaded server would hide a part of an answer, or say that something is missing. It
-// stands around all the layers of a route, and inside the keyed one, which keeps the answer that it is
-// given under the request's key.
+// stands around all the layers of a route.
 func AnswerRefusedWait(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &refusedWaitWriter{ResponseWriter: w, r: r}
@@ -24,6 +23,22 @@ func AnswerRefusedWait(next http.HandlerFunc) http.HandlerFunc {
 			answer.begin()
 		}
 	}
+}
+
+// HoldsWaitRefusal is whether answer, which a request's key holds, is the refusal of the request's wait
+// for a database connection, so that the key keeps nothing of it. Where the write answered something
+// else after that wait, it puts the refusal in its place first, as AnswerRefusedWait does for what a
+// route sends.
+func HoldsWaitRefusal(answer *core.KeyedAnswer, r *http.Request) bool {
+	if apirefusal.IsWaitRefusal(answer.RefusalCode()) {
+		return true
+	}
+	refused := connwait.RefusedBefore(r.Context())
+	if refused != nil && !answer.Passed {
+		answer.Reset()
+		apirefusal.WriteWaitRefusal(answer, r, core.RequestRefusalForm(r), refused)
+	}
+	return refused != nil
 }
 
 type refusedWaitWriter struct {

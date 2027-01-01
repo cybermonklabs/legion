@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -25,7 +26,7 @@ func refuseFailure(w http.ResponseWriter, req *http.Request, refuse waitRefuser,
 	if refuse(w, req, err) {
 		return
 	}
-	if !accesslog.ClosedByClient(w, err) {
+	if !core.AnswersConflict(req, err) && !accesslog.ClosedByClient(w, err) {
 		slog.Error(line, append(fields, apirefusal.LogFields(err)...)...)
 	}
 	apirefusal.Write(w, req, routing.FormOfPath(req), code, message)
