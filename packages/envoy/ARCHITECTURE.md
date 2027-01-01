@@ -1364,7 +1364,8 @@ The four share one module, which pins their dependency versions, and one image; 
   They change together with the program that calls them, so they carry no promise to another client.
   A refusal code that only such a call answers is declared with `internalOnly` in `apicode`, and the public documents leave it out too.
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListed` compares the files with what is served.
-  A program that needs what a public route already answers calls that route, and no address is added here for it.
+  A call that a person or an agent needs for their work has a public route, and a program that makes the same call uses that route.
+  A call that only these programs make gets an address here, also where a public route still answers it.
   The server does not start with a row whose internal address names no program, or has other path values than the row.
   That a mount names a program is held by `TestTheInternalCallsStandInTheirOwnDocumentAlone` alone.
 
