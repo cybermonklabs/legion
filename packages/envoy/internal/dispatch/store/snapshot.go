@@ -103,7 +103,8 @@ func (e *ImportSnapshotError) Error() string {
 
 // ImportSnapshot opens a Snapshot of the view that another transaction exported under id. That transaction
 // must stay open until ImportSnapshot returns. SET TRANSACTION SNAPSHOT takes no parameter, so keep the check
-// of the snapshot id's form in ImportSnapshot, which keeps any other text out of the statement.
+// of the snapshot id's form in importSnapshot, the helper that both ImportSnapshot and ImportSnapshotWithin
+// call, which keeps any other text out of the statement.
 func (p *Pool) ImportSnapshot(ctx context.Context, id string) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
