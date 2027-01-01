@@ -2031,8 +2031,10 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 		}
 		if !cut {
 			read, repo := reading, strings.ToLower(summary.ResolvedRepo)
-			w.takeFollowFresh(summary.Key)
 			fresh, needs := needed[repo]
+			if slices.Contains(fresh, summary.Key) {
+				w.takeFollowFresh(summary.Key)
+			}
 			if needs {
 				read = forNewWork(reading)
 			}

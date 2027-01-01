@@ -657,6 +657,68 @@ func TestAFollowCutShortByAnUnansweredReadSpendsTheNewWorkOfEachIssueThatNeedsTh
 	}
 }
 
+type hookedInstallations struct {
+	*installations
+	mu sync.Mutex
+	on map[string]func()
+}
+
+func (h *hookedInstallations) InstalledOn(ctx context.Context, role appauth.AppRole, repo ghrepo.Repository) (bool, error) {
+	key := string(role) + " " + repo.String()
+	h.mu.Lock()
+	hook := h.on[key]
+	delete(h.on, key)
+	h.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return h.installations.InstalledOn(ctx, role, repo)
+}
+
+func (h *hookedInstallations) InstalledUnder(ctx context.Context, role appauth.AppRole, repo ghrepo.Repository) (bool, error) {
+	return h.InstalledOn(ctx, role, repo)
+}
+
+func TestAFollowRequestMadeWhileAPassRunsKeepsItsNewWorkForTheNextPass(t *testing.T) {
+	t.Parallel()
+	const moving, owed = "LEGION-3701", "LEGION-3702"
+	refresher := newRefresherFake()
+	installs := &hookedInstallations{installations: &installations{}}
+	installs.setFailing(errors.New("GitHub answered 502"), zetaImplement)
+	w, client, _, _ := repositoryRigWith(t, installs.installations, refresher.install, func(w *workflowRuntime) { w.installs = installs })
+	rigHandlers(w)
+	liveRoot(t, w, client, moving)
+	liveRoot(t, w, client, owed)
+	parkLive(t, refresher, w, installs.installations)
+	client.show(issue(moving, "orbit/gadgets", "todo", true, "", 2), issue(owed, "zeta/tools", "todo", true, "", 2))
+	listed := client.listingCount()
+	w.requestFollowFor(owed, false)
+	testwait.Eventually(t, "the follow's pass for "+owed+", which leaves it owed on the parked zeta/tools", func() bool {
+		return client.listingCount() > listed && len(w.followReasons()) != 0
+	})
+	refresher.settle(t)
+	before := installs.reads(zetaImplement)
+	installs.mu.Lock()
+	installs.on = map[string]func(){"implement orbit/gadgets": func() { w.requestFollowOf(owed) }}
+	installs.mu.Unlock()
+	w.requestFollowFor(moving, false)
+	testwait.Eventually(t, moving+" followed onto orbit/gadgets by the pass that also retries "+owed, func() bool {
+		issue := recordedIssue(t, w, moving)
+		return issue != nil && issue.Repo == "orbit/gadgets"
+	})
+	installs.mu.Lock()
+	hooked := len(installs.on) == 0
+	installs.mu.Unlock()
+	if !hooked {
+		t.Fatalf("the pass that followed %s onto orbit/gadgets did not read it, so no follow request for %s came during that pass", moving, owed)
+	}
+	refresher.settle(t)
+	refresher.run(t, 30*time.Minute)
+	if got := installs.reads(zetaImplement) - before; got != 1 {
+		t.Fatalf("%d reads of the parked zeta/tools after a follow request for %s came while a pass ran, want 1: the next pass reads it as new work", got, owed)
+	}
+}
+
 func TestAnIssueReconcileWakeReadsOnlyTheParkedRepositoryItsIssueNeeds(t *testing.T) {
 	t.Parallel()
 	const gadgets = "implement orbit/gadgets"
