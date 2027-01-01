@@ -1024,13 +1024,14 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 	for _, row := range []struct {
 		name, refusal string
 		letters       int
+		holds         bool
 	}{
 		{name: "ordinary", letters: 1},
 		{name: "controller", refusal: "the recipient holds a controller role"},
 		{name: "gate_off", refusal: "requires controller delivery admission"},
 		{name: "authority_unavailable", refusal: "no responders"},
 		{name: "claim_before_commit"},
-		{name: "notice_publish_fails"},
+		{name: "notice_publish_fails", holds: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1102,6 +1103,15 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 			result := testwait.Receive(t, "the handover pass to finish", finished)
 			if relay != nil && relay.Sent() == 0 {
 				t.Fatal("UNKNOWN: the notice write did not reach the broker fault")
+			}
+			if row.holds {
+				if result.err == nil || !strings.Contains(result.err.Error(), "the dead letter of its message "+large.EventID) {
+					t.Fatalf("the handover pass ended with %v, want it held on the uncertain notice for %s", result.err, large.EventID)
+				}
+				if letters := sentTo(t, rig.harness.client, sizedSender); len(letters) != 0 {
+					t.Errorf("%s holds %+v, want no origin-size notice", noticeSubject, letters)
+				}
+				return
 			}
 			require.NoError(t, result.err)
 			pass := result.pass

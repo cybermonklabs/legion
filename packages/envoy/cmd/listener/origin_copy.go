@@ -147,7 +147,8 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 		if refusal == nil {
 			refusal = publishOriginSizeNotice(ctx, cfg, path, letter, key)
 			var unsent originNoticeUnsent
-			if errors.As(refusal, &unsent) && !forwardRefused(unsent.err) {
+			if errors.As(refusal, &unsent) && !forwardRefused(unsent.err) && !keptPermitRefused(unsent.err) &&
+				!errors.Is(unsent.err, bus.ErrAutomaticDeliveryNotStarted) {
 				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo(), unsent.err)
 			}
 		}
