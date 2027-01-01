@@ -247,6 +247,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
 	receiverStop(t, baseBroker)
+	migrateEventsOfTheBaseRelease(t, testwait.Context(t), databaseURL)
 
 	for _, setting := range []string{"unset", "off", "on"} {
 		t.Run(setting, func(t *testing.T) {

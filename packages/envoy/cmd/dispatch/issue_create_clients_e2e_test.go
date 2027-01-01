@@ -202,6 +202,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
+	migrateEventsOfTheBaseRelease(t, testwait.Context(t), database)
 	off := start(dispatchOptions{Binary: head}, "off", "receiver-off", "")
 	migration(true)
 	after := receiverTokenScopes(t, conn)

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -798,19 +797,6 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	return cliOutcome{code: exitCode(t, cmd, err, stdout.String()+stderr.String()), stdout: stdout.String(), stderr: stderr.String()}
-}
-
-func migrateEventsOfTheBaseRelease(t *testing.T, ctx context.Context, databaseURL string) {
-	t.Helper()
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open the base release's database: %v", err)
-	}
-	defer database.Pool.Close()
-	storetest.WithTestDeadline(t, database)
-	if err := storetest.MigrateOlderEvents(ctx, database); err != nil {
-		t.Fatalf("migrate the base release's database: %v", err)
-	}
 }
 
 func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
