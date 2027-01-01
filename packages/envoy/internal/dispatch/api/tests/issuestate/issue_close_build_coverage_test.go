@@ -216,3 +216,69 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 		})
 	}
 }
+
+// TestAnIssueWithManyMergesAsksGitHubOnlyAboutItsTasksMerge closes an issue that has far more merged pull
+// requests than its plan has tasks. Each GitHub call costs about a third of a second, so a read of every pair
+// of a result and a merge would outlast the request.
+func TestAnIssueWithManyMergesAsksGitHubOnlyAboutItsTasksMerge(t *testing.T) {
+	t.Parallel()
+	const otherMerges = 12
+	earlier, later := strings.Repeat("e1", 20), strings.Repeat("e2", 20)
+	merges := map[string]bool{apitest.MergeCommit: true}
+	for i := range otherMerges {
+		merges[fmt.Sprintf("%040x", 0xabc000+i)] = true
+	}
+	var aboutMerges, aboutOthers atomic.Int32
+	rig := testserver.NewCloseRigWithComparison(t, "VCLCM", func(base, head string) (int, string) {
+		switch {
+		case base == "main":
+			return http.StatusOK, "behind"
+		case head == apitest.MergeCommit:
+			aboutMerges.Add(1)
+			if base == later {
+				return http.StatusOK, "behind"
+			}
+		case merges[head]:
+			aboutOthers.Add(1)
+		}
+		return http.StatusOK, "diverged"
+	})
+	rig.ApproveVerification(t, ":::check{#k1 when=\"after_merge\"}\nExercise the delivered work.\n:::\n")
+	apitest.WantStatus(t, "select the one merging task", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{
+		apitest.CloseTask("work", map[string]any{"merges": true}),
+	}}), http.StatusOK)
+	number := 100
+	for merge := range merges {
+		if merge != apitest.MergeCommit {
+			number++
+			rig.ProtectedMergeAt(t, number, apitest.NearHeadCommit, merge)
+		}
+	}
+	rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+	rig.ProtectedMerge(t, 70)
+	apitest.SeedExec(t, rig.Database, "the task's merge is the newest", `update pull_request_heads set merged_at = merged_at - interval '1 hour'
+		where repo = $1 and number <> 70`, apitest.CloseRepo)
+
+	rig.Record(t, "k1", "fail", earlier)
+	recorded := apitest.DecodeBody[struct{ Result struct{ ID string } }](t,
+		apitest.WantStatus(t, "record the later failure", testserver.RecordResult(t, rig.Handler, rig.Issue,
+			apitest.ResultBody("k1", "fail", later, nil)), http.StatusCreated))
+	if recorded.Result.ID == "" {
+		t.Fatal("the later failure has no result ID")
+	}
+	if others := aboutOthers.Load(); others != 0 {
+		t.Errorf("recording two failures after the merge asked GitHub %d times about merges of no task, want 0", others)
+	}
+	aboutMerges.Store(0)
+	state := rig.CloseState(t, rig.Daemon)
+	delivered := []issuekit.IssueCloseCheckDelivery{{
+		Check: "k1", Repository: apitest.CloseRepo, PullRequest: 70, MergeCommit: apitest.MergeCommit, ResultID: recorded.Result.ID,
+	}}
+	if len(state.Blockers) == 0 || state.Blockers[0].Rule != apicode.CloseCheckFailed.Name() || !slices.Equal(state.Blockers[0].Checks, delivered) {
+		t.Errorf("the close state's blockers are %+v, want k1 failed at the task's merge", state.Blockers)
+	}
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckFailed, "k1")
+	if about, others := aboutMerges.Load(), aboutOthers.Load(); others != 0 || about > 8 {
+		t.Errorf("the close state and a close asked GitHub %d times about the task's merge and %d times about the others, want at most 8 and 0", about, others)
+	}
+}

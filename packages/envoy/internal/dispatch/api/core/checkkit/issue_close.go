@@ -14,16 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (c *ComparisonReader) ReadCloseDeliveryCoverage(ctx context.Context, check displaymodel.CheckBlock, heads []core.CloseCheckHead) {
-	read := func(repository, commit string) {
-		if commit == "" {
-			return
-		}
-		for _, head := range heads {
-			repo := cmp.Or(head.PullRepo, head.Repo)
-			if !head.Open && head.Merge != "" && head.Merge != commit && strings.EqualFold(repository, repo) {
-				c.holds(ctx, repo, commit, head.Merge)
-			}
+// ReadCloseDeliveryCoverage reads which commits of check's standing results hold merge, a merge in repository.
+func (c *ComparisonReader) ReadCloseDeliveryCoverage(ctx context.Context, check displaymodel.CheckBlock, repository, merge string) {
+	read := func(repo, commit string) {
+		if commit != "" && strings.EqualFold(repo, repository) {
+			c.holds(ctx, repository, commit, merge)
 		}
 	}
 	if ReadsTheLiveDeploy(check) {

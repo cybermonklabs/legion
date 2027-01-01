@@ -70,7 +70,7 @@ func (s *Server) verifiedCloseState(ctx context.Context, key, verification strin
 	}
 	sees := core.CloseSight(ctx)
 	for range issuekit.CloseCheckAttempts {
-		read, err := issuekit.Of(s.Server).ReadVerifiedCloseChecks(ctx, key)
+		read, err := issuekit.Of(s.Server).ReadCloseChecksWithVerification(ctx, key, verification)
 		if err != nil {
 			return issueCloseState{}, err
 		}

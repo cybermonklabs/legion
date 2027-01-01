@@ -1102,10 +1102,8 @@ type outboxDispatch struct {
 	events         []json.RawMessage
 	eventsErr      error
 	issueRead      func()
-	// issueRow and statusWritten, where a test sets them, send this fake's issue reads and status
-	// writes to that test's own Dispatch (the child-architect rig's board). Nil keeps the fake's own.
-	issueRow      func(ctx context.Context, key string) (dispatch.Issue, error)
-	statusWritten func(issue dispatch.Issue, status string) (dispatch.Issue, error)
+	issueRow       func(ctx context.Context, key string) (dispatch.Issue, error)
+	statusWritten  func(issue dispatch.Issue, status string) (dispatch.Issue, error)
 }
 
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -1216,7 +1214,7 @@ func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, erro
 	return nil, nil
 }
 func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
-func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
+func (noArtifacts) UploadArtifact(_ context.Context, _, name, _, _ string) (string, error) {
 	return name, nil
 }
 func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
@@ -1814,7 +1812,7 @@ func (d *artifactDispatch) Artifacts(context.Context, string) ([]dispatch.Artifa
 	}
 	return artifacts, nil
 }
-func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content string) (string, error) {
+func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content, _ string) (string, error) {
 	d.uploads = append(d.uploads, record.MessageArtifact{Name: name, Content: content})
 	if d.uploadErr != nil {
 		return "", d.uploadErr
@@ -1912,6 +1910,10 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 			uploadErr: &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}}},
 		{name: "a credential Dispatch did not take", want: "token expired", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			slugsErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "token expired"}}},
+		{name: "a key that an upload of other content took", want: "another request", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used for another request", Echoed: true}}},
+		{name: "a key whose upload landed", want: "already committed", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the key's request already committed", Echoed: true}}},
 		{name: "filed under another slug", want: "filed it under rescue-pod-9d3f0c7a-2", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			filedAs: "rescue-pod-9d3f0c7a-2"}},
 	} {
