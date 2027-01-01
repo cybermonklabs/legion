@@ -29,6 +29,9 @@
         }
       ]
     },
+    "readmission": {
+      "$ref": "#/components/schemas/TaskReadmission"
+    },
     "resumed": {
       "anyOf": [
         {

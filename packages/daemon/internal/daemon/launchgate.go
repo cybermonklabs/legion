@@ -147,6 +147,19 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		!root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
+	if w.taskIssues != nil && w.taskIssues.client != nil {
+		snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, c.Issue)
+		if err != nil && !dispatch.Missing(err) {
+			return fmt.Errorf("confirm the readmission of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
+		}
+		if fact := intake.TaskReadmissionFact(snapshot); fact != nil {
+			if snapshot.Issue != c.Issue || snapshot.Project != root.Project || snapshot.Revision != root.LastSeq ||
+				fact.RootStartFenceSeq > readmission.Seq {
+				return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, snapshot.Revision, supervise.ErrLaunchWaits)
+			}
+			return nil
+		}
+	}
 	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)
 	if err != nil {
 		return fmt.Errorf("read root %s after readmission %d: %w: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits, err)

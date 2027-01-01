@@ -1911,14 +1911,19 @@ func TestAChildReopensOnTheTodoAfterReturningToItsParent(t *testing.T) {
 		foldEffectsMove(9, "in_progress", nil),
 	}
 	for _, tc := range []struct {
-		name   string
-		notice int64
-		listed int64
+		name     string
+		notice   int64
+		listed   int64
+		withFact bool
 	}{
 		{name: "the Todo notice", notice: 8},
 		{name: "the listing after the Todo", listed: 9},
 		{name: "the Todo listing reads a later workflow", listed: 8},
 		{name: "returning to the parent alone leaves the earlier Todo superseded", notice: 4},
+		{name: "the Todo notice with ranges unavailable", notice: 8, withFact: true},
+		{name: "the listing after the Todo with ranges unavailable", listed: 9, withFact: true},
+		{name: "the Todo listing reads a later workflow with ranges unavailable", listed: 8, withFact: true},
+		{name: "the earlier Todo is superseded with ranges unavailable", notice: 4, withFact: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1927,6 +1932,19 @@ func TestAChildReopensOnTheTodoAfterReturningToItsParent(t *testing.T) {
 				through = 7
 			}
 			r := newFoldEffectsRig(t, through, "in_progress", true, history...)
+			if tc.withFact {
+				board := r.queue.work.dispatch.(*nativeRecoveryBoard)
+				board.pageErr = errors.New("issue event ranges unavailable")
+				todoSeq := int64(8)
+				if through == 7 {
+					todoSeq = 4
+				}
+				r.snapshot.Lifecycle = &report.TaskLifecycle{CloseSeq: 2, Readmission: &report.TaskReadmission{
+					Close: &report.TaskLifecycleEventRef{ID: 1002, Seq: 2}, CloseClear: &report.TaskLifecycleEventRef{ID: 1004, Seq: 4},
+					Todo: &report.TaskLifecycleEventRef{ID: 1000 + todoSeq, Seq: todoSeq}, ParentChangeSeq: 7,
+					Failures: []report.TaskLifecycleEventRef{{ID: 1003, Seq: 3}},
+				}}
+			}
 			if tc.listed != 0 {
 				w := r.queue.work
 				w.taskIssues = r.queue
