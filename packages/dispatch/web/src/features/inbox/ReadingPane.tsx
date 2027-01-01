@@ -26,6 +26,7 @@ import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
+import { useDocumentQuoteReply } from "../doc/document-quote";
 import { liveTextQueryOptions, versionRead } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
@@ -468,6 +469,8 @@ function ApprovalBody({
     enabled: readsAsks,
   });
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(shownId), enabled: readsAsks });
+  const [quoteRefusal, setQuoteRefusal] = useState<string>();
+  const quoteReply = useDocumentQuoteReply(shownArtifact, false, shownVersion, setQuoteRefusal);
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
@@ -622,6 +625,7 @@ function ApprovalBody({
                     onNextChange={offersNextChange ? nextChange : undefined}
                     version={shown.version}
                   />
+                  {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
                   <VersionView
                     artifactId={shown.artifact.id}
                     asks={[]}
@@ -637,6 +641,7 @@ function ApprovalBody({
                     keepsDrawnOnRefusal
                     key={`${shown.artifact.id}:${shown.version}`}
                     keyScope="inbox"
+                    onQuoteReply={quoteReply}
                     owner={
                       shown.artifact.issue_key === null
                         ? { project: shown.artifact.project, slug: shown.artifact.slug }

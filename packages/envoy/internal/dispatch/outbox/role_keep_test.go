@@ -278,6 +278,7 @@ func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) 
 		held  string
 	}{
 		{name: "nothing holds the copy's id"},
+		{name: "nothing holds the copy's keyed id", keyed: true},
 		{name: "a copy without coordinates holds its keyed id", keyed: true, held: envoybustest.KeptRoleSubject(role)},
 		{name: "a message on another subject holds its id", held: contracts.LegacyAgentSubject("ses_elsewhere")},
 	} {

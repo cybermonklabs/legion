@@ -128,6 +128,7 @@ import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-paragraphs";
+import { documentQuoteKey, useDocumentQuoteReply } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
@@ -439,6 +440,19 @@ export function ProofDocument({
   const openLink = useLinkOpener();
   const { hash: routedHash } = useLocation();
   const documentRef = buildDispatchReference(documentRoute(artifact));
+  const quoteReply = useDocumentQuoteReply(
+    artifact,
+    surface === "page",
+    undefined,
+    setQuoteRefusal,
+    editorRef
+  );
+  const quoteVersion = useDocumentQuoteReply(
+    artifact,
+    surface === "page",
+    version,
+    setQuoteRefusal
+  );
   const tooltips = useTooltips();
   const failedText = tooltips ? dangerText : pageFailedText;
   const palette = tooltips ? null : "page";
@@ -719,24 +733,23 @@ export function ProofDocument({
     }, editorRef.current?.view.dom);
   }, []);
   const followedHashRef = useRef<string | undefined>(undefined);
+  const showsLive = useRef(version === undefined);
+  showsLive.current = version === undefined;
   const followBlockHash = useCallback(
     (handle: EditorHandle) => {
       const blockLink = window.location.hash;
-      if (
-        !blockLink.startsWith("#b-") ||
-        blockLink === followedHashRef.current ||
-        theReaderCameBack()
-      ) {
+      if (!showsLive.current || blockLink === followedHashRef.current || theReaderCameBack()) {
         return;
       }
       followedHashRef.current = blockLink;
+      if (!blockLink.startsWith("#b-")) return;
       const linkedBlockId = decodeBlockId(blockLink.slice(3));
       if (linkedBlockId === undefined) {
         return;
       }
       let linkHash = blockLink;
       focusInEditor((reveal) => {
-        if (window.location.hash !== linkHash) {
+        if (!showsLive.current || window.location.hash !== linkHash) {
           return false;
         }
         const whole = isIdPrefix(linkedBlockId)
@@ -756,7 +769,8 @@ export function ProofDocument({
     [focusInEditor]
   );
   useEffect(() => {
-    if (!page) {
+    if (!page || version !== undefined) {
+      followedHashRef.current = undefined;
       return;
     }
     const follow = () => {
@@ -767,10 +781,12 @@ export function ProofDocument({
     };
     if (routedHash !== "") {
       follow();
+    } else {
+      followedHashRef.current = undefined;
     }
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
-  }, [followBlockHash, page, routedHash]);
+  }, [followBlockHash, page, routedHash, version]);
   const editingSelection = () => {
     const view = editorRef.current?.view;
     return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
@@ -821,6 +837,8 @@ export function ProofDocument({
         ]
       : []),
     ...(definable ? [defineKey(root, () => editorRef.current)] : []),
+    documentQuoteKey(() => editorRef.current, quoteReply),
+    documentQuoteKey(() => editorRef.current, quoteReply, true),
   ]);
   useEffect(() => {
     setOpenDecisionIndex((current) => Math.min(current, Math.max(openBlockAsks.length - 1, 0)));
@@ -1232,6 +1250,7 @@ export function ProofDocument({
                 openLink,
                 caretShortcutInHost: page,
                 onDefine: definable ? define : undefined,
+                onQuoteReply: quoteReply,
                 onMarkAction: (action) => {
                   switch (action.kind) {
                     case "comment":
@@ -1349,6 +1368,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
+    quoteReply,
     returnTheCursor,
     undo,
     whenSent,
@@ -1749,6 +1769,7 @@ export function ProofDocument({
             highlight={highlight}
             issueKey={artifact.issue_key}
             keyScope={page ? "document" : "inbox"}
+            onQuoteReply={quoteVersion}
             owner={owner.kind === "document" ? owner : undefined}
             servedAsk={servedAsk}
             version={version}
