@@ -71,7 +71,7 @@ func limitFrames(relays *sessionRelays) *atomic.Int64 {
 		if most := limit.Load(); most > 0 && int64(bus.MessageBytes(msg)) > most {
 			return &bus.MessageTooLargeError{Size: int64(bus.MessageBytes(msg)), Data: int64(len(msg.Data)), MaxPayload: most}
 		}
-		return delivery.consumers.Publish(ctx, msg)
+		return delivery.consumers.Publish(ctx, msg, nil)
 	}
 	return limit
 }
@@ -108,7 +108,7 @@ func newNoticeOrderRig(t *testing.T, holder, role, key string) noticeOrderRig {
 	base.relays.cfg.publishDeadLetter = countingPublish(receipts, 0)(base.relays.cfg.publishDeadLetter)
 	rig := outcomeRigOver(base)
 	limit := limitFrames(rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	rig.awaitStarted(t, holder)

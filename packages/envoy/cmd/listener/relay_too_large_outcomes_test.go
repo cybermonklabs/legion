@@ -51,7 +51,7 @@ func newTooLargeOutcomeRigAs(t *testing.T, edge *edgeGrant, sessionID string, co
 	for _, change := range configure {
 		change(counted)
 	}
-	counted.relays.setOwned(true)
+	counted.relays.setOwned(endlessTerm())
 	tooLarge := tooLargeRigOver(t, counted.relayRig, window, sessionID, func(relayedFrame) []string { return nil })
 	received, handover := seriesValue(t, counted.met, receivedOutcome), seriesValue(t, counted.met, handoverReceiptsMetric)
 	if received+handover != 1 {
@@ -203,7 +203,7 @@ func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 	registerPastItsStart(t, rig.relayRig, sessionID)
 	window.require(t, rig.consumers, sessionID)
 	_, bandSeq := storeSized(t, rig.relayRig, agent, int(rig.harness.client.Conn.MaxPayload()))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	rig.awaitStarted(t, sessionID)
 	first, _ := rig.storeEvent(t, agent)
 	second, lastSeq := rig.storeEvent(t, agent)
@@ -267,7 +267,7 @@ func TestAGapTheFrameHasNoRoomForGoesWithTheNextFrame(t *testing.T) {
 			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 			mark := row.owe(t, rig, sessionID)
 			message, _ := storeWithRoom(t, rig.relayRig, agent, 0)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			whole := standIn.next(t, message)
 			requireNoRoomForAGap(t, rig.relayRig, whole)
 			if row.restarts {
@@ -315,7 +315,7 @@ func TestAProbeLeavesARepositoryMarkItsFrameHasNoRoomForToTheNextFrame(t *testin
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	rig.awaitStarted(t, sessionID)
 	message, _ := storeWithRoom(t, rig.relayRig, agent, sendingHeaderBytes)
 	requireFrameGap(t, standIn.next(t, message), false)

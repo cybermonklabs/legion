@@ -27,7 +27,7 @@ func (r *durableReceiver) end(ctx context.Context) {
 		r.relays.settleAnsweredProbes(r.stopTime(), handBackProbesWait)
 		relayWrites = max(relayWrites-time.Since(began), 0)
 	}
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	if t.stopObserving != nil {
 		t.stopObserving()
 	}

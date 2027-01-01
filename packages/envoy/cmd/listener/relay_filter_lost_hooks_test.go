@@ -41,7 +41,7 @@ func newFilterLostRig(t *testing.T, mode consumernames.Mode, topics ...string) *
 	named := []bus.ConnectOption{bus.WithConsumerNames(mode)}
 	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url, named...), url, url, named, nil)
 	r := &filterLostRig{outcomeRig: outcomeRigOver(relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil))}
-	r.relays.setOwned(true)
+	r.relays.setOwned(endlessTerm())
 	r.standIn = startSessionStandIn(t, url, filterLostSession, answerByPrefix)
 	r.subscribe(t, consumerRegistration(filterLostSession, "epoch-1", topics...))
 	r.awaitStarted(t, filterLostSession)
@@ -166,7 +166,7 @@ func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
 			consumers.SetRequeueHold(func(context.Context) error {
 				consumers.SetRequeueHold(nil)
 				var err error
-				if open, err = other.Pull(testwait.Context(t), landedCreateSession, before.Name, bus.PullRequeued(bus.SessionConsumerMaxAckPending)); err != nil {
+				if open, err = other.Pull(testwait.Context(t), landedCreateSession, before.Name, nil, bus.PullRequeued(bus.SessionConsumerMaxAckPending)); err != nil {
 					t.Fatalf("pull on another process's behalf: %v", err)
 				}
 				t.Cleanup(open.Stop)

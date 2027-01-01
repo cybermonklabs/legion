@@ -32,7 +32,7 @@ func TestAReconnectsNewPassWritesOnlyWhatItMakes(t *testing.T) {
 				default:
 				}
 			}
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			const sessionID = "ses_outcome_log_reconnect"
 			client := rig.harness.client
 			standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)

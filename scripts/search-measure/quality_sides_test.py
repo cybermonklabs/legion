@@ -16,7 +16,7 @@ from collections import Counter, namedtuple
 from concurrent.futures import Future
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import HTTPServer
 from itertools import pairwise
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -33,7 +33,7 @@ from quality_run import (MISSING_RECORD, MODES, NOT_EVERY_PROJECT, SavedRun, _ke
                          read_saved_run, write_saved_run)
 from quality_set_test import ISSUE, ITEM, agent, held_out
 from score_set import main
-from stand_in_dispatch import file_path, problem, refusal
+from stand_in_dispatch import QuietHandler, file_path, problem, records_page, refusal, serving
 
 ARMS, RERANK = "Dispatch-Meaning-Vector-Arms", "Dispatch-Reranker"
 ARMS_MARK, RERANK_MARK = "full:shape-ends=+vectors", "full:step=rerank"
@@ -166,19 +166,10 @@ class Site:
         return body
 
     def page(self, query):
-        start, end = parse(query["from"]), parse(query["to"])
-        rows = sorted((row for visible, row in self.records if visible <= self.clock.now
-                       and start <= parse(row["searched_at"]) < end
-                       and row["client"].startswith(query.get("client_prefix", ""))),
-                      key=lambda row: (row["searched_at"], row["id"]))
-        if "after" in query:
-            at, _, last = query["after"].partition(",")
-            rows = [row for row in rows if (row["searched_at"], row["id"]) > (at, last)]
-        limit = int(query.get("limit", 100))
-        return {"items": rows[:limit], "total": len(rows), "limit": limit, "offset": 0}
+        return records_page([row for visible, row in self.records if visible <= self.clock.now], query)
 
 
-class StandIn(BaseHTTPRequestHandler):
+class StandIn(QuietHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         query = {name: values[0] for name, values in parse_qs(url.query).items()}
@@ -187,15 +178,7 @@ class StandIn(BaseHTTPRequestHandler):
         refused = None if url.path == "/healthz" else refusal(self.path)
         status, body = ((fault and fault(url.path, query)) or refused
                         or self.server.site.answer(url.path, query, self.headers))
-        payload = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, *_args):
-        pass
+        self.respond(status, body)
 
 
 class GateFixture(DispatchFixture):
@@ -228,13 +211,9 @@ class SidesTest(unittest.TestCase):
         self.enterContext(patch("quality_run._wall", self.clock.wall))
 
     def serve(self, site):
-        server = self.enterContext(HTTPServer(("127.0.0.1", 0), StandIn))
+        server = HTTPServer(("127.0.0.1", 0), StandIn)
         server.site, server.route = site, "server"
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        return f"http://127.0.0.1:{server.server_port}"
+        return f"http://127.0.0.1:{serving(self, server).server_port}"
 
     def text(self, qid):
         return f"parcel label {qid}"
@@ -351,12 +330,9 @@ class PairedRunTest(SidesTest):
 
     def proxy(self):
         socket_path = str(self.root / "proxy.socket")
-        proxy = self.enterContext(socketserver.ThreadingUnixStreamServer(socket_path, StandIn))
+        proxy = socketserver.ThreadingUnixStreamServer(socket_path, StandIn)
         proxy.site, proxy.route = self.site, "proxy"
-        thread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(proxy.shutdown)
+        serving(self, proxy)
         return patch.dict(os.environ, {"DISPATCH_URL": self.url + "/", "DISPATCH_PROXY_SOCKET": socket_path})
 
     def test_a_fault_of_dispatch_proxy_stops_the_run_and_a_503_of_dispatch_through_it_is_a_failed_search(self):
