@@ -30,7 +30,7 @@ const (
 // them up ends, and its architect hears it. An architect does not end while its issue runs, and nobody could
 // go on for it, so its run tries again for as long as the error stays.
 func AgentNewTries(role claim.Role) int {
-	if role == claim.RoleArchitect {
+	if role == "" {
 		return math.MaxInt32
 	}
 	return 6
