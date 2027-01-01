@@ -8261,7 +8261,7 @@ UP_LAYOUT_FLAGS="layout dispatch-replicas dispatch-cpu api-replicas api-cpu api-
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="public-projects mix phase-mix share mix-top-up search-profile rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays production-answers production-tables phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
+REPLAY_MIX_VALUE_FLAGS="public-projects mix phase-mix share mix-top-up search-profile edit-documents rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays production-answers production-tables phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
 layout_opts() {
   local memory=$1 role f api worker
@@ -8984,6 +8984,7 @@ replay_mix_check_opts() {
   [ -f "$mix" ] || die "$cmd: --mix '$mix' is not a file"
   [ -z "${OPT[mix-top-up]:-}" ] || [ -f "${OPT[mix-top-up]}" ] || die "$cmd: --mix-top-up '${OPT[mix-top-up]}' is not a file"
   [ -z "${OPT[search-profile]:-}" ] || [ -f "${OPT[search-profile]}" ] || die "$cmd: --search-profile '${OPT[search-profile]}' is not a file"
+  [ -z "${OPT[edit-documents]:-}" ] || [ -f "${OPT[edit-documents]}" ] || die "$cmd: --edit-documents '${OPT[edit-documents]}' is not a file"
   [ -n "$rate" ] || die "$cmd: --rate-multiple <r> is required: every route of the mix at its rate of --mix-hour times r"
   positive_number "$rate" || die "$cmd: --rate-multiple '$rate' is not a number above 0"
   [ -n "$sess" ] || die "$cmd: --session-multiple <s> is required: the live sessions and sockets times s"
@@ -9073,6 +9074,7 @@ replay_mix_schedule_check() {
   [ -z "${OPT[mix-change]:-}" ] || args+=(-mix-change "${OPT[mix-change]}")
   [ -z "${OPT[mix-top-up]:-}" ] || args+=(-mix-top-up "${OPT[mix-top-up]}")
   [ -z "${OPT[search-profile]:-}" ] || args+=(-search-profile "${OPT[search-profile]}")
+  [ -z "${OPT[edit-documents]:-}" ] || args+=(-edit-documents "${OPT[edit-documents]}")
   [ -z "${OPT[search-replace-missing]+set}" ] || args+=(-search-replace-missing)
   [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
   out=$("$loadgen" replay-plan -source mix "${args[@]}" -copy "$copy" \
@@ -10274,6 +10276,7 @@ replay_mix_run() {
   for staged in ${REPLAY_STEP_FILES[@]+"${REPLAY_STEP_FILES[@]}"}; do runner_put "$staged" "/work/steps/$name/${staged##*/}"; done
   [ -z "${OPT[mix-top-up]:-}" ] || runner_put "${OPT[mix-top-up]}" "/work/steps/$name/mix-top-up-${OPT[mix-top-up]##*/}"
   [ -z "${OPT[search-profile]:-}" ] || runner_put "${OPT[search-profile]}" "/work/steps/$name/search-profile-${OPT[search-profile]##*/}"
+  [ -z "${OPT[edit-documents]:-}" ] || runner_put "${OPT[edit-documents]}" "/work/steps/$name/edit-documents-${OPT[edit-documents]##*/}"
   if [ -n "$schedule" ]; then
     schedule_path=/work/steps/$name/schedule/${schedule##*/}
     runner_exec mkdir -p "/work/steps/$name/schedule" || die "replay-mix: mkdir /work/steps/$name/schedule in the runner failed"
@@ -10372,6 +10375,7 @@ replay_mix_run() {
   [ -z "${OPT[mix-top-up]:-}" ] || probe_args+=(-mix-top-up "/work/steps/$name/mix-top-up-${OPT[mix-top-up]##*/}")
   [ -z "${OPT[search-profile]:-}" ] || probe_args+=(-search-profile "/work/steps/$name/search-profile-${OPT[search-profile]##*/}")
   [ -z "${OPT[search-profile]:-}" ] || probe_args+=(-search-pools /work/search-pools.json)
+  [ -z "${OPT[edit-documents]:-}" ] || probe_args+=(-edit-documents "/work/steps/$name/edit-documents-${OPT[edit-documents]##*/}")
   [ -z "${OPT[search-replace-missing]+set}" ] || probe_args+=(-search-replace-missing)
   [ -z "${OPT[create-project]:-}" ] || probe_args+=(-mix-create-project "${OPT[create-project]}")
   [ -z "$REPLAY_MEAN_RATE" ] || probe_args+=(-mean-rate)
@@ -10938,7 +10942,7 @@ cmd_run_job() {
       --check-binary)
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one ConfigMap holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
-      --mix | --schedule | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
+      --mix | --schedule | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --edit-documents | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --production-tables | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --copy-check-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}

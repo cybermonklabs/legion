@@ -113,6 +113,7 @@ type mixRun struct {
 	lg                     *log.Logger
 	sessionTraffic         *sessionTraffic
 	search                 *searchLedger
+	questions              editQuestionCounts
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
@@ -190,7 +191,11 @@ func (st *step) prepareMix(ctx context.Context) error {
 			editable = append(editable, target.id)
 		}
 		pool.mu.Unlock()
-		if planned.opt.phaseCopies == 0 {
+		switch plan := planned.pools.edits; {
+		case planned.opt.phaseCopies > 0:
+		case plan != nil:
+			planned.edits.movesWithin(plan.moves())
+		default:
 			planned.edits.movesAmong(editable)
 		}
 		ids = append(ids, editable...)
@@ -417,6 +422,14 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		req.scheduleMinute.sent.Add(1)
 		if req.topUp {
 			req.scheduleMinute.topUpSent.Add(1)
+		}
+	}
+	if in && res.err == nil && res.status/100 == 2 {
+		switch write := req.body.(type) {
+		case *mixEdit:
+			mr.questions.add(write.question)
+		case *mixNewVersion:
+			mr.questions.add(write.question)
 		}
 	}
 	if size, ok := uploadedSize(req.body); ok && in {
@@ -1069,6 +1082,8 @@ type mixRecord struct {
 	Search            *searchRecord         `json:"search_text"`
 	Closes            *mixCloseRecord       `json:"closes,omitempty"`
 
+	EditDocuments *editDocumentsRecord `json:"edit_documents,omitempty"`
+
 	WriteKinds  map[string][]mixWriteKind `json:"write_kinds,omitempty"`
 	Differences *mixDifferences           `json:"differences,omitempty"`
 }
@@ -1137,6 +1152,9 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.SessionTraffic = mr.sessionTraffic.record()
 	out.TopUp = s.topUpRecord(0)
 	out.Search = mr.search.record(s.pools.search)
+	if out.EditDocuments = s.editDocuments(); out.EditDocuments != nil && s.edits != nil && s.edits.pool != nil {
+		out.EditDocuments.Questions = mr.questions.record(s.edits.questions)
+	}
 	for presented, n := range mr.credentials {
 		if n.Load() > 0 {
 			out.Presented[presented] = n.Load()

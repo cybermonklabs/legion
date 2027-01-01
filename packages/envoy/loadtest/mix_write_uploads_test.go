@@ -32,6 +32,12 @@ func dayOfUploads(t *testing.T) targetCopy {
 	for _, up := range [][2]string{{"notes.md", dayNote}, {"plan.md", dayPlan2}, {"plan.md", dayPlan3}} {
 		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": up[0], "content": up[1], "actor": writer})
 	}
+	uploadDayFile(t, c.handler, "/api/v1/issues/ED-2/artifacts")
+	return c
+}
+
+func uploadDayFile(t *testing.T, handler http.Handler, path string) {
+	t.Helper()
 	var form bytes.Buffer
 	mw := multipart.NewWriter(&form)
 	_ = mw.WriteField("name", "drain.log")
@@ -41,14 +47,13 @@ func dayOfUploads(t *testing.T) targetCopy {
 	}
 	_, _ = part.Write(bytes.Repeat([]byte("drain\n"), dayBytes)[:dayBytes])
 	_ = mw.Close()
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/ED-2/artifacts", &form)
+	request := httptest.NewRequest(http.MethodPost, path, &form)
 	request.Header.Set("Content-Type", mw.FormDataContentType())
 	request.Header.Set("X-Dispatch-User", "alice")
 	answer := httptest.NewRecorder()
-	if c.handler.ServeHTTP(answer, request); answer.Code != http.StatusCreated {
+	if handler.ServeHTTP(answer, request); answer.Code != http.StatusCreated {
 		t.Fatalf("the day's file was answered %d: %s", answer.Code, answer.Body.String())
 	}
-	return c
 }
 
 // Each kind of the day's uploads is sent and lands as that kind: a file of a day's file's size,

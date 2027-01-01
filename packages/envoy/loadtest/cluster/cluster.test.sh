@@ -7967,10 +7967,12 @@ local top_up=$tmp/replay-top-up.json
 printf '{"schema":1,"source":{"day":"2026-12-26","hour":"2026-12-26T20:00:00Z"},"routes":[]}\n' >"$top_up"
 local search_profile=$tmp/replay-search-profile.json
 printf '{"version":3,"sample":1}\n' >"$search_profile"
+local edit_documents=$tmp/replay-edited.json
+printf '{"schema":1,"documents":[]}\n' >"$edit_documents"
 run_cluster probe-visibility --namespace "$ns" private
 ((RC == 0)) || fail "probe-visibility private before replay-mix --probe exited $RC: $(cat "$tmp/out")"
 run_cluster replay-mix --namespace "$ns" smoke --mix "$tmp/mix-mount/${replay_mix_file##*/}" "${embed_args[@]}" \
-  --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --mix-top-up "$top_up" --search-profile "$search_profile" --probe both --graph-bound 'issue>=5100' --graph-bound 'ask_part>10000' --graph-kinds "$replay_kinds"
+  --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --mix-top-up "$top_up" --search-profile "$search_profile" --edit-documents "$edit_documents" --probe both --graph-bound 'issue>=5100' --graph-bound 'ask_part>10000' --graph-kinds "$replay_kinds"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 runner_mix=$fake/runner/work/steps/smoke/${replay_mix_file##*/}
 if ! { [ -f "$runner_mix" ] && [ ! -L "$runner_mix" ] && cmp -s "$runner_mix" "$replay_mix_file"; }; then
@@ -7980,6 +7982,8 @@ cmp -s "$top_up" "$fake/runner/work/steps/smoke/mix-top-up-${top_up##*/}" ||
   fail "replay-mix did not copy the top-up file's bytes into the runner"
 cmp -s "$search_profile" "$fake/runner/work/steps/smoke/search-profile-${search_profile##*/}" ||
   fail "replay-mix did not copy the search profile's bytes into the runner"
+cmp -s "$edit_documents" "$fake/runner/work/steps/smoke/edit-documents-${edit_documents##*/}" ||
+  fail "replay-mix did not copy the edited documents' bytes into the runner"
 grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$fake/applied.yaml" || fail "the copy's Dispatch does not carry DISPATCH_FINAL_METRICS_LOG"
 grep -q 'name: dispatch-pods' "$fake/applied.yaml" || fail "replay-mix did not apply the headless Service dispatch-pods"
 grep -q -- 'exec dispatch-5d9c -c envoy-dispatch -- .* server-log-read .* -follow' "$fake/kubectl.log" || fail "replay-mix did not follow the Dispatch pod's log"
@@ -8023,7 +8027,7 @@ start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix sta
 for want in "run -source mix" "-events 0 " "-requests 0 " "-live-resume " "-mix /work/steps/smoke/mix-2026-11-30.json" \
   "-copy /work/copy/copy.json" "-mix-hour peak" "-rate-multiple 10" "-session-multiple 1" "-duration 2m" "-mix-top-up /work/steps/smoke/mix-top-up-${top_up##*/}" \
   "-search-profile /work/steps/smoke/search-profile-${search_profile##*/}" "-search-pools /work/search-pools.json" \
-  "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
+  "-edit-documents /work/steps/smoke/edit-documents-${edit_documents##*/}" "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
   [[ $start == *"$want"* ]] || fail "replay-mix's run is missing '$want': $start"
 done
 [[ $start != *-search-replace-missing* ]] || fail "replay-mix replaces the search text a copy lacks without --search-replace-missing: $start"
@@ -8832,8 +8836,10 @@ local top_up=$tmp/run-job-top-up.json
 printf '{"schema":1,"routes":[]}\n' >"$top_up"
 local search_profile=$tmp/run-job-search-profile.json
 printf '{"version":3,"sample":1}\n' >"$search_profile"
+local edit_documents=$tmp/run-job-edited.json
+printf '{"schema":1,"documents":[]}\n' >"$edit_documents"
 run_cluster run-job --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
-  --active-deadline-seconds 14400 -- tenfold --public-projects "$public_projects" --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
+  --active-deadline-seconds 14400 -- tenfold --public-projects "$public_projects" --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --edit-documents "$edit_documents" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
 local cm; cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
@@ -8856,7 +8862,11 @@ jq -e --arg p "$mountdir/mix-top-up/${top_up##*/}" '.spec.template.spec.containe
   fail "the ConfigMap does not carry the search profile's bytes"
 jq -e --arg p "$mountdir/search-profile/${search_profile##*/}" '.spec.template.spec.containers[0].args | index("--search-profile") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's search-profile path loses its base name"
-local problems="" file_flags=(mix phase-mix schedule search-profile reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
+[ "$(jq -r '.data["edit-documents"]' <<<"$cm")" = "$(cat "$edit_documents")" ] ||
+  fail "the ConfigMap does not carry the edited documents' bytes"
+jq -e --arg p "$mountdir/edit-documents/${edit_documents##*/}" '.spec.template.spec.containers[0].args | index("--edit-documents") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
+  fail "the Job's edit-documents path loses its base name"
+local problems="" file_flags=(mix phase-mix schedule search-profile edit-documents reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
 [ "$(jq -r '.data.schedule' <<<"$cm")" = "$(cat "$replay_schedule_file")" ] ||
   problems+="the ConfigMap does not carry the schedule's bytes"$'\n'
 jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.spec.containers[0].args | index("--schedule") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
@@ -14548,12 +14558,15 @@ part_shape_targets() {
 local targets
 shape_targets_setup
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-targets
-run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by"
+printf '{"schema":1,"documents":[]}\n' >"$tmp/shape-edited.json"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by" --edit-documents "$tmp/shape-edited.json"
 ((RC == 0)) || fail "shape whose routes find their items exited $RC: $(tail -n 5 "$tmp/out")"
 targets=$(grep -A12 '^mix-targets ' "$fake/runner-starts" | grep -F -- '/work/loadgen mix-targets ') || fail "shape ran no loadgen mix-targets"
-for flag in '-pg-file "$f"' '-copy /work/copy/copy.json' '-rate-multiple 10' '-session-multiple 1' '-mix-hour peak' '-warmup 7200s' '-duration 2m'; do
+for flag in '-pg-file "$f"' '-copy /work/copy/copy.json' '-rate-multiple 10' '-session-multiple 1' '-mix-hour peak' '-warmup 7200s' '-duration 2m' '-edit-documents /work/targets/edit-documents-shape-edited.json'; do
   [[ "$targets " == *" $flag "* ]] || fail "loadgen mix-targets did not get the replay's $flag: $targets"
 done
+cmp -s "$tmp/shape-edited.json" "$fake/runner/work/targets/edit-documents-shape-edited.json" ||
+  fail "shape did not copy the edited documents' bytes to loadgen mix-targets"
 in_order "heads=$(grep -n '^pr-heads ' "$fake/runner-starts" | cut -d: -f1)" "targets=$(grep -n '^mix-targets ' "$fake/runner-starts" | cut -d: -f1)" "seed-finish=$(grep -n '^reuse-seed-finish ' "$fake/runner-starts" | cut -d: -f1)" \
   "replay=$(grep -n '^replay-mix-shape ' "$fake/runner-starts" | cut -d: -f1)"
 pass "shape counts the planned requests that find no item on its clone after the pull request heads are written and before a Dispatch is up, with the replay's own flags and the warm-up at its bound"
