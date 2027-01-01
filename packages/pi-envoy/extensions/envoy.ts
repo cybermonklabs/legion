@@ -7325,12 +7325,17 @@ function installAgentStream(
       if (removed.length + unplaced.length + cards.length === 0) closeWithdrawal();
       else void Promise.all([saved, ...cards]).then(closeWithdrawal);
       if (pending !== undefined) {
-        void pending.catch((error: unknown) => {
-          logger.warn("envoy: Oh My Pi's abort rejected", {
-            error: messageFor(error),
-            sessionID: session,
-          });
-        });
+        void pending.then(
+          () => {
+            if (vars.agentStreamTurn === turn) settleAgentStreamTurn();
+          },
+          (error: unknown) => {
+            logger.warn("envoy: Oh My Pi's abort rejected", {
+              error: messageFor(error),
+              sessionID: session,
+            });
+          }
+        );
       }
     } catch (error) {
       void finishStopWithdrawal(turn, withdrawal, false);
