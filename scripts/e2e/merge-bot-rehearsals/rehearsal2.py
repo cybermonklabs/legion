@@ -61,6 +61,16 @@ LABEL_RE = re.compile(r"^//[^\s:]*:[^\s]+$")
 lock = threading.RLock()
 
 
+def run_record_url(run: str) -> str:
+    """The judge's --train-run: the gs:// URL of a part's run record, which legion-remote-test stores for
+    --bazel. A bare run id becomes that URL; a URL stays as it is."""
+    if run.startswith("gs://"):
+        if not run.endswith("/run-record.json"):
+            die(f"--train-run {run!r} is a gs:// URL that does not end in /run-record.json")
+        return run
+    return f"gs://theorem-build-io/out/legion/{run}/run-record.json"
+
+
 def now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -466,8 +476,9 @@ def cmd_status(a) -> None:
         print(f"MISSING {l}")
     for l in twice[:50]:
         print(f"TWICE {l} {covered[l]}")
-    print("TRAIN_RUN_ARGS " + " ".join(f"--train-run {r}" for r in train_runs))
-    write_json(work / "train-runs.json", {"commit": commit, "read_at": now(), "runs": train_runs, "missing": missing,
+    print("TRAIN_RUN_ARGS " + " ".join(f"--train-run {run_record_url(r)}" for r in train_runs))
+    write_json(work / "train-runs.json", {"commit": commit, "read_at": now(), "runs": [run_record_url(r) for r in train_runs],
+                                          "run_ids": train_runs, "missing": missing,
                                           "compatibility_platforms": plan.get("compatibility_platforms"), "run_as": plan.get("run_as"),
                                           "twice": twice, "outside": extra, "neither": neither, "unread": unknown})
     if unknown or missing or twice or extra or not train_runs:
@@ -595,7 +606,7 @@ def cmd_judge(a) -> None:
         args += ["--planted", full_sha(a.planted, "--planted")]
     runs = read_json(Path(a.train_runs))["runs"] if a.train_runs else []
     for r in runs:
-        args += ["--train-run", r]
+        args += ["--train-run", run_record_url(r)]
     for flag in ("objects", "query_dir", "cluster", "project", "namespace", "principal"):
         if getattr(a, flag):
             args += [f"--{flag.replace('_', '-')}", getattr(a, flag)]
