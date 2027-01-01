@@ -241,6 +241,7 @@ func TestAHardClaimGetsTheRoleAtOnceWhileNobodyKnowsWhetherTheHolderRuns(t *test
 				t.Fatal(err)
 			}
 			rolestoretest.Drop(t, rig.admin, native.PresenceBucket, presence)
+			requireFollowsRole(t, rig, "before the claims", sidesHolder, true)
 			claim := map[string]any{"session_id": row.session, "role": sidesRole, "client_instance_id": row.process}
 			const why = "it cannot say now who holds the role"
 			requireTryAgain(t, rig.claimRole(t, tokens[row.session], "/v1/roles/set-if-holder", claim), "a claim with a condition", listenerwire.CodeRoleClaimNotWritten, "", why)
@@ -259,10 +260,21 @@ func TestAHardClaimGetsTheRoleAtOnceWhileNobodyKnowsWhetherTheHolderRuns(t *test
 			if held := rig.storedHolder(t, sidesRole); held.session != row.session || held.process != row.process || held.epoch <= epoch {
 				t.Errorf("after the hard claim the lease is %+v, want %s in process %s with an epoch after %d", held, row.session, row.process, epoch)
 			}
-			if follows := rig.follows(t, sidesHolder, contracts.RoleTopicPrefix+sidesRole); follows != (row.session == sidesHolder) {
-				t.Errorf("after the hard claim %s follows the role: %t", sidesHolder, follows)
+			for _, session := range []string{sidesHolder, sidesOther} {
+				requireFollowsRole(t, rig, "after the hard claim", session, session == row.session)
 			}
 		})
+	}
+}
+
+func requireFollowsRole(t *testing.T, rig *sidesRig, when, session string, want bool) {
+	t.Helper()
+	interest, err := rig.deps.registry.ReadInterestFromLeader(testwait.Context(t), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if follows := slices.Contains(interest.Topics, contracts.RoleTopicPrefix+sidesRole); follows != want {
+		t.Errorf("%s the record of %s has the topics %v, want the role's among them: %t", when, session, interest.Topics, want)
 	}
 }
 
