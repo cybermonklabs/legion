@@ -1487,7 +1487,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have had none since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a session's consumer went missing, as its relay on this listener finds it, once however often the relay looks again ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each time this listener, relaying a session, finds another consumer there than it last found, by its reason ("Consumers and restarts", below) | sum |
-| `envoy_session_moves_oldest_unfinished_timestamp_seconds` | listener | gauge | none | since when the oldest record of a session's move that is open, says unknown or does not decode has been so, 0 where none is | minimum of those above 0 |
+| `envoy_session_moves_oldest_unfinished_timestamp_seconds` | listener | gauge | none | since when the oldest record of a session's move that is open, says unknown or cannot be read has been so, 0 where none is | minimum of those above 0 |
 | `envoy_session_moves_last_way_back_timestamp_seconds` | listener | gauge | none | when a session last went back from the new path to the old one, 0 where none did | maximum |
 | `envoy_session_moves_last_complete_scan_timestamp_seconds` | listener | gauge | none | when the listener last read the records of sessions' moves completely, 0 before the first time | minimum of those above 0 |
 | `envoy_session_moves_listener_start_timestamp_seconds` | listener | gauge | none | when the listener began to read those records | none: it stands in for the last complete read where that is 0 |
@@ -1697,6 +1697,8 @@ So this read leaves an open replacement open.
 A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time, until the next change.
 It takes more than 256 of these ranges, entries and messages, an open replacement of another listener and a confirmation in that time.
 A relay under the bound makes no such read.
+The read by a restart or a registration that cannot learn which path serves the session (`bus.SessionConsumers.Standing`) leaves it open too.
+A registration that does not know the session's place finishes the replacement while the consumer that it replaces stands, since the saved start was read from that consumer, and gives it up once that consumer is gone.
 A filter write or a read by the session, such as the walk for expired mail makes (`bus.SessionConsumers.Position`), can still give an open replacement up, with the same loss.
 The relay takes that floor only for the consumer its latest start left standing, by its creation time and the stream that start named (`relayConsumer`), since frames of a consumer created again since can still be queued for the pass, and a floor filed under another stream would take the place of its own; it keeps the first it took until a frame crosses it.
 A frame crosses it when the pass takes a message of the same stream above both the ack floor and that delivered position: the first message the consumer delivered after the read, so each copy delivered before that read was judged against the done ranges first.
@@ -3387,8 +3389,8 @@ An unsubscribe that names a topic that is no role's is no such stop, since the s
 A check that used up that time leaves the unsubscribe the `503` below, and envoy-client asks again.
 An unsubscribe that names role topics alone, or no topic, keeps the longer bound.
 A call through a bucket's jetstream handle under a context with no deadline waits the owning bus client's request wait, 10 s (`bus.RequestTimeout`, unless the client set `bus.WithRequestWait`; a connection no client owns waits 10 s too), since the bus opens that handle with it as its default timeout (`wrapKeyValue`); the jetstream package's own default would end such a call at 5 s. In production that is the 10 s every store's legacy handle waits.
-Two callers that hold something while they wait have shorter bounds: a broker token's spent-proof create waits up to 3.5 s (`spentProofCreateBound`, `cmd/listener/brokerauth.go`), and each write under Dispatch's `ci-verify` lease waits up to 4 s (`cistore.RecordWait`).
-The CI verify loop starts no new request after its 30-second admission window, which begins after the read-request listing and verify-placement refresh under its lease; each of those batches has one `cistore.RecordWait` bound. An admitted request has a separate 25 s deadline. A request that hits its own deadline backs off; one the pass did not start stays queued without backoff.
+Two callers that hold something while they wait have shorter bounds: a broker token's spent-proof create waits up to 3.5 s (`spentProofCreateBound`, `cmd/listener/brokerauth.go`), and each write under Dispatch's `ci-verify` lease waits up to 4 s (`cistore.RecordWait`), and up to 4 s more where it may have created the head's record, to take in the job attempts that waited for it (`takePendingJobs`).
+The CI verify loop starts no new request after its 30-second admission window, which begins after the read-request listing and verify-placement refresh under its lease; each of those batches has one `cistore.RecordWait` bound. An admitted request has a separate 25 s deadline; a write that may have created the head's record can end up to 4 s after it, since that second wait does not end with the request. A request that hits its own deadline backs off; one the pass did not start stays queued without backoff.
 Verify passes are at least five seconds apart by their start times; a pass that reaches its admission deadline releases the lease and is due again without another cooldown, and one whose attempts mostly failed leaves the lease free for five seconds after its end.
 The `elapsed` field on `ci verify reached its pass deadline` measures work and cleanup, including lease release.
 The session reaper's delete and the serial maintenance loops (the interest and role reapers, the known-session touch, the chunk writes) keep the 10 s: they hold no lock or lease a request waits on, and the listener's shutdown still ends each of their writes.
@@ -3586,7 +3588,7 @@ what changed is how long a silent bus can hold them.
 
 | Path | Bus work | Bound | A call that did not answer |
 | --- | --- | --- | --- |
-| `/webhook/github`, a check_suite or check_run | CI record writes (`cistore.Store.Record`, `RecordSuite`) | each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind, the gap of at most 1 s after a write of the same record that won, which leaves the delivery that leads the next write its write budget, and that budget of 2 s), every KV call included; the request's work stops at least 500 ms before the socket's write deadline | `503 service unavailable` with code `bus_unanswered`, as a failed record |
+| `/webhook/github`, a check_suite or check_run | CI record writes (`cistore.Store.Record`, `RecordSuite`) | each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind, the gap of at most 1 s after a write of the same record that won, which leaves the oldest delivery that waits its write budget, and that budget of 2 s), every KV call included, and up to 4 s more where the write may have created the record, to take in the job attempts that waited for it; the request's work stops at least 500 ms before the socket's write deadline, but for that second wait | `503 service unavailable` with code `bus_unanswered`, as a failed record, for the delivery that leads the write; the others that it carried go into the next write while their own 4 s last |
 | `/webhook/github`, any other event | publishes | the request and its work deadline, at least 500 ms before the socket's write deadline; each publish also has the bus's own limit (2 s for the CI lane, 5 s for the other publishes) | `503 service unavailable` with the code of the bus's answer, `bus_unanswered` or `maybe_stored` |
 | `/webhook/slack` | publishes | 2.5 s from the handler's start (`webhook.SlackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` with the code of the bus's answer, `bus_unanswered` or `maybe_stored` |
 | `/healthz` | flush, each cache's KV ping, the active durable's info read (confirmed after 250 ms if unbound), and with fresh session names the selection sentinel, at each probe whose earlier checks passed | 3 s from the request's start, shared (`healthzBudget`), inside the answer's own 5 s (`healthzDeadline`) | `503 unhealthy` naming the dependency and `context deadline exceeded`, except that the flush answers `nats unavailable` alone, and a fresh selection that cannot be read gives `503 starting` before first admission and `200 degraded` after it; a check that answered with a failure keeps its answer (`200 degraded` or `503 unhealthy`) |
@@ -5325,8 +5327,9 @@ The answer decides:
 | `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
 | `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
 
-An event stores only how many of its tries failed (`events.attempt_count`, and that of each keep), so
-the comment on an event with a failed try says that Dispatch does not know whether it arrived. An
+The state of an event's delivery stores only how many of its tries failed
+(`event_delivery_state.attempt_count`, and that of each keep), so the comment on an event with a
+failed try says that Dispatch does not know whether it arrived. An
 event that is released at once counts a try all the same where the role service's answer was lost, as
 when Dispatch stops while the copy is on its way.
 

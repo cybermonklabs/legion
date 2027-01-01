@@ -10,6 +10,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+func TestTheEndOfATurnSaysWhetherItWasACompaction(t *testing.T) {
+	t.Parallel()
+	for _, compaction := range []bool{false, true} {
+		if line := turnEndOf(journal.End{Turn: "turn-1", Compaction: compaction}); line.Compaction != compaction {
+			t.Errorf("the end of a turn says compaction %t, want %t", line.Compaction, compaction)
+		}
+	}
+}
+
 // TestTheEndOfATurnCarriesNoToolCallTitles holds the titles of the agent's open tool calls inside the
 // pod. A title can be a whole command line, which belongs in no log and in nothing the launcher sends.
 func TestTheEndOfATurnCarriesNoToolCallTitles(t *testing.T) {

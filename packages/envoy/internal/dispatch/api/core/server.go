@@ -274,14 +274,14 @@ type Deps struct {
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
 	// DashboardAssets is the store of the files every dashboard build published, its source maps
-	// among them, which GET /api/v2/source-maps/{file} reads (getSourceMap). routes.BuildAppContext
+	// among them, which GET /assets/{chunk}.js.map reads (platform.SourceMapRoute). routes.BuildAppContext
 	// adapts the router's asset store to it; nil, as in the Go test rigs that build no store,
 	// answers every map 404.
 	DashboardAssets DashboardAssets
 	// Clock is the clock these timers of this package run on: the check on which a socket
 	// resolves its caller again (WhileCallerResolves), a live socket's age (serveLiveSocket), the
-	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
-	// window's expiry or the freshness verdict's crossing (register's HubClockOf), the bound on
+	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute
+	// (register's HubClockOf), the bound on
 	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
 	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
@@ -316,11 +316,9 @@ type Deps struct {
 	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
 	// reader of those records counts them on. GET /api/v1/merge-window/repos/{owner}/{name}/tail
 	// makes its plan at Clock's now, which the window's bounds on its reads of GitHub and of the
-	// queue are judged from (delivery.ReadWindowTail). The delivery timeline, measures and pipeline
-	// reads and the Legion board (getDeliveryTimeline, getDeliveryMeasures, getDeliveryPipeline and
-	// getLegionBoard, at /api/v1 and /api/v2) answer the computed_at of Clock's now, the pipeline
-	// the at of that now where the request names none and the board its facts as of it, as the
-	// delivery hub computing the same bodies does. Nil, which every deployment leaves it, is
+	// queue are judged from (delivery.ReadWindowTail). The Legion board (getLegionBoard) answers the
+	// computed_at of Clock's now and its facts as of it, as the delivery hub computing the same body
+	// does. Nil, which every deployment leaves it, is
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
@@ -784,8 +782,8 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.Deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		return model.Actor{}, false, Errorf(apicode.OIDCIssuerUnavailable,
-			"the service-account token issuer cannot be reached; try again in a minute")
+		return model.Actor{}, false, DependencyRefusal(r.Context(), err, Errorf(apicode.OIDCIssuerUnavailable,
+			"the service-account token issuer cannot be reached; try again in a minute"), nil)
 	}
 	if err != nil {
 		reason := oidc.Reason(err)
@@ -1036,6 +1034,7 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 // reads as the sign-in issuer's.
 func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
+		accesslog.ClosedByClient(w, err)
 		code, message := identity.Refusal(err)
 		WriteError(w, r, code, message)
 		return
@@ -1353,8 +1352,7 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
-				return model.Actor{}, Errorf(apicode.ActorSessionMismatch,
-					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+				return model.Actor{}, AnotherSessionError()
 			}
 			if session == "" {
 				person, _ := apiform.PersonLogin(actor)
@@ -1366,6 +1364,13 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 		}
 	}
 	return personActor(actor, session), nil
+}
+
+// AnotherSessionError refuses a request whose session parameter names a session other than the one
+// its credential acts for.
+func AnotherSessionError() *apicode.Refused {
+	return Errorf(apicode.ActorSessionMismatch,
+		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 }
 
 func (s *Server) PersonOf(r *http.Request) (model.Actor, error) {
@@ -1564,31 +1569,69 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 }
 
 func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]byte, error) {
-	var read bytes.Buffer
-	decoder := json.NewDecoder(io.TeeReader(body, &read))
+	read, decoder, err := ReadWholeJSON(body)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
+		return nil, tooLarge
+	}
+	if err != nil {
+		return nil, InvalidJSONBody(err)
+	}
 	if err := decoder.Decode(value); err != nil {
-		var maxBytes *http.MaxBytesError
-		if errors.As(err, &maxBytes) {
-			return nil, tooLarge
-		}
 		if naming, ok := value.(routing.JSONFaultNamer); ok {
-			err = naming.FirstJSONFault(read.Bytes(), err)
+			err = naming.FirstJSONFault(read, err)
 		}
 		return nil, InvalidJSONBody(err)
 	}
 	if checked, ok := value.(routing.JSONBodyValidator); ok {
-		if err := checked.ValidateJSONBody(read.Bytes()); err != nil {
+		if err := checked.ValidateJSONBody(read); err != nil {
 			return nil, err
 		}
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		var maxBytes *http.MaxBytesError
-		if errors.As(err, &maxBytes) {
-			return nil, tooLarge
-		}
 		return nil, Errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
-	return read.Bytes(), nil
+	return read, nil
+}
+
+// ReadWholeJSON reads body to its end before any of it is decoded, since a request waits for room
+// for a large body at the body's end (LargeBodies). A body past its limit, or one the server refused,
+// is not decoded. The decoder of a body that another error cut meets that error where the bytes end.
+func ReadWholeJSON(body io.Reader) (read []byte, decoder *json.Decoder, err error) {
+	read, err = io.ReadAll(body)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong || BodyRefused(err) {
+		return nil, nil, err
+	}
+	return read, json.NewDecoder(io.MultiReader(bytes.NewReader(read), endsWith{err})), nil
+}
+
+type endsWith struct{ err error }
+
+func (e endsWith) Read([]byte) (int, error) { return 0, cmp.Or(e.err, io.EOF) }
+
+// RefusedBodyError is the end of a body whose request the server refused while it read that body.
+type RefusedBodyError struct{ Refusal error }
+
+func (e RefusedBodyError) Error() string { return e.Refusal.Error() }
+
+func (e RefusedBodyError) Unwrap() error { return e.Refusal }
+
+func BodyRefused(err error) bool {
+	_, refused := errors.AsType[RefusedBodyError](err)
+	return refused
+}
+
+// ReadPastForm reads what follows a form's last boundary, as ReadWholeJSON reads a body to its end.
+// A connection that breaks there doesn't fail it, since the form is whole. A body past its limit
+// does, and so does a refused one.
+func ReadPastForm(body io.Reader) error {
+	_, err := io.Copy(io.Discard, body)
+	if tooLong, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return tooLong
+	}
+	if BodyRefused(err) {
+		return err
+	}
+	return nil
 }
 
 func InvalidJSONBody(err error) error {

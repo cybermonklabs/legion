@@ -32,7 +32,7 @@ const (
 )
 
 func (s *Server) StartEventsView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscription, *dispatchwire.LiveError) {
-	if view.Window != nil || view.Query != nil || view.At != nil || view.SessionID != nil {
+	if view.SessionID != nil {
 		refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "an events view names its kind and nothing else")
 		return nil, &refusal
 	}
@@ -316,16 +316,16 @@ func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) 
 			return err
 		}
 	}
-	event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.hides)
+	event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.viewer, names.hides)
 	return err
 }
 
-func withoutHiddenOrigins(encoded []byte, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
+func withoutHiddenOrigins(encoded []byte, viewer model.Viewer, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
 	agents, err := contracts.FindDispatchAgents(encoded)
 	if err != nil {
 		return nil, err
 	}
-	return agents.HideOrigins(hides), nil
+	return agents.HideOrigins(hides, core.NamesDaemonTo(viewer)), nil
 }
 
 const liveEventReaderSQL = `(select arg from record_visibility)`

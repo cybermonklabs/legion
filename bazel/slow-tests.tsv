@@ -30,6 +30,8 @@
 //packages/dispatch:e2e_full	inbox-dismissed-scale.e2e.ts > [chromium] the Dismissed view draws a window of its rows over thousands dismissed	300	never timed before #15149; cut at cause (plan line 90)
 //packages/envoy/cmd/dispatch:dispatch_issue_list_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test
 //packages/envoy/cmd/dispatch:dispatch_memory_test	TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound	300	no repair named yet
+//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
 //packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
 //packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	180	no repair named yet
@@ -53,6 +55,7 @@
 //packages/envoy/internal/dispatch/api/tests/github:github_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_14
 //packages/envoy/internal/dispatch/api/tests/going:going_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_15
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_16
+//packages/envoy/internal/dispatch/api/tests/graph:graph_test_shard_2	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_63
 //packages/envoy/internal/dispatch/api/tests/inbox:inbox_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_17
 //packages/envoy/internal/dispatch/api/tests/issuelists:alone_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:alone_test
 //packages/envoy/internal/dispatch/api/tests/issuelists:cut_bounds_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:cut_bounds_test
@@ -102,6 +105,7 @@
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	-	-	moved from //packages/daemon/internal/api:api_test_shard_12
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_5	-	-	moved from //packages/daemon/internal/api:api_test_shard_10
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_6	-	-	moved from //packages/daemon/internal/api:api_test_shard_11
+//packages/envoy/internal/dispatch/api/tests/search:walk_templates_test	-	-	moved from //packages/envoy/internal/dispatch/githubapp:githubapp_test
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet

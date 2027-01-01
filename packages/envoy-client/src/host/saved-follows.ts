@@ -14,6 +14,7 @@ type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>> & {
 
 export interface SavedFollows {
   readonly state: LedgerState | undefined;
+  readonly asked: readonly string[];
   readonly position: ConsumerDeliverySnapshot | undefined;
 }
 
@@ -47,6 +48,12 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
   return next;
 }
 
+const namesAlone = (change: FollowPayload): boolean =>
+  change.operation === "change" &&
+  [change.added, change.removed].every((lists) =>
+    LISTS.every((list) => list === "asked" || lists[list] === undefined)
+  );
+
 export function unfollowChange(topics: readonly string[]): FollowPayload {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
   return {
@@ -75,11 +82,13 @@ export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: 
 
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
+  let isListed = false;
   let position: ConsumerDeliverySnapshot | undefined;
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
       const change = record.payload;
       sets = changed(sets, change);
+      isListed ||= !namesAlone(change);
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
           resume: position?.resume,
@@ -108,7 +117,11 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       drain: drain && { ...drain, owed: [...drain.owed] },
     };
   }
-  return { state: sets && stateOf(sets), position };
+  return {
+    state: sets !== undefined && isListed ? stateOf(sets) : undefined,
+    asked: [...(sets?.asked ?? [])],
+    position,
+  };
 }
 
 function stateOf({
