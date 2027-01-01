@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `POST /api/v1/issues/{key}/result-carries` and `POST /api/v1/issues/{key}/result-carries/dry-run`. Each answers `410 API_V1_ENDED`.
+  Send the same body to `POST /api/v2/issues/{key}/result-carries` and `POST /api/v2/issues/{key}/result-carries/dry-run`, which give the same answers. A refusal at `/api/v2` is an `application/problem+json` body with the same `code` and `error`.
+time: 2027-01-01T06:30:00Z
+custom:
+  Issue: INFRA-10471

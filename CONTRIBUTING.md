@@ -16,7 +16,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
-  If no test holds them, the selection fails.
+  If no test holds them, or no BUILD or `.bzl` file names one of the two targets, the selection fails.
   A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make.
   A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
