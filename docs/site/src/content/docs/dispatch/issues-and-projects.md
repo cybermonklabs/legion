@@ -736,6 +736,7 @@ Those are the finished tasks of the project's newest finished issues: up to 200 
 Each one counts its hours as a row does, against its estimate when its work began.
 The range of the finish comes from the middle half of those tasks.
 While the project has fewer than 5 finished tasks, the expected hours are the plan's estimates, a row's details give only the agent's estimate, and the finish has no range.
+The same holds when Dispatch cannot read that history in time, and the finish's details then say the history could not be read, or, when the runs of the issues under it could not be read either, only that the hours are as the agents wrote them.
 
 A task that is not done is expected to start now if a step of it is running.
 Otherwise it starts when the tasks it needs are expected to end,

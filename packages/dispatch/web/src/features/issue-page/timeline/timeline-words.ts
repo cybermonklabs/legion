@@ -99,6 +99,7 @@ export const TIMELINE_WORDS = {
   finish_edge: (day: string) => `Finish ${day}`,
   finish_late: (due: string) => `Late: due ${due}.`,
   finish_may_be_late: (due: string) => `It may be late: due ${due}.`,
+  finish_estimates_only: "Hours as the agents wrote them.",
   finish_no_history: "Hours as the agents wrote them, no history yet.",
   finish_history_failed: "Hours as the agents wrote them; the history could not be read.",
   finish_history: (project: string, times: number, range: string) =>

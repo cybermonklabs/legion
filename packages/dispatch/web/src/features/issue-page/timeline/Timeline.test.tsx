@@ -3519,3 +3519,36 @@ test("when the read leaves tasks out, the finish says in its own sentence that i
     `${about}, not counting the 12 tasks left out.`,
   ]);
 });
+
+test("when the children's runs were not read too, the page cannot tell a failed history from a short one and says only what is true of both", async () => {
+  const user = userEvent.setup();
+  const words = async (extra: Partial<IssueTimeline>) => {
+    const view = renderTimeline(
+      timelineRead([timelineTask("b")], {
+        child_issues: [childIssue("A-1", "in_progress", { spans: [] })],
+        signs_incomplete: true,
+        ...extra,
+      })
+    );
+    try {
+      const button = view.container.querySelector<HTMLElement>("[data-timeline-finish-button]");
+      if (button !== null) await user.click(button);
+      return [
+        view.container.querySelector("[data-timeline-finish-detail]")?.textContent,
+        rowOf(view, "b").querySelector("[data-timeline-hours]")?.getAttribute("title"),
+      ];
+    } finally {
+      view.unmount();
+    }
+  };
+  expect(await words({ folded_agent_spans: null })).toEqual([
+    `${TIMELINE_WORDS.finish_estimates_only} ${TIMELINE_WORDS.finish_one_at_once}`,
+    "The agent's estimate of the work: 1h.",
+  ]);
+  expect(
+    await words({ child_issues: [childIssue("A-1", "in_progress", { runs: [], spans: [] })] })
+  ).toEqual([
+    `${TIMELINE_WORDS.finish_history_failed} ${TIMELINE_WORDS.finish_one_at_once}`,
+    `The agent's estimate of the work: 1h. ${TIMELINE_WORDS.expected_history_failed}`,
+  ]);
+});

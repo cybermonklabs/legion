@@ -522,7 +522,8 @@ function TimelineChart({
   const holders = closed === undefined ? slotHolders(all, now).length : 0;
   const held = finish === undefined && holders > 0 && unplannedCount(all, planned) > 0;
   const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
-  const historyFailed = ratio === null && read.signs_incomplete === true;
+  const historyUnread = ratio === null && read.signs_incomplete === true;
+  const historyFailed = historyUnread && read.folded_agent_spans !== null;
   const frame: Frame = {
     axis,
     closed: closed !== undefined,
@@ -547,7 +548,13 @@ function TimelineChart({
   const dueDay = due === undefined ? "" : day(due - 1);
   const finishDetail = [
     ...(ratio === null
-      ? [historyFailed ? TIMELINE_WORDS.finish_history_failed : TIMELINE_WORDS.finish_no_history]
+      ? [
+          historyFailed
+            ? TIMELINE_WORDS.finish_history_failed
+            : historyUnread
+              ? TIMELINE_WORDS.finish_estimates_only
+              : TIMELINE_WORDS.finish_no_history,
+        ]
       : [
           TIMELINE_WORDS.finish_history(
             ratio.project,
