@@ -517,7 +517,7 @@ const READERS_ACTS: readonly ReadersAct[] = [
       fire(inTree, "pointerdown");
       pressKey(document.body, key);
     },
-    keys: SCROLLING_KEYS,
+    keys: ONE_KEY,
   },
   {
     act: "a wheel in the sidebar, which scrolls it",
@@ -598,7 +598,7 @@ const READERS_ACTS: readonly ReadersAct[] = [
     act: "a key with nothing focused and no press",
     cells: IN_THE_TREES_BOX,
     does: (_boxes, key) => pressKey(document.body, key),
-    keys: ONE_KEY,
+    keys: SCROLLING_KEYS,
     phone: true,
   },
   {
