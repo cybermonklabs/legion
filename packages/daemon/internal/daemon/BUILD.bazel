@@ -110,12 +110,14 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/launcherwire",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
@@ -222,6 +224,7 @@ go_test(
         "//packages/daemon/internal/agentrun/claudecode",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/answerloop",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/apifixture",
         "//packages/daemon/internal/appauth",
@@ -345,6 +348,9 @@ go_test(
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchlog",
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/fixtureenv",
@@ -519,6 +525,31 @@ go_test_part(
     tools = [
         "git",
         "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "composed_blocker_delivery_cutover_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestComposedBlockerDeliveryCutover"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = ["postgres_dispatch"],
+    shared = True,
+    tools = [
+        "bun",
+        "git",
+        "jj",
+        "tmux",
     ],
 )
 

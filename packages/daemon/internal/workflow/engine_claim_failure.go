@@ -56,6 +56,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
 			return intake.Result{}, nil
 		}
+		if restart == ownerElsewhere {
+			told, err := e.tellTaskWorkersTheOwner(ctx, tx, *issue, "failed", failedClaimFields(*issue, fact))
+			if err != nil || told {
+				return intake.Result{}, err
+			}
+		}
 		failed.Reason = childRestartReason(*issue, restart)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}
@@ -68,17 +74,14 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 		if check != nil {
 			lost := fmt.Sprintf("production check look %d lost its %s", check.Looks, check.Role)
-			if check.LookOpen {
-				err = e.endFailedLook(ctx, tx, check)
-			} else {
+			if !check.LookOpen {
 				lost = fmt.Sprintf("production check of %s lost its %s after look %d ended", issue.Key, check.Role, check.Looks)
-				err = e.failedBetweenLooks(ctx, tx, check)
 			}
-			if err != nil {
+			if err := e.closeCheck(ctx, tx, check, record.CheckNotRun); err != nil {
 				return intake.Result{}, err
 			}
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
-				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check, record.VerificationParked(*issue)),
+				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check),
 			})
 		}
 	}

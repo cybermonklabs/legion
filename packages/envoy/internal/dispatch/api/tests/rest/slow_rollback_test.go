@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
@@ -39,13 +40,13 @@ func TestAReadKeepsItsConnectionWhenItsRollbackTakesLongerThanTwoSeconds(t *test
 	}{
 		{"a create's near-copy check", func(t *testing.T) {
 			ctx := core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer)
-			gate := core.ServerDuplicateGateForTest(server.Server, ctx, model.BrowserActor("alice"), "TEST", "Astrolabe calibration drifts after a reseat", apitest.DuplicateSpecAstrolabe, nil)
+			gate := graphkit.ServerDuplicateGateForTest(server.Server, ctx, model.BrowserActor("alice"), "TEST", "Astrolabe calibration drifts after a reseat", apitest.DuplicateSpecAstrolabe, nil)
 			if gate.NotMade != "" {
 				t.Fatalf("the near-copy check was not made: %s", gate.NotMade)
 			}
 		}},
 		{"a read under its own settings", func(t *testing.T) {
-			if err := server.InSettingsRead(t.Context(), "set local jit = off", func(pgx.Tx) error { return nil }); err != nil {
+			if err := graphkit.Of(server.Server).InSettingsRead(t.Context(), "set local jit = off", func(pgx.Tx) error { return nil }); err != nil {
 				t.Fatalf("read under settings: %v", err)
 			}
 		}},
