@@ -264,11 +264,15 @@ func decodeOperatorStopPlace(token string) (place mergebotstore.OperatorStopPlac
 		return mergebotstore.OperatorStopPlace{}, "", false
 	}
 	parts := strings.Split(string(raw), " ")
-	if len(parts) != 4 || parts[0] != operatorStopsTokenList {
+	if len(parts) != 4 || parts[0] != operatorStopsTokenList || len(parts[1]) != 16 || strings.Trim(parts[1], "0123456789abcdef") != "" {
 		return mergebotstore.OperatorStopPlace{}, "", false
 	}
 	stoppedAt, err := time.Parse(time.RFC3339Nano, parts[2])
-	if err != nil || uuid.Validate(parts[3]) != nil {
+	if err != nil {
+		return mergebotstore.OperatorStopPlace{}, "", false
+	}
+	id, err := uuid.Parse(parts[3])
+	if err != nil || id.String() != parts[3] {
 		return mergebotstore.OperatorStopPlace{}, "", false
 	}
 	return mergebotstore.OperatorStopPlace{StoppedAt: stoppedAt, ID: parts[3]}, parts[1], true

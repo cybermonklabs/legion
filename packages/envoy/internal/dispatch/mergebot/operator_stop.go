@@ -41,6 +41,25 @@ func (l *landing) operatorStop(ctx context.Context) error {
 	return nil
 }
 
+func (l *landing) unlessStopped(ctx context.Context, send func(context.Context) error) error {
+	var ran bool
+	stop, err := l.store.SendUnlessStopped(ctx, l.s.Repo, func(ctx context.Context) error {
+		ran = true
+		return send(ctx)
+	})
+	if ran {
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	l.b.noticeOperatorStop(l.s.Repo, stop)
+	if stop.Stopped {
+		return errOperatorStop
+	}
+	return nil
+}
+
 func (b *Bot) noticeOperatorStop(repo string, stop OperatorStop) {
 	noticed, was := b.stopsNoticed[repo]
 	if stop.Stopped == was && (!was || noticed.At.Equal(stop.At)) {

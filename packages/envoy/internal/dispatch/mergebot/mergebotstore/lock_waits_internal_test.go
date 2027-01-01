@@ -39,9 +39,17 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, err := advisorystore.LockPullRequestLinkReads("example/wait", []int64{7, 8}).Exec(ctx, tx)
 		return err
 	}
+	sends := func(ctx context.Context, tx pgx.Tx) error {
+		return holdOperatorStopFence(ctx, tx, "example/wait", false)
+	}
+	stops := func(ctx context.Context, tx pgx.Tx) error {
+		return holdOperatorStopFence(ctx, tx, "example/wait", true)
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a repository's staging starts (advisorystore.LockMergeBotStagingStart)", Hold: starts, Wait: starts},
 		{Name: "a staging half's pull requests (advisorystore.LockPullRequestLinkReads)", Hold: pulls, Wait: pulls},
 		{Name: "a confirmed merge's staging row (lockMergeStaging)", Hold: confirm, Wait: confirm},
+		{Name: "a stop's change behind a send (holdOperatorStopFence)", Hold: sends, Wait: stops},
+		{Name: "a send behind a stop's change (holdOperatorStopFence)", Hold: stops, Wait: sends},
 	})
 }

@@ -3,14 +3,17 @@
 package delivery_test
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -240,6 +243,16 @@ func TestTheRecordOfTheStopsPagesNewestFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	pageToken := token.Query().Get("page_token")
+	raw, err := base64.RawURLEncoding.DecodeString(pageToken)
+	parts := strings.Split(string(raw), " ")
+	if err != nil || len(parts) != 4 {
+		t.Fatalf("the page token %q reads %q (error %v), want a list's name, a filter, a time and an id", pageToken, raw, err)
+	}
+	spoiled := func(at int, value string) string {
+		changed := slices.Clone(parts)
+		changed[at] = value
+		return url.QueryEscape(base64.RawURLEncoding.EncodeToString([]byte(strings.Join(changed, " "))))
+	}
 	for _, row := range []struct {
 		query, code string
 		status      int
@@ -247,12 +260,57 @@ func TestTheRecordOfTheStopsPagesNewestFirst(t *testing.T) {
 		{"?page_token=" + url.QueryEscape(pageToken) + "&repo=" + stopOtherRepo, "PAGE_TOKEN_FILTERS", http.StatusBadRequest},
 		{"?page_token=" + url.QueryEscape(pageToken), "PAGE_TOKEN_FILTERS", http.StatusBadRequest},
 		{"?page_token=not-a-token", "PAGE_TOKEN_INVALID", http.StatusBadRequest},
+		{"?page_token=" + spoiled(0, "other-list") + "&repo=" + stopRepo, "PAGE_TOKEN_INVALID", http.StatusBadRequest},
+		{"?page_token=" + spoiled(3, "urn:uuid:"+parts[3]) + "&repo=" + stopRepo, "PAGE_TOKEN_INVALID", http.StatusBadRequest},
+		{"?page_token=" + spoiled(1, strings.ToUpper(parts[1])) + "&repo=" + stopRepo, "PAGE_TOKEN_INVALID", http.StatusBadRequest},
 		{"?limit=201", "INVALID_LIMIT", http.StatusBadRequest},
 		{"?repo=acme", "INVALID_REPOSITORY", http.StatusBadRequest},
 	} {
 		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, stopsPath+row.query, nil, "alice"), row.status, row.code)
 	}
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, stopsPath, nil, apitest.SightRestricted), http.StatusForbidden, "RESTRICTED_MEMBER")
+}
+
+// TestTheOwnerProxysSessionTokenStopsAndResumesTheMergeBot sends the stop and the resume with the
+// credential the owner proxy writes with: a token of the secrets broker for its own session, acting
+// for a person under the project scope person. Both are written, as that person acting through the
+// session. The control sends the same session's token named for one project, as the Legion daemon's
+// is, which holds no person scope and is refused with nothing written.
+func TestTheOwnerProxysSessionTokenStopsAndResumesTheMergeBot(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{stopRepo}},
+	})
+	apitest.SeedPeople(t, rig.Database, "alice")
+	send := func(answer func(jkt string) ciphertoken.Introspection, body any) *httptest.ResponseRecorder {
+		caller := testserver.NewBrokerCaller(t)
+		token := "owner-proxy-" + caller.Jkt
+		rig.Broker.Says(token, answer(caller.Jkt))
+		request := caller.Presenting(t, http.MethodPatch, settingsPath, token, body)
+		request.Header.Set("Idempotency-Key", uuid.NewString())
+		return rig.Serve(request)
+	}
+	named := func(jkt string) ciphertoken.Introspection { return apitest.LiveNamedToken(jkt) }
+	apitest.RequireRefused(t, send(named, stopBody(stopRepo, true, "main is red")), http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+	bot := mergebotstore.New(rig.Database.Pool)
+	if stop, err := bot.OperatorStop(t.Context(), stopRepo); err != nil || stop.Stopped {
+		t.Fatalf("after the refused stop the merge bot reads %+v (error %v), want no stop", stop, err)
+	}
+	for _, change := range []struct {
+		stopped bool
+		reason  string
+	}{{true, "main is red"}, {false, "main is green"}} {
+		got := requireStopSettings(t, send(apitest.PersonScopedTokenAnswer, stopBody(stopRepo, change.stopped, change.reason)), "the owner proxy's change")[stopRepo]
+		by := got.UpdatedBy
+		if got.Stopped != change.stopped || got.Reason == nil || *got.Reason != change.reason || by == nil || by.Kind != "user" || by.ID != apitest.BrokerTestPerson ||
+			by.Act == nil || by.Act.Session != apitest.BrokerTestSession {
+			t.Fatalf("after the owner proxy's change to stopped %t %s reads %+v by %+v, want it by %s acting through session %s",
+				change.stopped, stopRepo, got, by, apitest.BrokerTestPerson, apitest.BrokerTestSession)
+		}
+		if stop, err := bot.OperatorStop(t.Context(), stopRepo); err != nil || stop.Stopped != change.stopped {
+			t.Fatalf("the merge bot reads the stop of %s as %+v (error %v), want stopped %t", stopRepo, stop, err, change.stopped)
+		}
+	}
 }
 
 func TestTheStopRoutesWithNoMergeBotRecordsAreFeatureOff(t *testing.T) {

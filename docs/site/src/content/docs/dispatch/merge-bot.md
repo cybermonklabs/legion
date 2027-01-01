@@ -149,22 +149,30 @@ so may the owner proxy. A restricted member may not, and neither may a credentia
 person. A repeat of the state that stands changes nothing.
 
 The bot reads the stop right before each `merge-bot` success it posts and each merge call it sends,
-and at each landing step once the merges it sent settle. So a stop set during a landing holds the
-next merge call of that landing; a call already sent is not taken back. While the stop stands the
-bot sends no merge call and posts no success. It still settles the merges it sent, takes back each
-success that no merge holds, and keeps its stagings: a passed staging waits and lands after the
-resume. A stop that the bot cannot read holds the landing too. Drain sends no merge call either
-way. `GET /api/v2/settings?include=merge_bot` shows the stop of each repository that the bot
-serves, and `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists who stopped and
-resumed each repository, when and why, newest first.
+and at each landing step once the merges it sent settle. It holds the repository's stop fence from
+that last read until the post or the call returns, and a stop waits for that fence before it is
+written. So `dispatch merge-bot-stop` returns only after a post or a merge call in flight has
+returned, a minute at most, and from then on the bot sends no new merge call and posts no new
+success in the repository. A call sent before the stop is not taken back: a squash merge GitHub
+received stays merged, and a stack merge GitHub accepted runs to its end. While the stop stands the
+bot still settles the merges it sent, takes back each success that no merge holds, and keeps its
+stagings: a passed staging waits and lands after the resume. A stop that the bot cannot read holds
+the landing too. Drain sends no merge call either way. `GET /api/v2/settings?include=merge_bot`
+shows the stop of each repository that the bot serves, and `dispatch merge-bot-stops`
+(`GET /api/internal/merge-bot/stops`) lists who stopped and resumed each repository, when and why,
+newest first.
 
-While the branch ruleset requires `merge-bot` from the bot's App, a stopped or off bot means no
-pull request merges except through the ruleset's bypass, since only the bot posts that success,
-right before its own merge. To halt merging in an incident, set the stop and keep the requirement.
-To give merging back to people, set the stop first, wait until the journal shows no merge call
-without its result, and then remove `merge-bot` and `merge-window` from the ruleset in one change.
-Removing the requirement first opens the branch at once to merges that the bot did not test, while
-a merge call the bot is about to send can still go out.
+The stop blocks the bot's new sends only. While the branch ruleset requires `merge-bot` from the
+bot's App, a pull request merges outside the bot (other than through the ruleset's bypass) only
+where its head still carries a passing `merge-bot` check. Such a success can outlive the stop: the
+bot takes back the success on a head that did not merge at its next step, and retries that post
+until GitHub takes it, and a stack merge whose outcome the bot does not know keeps its success until
+GitHub answers. To halt merging in an incident, set the stop and keep the requirement, and then check
+that the journal (`GET /api/v2/merge-bot/journal`) shows no merge call without its result and that no
+open pull request's head carries a passing `merge-bot` check. To give merging back to people, set the
+stop first, make the same two checks, and then remove `merge-bot` and `merge-window` from the
+ruleset in one change. Removing the requirement first opens the branch at once to merges that the
+bot did not test, while a merge call the bot is about to send can still go out.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),

@@ -708,7 +708,10 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 		}
 		delete(l.b.sweep[l.s.Repo], m.Head)
-		_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
+		err := l.unlessStopped(ctx, func(ctx context.Context) error {
+			_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
+			return err
+		})
 		if errors.Is(err, errLandingWaits) {
 			return false, "", l.revokeAfter(ctx, id, landingWaitReason(err), nil)
 		}
@@ -735,10 +738,24 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "head", top.Head)
 	}
-	if err := l.store.SetDirectMergePending(ctx, id, true); err != nil {
-		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before sending the direct squash", err)
+	var pending bool
+	var commit string
+	err = l.unlessStopped(send, func(send context.Context) error {
+		if err := l.store.SetDirectMergePending(ctx, id, true); err != nil {
+			return err
+		}
+		pending = true
+		var err error
+		commit, err = l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, message, workflows)
+		return err
+	})
+	if !pending {
+		reason := "the merge bot stopped before sending the direct squash"
+		if errors.Is(err, errLandingWaits) {
+			reason, err = landingWaitReason(err), nil
+		}
+		return false, "", l.revokeAfter(ctx, id, reason, err)
 	}
-	commit, err := l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, message, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}
@@ -874,10 +891,24 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
 	message := landMessage(l.s, false, unit...)
-	if err := l.store.MarkStackCall(ctx, id, true); err != nil {
-		return false, "", l.revokeAfter(ctx, id, "the merge bot could not journal its stack merge before the call", err)
+	var marked bool
+	var request string
+	err := l.unlessStopped(send, func(send context.Context) error {
+		if err := l.store.MarkStackCall(ctx, id, true); err != nil {
+			return err
+		}
+		marked = true
+		var err error
+		request, err = l.writes.MergeStack(send, l.s.Repo, top.Number, top.Head, message, workflows)
+		return err
+	})
+	if !marked {
+		reason := "the merge bot could not journal its stack merge before the call"
+		if errors.Is(err, errLandingWaits) {
+			reason, err = landingWaitReason(err), nil
+		}
+		return false, "", l.revokeAfter(ctx, id, reason, err)
 	}
-	request, err := l.writes.MergeStack(send, l.s.Repo, top.Number, top.Head, message, workflows)
 	if err == nil {
 		err = l.store.RecordStackMerge(ctx, id, request)
 	} else {

@@ -15,8 +15,14 @@
 -- At most one stop stands for a repository (merge_bot_operator_stops_standing), and the newest row of a
 -- repository is its state (merge_bot_operator_stops_newest).
 --
--- The table is new and no other table refers to it. The release before this one neither reads nor
--- writes it, so it serves beside this one while the release rolls (internal/dispatch/store/README.md),
+-- merge_bot_operator_stop_fences holds one row for each repository whose stop somebody changed or whose
+-- landing sent anything to GitHub. The bot holds the row FOR SHARE from its last read of the stop until
+-- the merge call or the merge-bot post that the read let through has returned, and a change of the stop
+-- holds it FOR UPDATE before its first write, so a stop that is set while the bot sends commits only
+-- once that send has returned, and no send begins after it. The row holds nothing but the name.
+--
+-- The tables are new and no other table refers to them. The release before this one neither reads nor
+-- writes them, so they serve beside this one while the release rolls (internal/dispatch/store/README.md),
 -- and lands where a stop stands until it stops serving. The read role (dispatch_reader) reads the
 -- columns, which hold no credential.
 create table public.merge_bot_operator_stops (
@@ -33,11 +39,16 @@ create table public.merge_bot_operator_stops (
 create unique index merge_bot_operator_stops_standing on public.merge_bot_operator_stops (repo) where cleared_at is null;
 create index merge_bot_operator_stops_newest on public.merge_bot_operator_stops (repo, stopped_at desc);
 
+create table public.merge_bot_operator_stop_fences (
+  repo text primary key check (repo <> '' and repo = lower(repo))
+);
+
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (id, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason)
       on public.merge_bot_operator_stops to dispatch_reader;
+    grant select (repo) on public.merge_bot_operator_stop_fences to dispatch_reader;
   end if;
 end
 $$;

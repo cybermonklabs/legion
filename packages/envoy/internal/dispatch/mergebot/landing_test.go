@@ -44,6 +44,7 @@ type landingGitHub struct {
 	failPostFor   map[string]bool
 	failPostAt    map[string]bool
 	onMerge       func()
+	beforeMerge   func(number int)
 	failStack     bool
 	loseStack     bool
 	stackMessage  func(int, string) string
@@ -299,6 +300,7 @@ func (g *landingGitHub) posts() []string {
 }
 
 func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head, message string, workflows bool) (string, error) {
+	g.sendingMerge(number)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge #%d %s", number, head)
@@ -335,6 +337,7 @@ func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, hea
 }
 
 func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head, message string, workflows bool) (string, error) {
+	g.sendingMerge(top)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
@@ -356,6 +359,15 @@ func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head, m
 	id := fmt.Sprintf("request-%d", len(g.requests)+1)
 	g.requests[id] = &stackRequest{top: top, status: mergebot.StackMergePending, message: message}
 	return id, nil
+}
+
+func (g *landingGitHub) sendingMerge(number int) {
+	g.mu.Lock()
+	before := g.beforeMerge
+	g.mu.Unlock()
+	if before != nil {
+		before(number)
+	}
 }
 
 func (g *landingGitHub) applyStack(top int, message string) string {

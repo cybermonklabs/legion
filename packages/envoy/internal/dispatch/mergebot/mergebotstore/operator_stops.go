@@ -13,11 +13,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const operatorStopState = `select s.cleared_at is null, case when s.cleared_at is null then s.reason else s.cleared_reason end,
 	case when s.cleared_at is null then s.stopped_by else s.cleared_by end, coalesce(s.cleared_at, s.stopped_at)
-	from merge_bot_operator_stops s where s.repo = $1 order by s.stopped_at desc, s.id desc limit 1`
+	from merge_bot_operator_stops s where s.repo = $1
+	order by (s.cleared_at is null) desc, coalesce(s.cleared_at, s.stopped_at) desc, s.id desc limit 1`
+
+const (
+	claimOperatorStopFence  = `insert into merge_bot_operator_stop_fences (repo) values ($1) on conflict (repo) do nothing`
+	shareOperatorStopFence  = `select from merge_bot_operator_stop_fences where repo = $1 for share`
+	changeOperatorStopFence = `select from merge_bot_operator_stop_fences where repo = $1 for update`
+)
+
+const operatorStopSendLimit = time.Minute
 
 // OperatorStopChange is one repository's change of its stop: Stopped true stops its landings and
 // false resumes them, for Reason.
@@ -61,6 +71,11 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 	stops, changed := make([]mergebot.OperatorStop, len(changes)), make([]bool, len(changes))
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		for _, at := range order {
+			if err := holdOperatorStopFence(ctx, tx, changes[at].Repo, true); err != nil {
+				return err
+			}
+		}
+		for _, at := range order {
 			change := changes[at]
 			write := `update merge_bot_operator_stops set cleared_by = $2, cleared_at = clock_timestamp(), cleared_reason = $3
 				where repo = $1 and cleared_at is null`
@@ -87,6 +102,62 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 		return nil, nil, err
 	}
 	return stops, changed, nil
+}
+
+// SendUnlessStopped runs send unless an operator's stop of repo stands, and answers the stop that it
+// read (mergebot.LandStore). It holds repo's stop fence shared from that read until send returns,
+// and SetOperatorStops holds the fence of each repository that it changes exclusive before its
+// first write, so a stop that is set while send runs commits only once send has returned. send runs
+// on ctx bounded to the merge window's pass, a minute at most, and the transaction that holds the
+// fence may sit idle that long while send runs. The error is send's where send ran, and the store's
+// where it did not.
+func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(context.Context) error) (mergebot.OperatorStop, error) {
+	limit := operatorStopSendLimit
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(deadline))
+	}
+	var stop mergebot.OperatorStop
+	var ran bool
+	var sent error
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := holdOperatorStopFence(ctx, tx, repo, false); err != nil {
+			return err
+		}
+		var err error
+		if stop, err = readOperatorStop(ctx, tx.QueryRow, repo); err != nil || stop.Stopped {
+			return err
+		}
+		return store.AllowIdleDuring(ctx, tx, limit, func() {
+			bounded, cancel := context.WithTimeout(ctx, limit)
+			defer cancel()
+			ran, sent = true, send(bounded)
+		})
+	})
+	switch {
+	case ran:
+		return stop, sent
+	case err != nil:
+		return mergebot.OperatorStop{}, fmt.Errorf("read the operator's stop of %s under its fence: %w", repo, err)
+	}
+	return stop, nil
+}
+
+func holdOperatorStopFence(ctx context.Context, tx pgx.Tx, repo string, change bool) error {
+	if _, err := store.ExecLockWaitTag(ctx, tx, claimOperatorStopFence, repo); err != nil {
+		return fmt.Errorf("claim the stop fence of %s: %w", repo, err)
+	}
+	hold := shareOperatorStopFence
+	if change {
+		hold = changeOperatorStopFence
+	}
+	tag, err := store.ExecLockWaitTag(ctx, tx, hold, repo)
+	if err != nil {
+		return fmt.Errorf("hold the stop fence of %s: %w", repo, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("the stop fence of %s holds no row", repo)
+	}
+	return nil
 }
 
 // OperatorStops answers the stop of each of repos as it stands, in the order of repos.

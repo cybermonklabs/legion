@@ -1,12 +1,15 @@
 package mergebotstore_test
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAnOperatorStopStandsUntilResumedAndKeepsItsRecord stops, repeats, reads and resumes. A repeat
@@ -75,6 +78,79 @@ func TestAnOperatorStopStandsUntilResumedAndKeepsItsRecord(t *testing.T) {
 	want := []string{"octo main is red / ses-hubot main is green", "ses-hubot main is red again / standing"}
 	if !slices.Equal(record, want) {
 		t.Fatalf("record = %q, want %q", record, want)
+	}
+}
+
+// TestASendUnderTheStopFenceKeepsAStopWaitingUntilItReturns sets a stop while a send that
+// SendUnlessStopped let through runs. The stop commits only once the send has returned, and the send's
+// own error comes back. Under the stop that then stands, SendUnlessStopped runs no send.
+//
+// Fails where a send and a change of the stop do not take one repository's fence, so that a stop can
+// commit while a send runs.
+func TestASendUnderTheStopFenceKeepsAStopWaitingUntilItReturns(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	octo := model.Actor{Kind: "user", ID: "octo"}
+	fenceWaits := func() int {
+		var waits int
+		if err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database()
+			and wait_event_type = 'Lock' and query like '%merge_bot_operator_stop_fences%for update%'`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	}
+	errSent := errors.New("the send's own answer")
+	stopped := make(chan error, 1)
+	var committedFirst bool
+	stop, err := s.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
+		go func() {
+			_, _, err := s.SetOperatorStop(context.WithoutCancel(t.Context()), repo, octo, "main is red", true)
+			stopped <- err
+		}()
+		committedFirst = testwait.Until(t, "the stop to wait for the send's fence, or to commit", func() (bool, bool) {
+			select {
+			case err := <-stopped:
+				stopped <- err
+				return true, true
+			default:
+			}
+			return false, fenceWaits() > 0
+		})
+		return errSent
+	})
+	if committedFirst || !errors.Is(err, errSent) || stop.Stopped {
+		t.Fatalf("the send answered %+v, %v, and the stop committed while it ran: %t; want no stop read, the send's error, and the stop waiting", stop, err, committedFirst)
+	}
+	if err := testwait.Receive(t, "the stop to commit once the send returned", stopped); err != nil {
+		t.Fatalf("the stop set during the send failed: %v", err)
+	}
+	var ran bool
+	stop, err = s.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
+		ran = true
+		return nil
+	})
+	if err != nil || ran || !stop.Stopped || stop.Reason != "main is red" || stop.By != octo {
+		t.Fatalf("under the stop SendUnlessStopped answered %+v, %v, and ran the send: %t; want the stop and no send", stop, err, ran)
+	}
+}
+
+// TestTheStopThatStandsIsTheStateWhateverTheOrderOfItsTimes reads a repository whose cleared stop
+// names a later time than the stop that stands, as two writers' clocks can. The stop that stands is
+// the state.
+//
+// Fails where the state is the row of the latest time rather than the row that stands.
+func TestTheStopThatStandsIsTheStateWhateverTheOrderOfItsTimes(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/skewed"
+	if _, err := pool.Exec(t.Context(), `insert into merge_bot_operator_stops (repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason)
+		values ($1, '{"kind":"user","id":"octo"}', 'older', now() + interval '1 hour', '{"kind":"user","id":"octo"}', now() + interval '2 hours', 'cleared'),
+			($1, '{"kind":"user","id":"hubot"}', 'standing', now(), null, null, null)`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if stop, err := s.OperatorStop(t.Context(), repo); err != nil || !stop.Stopped || stop.Reason != "standing" || stop.By.ID != "hubot" {
+		t.Fatalf("the state of %s = %+v error=%v, want the stop that stands", repo, stop, err)
 	}
 }
 
