@@ -336,26 +336,28 @@ func TestACatchUpDoesNotPublishAnAnswerTakenBackAfterItWasQueued(t *testing.T) {
 	}
 }
 
+func TestALateTakeBackLeavesALegacyKeptAnswerWithAnEarlierTransactionTime(t *testing.T) {
+	t.Parallel()
+	d, fact := queuedCatchUpBeforeTakeBack(t, "")
+	replacementAt := time.Date(2026, 10, 23, 17, 0, 4, 0, time.UTC).Add(500 * time.Millisecond)
+	d.write(t, "keep the replacement as a daemon that does not save the sequence", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: takeBackRoot, Ref: takenBackRef,
+			Decision: record.DecisionAskAnswered, Actor: "user:bob", At: replacementAt})
+	})
+	applyFact(t, d.pool, "dispatch", "late-take-back", fact, d.runner.engine)
+	after := keptDecisions(t, d.pool, d.records, takeBackRoot)
+	if !slices.ContainsFunc(after, func(decision record.ParkedDecision) bool {
+		return decision.Ref == takenBackRef && decision.At.Equal(replacementAt) && decision.Actor == "user:bob"
+	}) {
+		t.Errorf("kept after the take-back = %+v, want the replacement written at %v", after, replacementAt)
+	}
+}
+
 func TestACatchUpRetryDoesNotPublishAnAnswerTakenBackAfterItsFailedSend(t *testing.T) {
 	t.Parallel()
 	const relaunch = "Your previous process ended before it completed its turn."
 	d, fact := queuedCatchUpBeforeTakeBack(t, relaunch)
-	row, queued := leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
-	refused := errors.New("connection refused before Envoy received the notice")
-	d.publisher.answer = refused
-	if err := d.runner.notice(t.Context(), row, queued); !errors.Is(err, refused) {
-		t.Fatalf("first publish = %v, want the transport refusal", err)
-	}
-	d.publisher.answer = nil
-	d.write(t, "retry the frozen catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, d.now, refused.Error(), nil)
-	})
-	applyFact(t, d.pool, "dispatch", "late-take-back", fact, d.runner.engine)
-
-	row, queued = leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
-	if row.FirstPublish == nil {
-		t.Fatal("the retry does not hold the first send's bytes")
-	}
+	row, queued := failedCatchUpAfterTakeBack(t, d, fact)
 	if err := d.runner.notice(t.Context(), row, queued); err != nil {
 		t.Fatalf("retry the catch-up: %v", err)
 	}
@@ -375,6 +377,51 @@ func TestACatchUpRetryDoesNotPublishAnAnswerTakenBackAfterItsFailedSend(t *testi
 	}
 	if !strings.Contains(notice.Reason, relaunch) {
 		t.Errorf("published catch-up reason = %q, want it to include %q", notice.Reason, relaunch)
+	}
+}
+
+func failedCatchUpAfterTakeBack(t *testing.T, d *catchUpDelivery, fact intake.Fact) (record.OutboxRow, record.Notice) {
+	t.Helper()
+	row, queued := leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+	refused := errors.New("connection refused before Envoy received the notice")
+	d.publisher.answer = refused
+	if err := d.runner.notice(t.Context(), row, queued); !errors.Is(err, refused) {
+		t.Fatalf("first publish = %v, want the transport refusal", err)
+	}
+	d.publisher.answer = nil
+	d.write(t, "retry the frozen catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, d.now, refused.Error(), nil)
+	})
+	applyFact(t, d.pool, "dispatch", "late-take-back", fact, d.runner.engine)
+
+	row, queued = leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+	if row.FirstPublish == nil {
+		t.Fatal("the retry does not hold the first send's bytes")
+	}
+	return row, queued
+}
+
+func TestReplacingACatchUpAfterTakeBackPreservesTheNewerLaunchNotice(t *testing.T) {
+	t.Parallel()
+	d, fact := queuedCatchUpBeforeTakeBack(t, "Previous launch ended.")
+	row, queued := failedCatchUpAfterTakeBack(t, d, fact)
+	d.write(t, "queue the catch-up of the newer launch", func(ctx context.Context, tx pgx.Tx) error {
+		root, err := d.records.Issue(ctx, tx, takeBackRoot)
+		if err != nil {
+			return err
+		}
+		return workflow.QueueCatchUp(ctx, tx, d.records, config.DesignGateRootIssues.Steps(), *root, 2, "Newer launch's reason.", d.now)
+	})
+	before := catchUpRows(t, d.pool, takeBackRoot)
+	if len(before) != 2 || before[0].ID != row.ID {
+		t.Fatalf("queued catch-ups = %+v, want the older lease and a newer launch", before)
+	}
+	if err := d.runner.notice(t.Context(), row, queued); err != nil {
+		t.Fatalf("retry the older catch-up: %v", err)
+	}
+	after := catchUpRows(t, d.pool, takeBackRoot)
+	if !slices.ContainsFunc(after, func(row record.OutboxRow) bool { return row.ID == before[1].ID }) {
+		t.Errorf("replacing the older catch-up removed the newer launch's row %d", before[1].ID)
 	}
 }
 
