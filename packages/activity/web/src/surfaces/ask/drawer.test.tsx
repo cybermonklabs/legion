@@ -1114,6 +1114,71 @@ test.each([
   }
 );
 
+// Fails if a read refused for access while the open drawer checks its saved answers is dropped:
+// the check's status read, answered before the hold, then brings the held answer back. The drawer
+// checks once more after that check, and that status read is refused. Also fails if the drawer
+// keeps checking when that further check is served. Control: with no refusal during the check,
+// one status read keeps the answer.
+test.each([
+  { refused: true, served: false, statusReads: 2 },
+  { refused: true, served: true, statusReads: 2 },
+  { refused: false, served: true, statusReads: 1 },
+])(
+  "a page read refused while the drawer checks its saved answers starts one more check (refused: $refused, next check served: $served)",
+  async ({ refused, served, statusReads: reads }) => {
+    const kept = !refused || served;
+    let held = false;
+    const lagged = Promise.withResolvers<Response>();
+    let checks = 0;
+    const sent = replaceFetch(({ path }) => {
+      if (path === "/api/overview")
+        return json({ error: { code: "access_denied", message: accessMessage } }, 403);
+      if (held && path === "/api/ask/status")
+        return ++checks === 1
+          ? lagged.promise
+          : served
+            ? json({ id: firstJob, status: "complete", elapsedMs: 900, answer })
+            : json({ error: { code: "access_denied", message: accessMessage } }, 403);
+      return json({ id: firstJob, status: "complete", elapsedMs: 900, answer });
+    });
+    const statusReads = () =>
+      sent.filter(({ path }) => path === "/api/ask/status").map(({ query }) => query.id);
+    const page = renderDrawer({ selection });
+    ask("How many issues are in scope?");
+    await page.findByText(answer.text);
+    held = true;
+    page.request({ selection }, false);
+    page.request({ selection });
+    await waitFor(() => expect(statusReads()).toEqual([firstJob]));
+    const overview = z.strictObject({ receipt: receiptSchema });
+    const refusePage = () =>
+      expect(
+        readActivity("/api/overview", overview, selection, new AbortController().signal)
+      ).rejects.toThrow(accessMessage);
+    if (refused) await act(refusePage);
+    await act(async () => {
+      lagged.resolve(json({ id: firstJob, status: "complete", elapsedMs: 900, answer }));
+      await lagged.promise;
+    });
+    await waitFor(() => expect(statusReads()).toHaveLength(reads));
+    await waitFor(() => expect(page.queryByText("Checking saved answers…") === null).toBe(true));
+    if (kept) await page.findByText(answer.text);
+    await act(async () => {});
+    expect({
+      answers: page.queryAllByText(answer.text).length,
+      alerts: page.queryAllByRole("alert").map(({ textContent }) => textContent),
+      statusReads: statusReads().length,
+    }).toEqual({
+      answers: kept ? 1 : 0,
+      alerts: kept ? [] : [accessMessage],
+      statusReads: reads,
+    });
+    if (kept) return;
+    await act(refusePage);
+    expect(statusReads()).toHaveLength(reads);
+  }
+);
+
 // Fails if a transcript response is shown without the contract check.
 test("a malformed transcript response shows an error", async () => {
   replaceFetch(() => json({ entries: [] }));

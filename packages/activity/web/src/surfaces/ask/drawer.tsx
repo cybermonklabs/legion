@@ -56,7 +56,8 @@ type DrawerVisit = {
   open: boolean;
   check?: { ids: string[]; accessRefusals: number };
   error?: string;
-  /** A transcript link or another Activity read was refused, so the saved answers are checked again. */
+  /** A transcript link or another Activity read was refused, also while the last check ran, so
+   * the saved answers are checked again. */
   recheck?: boolean;
 };
 
@@ -242,8 +243,16 @@ export function AskDrawer({
   const reopening = visit.check !== undefined;
   // The server refuses a saved answer that shows a session withheld after it was read, or whose
   // scope a hold withdrew; the check that runs on reopening asks it and drops the refused answers.
+  // A refusal that arrives while a check runs may come after the server answered that check's
+  // status reads, so the check that succeeds then runs once more.
+  const refusedDuringCheck = useRef(false);
   const checkSavedAnswers = useCallback(
-    () => setVisit((current) => (current.check ? current : { ...current, recheck: true })),
+    () =>
+      setVisit((current) => {
+        if (!current.check) return { ...current, recheck: true };
+        refusedDuringCheck.current = true;
+        return current;
+      }),
     []
   );
   // Any Activity read refused for access, a page read behind the drawer included, may mean that a
@@ -299,6 +308,8 @@ export function AskDrawer({
   useEffect(() => {
     const { check } = visit;
     if (!check || visit.error) return;
+    // This check's reads are all sent after any refusal that came before it.
+    refusedDuringCheck.current = false;
     const controller = new AbortController();
     const { signal } = controller;
     const changeVisit = (next: DrawerVisit) =>
@@ -332,7 +343,13 @@ export function AskDrawer({
             }),
           };
         });
-        changeVisit({ key: visit.key, open: visit.open });
+        const again = refusedDuringCheck.current;
+        refusedDuringCheck.current = false;
+        changeVisit(
+          again
+            ? { key: visit.key, open: visit.open, recheck: true }
+            : { key: visit.key, open: visit.open }
+        );
       },
       (error: unknown) => {
         if (signal.aborted) return;
