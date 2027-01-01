@@ -84,20 +84,20 @@ func TestDisplayTreeLongestKeptFillsTheCacheInForce(t *testing.T) {
 		t.Run(fmt.Sprint(bound), func(t *testing.T) {
 			useEmptyDisplayCache(t, bound)
 			first := TextSum("A tree to evict.")
-			PutStoredDisplayTree(first, DisplayLatest, json.RawMessage(`{}`))
+			PutStoredDisplayTreeUnder(ServedSchema(), first, DisplayLatest, json.RawMessage(`{}`))
 			sum := TextSum("A tree that fills the cache.")
 			tree := make(json.RawMessage, DisplayTreeLongestKept())
-			PutStoredDisplayTree(sum, DisplayLatest, tree)
-			if _, held := HeldDisplayTree(first, DisplayLatest); held {
+			PutStoredDisplayTreeUnder(ServedSchema(), sum, DisplayLatest, tree)
+			if _, held := HeldDisplayTreeUnder(ServedSchema(), first, DisplayLatest); held {
 				t.Error("a tree stayed beside an entry that should fill the cache")
 			}
-			if kept, held := HeldDisplayTree(sum, DisplayLatest); !held || len(kept) != len(tree) || displayCache().Held() != bound {
+			if kept, held := HeldDisplayTreeUnder(ServedSchema(), sum, DisplayLatest); !held || len(kept) != len(tree) || displayCache().Held() != bound {
 				t.Fatalf("the longest kept tree: held=%t length=%d charge=%d, want length=%d charge=%d",
 					held, len(kept), displayCache().Held(), len(tree), bound)
 			}
 			larger := TextSum("One byte too large.")
-			PutStoredDisplayTree(larger, DisplayLatest, make(json.RawMessage, len(tree)+1))
-			if _, held := HeldDisplayTree(larger, DisplayLatest); held {
+			PutStoredDisplayTreeUnder(ServedSchema(), larger, DisplayLatest, make(json.RawMessage, len(tree)+1))
+			if _, held := HeldDisplayTreeUnder(ServedSchema(), larger, DisplayLatest); held {
 				t.Error("a tree one byte past the longest kept tree was kept")
 			}
 		})
@@ -129,7 +129,7 @@ func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
 	if got := displayCacheBound(); got != 128<<20 {
 		t.Errorf("display cache bound changed after first use: %d, want %d", got, 128<<20)
 	}
-	if held, ok := HeldDisplayTree(TextSum(markdown), DisplayLatest); !ok || !bytes.Equal(held, tree) {
+	if held, ok := HeldDisplayTreeUnder(ServedSchema(), TextSum(markdown), DisplayLatest); !ok || !bytes.Equal(held, tree) {
 		t.Error("the first display tree was not kept")
 	}
 }
