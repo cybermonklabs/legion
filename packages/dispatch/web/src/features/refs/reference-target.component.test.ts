@@ -1,13 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { DisplayTree, GraphReferences } from "@legion/contracts";
+import type { ArchitectureComponentRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { ArchitectureComponentRead, DisplayTree, GraphReferences } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { architectureQuery } from "./reference-queries";
 import { blockText, blockTextTree, useReferenceTarget } from "./reference-target";

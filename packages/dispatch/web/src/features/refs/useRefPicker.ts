@@ -1,11 +1,11 @@
+import type { ArtifactWithTrees, GraphReferences } from "@legion/contracts";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-
 import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { readRecents } from "../search/recents";
 import {
