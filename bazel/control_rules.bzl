@@ -228,7 +228,7 @@ def _compare(ctx, test, field, declared, actual):
         fail("%s: %s differs from %s (repeat the test's %s)" % (ctx.label, field, test.label, field))
 
 def _placement_tags(tags):
-    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control", _CASE_CAP_TAG) and not tag.startswith("deadline:")])
+    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control", _CASE_CAP_TAG) and not tag.startswith(("deadline:", "part-of:"))])
 
 def _declared_env(env):
     return {key: value for key, value in env.items() if key != "GO_TEST_RUN_FROM_BAZEL" and not key.startswith(_CASE_CAP_ENV_PREFIXES)}

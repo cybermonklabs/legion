@@ -23,7 +23,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"the newest comment on the ask, or null if it has no replies. Dispatch batches thread and answer " +
 		"reads across the returned rows. Without thread=1, the unpaged list omits thread. A nonempty thread " +
 		"value other than 1 returns 400 INVALID_ASK_THREAD. An empty thread value is the same as no value.",
-	Handler:   askRoute((*askroutes.Routes).ListOfIssue),
+	Handler: func(s *core.Server, w http.ResponseWriter, r *http.Request) {
+		(&Server{Server: s}).listIssueAsks(w, r)
+	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/asks").ThreadsAt("/issues/{key}/ask-threads"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the asks that existed then, each at its newest state event at or before the cut, with its newest reply at the cut. ?thread=1 gives each thread as it stood at the cut. " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{

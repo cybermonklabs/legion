@@ -32,6 +32,17 @@ registry_test_files_test(
     size = "small",
 )
 
+# The registry's entries, which //packages/dispatch:ratchets reads to see whether a change adds a
+# move.
+filegroup(
+    name = "entries",
+    srcs = glob(
+        ["*/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 genquery(
     name = "inputs_loads",
     expression = 'filter("legion_workspace_packages//|//tools/moves/registry:inputs.bzl$", loadfiles(//tools/moves/internal/registryloads) except loadfiles(//tools/moves/internal/refuse:all_files))',
@@ -146,7 +157,9 @@ go_test(
         "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
         "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
     },  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
+    tags = ["cpu:4"],  # keep
     tools = ["go_stdlib"],
     deps = [
         "//tools/moves/internal/check",
@@ -155,6 +168,7 @@ go_test(
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/sealedbazel",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/transform",
         "//tools/moves/internal/tsbridge",
         "@org_golang_x_mod//modfile",
     ],

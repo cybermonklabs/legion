@@ -1,5 +1,23 @@
+import type {
+  AuthenticatedUser,
+  DeliveryLiveView,
+  InboxRow,
+  IssueCheckResults,
+  IssueDetails,
+  LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
+  MyRepliesResponse,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-
+import type {
+  ArtifactV2,
+  PageOfArtifactV2,
+  PrioritiesV2,
+  PriorityAct,
+  PriorityRow,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   infiniteQueryOptions,
@@ -37,24 +55,7 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
-import type {
-  ArtifactV2,
-  AuthenticatedUser,
-  DeliveryLiveView,
-  InboxRow,
-  IssueCheckResults,
-  IssueDetails,
-  LegionIssueResponse,
-  MyAgreementRow,
-  MyAgreementsResponse,
-  MyRepliesResponse,
-  PageOfArtifactV2,
-  PrioritiesV2,
-  PriorityAct,
-  PriorityRow,
-  ReferenceTarget,
-  ShownArtifact,
-} from "./types";
+import type { ShownArtifact } from "./read-shapes";
 import { WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -615,14 +616,6 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
-  });
-
-export const projectPlansQuery = (project: string, offset: number) =>
-  queryOptions({
-    queryKey: ["project-plans", project, offset],
-    queryFn: ({ signal }) => api.listProjectPlans(project, offset, signal),
-    meta: { discardOnAccessRefusal: true },
-    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
   });
 
 export const projectDefaultAssigneesQuery = () =>

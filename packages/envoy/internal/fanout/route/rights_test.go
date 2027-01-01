@@ -606,12 +606,12 @@ func TestAMessageThatIsAppliedAgainIsCountedOnce(t *testing.T) {
 
 type failingOnce struct{ failed *bool }
 
-func (f failingOnce) Judge(Judgement) (Answer, []byte, error) {
+func (f failingOnce) Judge(Judgement) (Answer, Shown, error) {
 	if !*f.failed {
 		*f.failed = true
-		return NotNow, nil, errors.New("no judgement")
+		return NotNow, Shown{}, errors.New("no judgement")
 	}
-	return Whole, nil, nil
+	return Whole, Shown{}, nil
 }
 
 func TestTheSourceCheckGoesByThePublicName(t *testing.T) {

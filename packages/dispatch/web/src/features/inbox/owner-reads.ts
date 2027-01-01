@@ -1,7 +1,6 @@
+import type { Ask } from "@legion/contracts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-
 import { inboxKey, projectsQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
 import { askArtifactId } from "./ask-comment";
 
 export function ownerListKeys(ask: Ask): QueryKey[] {

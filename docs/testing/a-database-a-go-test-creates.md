@@ -40,8 +40,8 @@ Both use `packages/daemon/internal/testpg/testdb.Template`, which migrates once,
 The store's `migratedStore` takes a clone of that migrated schema.
 Its `emptyStore` makes an empty database and runs no migration, for the migration, upgrade and rollback tests.
 For a historical fixture, `migrateThrough` passes the whole migration prefix to the runner, so it reads recorded versions once and still runs each missing migration in its own transaction.
-`bazel test //packages/daemon/internal/store:all` runs all Store shards.
-`:store_test` runs the first shard.
+`bazel test //packages/daemon/internal/store:store_test` runs all Store shards.
+`:store_test_shard_1` runs the first shard.
 `testdb` imports no package of the module except `internal/testwait`.
 A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
@@ -86,8 +86,6 @@ The package's `TestMain` drops the templates of earlier versions by `testdb.Tear
 A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
 The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.
 After a successful rollback it keeps the same copy, so the next migration can detect changes to data that a schema dump cannot see.
-Each case of `TestTheMigrationRefusesADatabaseItCannotRead` needs a database of another locale, which only template0 makes: a copy keeps its template's locale.
-The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated from empty file by file, without the set's baseline, which the test compares the upgraded store with.
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
 Each copy is made through `testdb.DatabaseOn`, which bounds its connections and cleanup, and its pool closes through the shared wait (`testwait.Returns`), so a connection left in use fails the test by name rather than hanging the binary.
 
@@ -192,7 +190,8 @@ Each test that asks for one of them must call `t.Parallel` first.
 A test that asks for one before it is made waits in `slotwait.ForSlot`, so the case cap charges the wait to no case; the clone and the rest of the test stay its own.
 Each of them must be made within `storetest.BesideTemplateLimit` (2 minutes) of its start, and before the binary's waits give up.
 One that could not be made, or was not made in time, fails each test that asks for it with its key and its time, and the binary exits 1 with the same line, though every test passed.
-The search tests' `TestMain` makes the search-at-a-cut corpus and the hidden-rows templates this way (`besideTemplates` in `eager_templates_test.go`).
+The search tests' `TestMain` makes the templates of the hidden rows and of the search results this way (`besideTemplates` in `eager_templates_test.go`).
+`storetest.RunFromBeside` makes `OpenFrom` templates by the same rules: the tests of `internal/dispatch/docs` make a database at an older migration this way (`storetest.Through`).
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
 Two `Built` templates that share one `From` copy one template of it, made once.
@@ -209,7 +208,7 @@ Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexe
 The name of each such template of Open's and of the store package's newest version ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
 Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it; `storetest.DropOwableIndexes` drops them again after a test applies more migrations.
 The store package's templates of earlier versions drop them too, with the same line under `store test:`, and the copies `openMigratedTestStore` and `openTestStoreWithPool` hand out are read the same way.
-`cmd/dispatch`'s tests start each Dispatch process that keeps `DISPATCH_TEST_HOOKS=1` with `DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1` under the variable, so no process builds the dropped indexes again.
+`cmd/dispatch`'s tests start each Dispatch process whose binary lists `DISPATCH_TEST_INDEX_BUILD_JOB_OFF` with that setting at `1` under the variable, so no process builds the dropped indexes again.
 
 In a test built with `testhooks`, each store that `storetest` makes gives four bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`); the store of a template's build gets it with `store.WithLocking`, in a test built without `testhooks` too.
 These bounds are the one second of the lock watch's cutting reading, the reading that cancels a wait at the run's budget cut (pgmigrate's `deadlineCancelTimeout`, read on the wall clock whatever the runner's clock), the one second in which a concurrent build or drop that failed, or a search index build, gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).

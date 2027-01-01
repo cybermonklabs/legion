@@ -29,9 +29,9 @@ func CallerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 				refused = append(refused, name+": its caller rule is callerBearer and names no Refusal, or one no bearer route gives "+
 					"(bearerRefusalMessage), the code the route answers a person at a browser with")
 			}
-		case !rule.Refusal.IsZero():
+		case !rule.Refusal.IsZero() && rule.Kind != core.CallerNamedSessionForAPI:
 			refused = append(refused, name+": its caller rule is "+kind+", whose refusal is its kind's ("+
-				core.CallerRuleRefusalCode(rule).Name()+"), and it names the Refusal "+rule.Refusal.Name()+": only a callerBearer rule names its own")
+				core.CallerRuleRefusalCode(rule).Name()+"), and it names the Refusal "+rule.Refusal.Name()+": only a callerBearer or a callerNamedSession rule names its own")
 		case facts.Record && rule.Record == "":
 			refused = append(refused, name+": its caller rule is "+kind+" and names no Record, the record its refusal names")
 		}

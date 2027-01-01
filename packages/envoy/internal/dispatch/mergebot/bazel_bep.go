@@ -64,16 +64,6 @@ type bazelTestEvidence struct {
 	signal         int32
 }
 
-// FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
-// Without source inputs, the labels cannot name a member or clear the group.
-func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
-	stream, err := ReadBazelFailureStream(r)
-	if err != nil {
-		return nil, err
-	}
-	return stream.File, nil
-}
-
 // BazelFailureStream describes one invocation. A complete event stream can
 // still report an interrupted command or a failure without target labels.
 type BazelFailureStream struct {

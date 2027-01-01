@@ -8,7 +8,7 @@ import (
 
 // InternalPrefix is the root of the calls that only Dispatch's own programs make. The public
 // document and the index of /api/v2 name none of them.
-const InternalPrefix = "/api/internal"
+const InternalPrefix = routing.InternalRoot
 
 // Program is a program that an internal call is for. It gives the program no right: the row's caller
 // rule decides who may call.
@@ -19,8 +19,10 @@ const (
 	AnyProgram   Program = "any program"
 	LegionDaemon Program = "the Legion daemon"
 	WebPage      Program = "the web page"
-	LegionTool   Program = "the plugins' legion tool"
 	LegionWorker Program = "the dispatch command of a Legion worker"
+	Launcher     Program = "the worker's launcher"
+	Worker       Program = "the worker of the launch"
+	LegionTool   Program = "the plugins' legion tool"
 	PrivacyStore Program = "a store that holds a copy"
 )
 

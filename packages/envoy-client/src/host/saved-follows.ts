@@ -25,6 +25,8 @@ export interface SavedFollows {
   readonly state: LedgerState | undefined;
   readonly asked: readonly string[];
   readonly position: ConsumerDeliverySnapshot | undefined;
+  readonly addedAt: ReadonlyMap<string, number>;
+  readonly leftAt: ReadonlyMap<string, number | undefined>;
 }
 
 function setsOf(
@@ -89,10 +91,20 @@ export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: 
   return named;
 }
 
+function leaveTime(change: FollowPayload, topic: string, savedAt: number): number | undefined {
+  if (change.operation === "change" || change.takenFrom === undefined) return savedAt;
+  const forms = topicForms(normalizeSubscriptionTopic(topic));
+  if (!change.unfollowed?.some((left) => forms.includes(left))) return undefined;
+  return Math.min(askedFileTime(change.takenFrom) ?? savedAt, savedAt);
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let isListed = false;
   let position: ConsumerDeliverySnapshot | undefined;
+  const timesAtEnd = new Map<string, number>();
+  const addedAt = new Map<string, number>();
+  const leftAt = new Map<string, number | undefined>();
   const takenFrom = new Set<string>();
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
@@ -101,8 +113,17 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         if (takenFrom.has(change.takenFrom)) continue;
         takenFrom.add(change.takenFrom);
       }
-      sets = changed(sets, change);
+      const before = sets;
+      sets = changed(before, change);
       isListed ||= !namesAlone(change);
+      for (const topic of sets.topics) {
+        if (before?.topics.has(topic) !== true) addedAt.set(topic, record.recordedAt);
+      }
+      for (const topic of before?.topics ?? []) {
+        if (!sets.topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
+        const since = timesAtEnd.get(topic) ?? position?.follows[topic];
+        if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
+      }
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
           resume: position?.resume,
@@ -122,8 +143,11 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     }
     const times = { ...follows };
     for (const topic of sets?.topics ?? []) {
-      const since = position?.follows[topic];
-      if (since !== undefined) times[topic] ??= since;
+      const ended = timesAtEnd.get(topic);
+      const since = ended ?? position?.follows[topic];
+      if (since === undefined) continue;
+      if (ended !== undefined && (times[topic] ?? 0) > ended) timesAtEnd.delete(topic);
+      else times[topic] = since;
     }
     position = {
       resume,
@@ -136,6 +160,8 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     state: sets !== undefined && isListed ? stateOf(sets) : undefined,
     asked: [...(sets?.asked ?? [])],
     position,
+    addedAt,
+    leftAt,
   };
 }
 
@@ -337,6 +363,11 @@ async function readAsked(file: string): Promise<AskedFile | undefined> {
   } finally {
     await handle.close();
   }
+}
+
+function askedFileTime(state: string): number | undefined {
+  const written = /@(\d+)$/.exec(state)?.[1];
+  return written === undefined ? undefined : Math.floor(Number(written) / 1e6);
 }
 
 async function markTaken(file: string, state: string, asked: object): Promise<void> {

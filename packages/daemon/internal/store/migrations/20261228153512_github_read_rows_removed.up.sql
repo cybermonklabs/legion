@@ -22,8 +22,6 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped and before the earlier image is pinned, in a rollback to a release that does not
 -- hold this migration, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
--- docs/kubernetes/reaching-the-daemons-database-by-hand.md gives the password file and the
--- password-free URL.
 -- It restores the index predicate of the release before, the two blocker tables empty and
 -- forward_read null on every row. The earlier release reads deleted evidence as work it has
 -- not done yet.

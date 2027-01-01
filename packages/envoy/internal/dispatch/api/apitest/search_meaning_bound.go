@@ -152,7 +152,6 @@ type statementTraceKey struct{}
 type statementTraceHold struct {
 	arrived, gate chan struct{}
 	arrive, open  sync.Once
-	first         uint32
 }
 
 func NewStatementTraceHold(t *testing.T) *statementTraceHold {
@@ -163,16 +162,8 @@ func NewStatementTraceHold(t *testing.T) *statementTraceHold {
 
 func (h *statementTraceHold) Reached() <-chan struct{} { return h.arrived }
 
-func (h *statementTraceHold) FirstBackend() uint32 {
-	<-h.arrived
-	return h.first
-}
-
-func (h *statementTraceHold) Wait(pid uint32) {
-	h.arrive.Do(func() {
-		h.first = pid
-		close(h.arrived)
-	})
+func (h *statementTraceHold) Wait() {
+	h.arrive.Do(func() { close(h.arrived) })
 	<-h.gate
 }
 
@@ -197,7 +188,7 @@ func (s *StatementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	}
 	s.Mu.Unlock()
 	if hold != nil {
-		hold.Wait(started.Pid)
+		hold.Wait()
 	}
 	if bounded {
 		_, _ = conn.Exec(ctx, store.StatementTimeoutSetting(bound))
@@ -218,7 +209,7 @@ func (s *StatementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 		s.Mu.Unlock()
 	}
 	if hold != nil {
-		hold.Wait(started.Pid)
+		hold.Wait()
 	}
 	s.Mu.Lock()
 	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: started.Pid, Sql: started.Sql, Err: data.Err})
@@ -232,7 +223,7 @@ func (s *StatementTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, da
 		hold := s.starts[queued.SQL]
 		s.Mu.Unlock()
 		if hold != nil {
-			hold.Wait(pid)
+			hold.Wait()
 		}
 	}
 	s.Mu.Lock()
@@ -291,4 +282,4 @@ func (s *StatementTrace) Recorded() []StatementTraceEvent {
 	return slices.Clone(s.Events)
 }
 
-const HedgeQuery = "navigation"
+const MeaningQuery = "navigation"

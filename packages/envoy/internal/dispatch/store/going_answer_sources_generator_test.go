@@ -12,7 +12,7 @@ import (
 )
 
 // TestTheCommandBarsAnswerBelongsToEachOfItsSources: the answer is made from each item that the search found, and from the
-// agent that held an issue when the search read it. The answer waits, or is closed, while that agent has no project.
+// agent that held an issue when the search read it. The answer is closed while that agent has no project.
 func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -62,8 +62,8 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 		}
 		if asked.agent != "" {
 			for _, table := range []string{"going_requests", "going_events"} {
-				if targets := targetsOf(table); targets != nil && !slices.Contains(targets, NobodyTarget) {
-					t.Errorf("%s: %s belongs to %v too while the agent has no project, want it waiting or closed", asked.name, table, targets)
+				if targets := targetsOf(table); !slices.Contains(targets, NobodyTarget) {
+					t.Errorf("%s: %s belongs to %v too while the agent has no project, want it closed", asked.name, table, targets)
 				}
 			}
 			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'AGENT', true)
@@ -75,33 +75,12 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 			}
 		}
 	}
-
-	stamp, err := RowSecurityClasses.stampSQL("going_request_sources")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const placed = "p.project_key is not null"
-	if !strings.Contains(stamp, placed) {
-		t.Fatal("the stamp of going_request_sources does not ask whether the agent has a project")
-	}
-	changeRow(t, database, strings.ReplaceAll(stamp, placed, "true"))
-	var targets []string
-	facts.Row(t, database.Pool, &request, `insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"carol"}', 'HOME', 'what is late?', now() + interval '1 hour') returning id::text`)
-	changeRow(t, database, `insert into agent_sessions (id) values ('control')`)
-	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', 'HOME-1'), ($1, 'session', 'control')`, request)
-	if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from going_requests where id = $1`, request).Scan(&targets); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(targets, []string{"HOME"}) {
-		t.Errorf("control: an answer whose agent has no project belongs to %v too, want it finished with HOME alone", targets)
-	}
 }
 
-// TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent: a server that stores no source for the agent that holds an issue leaves
-// the answer unfinished, also once the agent has let the issue go. An answer that is finished stays so when an agent takes
-// its issue later.
-func TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent(t *testing.T) {
+// TestAnAnswerAboutAHeldIssueIsClosedWithoutItsAgent: a server that stores no source for the agent that holds an issue leaves
+// the answer closed, also once the agent has let the issue go. An answer that is finished stays so when an agent takes its
+// issue later.
+func TestAnAnswerAboutAHeldIssueIsClosedWithoutItsAgent(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	const agent = `{"kind":"session","id":"holder"}`
@@ -139,7 +118,7 @@ func TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent(t *testing.T) {
 	}
 	free, held, person := ask("HOME-1"), ask("HOME-2"), ask("HOME-3")
 	require("an issue that nobody holds", free, []string{"HOME"})
-	require("an issue that an agent holds", held, nil)
+	require("an issue that an agent holds", held, []string{NobodyTarget, "HOME"})
 	require("an issue that a person holds", person, []string{"HOME"})
 
 	changeRow(t, database, `update issues set claimed_by = null, claimed_at = null where key = 'HOME-2'`)
@@ -147,15 +126,15 @@ func TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent(t *testing.T) {
 	changeRow(t, database, `update going_request_sources set kind = kind`)
 	changeRow(t, database, `update going_requests set project_key = project_key`)
 	require("an issue that an agent took after the answer", free, []string{"HOME"})
-	require("an issue that the agent let go after the answer", held, nil)
+	require("an issue that the agent let go after the answer", held, []string{NobodyTarget, "HOME"})
 
 	stamp, err := RowSecurityClasses.stampSQL("going_request_sources")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stamp, unnamedHolderStep) {
+	if !strings.Contains(stamp, unnamedHolder) {
 		t.Fatal("the stamp of going_request_sources does not ask who holds the issue")
 	}
-	changeRow(t, database, strings.ReplaceAll(stamp, unnamedHolderStep, ""))
+	changeRow(t, database, strings.ReplaceAll(stamp, unnamedHolder, "false"))
 	require("control: a stamp that does not ask who holds the issue", ask("HOME-1"), []string{"HOME"})
 }
