@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,6 +34,8 @@ const (
 	openedPod    = "pod-uid-opened"
 	openedKey    = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 	conversation = "conversation-1"
+
+	namedAtTheLaunch = "named-at-the-launch"
 )
 
 // namesHeldElsewhere answers that another claim holds each session name while taken is true.
@@ -63,6 +66,8 @@ type openedRig struct {
 	runs    *taskwayRuns
 	token   claim.Token
 	pod     string
+	// named is the session that the daemon names at the launch. Only an agent that resumes a conversation has that one.
+	named   string
 	readied []claim.Token
 	// opened and published count what follows a registration and a ready of the daemon itself.
 	opened, published int
@@ -70,8 +75,13 @@ type openedRig struct {
 
 func newOpenedRig(t *testing.T, role claim.Role) *openedRig {
 	t.Helper()
+	return newOpenedRigNamed(t, role, namedAtTheLaunch)
+}
+
+func newOpenedRigNamed(t *testing.T, role claim.Role, named string) *openedRig {
+	t.Helper()
 	r := &openedRig{t: t, clock: newWaveClock(), names: &namesHeldElsewhere{outboxClaimStore: &outboxClaimStore{}},
-		token: mustClaimToken(t, "LEGION-840", role), pod: openedPod}
+		token: mustClaimToken(t, "LEGION-840", role), pod: openedPod, named: named}
 	r.broker = &expiringBroker{t: t, clock: r.clock}
 	r.boot(supervise.Claim{Token: r.token, Project: "legion", Tree: "LEGION-840", Issue: "LEGION-840", Role: role, State: supervise.StateQueued})
 	if err := r.machine.Handle(t.Context(), supervise.RequestSpawn{Claim: r.token}); err != nil {
@@ -94,7 +104,7 @@ func (r *openedRig) boot(c supervise.Claim) {
 	rt, conns, conn := fake.NewRuntime(), fake.NewConns(), fake.NewConn()
 	conn.SetAgentSecretsToken("token-of-" + r.pod)
 	conns.Register(r.token, conn)
-	rt.ScriptLaunchSession(r.token, "named-by-the-launch")
+	rt.ScriptLaunchSession(r.token, r.named)
 	rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
 		Runtime: runtime.RuntimeSandbox, Claim: r.token, Incarnation: runtime.SandboxIncarnation(r.pod, c.Generation+1),
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-legion-840", PodUID: r.pod, Container: runtime.IssuePodContainer, Generation: c.Generation + 1},
@@ -387,6 +397,39 @@ func TestOnlyTheConnectionOfTheLaunchRegistersASession(t *testing.T) {
 			}
 			testwait.Receive(t, "the daemon to read the launcher's state", served)
 			r.want(r.taken(), row.state, row.session)
+		})
+	}
+}
+
+// The launch's name is registered at the broker when the launcher says hello. The conversation is another name when it
+// is new, and the same one when the agent resumes it.
+func TestTheBrokerGetsEachNameOfAnAgentOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, named string
+		want        []string
+	}{
+		{"a new conversation", namedAtTheLaunch, []string{namedAtTheLaunch, conversation}},
+		{"a conversation that the agent resumes", conversation, []string{conversation}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOpenedRigNamed(t, claim.RoleImplementer, row.named)
+			r.tells(openedPod, 1, "", "")
+			for _, turn := range []string{"", "turn-1", "turn-1", ""} {
+				r.tells(openedPod, 1, conversation, turn)
+			}
+			r.want(r.taken(), supervise.StateIdle, conversation)
+			testwait.Eventually(t, "the broker to have the conversation", func() bool { return r.registrations(conversation) > 0 })
+			r.clock.advance(5 * time.Minute)
+			r.taken()
+			var got []string
+			for _, write := range r.broker.taken() {
+				got = append(got, write.session)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Errorf("the broker was asked to register %q, want %q", got, row.want)
+			}
 		})
 	}
 }

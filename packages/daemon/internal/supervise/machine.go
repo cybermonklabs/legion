@@ -972,11 +972,15 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	switch request := ev.(type) {
 	case RequestRegister:
 		if request.Launcher {
-			defer func() { err = errors.Join(err, m.keepUnopened(ctx, request.Generation, "register", request.Session, err)) }()
+			defer func() {
+				err = errors.Join(err, m.keepUnopened(ctx, request.Generation, "register", request.Session, err))
+			}()
 		}
 	case RequestReady:
 		if request.Launcher {
-			defer func() { err = errors.Join(err, m.keepUnopened(ctx, request.Generation, "make ready", request.Session, err)) }()
+			defer func() {
+				err = errors.Join(err, m.keepUnopened(ctx, request.Generation, "make ready", request.Session, err))
+			}()
 		}
 	}
 	if read != nil {
