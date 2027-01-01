@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1582,6 +1583,204 @@ func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
 	testCIFailureAfterLostReply(t, ciFailureLostReplyCase{forwarded: true, end: true})
 }
 
+func TestACIFailureWithALostReplyWhenTheTaskReturnsToItsFirstAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		forwarded bool
+		newHead   bool
+	}{
+		{name: "accepted before reply was lost", forwarded: true},
+		{name: "request never reached Envoy"},
+		{name: "the returned task has a failure at a new head", forwarded: true, newHead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, issue, sessions := newCIFailureReceiptRig(t)
+			const agent = "named-checker"
+			role, err := claim.AgentToken(r.project, issue, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const successor = "other-checker"
+			successorRole, err := claim.AgentToken(r.project, issue, successor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := sessions.startController("ci-return-a-"+r.project, true)
+			b := sessions.startController("ci-return-b-"+r.project, true)
+			generic := checkFailureSession(t, sessions, "ci-return-generic-"+r.project, issue, claim.RoleTester)
+			registerCheckFailureSession(t, sessions.listener, a, string(role))
+			b.beat(nil)
+			base := ciFailureReceiptSnapshot(t, r, issue, "tester")
+			base.Plan.Tasks[1].Agent, base.Attempts[0].Definition.Agent = agent, agent
+			attempt := base.Attempts[0]
+			first := recordCIFailureReceiptLaunch(t, r, issue, attempt.TaskKey, attempt.ID, role, a.session)
+			beforeFailure := base
+			beforeFailure.Checks = nil
+			placement := &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo,
+				PullRequest: reloadFailurePull, Revision: reloadFailureHead}
+			aFirstBrief, err := renderTaskLaunchBrief(beforeFailure, attempt, first, report.Confirmation{Placement: placement}, taskTextOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			summary := ciFailureSummary(reloadFailureHead)
+			aInitial := strings.Count(aFirstBrief, summary)
+			if aInitial != 0 {
+				t.Fatalf("A's instructions before the failure mentioned it %d times", aInitial)
+			}
+
+			setHead := serveCIFailureReceiptSnapshot(r, issue, base)
+			target, err := url.Parse(sessions.listener.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forward := httputil.NewSingleHostReverseProxy(target)
+			firstStatus := make(chan int, 1)
+			releaseReply := make(chan struct{})
+			release := sync.OnceFunc(func() { close(releaseReply) })
+			defer release()
+			var captured, holdRetry atomic.Bool
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
+					forward.ServeHTTP(w, req)
+					return
+				}
+				raw, err := io.ReadAll(req.Body)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				req.Body = io.NopCloser(strings.NewReader(string(raw)))
+				var send struct {
+					Message string `json:"message"`
+				}
+				if json.Unmarshal(raw, &send) != nil || !strings.HasPrefix(send.Message, summary) ||
+					!captured.CompareAndSwap(false, true) {
+					forward.ServeHTTP(w, req)
+					return
+				}
+				status := 0
+				if tc.forwarded {
+					reply := httptest.NewRecorder()
+					forward.ServeHTTP(reply, req)
+					status = reply.Code
+				}
+				firstStatus <- status
+				select {
+				case <-releaseReply:
+					http.Error(w, "no reply from Envoy", http.StatusBadGateway)
+				case <-req.Context().Done():
+				}
+			}))
+			t.Cleanup(proxy.Close)
+			r.cfg.EnvoyURL = proxy.URL
+			r.boot(func(o *overrides) {
+				o.holdOutbox = func(row record.OutboxRow) bool {
+					return holdRetry.Load() && row.Issue == issue && row.TaskCheckFailure != nil
+				}
+			})
+			setHead(reloadFailureHead)
+			publishCIFailureReceipt(r, issue, reloadFailureHead)
+			wantFirstStatus, wantA := 0, 0
+			if tc.forwarded {
+				wantFirstStatus, wantA = http.StatusOK, 1
+			}
+			if got := testwait.Receive(t, "Envoy's first response status at the proxy", firstStatus); got != wantFirstStatus {
+				t.Fatalf("first response status = %d, want %d", got, wantFirstStatus)
+			}
+			readers := []*idleRigController{a, b, generic}
+			publisher := notify.New(sessions.listener.url, dispatch.DaemonSession(r.cfg.Project))
+			assertCIFailureChoiceReceipts(t, publisher, summary, readers, []int{wantA, 0, 0})
+
+			releaseCIFailureClaim(t, sessions, a)
+			a.beat(nil)
+			bView := beforeFailure
+			if tc.forwarded {
+				bView = base
+			}
+			bView.Attempts = slices.Clone(bView.Attempts)
+			bView.Attempts[0].Definition.Agent = successor
+			bBrief := launchCIFailureBriefAs(t, r, bView, first, successorRole, b.session, false)
+			second, found, err := r.st.LatestTaskLaunch(t.Context(), issue, first.Task, first.Attempt)
+			if err != nil || !found || second.Launch != 2 || second.Session != b.session || second.BindingID == first.BindingID {
+				t.Fatalf("launch 2 = %+v, found %t, error %v", second, found, err)
+			}
+			registerCheckFailureSession(t, sessions.listener, b, string(role))
+			registerCheckFailureSession(t, sessions.listener, b, string(successorRole))
+			if !tc.forwarded {
+				tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set execution_ended_at = now()
+					where binding_id = $1::uuid and ended_at is not null`, first.BindingID)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("record launch 1's execution end: %v (%v)", tag, err)
+				}
+			}
+			holdRetry.Store(true)
+			release()
+			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the lost reply to be recorded", func() bool {
+				return ciFailureReceiptRows(t, r, issue, " and attempts > 0 and lease_token = ''") == 1
+			})
+			r.restart(nil)
+			t.Log("the daemon restarted between launch 2 on B and launch 3 on A")
+			wantBBrief := wantA
+			wantBEnvoy := 1 - wantBBrief
+			if got := strings.Count(bBrief, summary); got != wantBBrief {
+				t.Fatalf("B's launch 2 instructions named the failure %d times, want %d", got, wantBBrief)
+			}
+			if tc.forwarded {
+				testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the saved send to wait for A while B holds the role", func() bool {
+					if ciFailureReceiptRows(t, r, issue, "") == 0 {
+						t.Fatal("the saved send settled while B held the role and A's execution end was unconfirmed")
+					}
+					return ciFailureReceiptRows(t, r, issue, " and lease_token = '' and last_error like '%to hold % again%'") == 1
+				})
+			} else {
+				waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+			}
+			assertCIFailureChoiceReceipts(t, publisher, summary, readers, []int{wantA, wantBEnvoy, 0})
+
+			releaseCIFailureClaim(t, sessions, b)
+			b.beat(nil)
+			aReturnBrief := launchCIFailureBriefAs(t, r, base, second, role, a.session, false)
+			third, found, err := r.st.LatestTaskLaunch(t.Context(), issue, first.Task, first.Attempt)
+			if err != nil || !found || third.Launch != 3 || third.Session != a.session || third.BindingID == second.BindingID {
+				t.Fatalf("launch 3 = %+v, found %t, error %v", third, found, err)
+			}
+			registerCheckFailureSession(t, sessions.listener, a, string(role))
+			waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+			w := &workflowRuntime{pool: r.st.Pool(), records: r.records, log: quietLogger()}
+			if err := w.tellTaskCheckFailures(t.Context(), base); err != nil {
+				t.Fatal(err)
+			}
+			if pending := ciFailureReceiptRows(t, r, issue, ""); pending != 0 {
+				t.Errorf("rereading the same failure after launch 3 queued %d notices, want 0", pending)
+			}
+			assertCIFailureChoiceReceipts(t, publisher, summary, readers, []int{wantA, wantBEnvoy, 0})
+			aReturned := strings.Count(aReturnBrief, summary)
+			t.Logf("original check at original head: A launch 1 instructions=%d, A launch 3 instructions=%d, A Envoy=%d; B instructions=%d, B Envoy=%d; generic instructions=0, generic Envoy=%d",
+				aInitial, aReturned, a.framesOf(summary), strings.Count(bBrief, summary), b.framesOf(summary), generic.framesOf(summary))
+			if aReturned != 1 {
+				t.Errorf("A's launch 3 instructions named the standing failure %d times, want 1", aReturned)
+			}
+			if tc.newHead {
+				setHead(reloadFailureOtherHead)
+				publishCIFailureReceipt(r, issue, reloadFailureOtherHead)
+				newSummary := ciFailureSummary(reloadFailureOtherHead)
+				if strings.Contains(aReturnBrief, newSummary) || strings.Contains(bBrief, newSummary) {
+					t.Error("the new head was named in task instructions read before the head changed")
+				}
+				testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "A to receive the notice at the new head", func() bool {
+					return a.framesOf(newSummary) > 0
+				})
+				waitCIFailureRows(t, r, issue, reloadFailureOtherHead, 0)
+				assertCIFailureChoiceReceipts(t, publisher, newSummary, readers, []int{1, 0, 0})
+				t.Logf("new head: A instructions=%d, A Envoy=%d; B instructions=%d, B Envoy=%d; generic instructions=0, generic Envoy=%d",
+					strings.Count(aReturnBrief, newSummary), a.framesOf(newSummary), strings.Count(bBrief, newSummary), b.framesOf(newSummary), generic.framesOf(newSummary))
+			}
+		})
+	}
+}
+
 func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 	for _, tc := range []struct {
 		name, brief, mismatch, whileUnread, replay string
@@ -2314,13 +2513,24 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 
 func launchCIFailureBrief(t *testing.T, r *busRig, snapshot dispatch.WorkflowSnapshot, old store.SavedTaskLaunch, session string, refuse bool) string {
 	t.Helper()
+	return launchCIFailureBriefAs(t, r, snapshot, old, old.Claim, session, refuse)
+}
+
+func launchCIFailureBriefAs(t *testing.T, r *busRig, snapshot dispatch.WorkflowSnapshot, old store.SavedTaskLaunch, worker claim.Token, session string, refuse bool) string {
+	t.Helper()
 	ctx := t.Context()
-	if err := r.st.EndUnstartedTaskLaunch(ctx, old); err != nil {
+	if old.ProcessLocator == nil {
+		if err := r.st.EndUnstartedTaskLaunch(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := r.st.RecordObservedTaskExit(ctx, old, runtime.Observation{
+		Locator: *old.ProcessLocator, Kind: runtime.Gone, At: time.Now(),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	nextID := old.TaskLaunch
 	nextID.Launch++
-	next, err := r.st.ReserveTaskLaunch(ctx, nextID, old.TeamRun, old.Claim)
+	next, err := r.st.ReserveTaskLaunch(ctx, nextID, old.TeamRun, worker)
 	if err != nil {
 		t.Fatal(err)
 	}
