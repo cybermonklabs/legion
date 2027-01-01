@@ -91,9 +91,10 @@ EOF
   chmod +x "$scratch/rm-bin/rm"
 }
 still_held() {
-  local seen
+  local seen said
   seen=$(cat "$scratch/$1.seen")
-  if [ ! -d "$seen" ] || [ "$(grep -cF "$seen" "$scratch/$1.log")" != 1 ] || ! grep -F "$seen" "$scratch/$1.log" | grep -qF -- "$2"; then
+  said=$(grep -F 'could not remove' "$scratch/$1.log") || said=
+  if [ ! -d "$seen" ] || [[ $said != *"$seen"*"$2"* || $said == *$'\n'* ]]; then
     printf '%s: the runner did not say in one line that %s is left and holds "%s":\n' "$1" "$seen" "$2" >&2
     cat "$scratch/$1.log" >&2
     exit 1
