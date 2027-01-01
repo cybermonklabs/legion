@@ -53,7 +53,9 @@ func (r heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry,
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(context.Context, string) int64 { return 0 }
+func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // withHeldRoles is deps whose role routes resolve to roleHolder (heldRoles).
 func withHeldRoles(deps Deps) Deps {
