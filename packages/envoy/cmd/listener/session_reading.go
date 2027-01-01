@@ -196,9 +196,9 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		if state != session.Gone {
 			continue
 		}
-		record, shown, err := knownRecordOf(records, id)
+		record, shown, unread, err := knownRecordOf(records, id)
 		if shown {
-			record, shown, _, err = hold.shownRecord(records, id, entry, record, true)
+			record, shown, _, err = hold.shownRecord(records, id, entry, record, true, unread)
 		}
 		if query.IDs == nil && errors.Is(err, errRecordUnread) {
 			continue
@@ -399,12 +399,12 @@ func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, s
 	return read, readState, err
 }
 
-func knownRecordOf(records session.KnownLook, sessionID string) (session.KnownSession, bool, error) {
-	record, recorded, err := records.Lookup(sessionID)
+func knownRecordOf(records session.KnownLook, sessionID string) (record session.KnownSession, recorded, unread bool, err error) {
+	record, recorded, unread, err = records.LookupUnread(sessionID)
 	if neverOpened := errors.Is(err, session.ErrKnownSessionsUnavailable) && !errors.Is(err, kvwatch.ErrRefilling); neverOpened {
 		err = nil
 	}
-	return record, recorded, err
+	return record, recorded, unread, err
 }
 
 func (d *listenerDeps) soughtAway(ctx context.Context, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error, away nativeRecipient) (soughtSession, error) {
@@ -457,8 +457,8 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 	if !errors.Is(err, nats.ErrKeyNotFound) {
 		return soughtSession{}, err
 	}
-	known, recorded, recordErr := knownRecordOf(records, sessionID)
-	known, shown, hidden, hideErr := hold.shownRecord(records, sessionID, entry, known, recorded)
+	known, recorded, unread, recordErr := knownRecordOf(records, sessionID)
+	known, shown, hidden, hideErr := hold.shownRecord(records, sessionID, entry, known, recorded, unread)
 	switch {
 	case hidden:
 		return unseenSession(errHidden), err
