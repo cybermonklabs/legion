@@ -1157,6 +1157,45 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
+// ImportedFailedLaunchCauses lists the failure causes that allow a predecessor's launch to resume.
+func ImportedFailedLaunchCauses() []string {
+	return []string{string(CauseLaunchRefused), string(CauseNeverRegistered)}
+}
+
+// ResumeImportedFailedTaskClaim requeues a failed claim in its kept session.
+// It checks that the import still owns the launch while holding the machine's lock.
+func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation uint64, imported func(context.Context) (bool, error)) (bool, error) {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return false, err
+	}
+	if err := m.withheld(); err != nil {
+		return false, err
+	}
+	before := m.claim
+	if generation == 0 || before.Generation != generation || before.State != StateFailed ||
+		before.Over || before.Locator != nil || before.Session == "" || before.StopHolds() ||
+		!slices.Contains(ImportedFailedLaunchCauses(), string(before.FailureCause)) {
+		return false, nil
+	}
+	if ok, err := imported(ctx); !ok || err != nil {
+		return false, err
+	}
+	m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+	m.claim.LeakCheckCause = ""
+	m.markTaskProcessQueued()
+	if err := m.persist(ctx); err != nil {
+		m.claim = before
+		return false, err
+	}
+	m.report(copyClaim(m.claim), StateQueued)
+	m.log.Info("supervise: a task claim the release before failed at its launch is queued again in its kept session",
+		"generation", generation, "session", m.claim.Session)
+	return true, nil
+}
+
 func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
 	return m.startTaskProcess(ctx, startBinding, nil, nil, prepare)
 }
@@ -1284,7 +1323,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	// is, and charges no launch, or an issue with several new task agents runs out of launches. A failure of
 	// the pod is counted for the pod.
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrAwaitingPodRound) {
+		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) {
 		m.claim.State = StateQueued
 		if freshPodWait {
 			m.wantPodRound()
@@ -2670,7 +2709,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.markStartGeneration()
 		loc, way, specRepository, err := m.start(starting, token, nil)
 		m.recordCutStartWithoutProcess(starting, err)
-		if errors.Is(err, runtime.ErrProcessStartStopped) {
+		if errors.Is(err, runtime.ErrProcessStartStopped) || errors.Is(err, runtime.ErrReportsWait) {
 			err = errors.Join(ErrLaunchWaits, err)
 		}
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -3601,8 +3640,13 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
 		o := m.deathOutcome(cause)
+		if Charges(o) && slices.Contains(unready, m.claim.State) {
+			// Its start failed, so it counts, and the next one waits, as after each other failed start.
+			m.claim.PendingCause = ""
+			return m.finishTaskLaunchFailure(ctx, o)
+		}
 		spent := m.chargeDeath(o)
-		m.taskProcessEnded(o)
+		m.processLost(o)
 		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}

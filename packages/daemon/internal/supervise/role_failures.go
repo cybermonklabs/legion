@@ -60,13 +60,3 @@ func (m *Machine) startFailed(o runtime.Outcome) {
 	}
 	m.roleFailed(RoleStartFailed, cause, m.claim.lastLaunchFailureCause())
 }
-
-// taskProcessEnded records the end of a task's process, after which the claim waits for the task's next
-// launch rather than relaunching: a lost process if it had been ready, a failed start if not.
-func (m *Machine) taskProcessEnded(o runtime.Outcome) {
-	if Charges(o) && slices.Contains(unready, m.claim.State) {
-		m.roleFailed(RoleStartFailed, CauseDied, string(m.claim.LastDeathCause))
-		return
-	}
-	m.processLost(o)
-}

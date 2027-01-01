@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `NodeChangedEventPayloadSchema` takes the kind `supersession`, for a mark that supersedes a branch of an issue's
+  conversation. Such an entry has an empty `text`, names the first row of the branch in `under`, and carries
+  `fields: {"of": "answer"}` where the mark supersedes the answer to that question and not the question.
+time: 2026-12-31T18:18:14Z
+custom:
+  Issue: INFRA-1253
