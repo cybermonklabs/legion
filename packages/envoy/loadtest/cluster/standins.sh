@@ -376,14 +376,17 @@ OUTBOX_NO_FAST_BATCH_LINE='dispatch outbox: the stream takes no fast batch, so e
 
 # Without ENVOY_MACHINE_ID, or on a stream that takes no batch, Dispatch serves as well and sends one publish at a time.
 outbox_batches_check() {
-  local name=$1 dir=$2 window pod answer said records='[]' problems
+  local name=$1 dir=$2 window pod answer said lines found records='[]' problems
   window=$(state '.dispatch_env.DISPATCH_OUTBOX_LANE_WINDOW // empty') || die "replay-mix $name: reading the run's lane window from $STATE failed; no load was started"
   [[ $window =~ ^[0-9]+$ ]] && ((window > 1)) || return 0
   while IFS= read -r pod; do
     answer=$(kube_read exec "$pod" -c envoy-dispatch -- curl -sS --max-time 5 http://127.0.0.1:8766/healthz 2>/dev/null) || answer=null
     jq -e 'type == "object"' <<<"$answer" >/dev/null 2>&1 || answer=null
-    said=true
-    [ "$(kube_read logs "$pod" -c envoy-dispatch 2>/dev/null | grep -cF -- "$OUTBOX_NO_FAST_BATCH_LINE" || true)" != 0 ] || said=false
+    said=null
+    found=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" 2>/dev/null |
+      awk -v line="$OUTBOX_NO_FAST_BATCH_LINE" 'index($0, line) { n++ } END { print NR, n + 0 }') || found=""
+    read -r lines found <<<"$found" || true
+    if ((${lines:-0} > 0)); then said=$([ "$found" = 0 ] && echo false || echo true); fi
     # shellcheck disable=SC2016 # $p, $h and $s are jq's variables
     records=$(jq -c --arg p "$pod" --argjson h "$answer" --argjson s "$said" '. + [{pod: $p, healthz: $h, no_fast_batch_line: $s}]' <<<"$records")
   done < <(replay_dispatch_pods)
@@ -392,7 +395,8 @@ outbox_batches_check() {
       (if $healthz == null then "\($pod) gave no /healthz" else empty end),
       (if ($healthz.outbox_inbox // "confirmed") != "confirmed" then "\($pod) has outbox_inbox \($healthz.outbox_inbox)" else empty end),
       (if $healthz.outbox_one_at_a_time == true then "\($pod) sends one at a time" else empty end),
-      (if .no_fast_batch_line then "\($pod) logged that the stream takes no fast batch" else empty end)]
+      (if .no_fast_batch_line then "\($pod) logged that the stream takes no fast batch" else empty end),
+      (if .no_fast_batch_line == null then "the log of \($pod) could not be read" else empty end)]
     + (if any($pods[]; .healthz.outbox_inbox == "confirmed" and .healthz.outbox_one_at_a_time == false) then [] else ["no pod runs an outbox that sends batches"] end))}' >"$dir/outbox-healthz.json" ||
     die "replay-mix $name: writing outbox-healthz.json failed; no load was started"
   runner_put "$dir/outbox-healthz.json" "/work/steps/$name/outbox-healthz.json"
@@ -439,7 +443,8 @@ attribution_issue_give() {
   local kind issue
   kind=$(runner_exec cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') || die "copy: reading the kind of the copy's source from $COPY_DIR/copy.json failed"
   [ "$kind" = seed ] || return 0
-  issue=$(psql_write dispatch "$ATTRIBUTION_ISSUE_GIVE_SQL") || die "copy: taking the repository from one issue of the seed's copy failed"
+  # psql_write's own first statement prints a line, SET.
+  issue=$(psql_write dispatch "$ATTRIBUTION_ISSUE_GIVE_SQL" | tail -n 1) || die "copy: taking the repository from one issue of the seed's copy failed"
   [[ $issue =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || die "copy: the seed's copy holds no issue whose repository can be taken ('$issue'), so a window on it would hold no attribution pass"
   # shellcheck disable=SC2016 # $i is jq's variable
   state_set '.attribution_issue = $i' --arg i "$issue"

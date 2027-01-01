@@ -726,6 +726,7 @@ if [ -n "${FAKE_TERM_ON:-}" ] && [[ $* == *"$FAKE_TERM_ON"* ]] && [ ! -e "$FAKE_
   [ -z "$term_target" ] || kill -TERM "$term_target"
 fi
 if [[ " $* " == *" -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-log "* ]]; then
+  [ -z "${FAKE_SERVER_LOG_UNREAD:-}" ] || exit 1
   server_log_args=()
   for a in "$@"; do
     case $a in
@@ -777,6 +778,8 @@ for a in "$@"; do
 done
 $has_ns || printf '%s\n' "$*" >>"$FAKE_DIR/kubectl-no-ns.log"
 c=${cmd[*]:-}
+# psql prints SET for a first statement that sets the time limit, unless it is given -q.
+[[ $c != psql*" -c set statement_timeout = "* || $c == *" -q "* ]] || echo SET
 # JSON fixtures have no NUL bytes. read reaches EOF without dropping trailing newlines.
 print_json_file() {
   local json
@@ -2858,7 +2861,8 @@ case $verb in
           exec {log_fd}< <(printf '%s\n' 'time=2026-12-22T10:00:00Z level=INFO msg="http: GET /readyz 200"' \
             'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: prewarming meaning vector partitions"' \
             'time=2026-12-22T10:00:02Z level=INFO msg="outbox: published 12"' \
-            'time=2026-12-22T10:00:03Z level=INFO msg="dispatch: meaning vector prewarm session read 3 partitions"')
+            'time=2026-12-22T10:00:03Z level=INFO msg="dispatch: meaning vector prewarm session read 3 partitions"' \
+            ${FAKE_NO_FAST_BATCH:+'{"time":"2026-12-22T10:00:04Z","severity":"WARNING","message":"dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time"}'})
         fi
         log_lines=(awk -v live="$([ ! -f "$live" ] || echo 1)" -v since="${since%Z}" -v tail="$tail" -v times="$times" -v positions="$positions" -v from="$from" -v how="$how" -v most="$most" -v per="$per_second" '
           !live { second = int(NR / per); $0 = sprintf("2026-12-22T10:%02d:%02d.%09dZ ", second / 60, second % 60, NR % per) $0 }
@@ -4192,7 +4196,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_EVENT_COMMITS FAKE_VERSION_PASS FAKE_PUBLISHED_CONTROLLERS FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
+  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_EVENT_COMMITS FAKE_VERSION_PASS FAKE_PUBLISHED_CONTROLLERS FAKE_SERVER_LOG_UNREAD FAKE_NO_FAST_BATCH FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_LEDGER_LATER
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -10374,6 +10378,8 @@ for held_case in "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull reque
   "unwritten|FAKE_EVENT_COMMITS=0 0 0|of 0 events since the trigger's first" \
   "inbox|FAKE_HEALTHZ_OUTBOX=\"outbox_inbox\":\"_INBOX\",\"outbox_one_at_a_time\":true,|has outbox_inbox _INBOX; dispatch-5d9c sends one at a time" \
   "silent|FAKE_HEALTHZ_OUTBOX=|no pod runs an outbox that sends batches" \
+  "onebyone|FAKE_NO_FAST_BATCH=1|logged that the stream takes no fast batch" \
+  "logless|FAKE_SERVER_LOG_UNREAD=1|the log of dispatch-5d9c could not be read" \
   "packing|FAKE_VERSION_PASS=f~7|the version pass still owes 7 documents after 1s" \
   "feed|FAKE_PUBLISHED_CONTROLLERS=2|2 projects have a published controller" \
   "unread|FAKE_PUBLISHED_CONTROLLERS=|reading the published controllers failed"; do
