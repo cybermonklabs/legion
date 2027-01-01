@@ -323,11 +323,7 @@ type Deps struct {
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
-	// CheckInClock judges check-ins: their due times, next due times, marks and the now a check-in
-	// answer gives. Nil is Clock. A testhooks build moves it alone, so a test moves due times without
-	// moving the database's clock that orders a reminder against posts. It gives the time alone
-	// (checkins.Clock): no check-in waits on a timer or a deadline of its own.
-	CheckInClock checkins.Clock
+	CheckInClockHook
 	// Telemetry reads the event store's views: the Legion board's numbers (cmd/dispatch:
 	// DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a
 	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
@@ -455,18 +451,9 @@ func OnContextEnd(ctx context.Context, callback func()) func() {
 	}
 }
 
-// GoReadWorker runs work on ReadWork, which a shutdown joins. ReadWorkers counts it too, for the tests
-// that wait for the read workers alone: ReadWork also holds work that lasts as long as the server.
+// GoReadWorker runs work on ReadWork, which a shutdown joins.
 func (s *Server) GoReadWorker(work func()) bool {
-	s.ReadWorkers.Begin(1)
-	if !s.ReadWork.Go(func() {
-		defer s.ReadWorkers.Done()
-		work()
-	}) {
-		s.ReadWorkers.Done()
-		return false
-	}
-	return true
+	return s.Hooks.aroundReadWorker(work, func(work func()) bool { return s.ReadWork.Go(work) })
 }
 
 // DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
@@ -1823,13 +1810,10 @@ func (s *Server) Clock() clock.Clock {
 	return clock.Real()
 }
 
-// CheckInClock is the clock check-ins are judged by: Deps.CheckInClock, else Clock.
-func (s *Server) CheckInClock() checkins.Clock {
-	if s.Deps.CheckInClock != nil {
-		return s.Deps.CheckInClock
-	}
-	return s.Clock()
-}
+// CheckInClock judges check-ins: their due times, next due times, marks and the now a check-in
+// answer gives. It gives the time alone (checkins.Clock): no check-in waits on a timer or a deadline
+// of its own.
+func (s *Server) CheckInClock() checkins.Clock { return s.Deps.checkInClock(s.Clock()) }
 
 // log is the logger a line of the server is written to (Deps.Logger names which): Deps.Logger, or
 // the default logger as it is now when that is nil, so a server built with none writes exactly

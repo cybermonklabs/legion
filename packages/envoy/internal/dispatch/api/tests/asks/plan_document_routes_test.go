@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -136,9 +135,7 @@ func TestPlanDocumentInsertionSuggestionRequiresPlanCustody(t *testing.T) {
 	documents := testserver.RoutedDocuments(t, rig.Served)
 	comment := func(artifactID, slug, mark, inserted string) string {
 		t.Helper()
-		apitest.WriteBrowserMark(t, rig.Database, documents, artifactID, docs.MarkSpec{
-			Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
-		}, inserted)
+		apitest.WriteCraftedMark(t, rig.Database, documents, artifactID, apitest.BrowserSuggestion(mark, "user:alice", "insert"), inserted)
 		return apitest.CreateThreadComment(t, rig.Handler, rig.Issue.Key, map[string]any{
 			"body": "Add these words.", "anchor": map[string]string{"artifact": slug, "mark_id": mark},
 			"suggestion": map[string]string{"replace_with": inserted},

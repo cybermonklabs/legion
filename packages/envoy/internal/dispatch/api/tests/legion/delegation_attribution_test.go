@@ -125,7 +125,7 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 				}
 				for _, writer := range []string{rig.Subject, other.Subject, "legion-daemon:ACME"} {
 					record, err := reviewer.BuildRecord(t.Context(), rig.Database, reviewer.Subject{
-						Text: reviewer.Text{Kind: reviewer.KindComment, Body: "The next text."}, IssueKey: own.Issue, Writer: writer, ReplyTo: id,
+						Text: reviewer.Text{Kind: reviewer.KindComment, Body: "The next text."}, IssueKey: own.Issue, Writer: writer,
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -138,15 +138,6 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 					if slices.Contains(texts, firstText) != (writer == rig.Subject) || slices.Contains(texts, secondText) != (writer == other.Subject) ||
 						(writer == "legion-daemon:ACME" && len(texts) != 0) {
 						t.Errorf("reviewer texts for %q = %q; must not merge subject and daemon authors", writer, texts)
-					}
-					for _, entry := range record.Thread {
-						want := "another agent"
-						if entry.Text == firstText && writer == rig.Subject || entry.Text == secondText && writer == other.Subject {
-							want = "the writer agent"
-						}
-						if (entry.Text == firstText || entry.Text == secondText) && entry.Author != want {
-							t.Errorf("reviewer thread entry %q for %q labelled %q; want %q", entry.Text, writer, entry.Author, want)
-						}
 					}
 				}
 

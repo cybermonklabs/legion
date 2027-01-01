@@ -151,9 +151,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	}
 	f.issueDoc.suggestion = apitest.DecodeBody[apitest.WrittenRecord](t, suggestion).ID
 	const inserted, insertMark = "which the review reads", "walk-insert"
-	apitest.WriteBrowserMark(t, database, documents, f.issueDoc.artifact.ID, docs.MarkSpec{
-		Kind: docs.MarkSuggestion, ID: insertMark, Attrs: apitest.BrowserSuggestionAttrs(insertMark, "user:alice", "insert"),
-	}, inserted)
+	apitest.WriteCraftedMark(t, database, documents, f.issueDoc.artifact.ID, apitest.BrowserSuggestion(insertMark, "user:alice", "insert"), inserted)
 	f.issueDoc.insertion = apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Say who reads it.", "anchor": map[string]any{"artifact": f.issueDoc.artifact.Slug, "mark_id": insertMark},
 		"suggestion": map[string]any{"replace_with": inserted},

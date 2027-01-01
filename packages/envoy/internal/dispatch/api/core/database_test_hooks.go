@@ -23,8 +23,7 @@ func (s *Server) forgetDatabaseReads() error {
 		return fmt.Errorf("the document service %T has no ForgetColdReads, so its renderings cannot be forgotten", s.Deps.Docs)
 	}
 	s.Deps.IdentityCache.ForgetAll()
-	s.ListAnswers.Forget()
-	s.CommentLists.Forget()
+	s.forgetLists()
 	if s.QuestionBlocksCache != nil {
 		s.QuestionBlocksCache.Clear()
 	}

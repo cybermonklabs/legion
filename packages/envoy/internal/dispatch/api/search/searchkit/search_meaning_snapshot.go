@@ -36,10 +36,7 @@ func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParame
 }
 
 func (q *meaningQueue) importSnapshot(ctx context.Context, wait time.Duration, snapshot string, settings []string) (pgx.Tx, error) {
-	behind := strings.Join(settings, "; ")
-	if q.s.BeforeMeaningArmsOpen != nil {
-		snapshot, behind = q.s.BeforeMeaningArmsOpen(snapshot, behind)
-	}
+	snapshot, behind := q.beforeArmsOpen(snapshot, strings.Join(settings, "; "))
 	return q.s.Deps.Store.Pool.ImportSnapshotWithin(ctx, wait, snapshot, behind)
 }
 

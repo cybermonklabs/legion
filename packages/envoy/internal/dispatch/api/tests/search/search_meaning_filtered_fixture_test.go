@@ -494,19 +494,19 @@ func newFilteredWorld(t *testing.T) *filteredWorld {
 	w.handler, _, w.deps, w.served = testserver.NewRegisteredTestServer(t, options)
 	const bound = apitest.PastTheRun
 	(*api.ServerSearchBoundForTest(w.served)) = bound
-	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		kind.L, kind.OneProjectDepth, kind.D = w.depth, w.depth, filteredMergeDepth
 		return kind
 	}
-	w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = bound, w.passRows, w.exact
 		return budget
 	}
-	w.served.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
+	w.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.events = append(w.events, event)

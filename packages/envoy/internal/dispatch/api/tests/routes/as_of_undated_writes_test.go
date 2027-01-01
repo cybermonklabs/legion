@@ -65,11 +65,7 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 	t.Run("an accept that finds the mark gone dates the orphaning with its event", func(t *testing.T) {
 		const words = "zarquonaccept"
 		issue := apitest.CreateInteractionIssue(t, handler, "AOAA", "Accepted at a 409", "The "+words+" brown fox")
-		apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-			Kind:  docs.MarkSuggestion,
-			ID:    "m-accept",
-			Attrs: apitest.BrowserSuggestionAttrs("m-accept", "user:alice", "insert"),
-		}, words+" ")
+		apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-accept", "user:alice", "insert"), words+" ")
 		suggestion := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 			"body":       "Add this word.",
 			"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-accept"},

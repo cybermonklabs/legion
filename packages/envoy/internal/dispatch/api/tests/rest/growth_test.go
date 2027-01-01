@@ -432,9 +432,8 @@ func TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry(t *testing.T
 	filled := 0
 	for left := limit - agentsMark; left > 0; filled++ {
 		id, size := fmt.Sprintf("fill-%d", filled), min(left, 200_000)
-		apitest.WriteBrowserMark(t, database, deps.Docs.(*docs.Service), issue.PrimaryArtifactID, docs.MarkSpec{
-			Kind: docs.MarkComment, ID: id, By: model.Actor{Kind: "user", ID: "alice"},
-			Attrs: &pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{
+		apitest.WriteCraftedMark(t, database, deps.Docs.(*docs.Service), issue.PrimaryArtifactID, pmdoc.Mark{
+			Type: string(docs.MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{
 				ID: pmdoc.Some(id), By: pmdoc.Some(person + strings.Repeat("a", size-len(id)-len(person))),
 			}},
 		}, words[filled])
