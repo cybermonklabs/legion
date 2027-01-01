@@ -41,7 +41,7 @@ func requireNoticeIdentity(t *testing.T, stored bus.StoredMessage) contracts.Env
 func storedKeptCopy(t *testing.T, client *bus.Client, role string, seq uint64) bus.StoredMessage {
 	t.Helper()
 	kept, err := client.KeptCopyAt(t.Context(), role, seq)
-	if err != nil {
+	if err := errors.Join(err, kept.Refused); err != nil {
 		t.Fatal(err)
 	}
 	return kept.Stored

@@ -957,6 +957,40 @@ func TestATakeoverWriterStoresPastACopyThatReachesNobody(t *testing.T) {
 	}
 }
 
+func TestATakeoverCopyAnsweredAsADuplicateWithNoSequenceIsNotTakenAsStored(t *testing.T) {
+	t.Parallel()
+	const role = "takeover-no-sequence"
+	cfg := newListenerDeliveryHarness(t).config
+	publishes := 0
+	cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+		publishes++
+		return bus.StoredAck{Duplicate: true}, nil
+	}
+	frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "takeover-no-sequence")
+	if ack, err := keepTakenRoleFrame(testwait.Context(t), cfg, originCopyTakeover, role, frame, 1, bus.Keep{}); !errors.Is(err, bus.ErrDuplicateWithoutSequence) || publishes != 1 {
+		t.Fatalf("after %d publishes the takeover copy answered %+v, %v; want bus.ErrDuplicateWithoutSequence after one", publishes, ack, err)
+	}
+}
+
+func TestAKeepsUntilComesFromNoOtherSubjectsMessage(t *testing.T) {
+	t.Parallel()
+	const role = "keep-until-elsewhere"
+	harness := newListenerDeliveryHarness(t)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "keep-until-elsewhere")
+	elsewhere, err := harness.client.PublishStoredAckKeptFor(testwait.Context(t), contracts.LegacyAgentSubject("ses_keep_until_elsewhere"), item, "keep-until-elsewhere", bus.Keep{For: 3 * time.Hour})
+	if err != nil {
+		t.Fatalf("store a message on a session's subject: %v", err)
+	}
+	publish := func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+		return bus.StoredAck{Sequence: elsewhere.Sequence}, nil
+	}
+	first := time.Now().Add(listenerRoleKeepWindow).UnixMilli()
+	kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, role, item, keptRoleIdentity(role, item), publish, bus.Keep{})
+	if last := time.Now().Add(listenerRoleKeepWindow).UnixMilli(); err != nil || kept.until < first || kept.until > last {
+		t.Fatalf("the keep's until is %d, %v; want its own publish time plus the keep window, from %d to %d", kept.until, err, first, last)
+	}
+}
+
 func TestARepeatOfAMessageWhoseCopyReachesNobodyIsKeptAnew(t *testing.T) {
 	t.Parallel()
 	for _, held := range copiesThatReachNobody(t) {

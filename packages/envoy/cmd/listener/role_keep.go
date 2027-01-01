@@ -693,7 +693,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 
 func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, published time.Time, keep bus.Keep) int64 {
 	kept, err := cfg.client.KeptCopyAt(ctx, role, seq)
-	if err != nil {
+	if err := errors.Join(err, kept.Refused); err != nil {
 		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role message's store time could not be read back, so its keep window counts from before its publish",
 			slog.String("role", role),
 			slog.String("event_id", item.EventID),

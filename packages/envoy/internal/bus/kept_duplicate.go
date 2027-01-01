@@ -72,10 +72,11 @@ type KeptCopy struct {
 // KeptCopyAt reads the message at seq, which a duplicate names for a kept copy of role. The stream
 // compares message ids over all its subjects, so that message can be one that reaches nobody, and
 // Refused then says why. The error is nats.ErrMsgNotFound only where the stream does not hold seq,
-// never for a message on another subject or on another role's lane.
+// never for a message on another subject or on another role's lane. A duplicate that names no sequence
+// does not show that the stream holds the copy, so the read of it is ErrDuplicateWithoutSequence.
 func (c *Client) KeptCopyAt(ctx context.Context, role string, seq uint64) (KeptCopy, error) {
 	if seq == 0 {
-		return KeptCopy{}, nats.ErrMsgNotFound
+		return KeptCopy{}, fmt.Errorf("read role %s's kept copy: %w", role, ErrDuplicateWithoutSequence)
 	}
 	stored, err := c.StoredMessageAt(WithStoredReadOwner(ctx, KeptRoleReadOwner, role), KeptFilter(), seq)
 	if err != nil {

@@ -1700,8 +1700,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Dispatch makes the same reads, and nothing there opens the gate again after a read that got no answer.
   The read of a message whose sequence its caller already knows passes no gate either, for the same reason (`bus.Client.StoredMessageAt`).
   A keyed send's read of the copy its key stored is such a read: it reads the message at that sequence on any subject (`readKeyedCopy`, `bus.Client.StoredMessageAt`), so a copy that the leader lists and cannot read is named for the target session in the read's ERROR and counted under `writer="listener_session"`.
-  A keep's read of the copy it kept is also a read by number, on the kept lanes (`bus.Client.KeptCopyAt`).
-  The read of a copy that an unkeyed send or a keep is told of passes no gate either (`bus.Client.StoredCopyAt`): a caller waits for its answer, so a walk's read that got none must not hold it back.
+  The read of a kept copy is also such a read, on any subject (`bus.Client.KeptCopyAt`): a keep reads the copy it stored, and each writer of a kept copy reads the one that a duplicate names.
+  The read of a copy that an unkeyed send is told of passes no gate either (`bus.Client.StoredCopyAt`): a caller waits for its answer, so a walk's read that got none must not hold it back.
   It asks again one second after a read gets no answer, and each later wait is twice as long, up to the caller's deadline.
   A registration makes no such read, so it never waits for the walk.
   All it has for the notice is 1 s (`knownRecordWriteBound`): where that runs out, the registration is answered without what the record holds, one WARN says so, and the session's next registration asks again.
@@ -3757,6 +3757,7 @@ Within either storage form, one send has one copy across all of a role's lanes: 
 Keyed storage derives its id from the operation kind and that logical id alone, with no actual subject input.
 The stream's duplicate window holds across subjects, and the read at the sequence a duplicate names (`bus.Client.KeptCopyAt`, which names no subject) takes the message on whichever of the role's lanes holds it.
 It refuses a message on any other subject as no copy of the role, and answers `nats.ErrMsgNotFound` only where the stream holds nothing at that sequence.
+A duplicate that names no sequence is an error for every writer of a kept copy (`bus.ErrDuplicateWithoutSequence`), since it does not show that the stream holds the copy.
 A repeat whose copy is still kept names that copy's `kept_until` whatever keep time it asks.
 A repeat whose copy ended stores a new copy under the `:after:<seq>` rule on the lane of the keep time it asks.
 The copy carries the keep time and the send's own dedupe key (`publish.<idempotency_key>` for a publish, the send's key for a send) in the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`, `bus.KeptKeepKeyHeader`, read into `bus.StoredMessage.Keep` by `bus.KeepOf`), which only the listener writes, and only after it proved Dispatch's principal, so every reader of the copy measures it by its own keep (`keptCopyWindow`).
