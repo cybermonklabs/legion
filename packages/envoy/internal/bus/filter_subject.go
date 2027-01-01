@@ -244,7 +244,8 @@ func takesNamedOnly(tokens []string) bool {
 }
 
 func mergeTokens(a, b filterSubject) [][]string {
-	if contracts.NamesGithubNamedOnlyKind(a.subject) && contracts.NamesGithubNamedOnlyKind(b.subject) {
+	private := strings.HasPrefix(a.subject, contracts.PrivatePrefix) && strings.HasPrefix(b.subject, contracts.PrivatePrefix)
+	if private || contracts.NamesGithubNamedOnlyKind(a.subject) && contracts.NamesGithubNamedOnlyKind(b.subject) {
 		return [][]string{generalTokens(a.tokens, b.tokens)}
 	}
 	merged := append(commonTokenPrefix(a.tokens, b.tokens), ">")

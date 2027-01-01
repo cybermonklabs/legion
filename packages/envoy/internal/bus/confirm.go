@@ -60,7 +60,7 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 		}
 		return c.refused(err, msg)
 	}
-	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
+	return confirmFlushed(ctx, c.ownFlushClock(), conn, msg.Subject, before, deadline)
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
@@ -106,19 +106,15 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+func confirmFlushed(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		return maybeSent{errWindowElapsed(subject)}
 	}
-	if err := c.flushWithin(ctx, conn, remaining); err != nil {
+	if err := flushWithin(ctx, timeouts, conn, remaining); err != nil {
 		return flushFailed{subject: subject, err: err}
 	}
 	return confirmPublished(ctx, conn, subject, before)
-}
-
-func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline)
 }
 
 type flushFailed struct {
@@ -132,18 +128,8 @@ func (e flushFailed) Error() string {
 
 func (e flushFailed) Unwrap() error { return e.err }
 
-func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
-	var flushClock clock.Clock
-	if c != nil {
-		flushClock = c.windowClock
-	}
-	if flushClock == nil {
-		flushClock = c.ownClock()
-		if ctx.Done() == nil {
-			flushClock = clock.Real()
-		}
-	}
-	flushing, cancel := clock.WithShownTimeout(flushClock, ctx, timeout)
+func flushWithin(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, timeout time.Duration) error {
+	flushing, cancel := clock.WithShownTimeout(timeouts, ctx, timeout)
 	defer cancel()
 	err := flushUnder(flushing, conn)
 	if errors.Is(err, context.DeadlineExceeded) && (ctx.Err() == nil || errors.Is(context.Cause(ctx), nats.ErrTimeout)) {

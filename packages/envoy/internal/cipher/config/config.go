@@ -1089,6 +1089,13 @@ type Config struct {
 	// maps to a person, since a person's account shares no session name with another principal.
 	// Unset, blank and [] declare no handover.
 	SessionHandovers []oauthstore.SessionHandover
+	// BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes service-account subject whose live
+	// session-name binding an attested person's pod may take for the session its Sandbox records.
+	// Fixed and reserved names cannot move. Introspection carries keyed prior registration evidence
+	// only from that Sandbox, for the exact Envoy principal service:<subject>. Requires the
+	// destination's attestation cutoff and watch-only admission of the move annotation to take effect.
+	// Unset, no legacy session-name takeover or prior registration evidence is enabled.
+	SessionMoveLegacyAccount string
 	// BROKER_RESULT_GRANT_TEST_SECONDS: how long a result grant lasts, 1 to 900 seconds, in place
 	// of the production lifetime (fifteen minutes, or BROKER_ACCESS_TOKEN_SECONDS when that is
 	// shorter), so a local stack can watch a grant end. Unset, it is 0 and the production lifetime
@@ -1361,15 +1368,16 @@ type Config struct {
 	// paths are set again after a restore of the login's database: no session is admitted, no token
 	// names a path, and the operator may set each session's path whatever is stored.
 	// BROKER_NATS_NATIVE_SESSIONS is session ids parted by spaces, at most 256, that the offer holds for
-	// alone; empty, it holds for every session. BROKER_NATS_NEW_SESSION_PATH, legacy by default or
+	// alone; empty, it holds for every session. Neither holds for an id that native cannot name
+	// (native.ValidNativeSessionID). BROKER_NATS_NEW_SESSION_PATH, legacy by default or
 	// native, is the path of a new session whose program can run it. BROKER_NATS_NATIVE_INSTALL is one
 	// line with the versions of the programs that can run native, which the listener tells the owner of
-	// an older one. The broker refuses to start where native is offered and it has no grant for a
-	// session on native or no install line, where new sessions get native and it is not offered to
-	// every session, and where session ids are named and native is not offered; with restore, only
-	// a value that is wrong on its own is refused. A broker without BROKER_NATS_URLS takes the four
-	// too, for the tokens that it gives out: each copy that gives out tokens needs the same four
-	// values, since a new session's token names a path before the hub has stored one.
+	// an older one. The broker refuses to start where native is offered and it has no install line,
+	// where new sessions get native and it is not offered to every session, and where session ids are
+	// named and native is not offered; with restore, only a value that is wrong on its own is refused.
+	// A broker without BROKER_NATS_URLS takes the four too, for the tokens that it gives out: each copy
+	// that gives out tokens needs the same four values, since a new session's token names a path before
+	// the hub has stored one.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -3390,6 +3398,12 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
+	}
+	const moveLegacySetting = "BROKER_SESSION_MOVE_LEGACY_ACCOUNT"
+	if account := getenv(moveLegacySetting); account != "" {
+		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(moveLegacySetting, account, account); err != nil {
+			return Config{}, err
+		}
 	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err

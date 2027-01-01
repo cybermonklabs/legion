@@ -81,10 +81,10 @@
 //     delete of the consumer of a session that lapsed.
 //   - envoy.role_send: the listener where a send enters, and Dispatch's outbox where it settles a
 //     role route.
-//   - envoy.jetstream_api_error: the listener, Dispatch, the intake receiver and the daemon, at a
-//     call that a server answers with an error. jetstream_api_errors.sql names the answers that get
-//     none.
-//   - envoy.mark: each of these four programs, first at its start and then every 60 seconds. The
+//   - envoy.jetstream_api_error: the listener, Dispatch, the intake receiver, the role service
+//     and the daemon, at a call that a server answers with an error. jetstream_api_errors.sql names
+//     the answers that get none.
+//   - envoy.mark: each of these five programs, first at its start and then every 60 seconds. The
 //     listener's first mark comes once its read of the role claims has ended.
 //
 // # Census records

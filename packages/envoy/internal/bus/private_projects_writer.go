@@ -15,9 +15,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const PrivateProjectsSyncedKey = "synced"
@@ -78,6 +80,7 @@ type privateProjectsListed struct {
 	began    time.Time
 	named    map[string]int64
 	projects map[string]ProjectPrivacy
+	refused  []string
 	state    StreamState
 }
 
@@ -88,6 +91,10 @@ type ProjectPrivacy struct {
 	Explained   bool
 	Newest      int64
 	NewestState string
+}
+
+func (says ProjectPrivacy) public() bool {
+	return says.Explained && says.NewestState != switchPreparing && says.NewestState != switchCommitted
 }
 
 // UnexplainedProject is a project whose key and whose rows in the database no person's switch
@@ -113,8 +120,12 @@ type PrivateProjectsSync struct {
 	Compared     bool
 	Overtaken    bool
 	Marked       bool
+	Complete     bool
 	Put, Deleted []string
+	NoProject    []string
 	Foreign      []ForeignEntry
+	Rewritten    []string
+	Refused      []string
 	Unexplained  []UnexplainedProject
 }
 
@@ -145,13 +156,33 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // database explains and deletes each key a cancelled one ends, and answers the projects neither
 // explains, also where a write failed. It never deletes the key of one of those. The completion
 // marker waits for each private project to have its key and not for an explanation: a listener that
-// has read no marker since it started takes every project for public.
+// has read no marker since it started takes every project for public. Sync writes the marker only over the
+// number that it read, and writes it again where it does not count (PrivateProjectsMarker) or was stored
+// without that condition. Where another writer moved the marker after the list, Compared is false with no
+// error, and the next Sync compares again.
 //
 // Three forms of an entry do not count as written by Dispatch or by a person: one with the headers of a
 // message that the NATS server wrote, or with a header block in any other form than JetStream's own, one with
 // an empty value, and one whose value is a JSON object. Of the three, only the first applies to a deletion.
 // Sync tells read of no such entry, and puts in its place what read says of the project: its key, or a
 // deletion where read says nothing of it.
+//
+// A key that the leader lists and does not give, and that another copy gave, is written again over its own
+// number, since a reader that asks the leader goes on failing there: a deletion as a deletion where the
+// database says that the project is public, and a key that no switch changes with the bytes that it holds,
+// whether a switch explains it or not. A key without a readable switch, which stands for the time at which NATS stored it, stays as it is until a
+// switch explains it. The keys that the leader gave are written first, then those that only a copy gave and a
+// switch changes, then these: all of them share one limit.
+//
+// Any other deletion that is not shown to be Dispatch's own (CheckPrivateProjectsDeletion) does not stay either:
+// a reader that checks it refuses the whole list. A deletion by hand is one, and so is each that only another
+// copy gave, since a copy gives no headers. Where the database says that the project is public, it is written
+// again as a deletion. Where the database does not have the project, the key is written again, as of a switch to
+// private now: a key of such a project counts as private too, and its caller makes the project again.
+//
+// A leader that cannot open the block of a key finds no number for it, and refuses each write over the number
+// that the key has. Refused names those keys. The completion marker does not wait for one whose project the
+// database calls public: whatever stands there, no private project reads as public for it.
 func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy) (PrivateProjectsSync, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -196,7 +227,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			return pass, err
 		}
 		if maps.Equal(projects, last.projects) && state.Unchanged(last.state) {
-			pass.Compared, pass.Marked = true, true
+			pass.Compared, pass.Marked, pass.Complete, pass.Refused = true, true, true, last.refused
 			return pass, nil
 		}
 	}
@@ -204,39 +235,65 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	if err != nil {
 		return pass, err
 	}
-	pass.Compared, pass.Marked = true, standing.marked
+	pass.Compared, pass.Marked = true, standing.markedForListeners
 	ctx, cancel := clock.WithShownTimeout(p.client.ownClock(), ctx, privateProjectsWriteWait)
 	defer cancel()
-	compared := standing.compared()
+	var changed, copied, again []string
 	complete := true
-	for _, project := range compared {
-		if key := standing.keys[project]; standing.act(project) == leaveKey {
+	for _, project := range standing.compared() {
+		switch key := standing.keys[project]; standing.act(project) {
+		case writeKey, restoreKey, deleteKey:
+			if slices.Contains(standing.fromCopy, project) {
+				copied = append(copied, project)
+			} else {
+				changed = append(changed, project)
+			}
+		case leaveKey:
 			pass.Unexplained = append(pass.Unexplained, UnexplainedProject{
 				Project: project, Revision: key.revision, State: key.state,
 			})
 			complete = complete && key.at != 0 && key.foreign != foundDeletion
 		}
 	}
+	for _, project := range slices.Concat(standing.copied, standing.unproven) {
+		if act := standing.act(project); act == keepKey || act == leaveKey && standing.keys[project].at != 0 {
+			again = append(again, project)
+		}
+	}
 	var failed []error
-	for _, project := range compared {
-		key, act := standing.keys[project], standing.act(project)
+	for _, project := range slices.Concat(changed, copied, again) {
+		key, says := standing.keys[project], standing.projects[project]
 		var err error
-		switch act {
+		switch standing.act(project) {
+		case restoreKey:
+			says = ProjectPrivacy{Newest: began.UnixMicro(), NewestState: switchCommitted}
+			if err = p.write(ctx, project, key.at, standing.deleted[project], says); err == nil {
+				pass.NoProject = append(pass.NoProject, project)
+			}
 		case writeKey:
-			if err = p.write(ctx, project, key.at, standing.deleted[project], standing.projects[project]); err == nil {
+			if err = p.write(ctx, project, key.at, standing.deleted[project], says); err == nil {
 				pass.Put = append(pass.Put, project)
 			}
 		case deleteKey:
 			if err = p.kv.DeleteWithin(ctx, project, jetstream.LastRevision(key.at)); err == nil && key.foreign == "" {
 				pass.Deleted = append(pass.Deleted, project)
 			}
+		default:
+			if err = p.writeAgain(ctx, project, key, standing.deleted[project]); err == nil {
+				pass.Rewritten = append(pass.Rewritten, project)
+			}
 		}
-		if err == nil && key.foreign != "" && act != leaveKey {
+		if err == nil && key.foreign != "" {
 			pass.Foreign = append(pass.Foreign, ForeignEntry{Key: project, Found: key.foreign})
 		}
 		if IsCASConflict(err) {
-			pass.Overtaken = true
-			complete = false
+			unnumbered := WrongLastSequenceAtZero(err)
+			if unnumbered {
+				pass.Refused = append(pass.Refused, project)
+			} else {
+				pass.Overtaken = true
+			}
+			complete = complete && unnumbered && says.public()
 			continue
 		}
 		if err != nil {
@@ -252,18 +309,27 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	if !complete {
 		return pass, nil
 	}
-	if !standing.marked || len(pass.Put) > 0 || len(pass.Deleted) > 0 || len(pass.Foreign) > 0 {
-		if _, err := p.kv.PutWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+	if !standing.marked || len(pass.Put)+len(pass.Deleted)+len(pass.NoProject)+len(pass.Rewritten)+len(pass.Foreign) > 0 {
+		if _, err := p.kv.UpdateWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)), standing.marker); err != nil {
+			if WrongLastSequenceAtZero(err) {
+				pass.Refused = append(pass.Refused, PrivateProjectsSyncedKey)
+				return pass, nil
+			}
+			if IsCASConflict(err) {
+				pass.Compared, pass.Marked, pass.Overtaken = false, false, true
+				return pass, nil
+			}
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
-		pass.Marked = true
+		pass.Marked, pass.Complete = true, true
 		if standing.foreignMarker != "" {
 			pass.Foreign = append(pass.Foreign, ForeignEntry{Key: PrivateProjectsSyncedKey, Found: standing.foreignMarker})
 		}
 		return pass, nil
 	}
+	pass.Complete = true
 	if len(pass.Unexplained) == 0 {
-		p.listed = &privateProjectsListed{began: began, named: standing.named(), projects: standing.projects, state: standing.state}
+		p.listed = &privateProjectsListed{began: began, named: standing.named(), projects: standing.projects, refused: pass.Refused, state: standing.state}
 	}
 	return pass, nil
 }
@@ -278,10 +344,19 @@ func (p *PrivateProjects) write(ctx context.Context, project string, at, deleted
 	return err
 }
 
+func (p *PrivateProjects) writeAgain(ctx context.Context, project string, key projectKey, deletedAt uint64) error {
+	if key.at == 0 {
+		return p.kv.DeleteWithin(ctx, project, jetstream.LastRevision(deletedAt))
+	}
+	_, err := p.kv.UpdateWithin(ctx, project, key.value, key.at)
+	return err
+}
+
 type projectKey struct {
 	at       uint64
 	revision int64
 	state    string
+	value    []byte
 	foreign  string
 }
 
@@ -297,7 +372,7 @@ func readProjectKey(entry nats.KeyValueEntry) projectKey {
 	case !named:
 		revision, state = entry.Created().UnixMicro(), ""
 	}
-	return projectKey{at: entry.Revision(), revision: revision, state: state}
+	return projectKey{at: entry.Revision(), revision: revision, state: state, value: entry.Value()}
 }
 
 func foundIn(entry nats.KeyValueEntry) string {
@@ -320,6 +395,7 @@ const (
 	writeKey
 	deleteKey
 	leaveKey
+	restoreKey
 )
 
 func (k projectKey) act(says ProjectPrivacy) keyAct {
@@ -335,16 +411,36 @@ func (k projectKey) act(says ProjectPrivacy) keyAct {
 }
 
 type privateProjectsStanding struct {
-	keys          map[string]projectKey
-	deleted       map[string]uint64
-	projects      map[string]ProjectPrivacy
-	marked        bool
-	foreignMarker string
-	state         StreamState
+	keys               map[string]projectKey
+	deleted            map[string]uint64
+	fromCopy           []string
+	copied             []string
+	unproven           []string
+	projects           map[string]ProjectPrivacy
+	marked             bool
+	markedForListeners bool
+	marker             uint64
+	foreignMarker      string
+	state              StreamState
+}
+
+func (s privateProjectsStanding) act(project string) keyAct {
+	key := s.keys[project]
+	says, known := s.projects[project]
+	switch {
+	case !known && key.foreign != "":
+		return deleteKey
+	case !known && key.at == 0:
+		return restoreKey
+	}
+	return key.act(says)
 }
 
 func (s privateProjectsStanding) named() map[string]int64 {
-	named := make(map[string]int64, len(s.keys))
+	named := make(map[string]int64, len(s.keys)+len(s.copied)+len(s.unproven))
+	for _, project := range slices.Concat(s.copied, s.unproven) {
+		named[project] = 0
+	}
 	for project, key := range s.keys {
 		if key.foreign == "" {
 			named[project] = key.revision
@@ -353,17 +449,9 @@ func (s privateProjectsStanding) named() map[string]int64 {
 	return named
 }
 
-func (s privateProjectsStanding) act(project string) keyAct {
-	key := s.keys[project]
-	says, known := s.projects[project]
-	if key.foreign != "" && !known {
-		return deleteKey
-	}
-	return key.act(says)
-}
-
 func (s privateProjectsStanding) compared() []string {
-	projects := slices.AppendSeq(slices.Collect(maps.Keys(s.keys)), maps.Keys(s.projects))
+	projects := slices.AppendSeq(slices.Concat(s.copied, s.unproven), maps.Keys(s.keys))
+	projects = slices.AppendSeq(projects, maps.Keys(s.projects))
 	slices.Sort(projects)
 	return slices.Compact(projects)
 }
@@ -375,15 +463,46 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			return privateProjectsStanding{}, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
 		p.copies.Listed(p.client.log(), PrivateProjectsBucket, listed)
-		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(listed.Entries)), deleted: listed.Deleted, state: listed.State}
+		standing := privateProjectsStanding{
+			keys: make(map[string]projectKey, len(listed.Entries)), deleted: listed.Deleted, fromCopy: listed.FromCopy,
+			marker: listed.Deleted[PrivateProjectsSyncedKey], state: listed.State,
+		}
+		changed := false
 		for _, entry := range listed.Entries {
 			switch key := entry.Key(); {
-			case key == PrivateProjectsSyncedKey && markerCounts(entry):
-				standing.marked = true
 			case key == PrivateProjectsSyncedKey:
-				standing.foreignMarker = foundIn(entry)
+				standing.marker = entry.Revision()
+				if standing.markedForListeners = markerCounts(entry); !standing.markedForListeners {
+					standing.foreignMarker = foundIn(entry)
+					continue
+				}
+				if slices.Contains(listed.FromCopy, PrivateProjectsSyncedKey) {
+					continue
+				}
+				block, err := p.headerBlock(ctx, listed, entry.Revision())
+				if errors.Is(err, ErrNoMessage) {
+					changed = true
+					continue
+				}
+				if err != nil {
+					return privateProjectsStanding{}, err
+				}
+				standing.marked = listenerwire.CheckOperatorEndKey(block) == nil
 			case projectKeyPattern.MatchString(key):
 				standing.keys[key] = readProjectKey(entry)
+			}
+		}
+		if changed {
+			continue
+		}
+		if standing.unproven, err = p.unprovenDeletions(ctx, listed); errors.Is(err, ErrNoMessage) {
+			continue
+		} else if err != nil {
+			return privateProjectsStanding{}, err
+		}
+		for _, key := range listed.FromCopy {
+			if projectKeyPattern.MatchString(key) && (listed.Deleted[key] != 0 || standing.keys[key].state != "") {
+				standing.copied = append(standing.copied, key)
 			}
 		}
 		if standing.projects, err = read(ctx, standing.named()); err != nil {
@@ -398,4 +517,38 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			return standing, nil
 		}
 	}
+}
+
+func (p *PrivateProjects) unprovenDeletions(ctx context.Context, listed Held) ([]string, error) {
+	given := slices.DeleteFunc(slices.Sorted(maps.Keys(listed.Deleted)), func(key string) bool {
+		return !projectKeyPattern.MatchString(key) || slices.Contains(listed.FromCopy, key)
+	})
+	own := make([]bool, len(given))
+	reads, ctx := errgroup.WithContext(ShareLeaderAsks(ctx))
+	reads.SetLimit(heldReadsAtOnce)
+	for i, project := range given {
+		reads.Go(func() error {
+			block, err := p.headerBlock(ctx, listed, listed.Deleted[project])
+			own[i] = err == nil && CheckPrivateProjectsDeletion(block) == nil
+			return err
+		})
+	}
+	if err := reads.Wait(); err != nil {
+		return nil, err
+	}
+	var unproven []string
+	for i, project := range given {
+		if !own[i] {
+			unproven = append(unproven, project)
+		}
+	}
+	return unproven, nil
+}
+
+func (p *PrivateProjects) headerBlock(ctx context.Context, listed Held, seq uint64) ([]byte, error) {
+	block, err := askLeader(ctx, p.kv.owner, func(_ []byte, err error) bool { return !notTheLeaders(err) },
+		func(ctx context.Context) ([]byte, error) {
+			return p.client.StoredHeaderBlock(ctx, listed.State.Name, seq)
+		})
+	return block, noLeader(err)
 }

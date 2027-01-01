@@ -16,7 +16,7 @@ import (
 func TestOnlyTheStorageLoginWritesListsAndNeitherBarrier(t *testing.T) {
 	grants := map[string]natsgrant.Permissions{
 		"listener": natsgrant.FamilyDeny(natsgrant.Listener("example-hub", storeWords), natsgrant.FamilyGrantListener),
-		"dispatch": natsgrant.FamilyDeny(natsgrant.Dispatch("example-hub", storeWords), natsgrant.FamilyGrantListener),
+		"dispatch": natsgrant.FamilyDeny(natsgrant.Dispatch("example-hub", storeWords), natsgrant.FamilyGrantDispatch),
 		"store":    natsgrant.CatchupStore(),
 	}
 	session, err := natsgrant.Session("ses_a")
