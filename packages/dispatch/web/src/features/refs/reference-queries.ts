@@ -41,7 +41,7 @@ import { buildDispatchReference, type DispatchReferenceRoute } from "./routes";
 import { prefixReference, routeWithWholeIds, type TextSource } from "./text-references";
 
 const refetchFailedOnFocus = (query: { readonly state: { readonly status: QueryStatus } }) =>
-  query.state.status === "error" ? "always" : false;
+  query.state.status === "error" ? false : false;
 
 export const EVENT_FRESH = {
   refetchOnWindowFocus: refetchFailedOnFocus,
