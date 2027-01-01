@@ -109,6 +109,9 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 			b.log().Warn("dispatch: merge bot: read staging", "repo", repo, "error", err)
 			return
 		}
+		if clock := b.landingClocks[repo]; clock != nil && (!ok || clock.staging != s.ID) {
+			delete(b.landingClocks, repo)
+		}
 		var moved bool
 		if !ok {
 			moved, err = b.startStaging(ctx, repo, &budget)
@@ -156,15 +159,21 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
 		}
-		if b.judgedLandingAllowed(repo) {
-			if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
-				return false, err
-			}
+		if b.landingStartHeld(repo) {
+			return false, nil
+		}
+		if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
+			return false, err
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
 	if err != nil || !ok || group.Mode != mode {
 		return false, err
+	}
+	if records, ok := b.Stagings.(LandStore); ok && group.BaseSHA != "" {
+		if passed, err := records.MergedOnto(ctx, repo, group.BaseSHA); err != nil || passed {
+			return false, err
+		}
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
 	openDrops := func(drops []StagingDrop) []StagingDrop {
@@ -794,13 +803,22 @@ func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) 
 }
 
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {
-	var pending error
+	pending := b.compareMerges(ctx, repo)
 	if b.Teller != nil {
 		left, err := b.Stagings.UntoldLeft(ctx, repo, 100)
 		pending = errors.Join(pending, err)
 		for _, l := range left {
 			if _, err := b.Teller.Tell(ctx, l); err != nil {
 				pending = errors.Join(pending, fmt.Errorf("tell #%d in staging %s: %w", l.Number, l.Staging, err))
+			}
+		}
+		if records, ok := b.Stagings.(LandStore); ok {
+			owed, err := records.UntoldMerges(ctx, repo, 100)
+			pending = errors.Join(pending, err)
+			for _, n := range owed {
+				if _, err := b.Teller.TellMerge(ctx, n); err != nil {
+					pending = errors.Join(pending, fmt.Errorf("tell #%d about merge %d: %w", n.Number, n.Merge, err))
+				}
 			}
 		}
 	}

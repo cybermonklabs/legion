@@ -35,16 +35,17 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 			named   []int
 			ownCI   *OwnCI
 			noRun   bool
+			waits   bool
 		}{
-			{"held", held, "", string(LeftOutHeld), "is not ready: held", []int{}, nil, false},
-			{"absent", nil, "", "no merge window admission at this head", "has no current window admission", []int{}, nil, false},
-			{"failed a required ci check", nil, CICheck, "check_not_passed: ci", "is not ready: check_not_passed: ci", nil, nil, false},
-			{"failed a required ci-ok check", nil, CIOKCheck, "ci_ok_not_passed", "is not ready: ci_ok_not_passed", nil, nil, false},
-			{"failed a required check whose name holds a number", nil, numbered, "check_not_passed: " + numbered, "is not ready: check_not_passed: " + numbered, nil, nil, false},
-			{"required ci has no run", nil, CICheck, "check_not_passed: ci", "is not ready: check_not_passed: ci", nil, nil, true},
-			{"required ci-ok has no run", nil, CIOKCheck, "ci_ok_not_passed", "is not ready: ci_ok_not_passed", nil, nil, true},
-			{"a required check whose name holds a number has no run", nil, numbered, "check_not_passed: " + numbered, "is not ready: check_not_passed: " + numbered, nil, nil, true},
-			{"failed its own ci", nil, "", "check_not_passed: ci", "is not ready: check_not_passed: ci", []int{}, &OwnCI{State: OwnCINotPassed}, false},
+			{"held", held, "", string(LeftOutHeld), "is not ready: held", []int{}, nil, false, false},
+			{"absent", nil, "", "no merge window admission at this head", "the merge window has no verdict of #1 at its tested head", []int{}, nil, false, true},
+			{"failed a required ci check", nil, CICheck, "check_not_passed: ci", "is not ready: check_not_passed: ci", nil, nil, false, false},
+			{"failed a required ci-ok check", nil, CIOKCheck, "ci_ok_not_passed", "is not ready: ci_ok_not_passed", nil, nil, false, false},
+			{"failed a required check whose name holds a number", nil, numbered, "check_not_passed: " + numbered, "is not ready: check_not_passed: " + numbered, nil, nil, false, false},
+			{"required ci has no run", nil, CICheck, "check_not_passed: ci", "is not ready: check_not_passed: ci", nil, nil, true, false},
+			{"required ci-ok has no run", nil, CIOKCheck, "ci_ok_not_passed", "is not ready: ci_ok_not_passed", nil, nil, true, false},
+			{"a required check whose name holds a number has no run", nil, numbered, "check_not_passed: " + numbered, "is not ready: check_not_passed: " + numbered, nil, nil, true, false},
+			{"failed its own ci", nil, "", "check_not_passed: ci", "is not ready: check_not_passed: ci", []int{}, &OwnCI{State: OwnCINotPassed}, false, false},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -81,8 +82,16 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				if !reflect.DeepEqual(notReady[0].Named, tc.named) {
 					t.Errorf("the conclusion %q names %#v, want %#v", notReady[0].Test, notReady[0].Named, tc.named)
 				}
-				if _, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base"); err == nil || !strings.Contains(err.Error(), tc.landing) || !reflect.DeepEqual(named, tc.named) {
-					t.Fatalf("landing recheck = %v, which names %#v; want a refusal of %q that names %#v", err, named, tc.landing, tc.named)
+				want := tc.named
+				if tc.waits {
+					want = nil
+				}
+				_, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base")
+				if err == nil || !strings.Contains(err.Error(), tc.landing) || !reflect.DeepEqual(named, want) {
+					t.Fatalf("landing recheck = %v, which names %#v; want %q that names %#v", err, named, tc.landing, want)
+				}
+				if _, waits := err.(*landWait); waits != tc.waits {
+					t.Fatalf("the landing waits = %t for %v, want %t", waits, err, tc.waits)
 				}
 			})
 		}

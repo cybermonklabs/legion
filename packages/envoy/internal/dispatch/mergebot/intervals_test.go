@@ -8,7 +8,7 @@ import (
 )
 
 func TestABotTakesTheDeploymentsPausesForEachIntervalItLeavesZero(t *testing.T) {
-	deployment := Intervals{Step: StepInterval, Staging: StagingInterval, StagingRunGrace: StagingRunGrace}
+	deployment := Intervals{Step: StepInterval, Staging: StagingInterval, Landing: LandingInterval, StagingRunGrace: StagingRunGrace}
 	if got := (&Bot{}).intervals(); got != deployment {
 		t.Fatalf("zero Intervals = %+v, want the deployment's %+v", got, deployment)
 	}
@@ -16,7 +16,7 @@ func TestABotTakesTheDeploymentsPausesForEachIntervalItLeavesZero(t *testing.T) 
 		t.Fatalf("fast Intervals = %+v, want %+v", got, FastIntervals())
 	}
 	partial := (&Bot{Intervals: Intervals{Staging: time.Second}}).intervals()
-	if want := (Intervals{Step: StepInterval, Staging: time.Second, StagingRunGrace: StagingRunGrace}); partial != want {
+	if want := (Intervals{Step: StepInterval, Staging: time.Second, Landing: LandingInterval, StagingRunGrace: StagingRunGrace}); partial != want {
 		t.Fatalf("Intervals with Staging alone = %+v, want %+v", partial, want)
 	}
 }

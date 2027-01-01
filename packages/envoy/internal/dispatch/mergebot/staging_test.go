@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -193,17 +194,26 @@ type stagingBuilder struct {
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
+	memberCommits bool             // each member gets a commit member-commit-<n>, the last the staging's; else the last is "sha"
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
+	changeTree    string           // the tree of a member built alone on a merge's parent, where set
+	changeOn      func(base string) string
+	changeFails   int                      // the member that git cannot build alone
+	landConflict  *conflicts.StageConflict // the conflict that a build with no push finds, where it holds that member
+	last          conflicts.StageRequest
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.calls++
+	g.last = req
 	commits := make([]string, len(req.Members))
 	for i := range commits {
 		commits[i] = "sha"
+		if i < len(commits)-1 {
+			commits[i] = fmt.Sprintf("sha-%d", req.Members[i].Number)
+		}
 		if g.memberCommits {
 			commits[i] = fmt.Sprintf("member-commit-%d", i+1)
 		}
@@ -211,6 +221,17 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	out := conflicts.StageAnswer{SHA: "sha", Tree: "tree", Commits: commits, Conflict: g.conflict}
 	if g.memberCommits && len(commits) > 0 {
 		out.SHA = commits[len(commits)-1]
+	}
+	if c := g.landConflict; c != nil && !req.Push && slices.ContainsFunc(req.Members, func(m conflicts.StageMember) bool { return m.Number == c.Number }) {
+		return conflicts.StageAnswer{Conflict: c}, nil
+	}
+	if !req.Push && len(req.Members) == 1 && req.Members[0].Number == g.changeFails {
+		return conflicts.StageAnswer{}, fmt.Errorf("git cannot build #%d", g.changeFails)
+	}
+	if !req.Push && g.changeOn != nil {
+		if tree := cmp.Or(g.changeTree, g.changeOn(req.Base)); tree != "" {
+			out.Tree = tree
+		}
 	}
 	if req.Push {
 		g.sent = append(g.sent, req)
@@ -251,14 +272,26 @@ func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.S
 	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
-type stagingTeller struct{ pool *store.Pool }
+type stagingTeller struct {
+	pool *store.Pool
+	told *[]mergebot.MergeNotice
+}
 
 func (g stagingTeller) Tell(ctx context.Context, l mergebot.StagingLeft) (bool, error) {
 	tag, err := g.pool.Exec(ctx, `insert into merge_bot_tells(repo,number,head,staging,comment_id) values($1,$2,$3,$4,'comment') on conflict do nothing`, l.Repo, l.Number, l.Head, l.Staging)
 	return tag.RowsAffected() == 1, err
 }
 
+func (g stagingTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
+	tag, err := g.pool.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::bigint) where id=$1`, n.Merge, n.Number)
+	if err == nil && g.told != nil {
+		*g.told = append(*g.told, n)
+	}
+	return tag.RowsAffected() == 1, err
+}
+
 type stagingRig struct {
+	told      []mergebot.MergeNotice
 	b         *mergebot.Bot
 	s         *mergebotstore.Store
 	p         *store.Pool
@@ -284,9 +317,10 @@ func newStagingRig(t *testing.T) *stagingRig {
 	d := &stagingPushRuns{}
 	builder.runs = d
 	r := &stagingRig{s: s, p: p, g: g, d: d, builder: builder, tokens: tokens}
-	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p},
+	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p, &r.told},
 		Rules: judgedRules{r}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
+	mergebot.SweptForTest(r.b, stagingRepo)
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
 	stamp := time.Now().UTC()
 	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired, Rules: cutOverRules(), GitHubReadinessCompleteAt: &stamp}
@@ -371,6 +405,10 @@ func (r *stagingRig) step(t *testing.T) {
 	}
 	r.evaluate(t, r.b)
 	mergebot.StagingStepForTest(t.Context(), r.b, r.group.Repo)
+}
+
+func (r *stagingRig) later(d time.Duration) {
+	r.b.Now = func() time.Time { return time.Now().UTC().Add(d) }
 }
 
 func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
