@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
 type threadFollowState struct {
@@ -54,7 +54,7 @@ func ReadThreadFollowState(ctx context.Context, q core.Queryer, root, sessionID 
 	var state threadFollowState
 	var follows *bool
 	var since *time.Time
-	if err := q.QueryRow(ctx, threadFollowStateQuery, root, sessionID, threadreach.MaxDepth).
+	if err := q.QueryRow(ctx, threadFollowStateQuery, root, sessionID, recipients.MaxDepth).
 		Scan(&follows, &since, &state.lastWritten); err != nil {
 		return threadFollowState{}, fmt.Errorf("read session %s's place in the thread of comment %s: %w", sessionID, root, err)
 	}

@@ -77,9 +77,7 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
+    "references_changed_truncated_kinds": ["block"],
     "thread_root_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
     "thread_logins": [],
     "body_truncated": true

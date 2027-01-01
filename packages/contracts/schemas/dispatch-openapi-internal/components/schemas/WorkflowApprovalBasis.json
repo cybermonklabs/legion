@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "approved": {
+      "type": "boolean"
+    },
+    "cited": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowApprovalInput"
+      },
+      "type": "array"
+    },
+    "required": {
+      "type": "boolean"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "required",
+    "approved",
+    "cited",
+    "revision"
+  ],
+  "type": "object"
+}
