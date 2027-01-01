@@ -201,12 +201,9 @@ async function whereIs(target: Locator): Promise<string> {
     const x = box.left + Math.min(24, box.width / 2);
     const y = box.top + Math.min(8, box.height / 2);
     const hit = document.elementFromPoint(x, y);
-    const inText =
-      hit !== null &&
-      hit.contains(element) &&
-      hit.closest("[aria-label='Document editor']") !== null;
-    if (hit !== null && (element.contains(hit) || inText)) return "in view";
     if (hit === null) return `under nothing at ${Math.round(y)} px`;
+    const inText = hit.contains(element) && hit.closest("[aria-label='Document editor']") !== null;
+    if (element.contains(hit) || inText) return "in view";
     const owner = hit.closest("[aria-label], [data-testid], [role], header, nav, footer");
     const ownerName =
       owner === null
