@@ -197,7 +197,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	if err := pool.QueryRow(ctx, `select count(*) from slots where issue = $1`, childKey).Scan(&slots); err != nil || slots != 1 {
 		t.Fatalf("the carried child holds %d admission slots after the carry, %v; want the one its task launches under", slots, err)
 	}
-	w, board := nativeTaskRuntime(trees, records, sup)
+	w, board := nativeTaskRuntime(t, trees, records, sup)
 	read := takeFromTheTaskRead(t, ctx, w, board, *carried, dispatch.WorkflowTask{ID: "implement", Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer)})
 	if reach == carriedBeforeTheLaunch {
 		if launch, launched := read.launch(); launched || len(rt.CallsOf("Resume")) != 0 {
@@ -404,11 +404,17 @@ func (b *nativeTaskBoard) taken() []dispatch.TaskGrant {
 	return slices.Clone(b.grants)
 }
 
-func nativeTaskRuntime(st *store.Store, records record.Store, sup *supervisor) (*workflowRuntime, *nativeTaskBoard) {
+func nativeTaskRuntime(t *testing.T, st *store.Store, records record.Store, sup *supervisor) (*workflowRuntime, *nativeTaskBoard) {
+	t.Helper()
 	board := &nativeTaskBoard{}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, dispatch: board, dispatchProject: "LEGION", projectID: "legion",
 		outbox: &outbox{supervisor: sup}, log: quietLogger()}
-	w.taskIssues = &taskIssueQueue{work: w}
+	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatalf("make the task issue queue: %v", err)
+	}
+	queue.life, queue.ready = t.Context(), make(chan struct{})
+	w.taskIssues = queue
 	return w, board
 }
 
