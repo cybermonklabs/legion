@@ -199,7 +199,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		FromMemory: "a token names no verified browser principal, so the route refuses it 403 BROWSER_SIGN_IN_REQUIRED having read no account"},
 	"GET /api/v2/me/push": {Target: "/api/v2/me/push", Status: http.StatusForbidden,
 		FromMemory: "the browser gate refuses both tokens before the handler reads the deployment's public key from memory"},
-	"GET /api/v1/me/reviews": {Target: "/api/v1/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
 	"GET /api/v2/me/reviews": {Target: "/api/v2/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
 	"GET /api/v1/projects/{key}/asks/waiting-count": {Target: "/api/v1/projects/$project/asks/waiting-count",
 		Statement: apitest.InboxCountsStatement},

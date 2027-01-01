@@ -217,7 +217,6 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 	}{
 		{"/api/v1/me/answers", "ask_id", 2, func(rows ownRows) map[string]string { return rows.answered }},
 		{"/api/v2/me/answers", "ask_id", 2, func(rows ownRows) map[string]string { return rows.answered }},
-		{"/api/v1/me/reviews", "id", 1, func(rows ownRows) map[string]string { return rows.reviewed }},
 		{"/api/v2/me/reviews", "id", 1, func(rows ownRows) map[string]string { return rows.reviewed }},
 		{"/api/v1/me/agreements", "ask_id", 1, func(rows ownRows) map[string]string { return rows.agreed }},
 	} {
@@ -261,14 +260,14 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 			f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.Hidden.Issue)).Scan(&parents); err != nil {
 			t.Fatalf("store the review of the document of HIDDEN's issue by its parent's architect: %v", err)
 		}
-		page := listed(reader, "/api/v1/me/reviews?project="+apitest.SightHidden)
+		page := listed(reader, "/api/v2/me/reviews?project="+apitest.SightHidden)
 		got := slices.ContainsFunc(page.all(), func(row map[string]any) bool { return row["id"] == parents })
 		if want := map[bool]int{true: 2}[reader.hidden]; got != reader.hidden || len(page.all()) != want || page.Total != want {
-			t.Errorf("GET /api/v1/me/reviews of HIDDEN as %s, who it is assigned to: %d rows of %d, the parent's review among them %t, want %d", reader.name, len(page.all()), page.Total, got, want)
+			t.Errorf("GET /api/v2/me/reviews of HIDDEN as %s, who it is assigned to: %d rows of %d, the parent's review among them %t, want %d", reader.name, len(page.all()), page.Total, got, want)
 		}
 		apitest.SeedExec(t, f.Rig.Database, "take the parent's review back", `delete from artifact_reviews where id::text = $1`, parents)
 	}
-	for _, path := range []string{"/api/v1/me/answers", "/api/v2/me/answers", "/api/v1/me/reviews", "/api/v2/me/reviews"} {
+	for _, path := range []string{"/api/v1/me/answers", "/api/v2/me/answers", "/api/v2/me/reviews"} {
 		for _, reader := range readers {
 			var above, root any = nil, written[reader.login].child
 			if reader.hidden {

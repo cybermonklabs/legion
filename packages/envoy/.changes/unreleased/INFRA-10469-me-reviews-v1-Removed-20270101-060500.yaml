@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `GET /api/v1/me/reviews`: it answers `410 API_V1_ENDED`. Use `GET /api/v2/me/reviews`, which answers `items` in place of `rows`. Its `from` is the old `since`. Its `to` is the old `until`, but leaves out a review of exactly that time. `through_token` is `true` or `false` in place of `yes` or `no`, and `token_name` names one token.
+time: 2027-01-01T06:05:00Z
+custom:
+  Issue: INFRA-10469

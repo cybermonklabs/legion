@@ -20,35 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	limit, offset, err := ownhistory.Page(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	filters, err := ownhistory.Parse(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	viewer, err := s.RequestViewer(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	response, err := readMyReviews(r.Context(), s.Deps.Store.Pool, caller, viewer, filters, limit, offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.shapeMyReviews(r.Context(), r, response.Rows)
-	core.WriteJSON(w, http.StatusOK, response)
-}
-
 func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.ActingPerson(w, r)
 	if !ok {
@@ -150,12 +121,12 @@ func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, view
 	if err != nil {
 		return MyReviewsRead{}, err
 	}
-	return collectMyReviews(rows, limit, offset)
+	return collectMyReviews(rows)
 }
 
-func collectMyReviews(rows pgx.Rows, limit, offset int) (MyReviewsRead, error) {
+func collectMyReviews(rows pgx.Rows) (MyReviewsRead, error) {
 	defer rows.Close()
-	response := MyReviewsRead{Rows: []MyReviewRead{}, Limit: limit, Offset: offset}
+	response := MyReviewsRead{Rows: []MyReviewRead{}}
 	for rows.Next() {
 		var row MyReviewRead
 		var actor []byte
@@ -193,8 +164,6 @@ type MyReviewRead struct {
 }
 
 type MyReviewsRead struct {
-	Rows   []MyReviewRead `json:"rows"`
-	Total  int            `json:"total"`
-	Limit  int            `json:"limit"`
-	Offset int            `json:"offset"`
+	Rows  []MyReviewRead
+	Total int
 }

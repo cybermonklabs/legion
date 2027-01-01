@@ -409,7 +409,6 @@
 ["TestMissingDocumentOnABusyOwnerNamesTheClosestAndCountsTheRest"]	300
 ["TestMissingIssueDocumentRouteListsItsSlugsAndNames"]	300
 ["TestMultipartUploadNamesItsBaseInItsForm"]	300
-["TestMyReviewsFilters"]	300
 ["TestMyReviewsOrderMatchesAnswersAcrossOwners"]	300
 ["TestNoReadOfADeletedPostServesTheTreeOfItsOldText"]	300
 ["TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing"]	300

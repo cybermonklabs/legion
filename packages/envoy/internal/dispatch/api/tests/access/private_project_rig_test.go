@@ -885,40 +885,38 @@ func TestAPersonsOwnReviewsNameNoParentOrArchitectTheyMayNotRead(t *testing.T) {
 		}
 	})
 	outsider, control := reviews[apitest.SightOutsider], reviews[apitest.SightControl]
-	for _, path := range []string{"/api/v1/me/reviews", "/api/v2/me/reviews"} {
-		for _, want := range []struct {
-			login, root string
-			ids         []string
-			parent      *string
-			approver    model.Actor
-		}{
-			{apitest.SightOutsider, outsider.issue, []string{outsider.byParent, outsider.seen}, nil,
-				model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}},
-			{apitest.SightControl, f.Hidden.Issue, []string{control.byParent, control.hidden, control.seen}, &f.Hidden.Issue, hiddenArchitect},
-		} {
-			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, want.login)
-			apitest.RequireTaken(t, path+" as "+want.login, response, http.StatusOK)
-			listed := apitest.DecodeBody[struct {
-				Rows, Items []documents.MyReviewRead
-				Total       int
-			}](t, response)
-			var ids []string
-			rows := append(listed.Rows, listed.Items...)
-			for _, row := range rows {
-				ids = append(ids, row.ID)
-			}
-			if !slices.Equal(ids, want.ids) || listed.Total != len(want.ids) {
-				t.Errorf("%s as %s: reviews %v of %d, want %v", path, want.login, ids, listed.Total, want.ids)
-			}
-			at := slices.Index(ids, want.ids[0])
-			if at < 0 {
-				t.Fatalf("%s as %s leaves out the approval of SEEN's document: %s", path, want.login, response.Body.String())
-			}
-			approval := rows[at]
-			if approval.Root != want.root || !reflect.DeepEqual(approval.ParentIssueKey, want.parent) || !reflect.DeepEqual(approval.Actor, want.approver) {
-				t.Errorf("%s as %s: %s, want the approval of SEEN's document with the root %q, the parent %v and the actor %+v",
-					path, want.login, response.Body.String(), want.root, want.parent, want.approver)
-			}
+	const path = "/api/v2/me/reviews"
+	for _, want := range []struct {
+		login, root string
+		ids         []string
+		parent      *string
+		approver    model.Actor
+	}{
+		{apitest.SightOutsider, outsider.issue, []string{outsider.byParent, outsider.seen}, nil,
+			model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}},
+		{apitest.SightControl, f.Hidden.Issue, []string{control.byParent, control.hidden, control.seen}, &f.Hidden.Issue, hiddenArchitect},
+	} {
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, want.login)
+		apitest.RequireTaken(t, path+" as "+want.login, response, http.StatusOK)
+		listed := apitest.DecodeBody[struct {
+			Items []documents.MyReviewRead
+			Total int
+		}](t, response)
+		var ids []string
+		for _, row := range listed.Items {
+			ids = append(ids, row.ID)
+		}
+		if !slices.Equal(ids, want.ids) || listed.Total != len(want.ids) {
+			t.Errorf("%s as %s: reviews %v of %d, want %v", path, want.login, ids, listed.Total, want.ids)
+		}
+		at := slices.Index(ids, want.ids[0])
+		if at < 0 {
+			t.Fatalf("%s as %s leaves out the approval of SEEN's document: %s", path, want.login, response.Body.String())
+		}
+		approval := listed.Items[at]
+		if approval.Root != want.root || !reflect.DeepEqual(approval.ParentIssueKey, want.parent) || !reflect.DeepEqual(approval.Actor, want.approver) {
+			t.Errorf("%s as %s: %s, want the approval of SEEN's document with the root %q, the parent %v and the actor %+v",
+				path, want.login, response.Body.String(), want.root, want.parent, want.approver)
 		}
 	}
 }
@@ -970,7 +968,7 @@ func TestTheRootOfAPersonsOwnAnswersAndReviewsStopsAtAnIssueTheyMayNotRead(t *te
 		{"the owner, under the private top", owner, hiddenTop, map[string]string{second: hiddenTop, third: hiddenTop}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, target := range []string{"/api/v2/me/answers", "/api/v1/me/answers", "/api/v1/me/reviews", "/api/v2/me/reviews"} {
+			for _, target := range []string{"/api/v2/me/answers", "/api/v1/me/answers", "/api/v2/me/reviews"} {
 				if tc.root != "" {
 					target += "?root=" + tc.root
 				}
