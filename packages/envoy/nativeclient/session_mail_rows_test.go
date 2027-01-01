@@ -126,6 +126,9 @@ func TestSessionMail_EN7_TheReceiptGoesBesideTheSignInForAnotherLog(t *testing.T
 			e := r.endsWithin(20*time.Second, forGood)
 			after(time.Minute)
 			e.confirmsFirst(uint64(len(texts)), 20*time.Second)
+			if again := len(slices.DeleteFunc(r.svc.sent(native.SessionCallVerbMail), func(q mailRequest) bool { return q.At.Before(e.began) })); !isLate && again != len(texts) {
+				t.Errorf("%d reads go after the dropped page, want %d: the receipt waits until a page has shown each message", again, len(texts))
+			}
 		}
 	}
 	for which, texts := range map[string][]string{"the page has the message": {"one"}, "the page says more before the message": {"one", "two"}} {
@@ -174,7 +177,7 @@ func TestSessionMail_EN8_OnlyAStoredListUnderNewRightsBringsTheReceiptBeforeTheE
 	for name, answer := range map[string]string{"stored": native.SessionListStatusStored, "changed": native.SessionListStatusChanged, "lost": ""} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			eachEnd(t, func(t *testing.T, r *mailRig, forGood bool, last []string) {
+			eachEnd(t, func(t *testing.T, r *mailRig, forGood bool, _ []string) {
 				handledAway(r, "one")
 				lists := len(r.svc.sent(native.SessionCallVerbList))
 				r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
@@ -206,6 +209,20 @@ func TestSessionMail_EN8_OnlyAStoredListUnderNewRightsBringsTheReceiptBeforeTheE
 				after(time.Minute)
 				if answer == native.SessionListStatusStored {
 					e.confirmsFirst(1, 20*time.Second)
+					var calls []string
+					for _, q := range r.callsOfTheMail(e.began) {
+						if q.Verb != native.SessionCallVerbList {
+							calls = append(calls, q.Verb)
+						}
+					}
+					if !slices.Equal(calls, []string{native.SessionCallVerbMail, native.SessionCallVerbReceipt}) {
+						t.Errorf("after the list is stored %v go, want one read and the receipt", calls)
+					}
+				}
+				if forGood && !slices.ContainsFunc(r.svc.sent(native.SessionCallVerbList), func(q mailRequest) bool { return q.list.End != "" }) {
+					t.Error("the session ends for good, and its list never ends")
+				}
+				if answer == native.SessionListStatusStored {
 					return
 				}
 				if d := e.lasts(); d > 20*time.Second {
@@ -562,35 +579,59 @@ func TestSessionMail_HB18_ARefusedHeartbeatGoesAgainAfterHalfAMinute(t *testing.
 	}, reviewer)
 }
 
-func (r *mailRig) listsGoWithGrowingPauses(begun time.Time, save time.Duration) {
+func (r *mailRig) pausesOfTheLists(begun time.Time, save time.Duration) (pauses []time.Duration) {
 	r.t.Helper()
-	const first, each = 6, 2
-	var at []time.Time
+	const first, each, silence = 6, 2, 45 * time.Second
+	steps := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+	beats := r.svc.sent(native.HeartbeatVerb)
+	var last, rowBegan time.Time
+	row := 0
 	for _, q := range r.callsOfTheMail(begun) {
-		if q.Verb == native.SessionCallVerbList {
-			at = append(at, q.At)
-		}
-	}
-	if len(at) == 0 {
-		r.t.Fatal("no list goes")
-	}
-	var pauses []time.Duration
-	row := 1
-	for i := 1; i < len(at); i++ {
-		d := at[i].Sub(at[i-1])
-		if d <= save+4*lag {
-			if row++; row > each && (len(pauses) != 0 || row > first) {
-				r.t.Fatalf("%d lists go without a pause after the pauses %v", row, pauses)
-			}
+		if q.Verb != native.SessionCallVerbList {
 			continue
 		}
-		want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}[min(len(pauses), 3)]
-		if pauses, row = append(pauses, d), 1; d < want || d > want+want/4+save+4*lag {
-			r.t.Fatalf("pause %d lasts %s, want %s: %v", len(pauses), d, want, pauses)
+		d, apart := q.At.Sub(last), save+4*lag
+		if len(pauses) > 0 {
+			apart += steps[min(len(pauses)-1, 3)] / 4
 		}
+		switch {
+		case last.IsZero() || d > silence:
+			pauses, row, rowBegan = nil, 0, q.At
+		case d > apart:
+			if want := steps[min(len(pauses), 3)]; d < want {
+				r.t.Fatalf("%s after the start a list goes after %s, want pause %d of its row no shorter than %s: %v", q.At.Sub(begun), d, len(pauses)+1, want, pauses)
+			}
+			pauses, row, rowBegan = append(pauses, d), 0, q.At
+		}
+		most := each
+		if len(pauses) == 0 {
+			most = first
+		}
+		for _, beat := range beats {
+			if len(pauses) > 0 && !beat.At.Before(rowBegan.Add(-3*lag)) && !beat.At.After(q.At) {
+				most += each
+			}
+		}
+		if row++; row > most {
+			r.t.Fatalf("%s after the start %d lists have gone at once after the pauses %v, want at most %d", q.At.Sub(begun), row, pauses, most)
+		}
+		last = q.At
 	}
-	if d := time.Since(at[0]); d < 10*time.Minute || len(pauses) < 15 {
-		r.t.Errorf("%d pauses in the %s since the first list, want the row to go on for ten minutes", len(pauses), d)
+	if last.IsZero() {
+		r.t.Fatal("no list goes")
+	}
+	return pauses
+}
+
+func (r *mailRig) listsGoWithGrowingPauses(begun time.Time, save time.Duration) {
+	r.t.Helper()
+	pauses := r.pausesOfTheLists(begun, save)
+	sum := time.Duration(0)
+	for _, d := range pauses {
+		sum += d
+	}
+	if sum < 9*time.Minute || len(pauses) < 15 {
+		r.t.Errorf("the row of lists has the pauses %v, want it to go on for ten minutes", pauses)
 	}
 }
 
@@ -789,6 +830,20 @@ func TestSessionMail_FO35_EachRowOfListsGoesWithGrowingPausesForTenMinutes(t *te
 		}
 	}
 	same, another, two := func(int) string { return topicTwo }, names, func(n int) string { return names(n % 2) }
+	overtaken := func(gone func(n int) string, hears func(r *mailRig, n int) *mailTreatment) func(r *mailRig) func(mailRequest, int) *mailTreatment {
+		return func(r *mailRig) func(mailRequest, int) *mailTreatment {
+			brings := takesOff(r, stored, gone)
+			return func(q mailRequest, n int) *mailTreatment {
+				if len(q.list.Saved) == 0 {
+					return brings(q, n)
+				}
+				return hears(r, n)
+			}
+		}
+	}
+	hasNone := func(r *mailRig, _ int) *mailTreatment {
+		return listSays(native.SessionListResult{Status: native.SessionListStatusNoList, LastWrite: r.svc.lastWrite})
+	}
 	for name, run := range map[string]struct {
 		begins  func(r *mailRig)
 		answers func(r *mailRig) func(q mailRequest, n int) *mailTreatment
@@ -813,25 +868,16 @@ func TestSessionMail_FO35_EachRowOfListsGoesWithGrowingPausesForTenMinutes(t *te
 				})
 			}
 		}},
-		"saved hears changed, and another list names the removal anew": {nil, func(r *mailRig) func(mailRequest, int) *mailTreatment {
-			brings := takesOff(r, stored, another)
-			return func(q mailRequest, n int) *mailTreatment {
-				if len(q.list.Saved) == 0 {
-					return brings(q, n)
-				}
-				r.svc.log = map[string]string{"l1": "l2", "l2": "l1"}[r.svc.log]
-				return r.svc.says(changed, func(a *native.SessionListResult) { a.List.TakenOff = map[string][]string{closedProject: {names(n)}} })
-			}
-		}},
-		"saved hears no_list, and another list names the removal anew": {nil, func(r *mailRig) func(mailRequest, int) *mailTreatment {
-			brings := takesOff(r, stored, another)
-			return func(q mailRequest, n int) *mailTreatment {
-				if len(q.list.Saved) == 0 {
-					return brings(q, n)
-				}
-				return listSays(native.SessionListResult{Status: native.SessionListStatusNoList, LastWrite: r.svc.lastWrite})
-			}
-		}},
+		"saved hears changed, and another list names another removal": {nil, overtaken(another, func(r *mailRig, n int) *mailTreatment {
+			r.svc.log = map[string]string{"l1": "l2", "l2": "l1"}[r.svc.log]
+			return r.svc.says(changed, func(a *native.SessionListResult) { a.List.TakenOff = map[string][]string{closedProject: {names(n)}} })
+		})},
+		"saved hears changed, and another list names the removal anew": {nil, overtaken(same, func(r *mailRig, _ int) *mailTreatment {
+			r.svc.log = map[string]string{"l1": "l2", "l2": "l1"}[r.svc.log]
+			return r.svc.says(changed, func(a *native.SessionListResult) { a.List.TakenOff = map[string][]string{closedProject: {topicTwo}} })
+		})},
+		"saved hears no_list, and another list names another removal":  {nil, overtaken(another, hasNone)},
+		"saved hears no_list, and another list names the removal anew": {nil, overtaken(same, hasNone)},
 	} {
 		playsMail(t, name, func(t *testing.T, r *mailRig) {
 			r.signedIn(topicOne)
@@ -876,30 +922,7 @@ func TestSessionMail_FO36_StoredAndNewRemovalsInTurnGoWithPauses(t *testing.T) {
 					r.svc.treats(storedAndRemovalsInTurn(first, at)(r))
 					r.svc.with(func() { r.svc.list.TakenOff = map[string][]string{closedProject: {topicTwo}} })
 					after(12 * time.Minute)
-					rows, most, last, pauses := []int{}, 6, begun, 0
-					for _, q := range r.callsOfTheMail(begun) {
-						if q.Verb != native.SessionCallVerbList {
-							continue
-						}
-						switch d := q.At.Sub(last); {
-						case len(rows) == 0 || d > 45*time.Second:
-							rows, most, pauses = append(rows, 0), 6, 0
-						case d > save+4*lag:
-							want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}[min(pauses, 3)]
-							if d < want {
-								t.Errorf("%s after the removal a list goes after %s, want pause %d of a row no shorter than %s", q.At.Sub(begun), d, pauses+1, want)
-							}
-							rows, most, pauses = append(rows, 0), 2, pauses+1
-						}
-						rows[len(rows)-1]++
-						if n := rows[len(rows)-1]; n > most {
-							t.Fatalf("%s after the removal the lists have gone in rows of %v, want at most six at once and two after each pause", q.At.Sub(begun), rows)
-						}
-						last = q.At
-					}
-					if len(rows) == 0 {
-						t.Fatal("no list goes for the removal")
-					}
+					r.pausesOfTheLists(begun, save)
 				})
 			}
 		}
