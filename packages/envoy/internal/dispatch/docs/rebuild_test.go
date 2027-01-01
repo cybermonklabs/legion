@@ -656,7 +656,7 @@ func TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads(t *testing.
 		giveUp func(ctx context.Context, service *Service, standing roomowner.Standing)
 	}{
 		{"to another process's question", func(ctx context.Context, service *Service, standing roomowner.Standing) {
-			service.Queried(ctx, roombus.Query{ID: "asked during the read", Room: standing.Room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: standing.Fence})
+			service.Queried(ctx, roombus.Query{ID: "asked during the read", Room: standing.Room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: standing.Fence}, func(roombus.Answer) {})
 		}},
 		{"at the end of a compaction", func(_ context.Context, service *Service, standing roomowner.Standing) {
 			service.persistence.pgVersioned().giveUpUnlessOpen(service.store.Pool, standing.Room)

@@ -400,6 +400,14 @@ _PARTS = {
         ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
+    "kept_document_test": _part(
+        ["kept_document"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_documents_stop_test": _part(
+        ["kept_documents_stop"],
+        check = _SKIPS_CHECK,
+    ),
     "kept_items_test": _part(
         ["kept_items"],
         check = _SKIPS_CHECK,

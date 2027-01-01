@@ -115,11 +115,13 @@ func (r receiver) AwarenessHeard(_ context.Context, room string, body []byte) {
 	}
 }
 
-func (r receiver) Queried(ctx context.Context, query roombus.Query) (roombus.Answer, bool) {
+func (r receiver) Queried(ctx context.Context, query roombus.Query, answer func(roombus.Answer)) {
 	if r.queried == nil {
-		return roombus.Answer{}, false
+		return
 	}
-	return r.queried(ctx, query)
+	if queried, answers := r.queried(ctx, query); answers {
+		answer(queried)
+	}
 }
 
 func (r receiver) QueryRefused(query roombus.Query) {
