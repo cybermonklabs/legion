@@ -43,6 +43,7 @@ go_test(
     name = "policy_test",
     size = "small",  # keep
     srcs = [
+        "checkvalue_park_test.go",
         "checkvalue_test.go",
         "configuration_test.go",
         "confirmed_version_test.go",
@@ -125,6 +126,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",

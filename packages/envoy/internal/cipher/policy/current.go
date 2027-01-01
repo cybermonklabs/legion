@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,8 +36,13 @@ import (
 // under that type (readValues), so a value no mint could use is refused
 // (ReasonValueMalformed) from the load that first lists it, at pod start too, rather than at the
 // first mint an agent needed. A secret of no type is never read, and a load that lists what the
-// one before listed reads no value. The value is decoded and dropped: it is never logged, counted
-// by value or kept.
+// one before listed reads no value. A value that decodes is checked against its upstream where the
+// loader checks values (Loader.CheckValue), and one whose check failed is read and checked again
+// by the next load or reread, until appCheckFailures checks in a row of one github-app-kms App and
+// Cloud KMS key version have failed: that check is then parked (ValueCheckParkedMessage), and a
+// load or reread that reads such a value still reads it and checks it at most once each
+// parkedCheckEvery (mayCheck), and Activate once more before the process serves. The value is
+// decoded and dropped: it is never logged, counted by value or kept.
 type Current struct {
 	loader Loader
 	set    atomic.Pointer[Set]
@@ -67,6 +73,13 @@ type Current struct {
 	now                 func() time.Time
 	descriptor          []byte
 	configurationDigest string
+	// checksMu guards checks, which a value read consults and records without the writer lock
+	// (mayCheck, checked).
+	checksMu sync.Mutex
+	// checks is, for each App and Cloud KMS key version a github-app-kms value names whose check
+	// (Loader.CheckValue) has run since its last check that passed or that GitHub refused, the run
+	// of its checks (appCheckRun). It lives as long as the process: a restart starts with none.
+	checks map[appCheck]*appCheckRun
 	// staged is set while this process has yet to activate its profile generation (Activate):
 	// set then holds a placeholder of no secret and no committed revision, which every fenced
 	// operation refuses, while base holds the prepared load, published by no commit, and every
@@ -137,6 +150,66 @@ type valueOutcome struct {
 	version string
 }
 
+// appCheck is what the loader's check of a github-app-kms value asks GitHub about
+// (Loader.CheckValue): the App the value names and the Cloud KMS key version that signs its JSON
+// Web Token, as secrets.ParseValue reads them.
+type appCheck struct{ app, keyVersion string }
+
+// appCheckRun is what Current knows of the checks of one appCheck since its last check that passed
+// or that GitHub refused: how many failed in a row (failed), the secrets whose own check of it
+// failed (names), and parkedAt, the moment the run reached appCheckFailures, zero until then.
+// triedAt is when its latest check began, and version the Version of the set Current published
+// then.
+type appCheckRun struct {
+	failed   int
+	names    map[string]bool
+	parkedAt time.Time
+	triedAt  time.Time
+	version  string
+}
+
+const (
+	// appCheckFailures is how many checks in a row of one App and Cloud KMS key version may fail
+	// before Current parks that check (mayCheck, ValueCheckParkedMessage).
+	appCheckFailures = 3
+	// parkedCheckEvery is the least time from one check of a parked App and key version to the
+	// next, but for Activate's re-check (recheckParked).
+	parkedCheckEvery = time.Hour
+	// parkedCheckHourly is how long after the park any load or reread that reads the value checks
+	// it, once parkedCheckEvery has passed since its last check.
+	parkedCheckHourly = 24 * time.Hour
+)
+
+// ValueCheckParkedMessage is the line Current writes, at WARN, when the loader's check of a
+// github-app-kms value (Loader.CheckValue) has failed appCheckFailures times in a row for one App
+// and Cloud KMS key version, and Current parks that check (mayCheck): name is the whole name in the
+// store of the secret whose check failed last, app and kms_key_version what its value names, error
+// that check's failure, next_try the moment from which the first load or reread that reads the
+// value checks it again, and hourly_until the end of the parkedCheckHourly in which any load or
+// reread checks it, once each parkedCheckEvery. After that a staged broker's own load, a load of
+// another policy version or a reread of such a secret checks it, still once each
+// parkedCheckEvery at most, and Activate checks it once before the process serves. A park writes
+// one line: a try that fails after it writes none, and a check that passes or that GitHub refuses
+// ends the park.
+const ValueCheckParkedMessage = "broker: the check of the App a github-app-kms secret names failed 3 times in a row, so it is parked: tried at most once an hour, by any load or reread from next_try until hourly_until, then by a staged broker's load, a load of another policy version or a reread of the secret, and by activation"
+
+// errCheckParked is what a value read comes to when the check of the App and key version its
+// github-app-kms value names is parked and no try is due (mayCheck), so no check ran: readValues
+// records it as a read that failed, which writes no line where that secret's reads were failing
+// already, and it counts as no check.
+var errCheckParked = fmt.Errorf("the check of the GitHub App and Cloud KMS key version this value names failed %d times in a row and is parked, and no try of it is due", appCheckFailures)
+
+// readCause is what made a value read (readValues), which a parked check's try is due by
+// (mayCheck).
+type readCause struct {
+	// reread is the name of the stored secret a reread (RefreshOne, RefreshUnserved) reads, and ""
+	// for a load: a reload, a staged broker's load or a catch-up.
+	reread string
+	// activation is, for Activate's re-check (recheckParked), each parked App and key version it
+	// has checked, so it checks each once; it is nil for every other read.
+	activation map[appCheck]bool
+}
+
 // NewCurrent loads the policy once, failing when that load fails, reads and decodes the value of
 // each type secret it serves (readValues), on ctx like the load, so a value the decoder refuses
 // is refused before NewCurrent answers and so before the first request, and then reloads it
@@ -149,9 +222,10 @@ type valueOutcome struct {
 // for each interval. A reload that fails once ctx has ended, the broker shutting down, is no
 // failed load and writes nothing. A first load whose commit of this process's profile generation
 // waits (policyrev.ErrActivationWaiting), with a Loader.Activation to wait on, leaves the Current
-// staged instead: it publishes nothing of that load, reads no value and does not reload until
-// Activate has committed or adopted a head of its generation, which the caller runs once the rest
-// of its start has succeeded.
+// staged instead: it publishes nothing of that load, and it does not reload until Activate has
+// committed or adopted a head of its generation, which the caller runs once the rest of its start
+// has succeeded. It reads the values that load lists as any load does (readValues), recording
+// what they come to and publishing none of it.
 func NewCurrent(ctx context.Context, loader Loader, every time.Duration) (*Current, error) {
 	return NewCurrentOn(ctx, loader, every, clock.Real())
 }
@@ -164,7 +238,8 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	if clk == nil {
 		clk = clock.Real()
 	}
-	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now, every: every, clk: clk, activated: make(chan struct{})}
+	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, checks: map[appCheck]*appCheckRun{},
+		now: clk.Now, every: every, clk: clk, activated: make(chan struct{})}
 	if loader.Revisions != nil {
 		var err error
 		c.descriptor, c.configurationDigest, err = loader.Configuration.Descriptor()
@@ -271,10 +346,14 @@ func (c *Current) Activated() <-chan struct{} { return c.activated }
 // with no read of the secret store, since every address had a process ready for that snapshot
 // before the head moved. A head that moved otherwise (a revision of the old generation, or a
 // snapshot of another listing), and a load that turns PrepareEvery old, also before its offer was
-// recorded, make it prepare again (prepareAgain) and offer the new candidate. Then it starts the
-// reload on ctx, the serving context. until is the process's signal: once it ends, nothing more is
-// offered, the wait and any load end with it, and Activate answers ErrActivationStopped. A Current
-// with no Loader.Activation activates nothing and is never staged.
+// recorded, make it prepare again (prepareAgain) and offer the new candidate. Once it has published
+// the head, by either road, and before it answers, it checks each parked App and key version once
+// more (recheckParked), so a staged process whose checks parked serves a value checked at its
+// activation. Then it starts the reload on ctx, the serving context. until is the process's
+// signal: once it ends, nothing more is offered, the wait and any load end with it, and Activate
+// answers ErrActivationStopped; a re-check it ends records nothing, and Activate answers as having
+// activated, since it has published the head. A Current with no Loader.Activation activates
+// nothing and is never staged.
 func (c *Current) Activate(ctx, until context.Context) error {
 	if c.loader.Activation == nil {
 		return nil
@@ -296,6 +375,7 @@ func (c *Current) Activate(ctx, until context.Context) error {
 		return stopped(c.loader.Activation.Announce(active, c.candidacy(head.SnapshotDigest, head.Revision)))
 	}
 	activated := func() error {
+		c.recheckParked(active)
 		close(c.activated)
 		c.reloadEvery(ctx)
 		return nil
@@ -543,15 +623,17 @@ func (c *Current) unlock() { <-c.mu }
 // since the full listing may not show the change yet. recent anchors a name a reread settled, and
 // one an earlier reload's own re-describe caught a change to. Any failed metadata read fails the
 // refresh. Then it reads the value of each type secret the load lists at a version or type
-// this pod has not decoded (readValues), on ctx, and makes live what those decodes leave; a value
-// read that fails fails no refresh. No caller waits on a reload's value reads, so it records the
-// ones it finished however ctx ends, waiting for the writer lock on ctx without its cancellation:
-// a reload whose ctx ends during them - the background reload's interval passing, or the broker
-// shutting down - fails no refresh either, and the read ctx cut short, and the reads after it,
-// are made again at the next load. A staged Current's Refresh, before Activate offers its
-// candidate, prepares a new candidate instead of publishing (the boot's catch-up after its LISTEN,
-// so the candidate it offers holds what peers announced before it listened); once the offer has
-// begun it refuses, since only Activate, having withdrawn the offer, replaces the candidate.
+// this pod has not decoded (readValues), on ctx, and makes live what those decodes leave; a
+// github-app-kms value whose App check is parked it reads, and checks only where a try is due
+// (mayCheck). A value read that fails fails no refresh. No caller waits on a reload's value reads,
+// so it records the ones it finished however ctx ends, waiting for the writer lock on ctx without
+// its cancellation: a reload whose ctx ends during them - the background reload's interval
+// passing, or the broker shutting down - fails no refresh either, and the read ctx cut short, and
+// the reads after it, are made again at the next load. A staged Current's Refresh, before Activate
+// offers its candidate, prepares a new candidate instead of publishing (the boot's catch-up after
+// its LISTEN, so the candidate it offers holds what peers announced before it listened); once the
+// offer has begun it refuses, since only Activate, having withdrawn the offer, replaces the
+// candidate.
 func (c *Current) Refresh(ctx context.Context) error {
 	if c.Staged() && c.offered.Load() {
 		return errStaged
@@ -569,7 +651,7 @@ func (c *Current) load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first, nil)
+	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first, nil, readCause{})
 	return nil
 }
 
@@ -791,7 +873,7 @@ func (c *Current) CatchUp(ctx context.Context) error {
 	default:
 		return fmt.Errorf("%w: its catch-up load: %w", ErrPolicyStale, err)
 	}
-	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first, nil)
+	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first, nil, readCause{})
 	return nil
 }
 
@@ -1029,15 +1111,16 @@ func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.
 	return lk, nil
 }
 
-// rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
-// reread's Lookup once both are recorded; its error where the reread merged nothing; and
-// ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
+// rereadAndRead is reread of name and the value read it calls for (readValues), on ctx, that read
+// being a reread of name to a parked check of its value (mayCheck): the reread's Lookup once both
+// are recorded; its error where the reread merged nothing; and ErrValueUnchecked wrapping ctx's
+// error where the reread merged and the value read was cut.
 func (c *Current) rereadAndRead(ctx context.Context, name string, opts secretstore.ReadOptions, budget *atomic.Bool) (Lookup, error) {
 	lk, reads, err := c.reread(ctx, name, opts, budget)
 	if err != nil {
 		return Lookup{}, err
 	}
-	if err := c.readValues(ctx, ctx, reads, false, &lk); err != nil {
+	if err := c.readValues(ctx, ctx, reads, false, &lk, readCause{reread: name}); err != nil {
 		return Lookup{}, fmt.Errorf("%w: %w", ErrValueUnchecked, err)
 	}
 	return lk, nil
@@ -1372,8 +1455,10 @@ func (c *Current) listOne(name string) (valueRead, bool) {
 
 // readValues reads each value reads names through the loader's store (Store.Read, counted as
 // read=value), on ctx, and decodes it under its type (DecodeValue), dropping the value at
-// once; the reads are made without the writer lock. A read that fails once ctx has ended stops
-// them: it and the reads after it record nothing, and the next load or reread makes them again.
+// once; the reads are made without the writer lock, and cause is the load, reread or re-check that
+// made them, which a parked check's try is due by (mayCheck). A read that fails once ctx has ended
+// stops them: it and the reads after it record nothing, and the next load or reread makes them
+// again.
 // It then takes the writer lock for as long as wait lives (lock) to record the reads it finished.
 // Refresh waits on ctx without its cancellation, so a reload records what it read however ctx
 // ends; RefreshOne waits on ctx itself, as the reread before it did and as RefuseValue does, so a
@@ -1394,13 +1479,15 @@ func (c *Current) listOne(name string) (valueRead, bool) {
 //     publish writes as one ServableMessage line;
 //   - the read fails (a permission, a timeout, the store's own failure), or the loader's check
 //     fails for any other reason than the stored value or the binding (an upstream that refused or
-//     did not answer): nothing is decoded, and the secret keeps the state it had, but for a refusal of
-//     another version than the one read, which ends, since a new version was listed. The first
-//     failure of a run writes ValueReadFailedMessage, and the read that succeeds after it
-//     ValueReadRecoveredMessage. A failure recorded after a read of the same key succeeded - a
-//     reload and a reread that read it at once - is stale and records nothing: that key is
-//     decoded, so no later read would come to end the failure it would start.
-func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool, reread *Lookup) error {
+//     did not answer), or the check of the App and key version a github-app-kms value names is
+//     parked and no try of it is due, so no check runs (mayCheck, errCheckParked): nothing is
+//     decoded, and the secret keeps the state it had, but for a refusal of another version than
+//     the one read, which ends, since a new version was listed. The first failure of a run writes
+//     ValueReadFailedMessage, and the read that succeeds after it ValueReadRecoveredMessage. A
+//     failure recorded after a read of the same key succeeded - a reload and a reread that read it
+//     at once - is stale and records nothing: that key is decoded, so no later read would come to
+//     end the failure it would start.
+func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool, reread *Lookup, cause readCause) error {
 	if len(reads) == 0 {
 		return nil
 	}
@@ -1420,7 +1507,7 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		case err != nil:
 			outcome.err = err
 		default:
-			outcome.refused, outcome.why, outcome.err = c.decode(ctx, read, value)
+			outcome.refused, outcome.why, outcome.err = c.decode(ctx, read, value, cause)
 		}
 		if outcome.err != nil && ctx.Err() != nil {
 			cut = ctx.Err()
@@ -1481,11 +1568,14 @@ func (c *Current) readValue(ctx context.Context, read valueRead) (value, version
 	return value, "", err
 }
 
-// decode decodes value, read for read, under its type (DecodeValue), and checks a value that
-// decodes against its upstream where the loader checks values (Loader.CheckValue): whether the
-// value is refused, and why; or else the check's failure for any cause but the stored value or the
-// deployment's binding, which readValues records as a read that failed.
-func (c *Current) decode(ctx context.Context, read valueRead, value string) (refused bool, why string, err error) {
+// decode decodes value, read for read by cause, under its type (DecodeValue), and checks a value
+// that decodes against its upstream where the loader checks values (Loader.CheckValue): whether
+// the value is refused, and why; or else the check's failure for any cause but the stored value or
+// the deployment's binding, which readValues records as a read that failed. A github-app-kms value
+// whose App and key version's check is parked is checked only where mayCheck finds a try due, and
+// otherwise decode asks nothing and answers errCheckParked; each check of one it records
+// (checked).
+func (c *Current) decode(ctx context.Context, read valueRead, value string, cause readCause) (refused bool, why string, err error) {
 	if err := DecodeValue(read.key.secretType, value); err != nil {
 		return true, err.Error(), nil
 	}
@@ -1493,7 +1583,15 @@ func (c *Current) decode(ctx context.Context, read valueRead, value string) (ref
 		return false, "", nil
 	}
 	spend, _ := TrimLineEnding(value)
-	switch err := c.loader.CheckValue(ctx, read.name, read.key.secretType, spend); {
+	check, capped := appCheckOf(read.key.secretType, spend)
+	if capped && !c.mayCheck(check, read.name, cause) {
+		return false, "", errCheckParked
+	}
+	err = c.loader.CheckValue(ctx, read.name, read.key.secretType, spend)
+	if capped {
+		c.checked(check, read.name, err, ctx.Err() != nil)
+	}
+	switch {
 	case err == nil:
 		return false, "", nil
 	case errors.Is(err, secrets.ErrMintStoredValue), errors.Is(err, secrets.ErrMintNotBound):
@@ -1501,6 +1599,113 @@ func (c *Current) decode(ctx context.Context, read valueRead, value string) (ref
 	default:
 		return false, "", err
 	}
+}
+
+// appCheckOf is the App and Cloud KMS key version a value of secretType names, with true, for a
+// github-app-kms value, whose check asks GitHub; the check of a value of any other type runs at
+// each read that needs it, as it asks GitHub nothing.
+func appCheckOf(secretType, value string) (appCheck, bool) {
+	if secretType != TypeGitHubAppKMS {
+		return appCheck{}, false
+	}
+	parsed, err := secrets.ParseValue(secretType, value)
+	if err != nil {
+		return appCheck{}, false
+	}
+	return appCheck{app: parsed.GitHubAppKMS.AppID, keyVersion: parsed.GitHubAppKMS.KeyVersion}, true
+}
+
+// mayCheck reports whether the check of the App and key version check holds, for the secret name
+// whose value a read by cause found, runs now, and records the moment and the published set's
+// Version when it does. A check whose run has not parked runs, and so does the first of a secret
+// whose own check of it has not failed, since only its check refuses a secret the deployment does
+// not bind (secrets.ErrMintNotBound). Otherwise the check is parked and runs at most once each
+// parkedCheckEvery: at the first load or reread within parkedCheckHourly of the park, and after
+// that at a staged broker's load, a load whose published Version differs from the one at its last
+// check, or a reread of name; and at Activate's re-check once, whenever its last check ran.
+func (c *Current) mayCheck(check appCheck, name string, cause readCause) bool {
+	now, version := c.now(), c.Get().Version
+	c.checksMu.Lock()
+	defer c.checksMu.Unlock()
+	run := c.checks[check]
+	if run == nil {
+		run = &appCheckRun{names: map[string]bool{}}
+		c.checks[check] = run
+	}
+	if !run.parkedAt.IsZero() && run.names[name] {
+		switch {
+		case cause.activation != nil:
+			if cause.activation[check] {
+				return false
+			}
+			cause.activation[check] = true
+		case now.Sub(run.triedAt) < parkedCheckEvery:
+			return false
+		case now.Sub(run.parkedAt) > parkedCheckHourly && !c.staged.Load() && cause.reread != name && version == run.version:
+			return false
+		}
+	}
+	run.triedAt, run.version = now, version
+	return true
+}
+
+// checked records what a check of the App and key version check holds, which mayCheck let run for
+// the secret name, came to: one that passes, or that GitHub refuses (secrets.ErrMintStoredValue),
+// ends the run; one that refuses the secret's binding (secrets.ErrMintNotBound) asked GitHub
+// nothing and leaves it; one its context cut short records nothing, as readValues records nothing
+// of it; and any other failure is one more of the run, which parks at its appCheckFailures-th and
+// writes ValueCheckParkedMessage.
+func (c *Current) checked(check appCheck, name string, err error, cut bool) {
+	c.checksMu.Lock()
+	defer c.checksMu.Unlock()
+	switch {
+	case err == nil, errors.Is(err, secrets.ErrMintStoredValue):
+		delete(c.checks, check)
+		return
+	case cut, errors.Is(err, secrets.ErrMintNotBound):
+		return
+	}
+	run := c.checks[check]
+	if run == nil {
+		run = &appCheckRun{names: map[string]bool{}, triedAt: c.now()}
+		c.checks[check] = run
+	}
+	run.failed++
+	run.names[name] = true
+	if run.failed < appCheckFailures || !run.parkedAt.IsZero() {
+		return
+	}
+	run.parkedAt = c.now()
+	slog.Warn(ValueCheckParkedMessage, "name", c.storeID(name), "app", check.app, "kms_key_version", check.keyVersion, "error", err,
+		"next_try", run.triedAt.Add(parkedCheckEvery), "hourly_until", run.parkedAt.Add(parkedCheckHourly))
+}
+
+// recheckParked is Activate's last read before the process serves: it reads the value of each
+// secret whose check of a parked App and key version failed, where this pod has not decoded it,
+// and checks each such App and key version once, whenever its last check ran (readValues,
+// mayCheck), so a staged process whose checks parked serves a value checked at its activation.
+// ctx ending cuts it short, and the reads it cut are made at the next load or reread.
+func (c *Current) recheckParked(ctx context.Context) {
+	c.checksMu.Lock()
+	var names []string
+	for _, run := range c.checks {
+		if !run.parkedAt.IsZero() {
+			names = slices.AppendSeq(names, maps.Keys(run.names))
+		}
+	}
+	c.checksMu.Unlock()
+	if len(names) == 0 || c.lock(ctx) != nil {
+		return
+	}
+	slices.Sort(names)
+	var reads []valueRead
+	for _, name := range slices.Compact(names) {
+		if read, unread := c.listOne(name); unread {
+			reads = append(reads, read)
+		}
+	}
+	c.unlock()
+	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, false, nil, readCause{activation: map[appCheck]bool{}})
 }
 
 // RefuseValue refuses the value of the type secret name at version, read as type, as

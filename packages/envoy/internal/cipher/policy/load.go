@@ -461,8 +461,11 @@ type Loader struct {
 	// GitHub's GET /app answer the App the value names, at the pod's first load and at each new
 	// binding after it. An error wrapping secrets.ErrMintStoredValue or secrets.ErrMintNotBound
 	// refuses the value as a decode does; any other is a read that failed, and the next load or
-	// reread checks again. name is the secret's policy name. Nil checks each value by its decode
-	// alone, as agent-secrets and every Loader a test builds that is not about the check do.
+	// reread checks again, until 3 checks in a row of the App and Cloud KMS key version a
+	// github-app-kms value names have failed: Current then parks that check and runs it at most
+	// once an hour, and at activation (ValueCheckParkedMessage). name is the secret's policy name.
+	// Nil checks each value by its decode alone, as agent-secrets and every Loader a test builds
+	// that is not about the check do.
 	CheckValue func(ctx context.Context, name, secretType, value string) error
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.

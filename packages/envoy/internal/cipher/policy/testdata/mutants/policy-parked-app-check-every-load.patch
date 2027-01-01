@@ -1,0 +1,18 @@
+# policy-parked-app-check-every-load: once the check of the App and Cloud KMS key version a
+# github-app-kms value names has failed 3 times in a row and is parked, it still runs at every load
+# and reread, with no hour between its tries, so a broker whose GitHub check fails asks GET /app at
+# each 5-minute reload as it did with no cap. Applied with patch -p1 from a copy.
+# must fail: TestAFailingKMSAppCheckIsCappedInTheReloadLoop
+
+--- a/packages/envoy/internal/cipher/policy/current.go
++++ b/packages/envoy/internal/cipher/policy/current.go
+@@ -1639,8 +1639,7 @@
+ 				return false
+ 			}
+ 			cause.activation[check] = true
+-		case now.Sub(run.triedAt) < parkedCheckEvery:
+-			return false
++		// MUTANT: a parked check runs at every load and reread, with no hour between its tries.
+ 		case now.Sub(run.parkedAt) > parkedCheckHourly && !c.staged.Load() && cause.reread != name && version == run.version:
+ 			return false
+ 		}
