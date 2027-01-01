@@ -3,7 +3,14 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -758,5 +765,59 @@ func TestTheCheckPrintsTheNamesThePreviousDaemonGivesAtRunTime(t *testing.T) {
 				t.Errorf("output = %q, want it to hold %q", out.String(), tc.want)
 			}
 		})
+	}
+}
+
+// TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds runs runtimeNames on the store
+// package's own Go source, less its tests, and wants among the names it reads each name that a name
+// field of claim_indexes.go gives an index of claims. A change that builds those statements in a way
+// the check cannot read, such as with fmt.Sprintf, then fails here, and not one release later.
+func TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds(t *testing.T) {
+	const store = "../../internal/store"
+	files, err := filepath.Glob(filepath.Join(store, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := map[string]string{}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[daemon+"/internal/store/"+filepath.Base(file)] = string(content)
+	}
+	indexes, err := parser.ParseFile(token.NewFileSet(), "claim_indexes.go", sources[daemon+"/internal/store/claim_indexes.go"], parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse claim_indexes.go of the store, among %d Go files in %s: %v", len(sources), store, err)
+	}
+	var want []string
+	ast.Inspect(indexes, func(node ast.Node) bool {
+		field, ok := node.(*ast.KeyValueExpr)
+		if !ok {
+			return true
+		}
+		if key, ok := field.Key.(*ast.Ident); ok && key.Name == "name" {
+			if value, ok := field.Value.(*ast.BasicLit); ok && value.Kind == token.STRING {
+				name, _ := strconv.Unquote(value.Value)
+				want = append(want, name)
+			}
+		}
+		return true
+	})
+	if len(want) == 0 {
+		t.Fatalf("claim_indexes.go of the store gives no index a name by a name field, so this test reads no name to want")
+	}
+	found, err := daemonStrings(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := runtimeNames(found)
+	for _, name := range want {
+		if !names[name] {
+			t.Errorf("runtimeNames of the store's Go source = %v; want it to hold %s, the name that claim_indexes.go gives an index of claims", slices.Sorted(maps.Keys(names)), name)
+		}
 	}
 }
