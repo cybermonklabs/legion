@@ -72,7 +72,7 @@ def search(word, more):
 WORDS_GOOD = {}
 def ask(name, turns, limits):
     good = 0
-    for how, more in (('with meaning', {}), ('words alone', dict(keywords_only='true'))):
+    for how, more in ((('with meaning', {}),) if opt.get('meaning') != 'no' else ()) + (('words alone', dict(keywords_only='true')),):
         for turn in range(turns):
             code, text, heads = search(ALL[name][0], more); spans = [x.split(':') for x in (heads.get('Z-Spans') or '').split()]; steps = []
             for x in spans:
@@ -82,7 +82,7 @@ def ask(name, turns, limits):
             except ValueError: total = None
             good += code == 200; WORDS_GOOD[name] = (WORDS_GOOD.get(name, 0) if turn else 0) + (code == 200); keep.write(json.dumps(dict(word=name, how=how, turn=turn, limits=limits, code=code, ms=heads.get('Z-Elapsed'), total=total, degraded='"degraded"' in text, spans=heads.get('Z-Spans'))) + '\n'); keep.flush()
             print(f"PROGRAM {name}, {how}, {limits}, time {turn + 1}: {code} in {heads.get('Z-Elapsed')} ms, total {total}{', DEGRADED' if '"degraded"' in text else ''} | " + ', '.join(f'{k} {ms:,.0f} (from {at:,}, connection {conns.index(c) + 1})' for k, c, at, ms in steps), flush=True)
-    return good, 2 * turns
+    return good, turns * (1 if opt.get('meaning') == 'no' else 2)
 begin(True); ask('R', 1, 'its own limits, NOT COUNTED, memory just emptied'); good, of_ = ask('R', 4, 'its own limits'); print(f"CONTROL: the rare word was answered {good} times of {of_} within the limits, and {WORDS_GOOD['R']} of 4 with words alone", flush=True)
 if WORDS_GOOD['R'] < 4: stop('the program with its own limits does not even answer a rare word with words alone: wrong set-up, or the server is not at rest')
 ask('P', 1, 'its own limits'); ask('L', 1, 'its own limits'); end()
