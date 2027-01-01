@@ -2,6 +2,8 @@ import { expect } from "bun:test";
 import type { SessionMailPageGap, SessionPlace } from "@legion/contracts/envoy-native";
 
 export const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
+/** @internal The name of another session. */
+export const sessionNo = (n: number) => `${SESSION.slice(0, -4)}${n.toString(16).padStart(4, "0")}`;
 export const START = 1_800_000_000_000;
 export const HOUR = 3_600_000;
 
