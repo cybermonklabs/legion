@@ -42,8 +42,12 @@ export function hear(
   return rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
 }
 
-export function contended(second = other, topics: readonly string[] = []): Rig {
-  const rig = hear(running(), 2n).answer("list", changed(2n));
+export function contended(
+  second = other,
+  topics: readonly string[] = [],
+  from: Rig = running()
+): Rig {
+  const rig = hear(from, 2n).answer("list", changed(2n));
   signedIn(rig).answer("list", stored(3n));
   saveAll(rig);
   hear(rig.advance(1_000), 4n).answer("list", changed(4n, second, topics));

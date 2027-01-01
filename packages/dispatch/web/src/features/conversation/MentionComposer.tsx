@@ -18,6 +18,7 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -566,6 +567,7 @@ interface MentionComposerProps {
   readonly anchorRefusal?: AnchorRefusal;
   readonly autoFocus?: boolean;
   readonly box: DispatchWritingBox;
+  readonly closeAsk?: Ref<() => void>;
   readonly closed?: boolean;
   readonly docked?: boolean;
   readonly finishing?: boolean;
@@ -607,6 +609,7 @@ export function MentionComposer({
   anchorRefusal,
   autoFocus = false,
   box,
+  closeAsk,
   closed = false,
   docked = false,
   finishing = false,
@@ -961,6 +964,9 @@ export function MentionComposer({
   endTargetNow.current = endTarget;
   const closeOrAskNow = useRef(() => closeOrAsk("escape"));
   closeOrAskNow.current = () => closeOrAsk("escape");
+  const closeOrAskByPress = useRef(() => closeOrAsk());
+  closeOrAskByPress.current = () => closeOrAsk();
+  useImperativeHandle(closeAsk, () => () => closeOrAskByPress.current(), []);
   const appendToField = useAppendToField(field, setBody, previousBody);
   const offerLeft = useFocusHandOff(() => field.current?.textarea());
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);

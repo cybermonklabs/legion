@@ -248,7 +248,7 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 		t.Errorf("a refresh after one new event of TL-1 wrote %d timeline rows, want one", written)
 	}
 	if stored, live := storedAndLive(t, store); stored != live {
-		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh of TL-1's one new event. Only this check reads that refresh's rows: checkTimelineRefreshMark computes TL-1 again before the next part compares them:\nstored %s\n  live %s", stored, live)
+		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh of TL-1's one new event. Only this check compares that refresh's rows with the live views: checkTimelineRefreshMark computes TL-1 again before the next part compares them:\nstored %s\n  live %s", stored, live)
 	}
 	// refreshesFollowTheViews sends TL-2's visit with this same fixture, which keeps TL-1's event:
 	// its send gives the refresh an event it has already stored beside the new one, as the one

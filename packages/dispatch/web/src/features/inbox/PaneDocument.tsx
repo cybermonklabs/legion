@@ -32,7 +32,12 @@ import {
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
-import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import {
+  cancelBlockScroll,
+  scrollBlockToTop,
+  scrollElementToTop,
+  stuckHeadRoom,
+} from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
@@ -74,6 +79,8 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
   return left?.height === right?.height && left?.top === right?.top;
 }
 
+const ANCHORED_COMMENT = "[data-dispatch-thread-slot] [data-inbox-thread-turn]";
+
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
   const spans = content.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`);
   if (spans.length === 0) {
@@ -86,11 +93,15 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
   }
+  const shown = content.querySelector(ANCHORED_COMMENT)?.getBoundingClientRect() ?? { bottom, top };
   const box = column.getBoundingClientRect();
-  if (top < box.top) {
-    moveTheBox(column, -Math.ceil(box.top - top));
-  } else if (bottom > box.bottom) {
-    moveTheBox(column, Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top)));
+  const under = box.top + stuckHeadRoom(column);
+  const by = Math.min(
+    Math.max(Math.ceil(shown.bottom - box.bottom), Math.min(0, Math.floor(top - under))),
+    Math.floor(shown.top - under)
+  );
+  if (by !== 0) {
+    moveTheBox(column, by);
   }
 }
 

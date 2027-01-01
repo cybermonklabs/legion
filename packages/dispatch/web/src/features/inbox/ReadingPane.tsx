@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { hashKey, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -12,8 +12,13 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
-import { api, errorWorthRetry, isReadRefusal } from "../../api/client";
+import {
+  type ComparedRead,
+  comparedTexts,
+  isText,
+  versionsNewestFirst,
+} from "../../api/artifact-version";
+import { errorWorthRetry, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -21,13 +26,12 @@ import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { useDocumentQuoteReply } from "../doc/document-quote";
-import { liveTextQueryOptions } from "../doc/live-text";
+import { liveTextQueryOptions, versionRead } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -345,19 +349,6 @@ function useApprovedMark(
     retry: () => void reviews.refetch(),
     retrying: reviews.isFetching,
   };
-}
-
-function versionRead(artifactId: string, version: number | undefined, enabled: boolean) {
-  return queryOptions({
-    enabled: enabled && version !== undefined,
-    queryFn: () => {
-      if (version === undefined) {
-        throw new Error("A version read needs the version to read.");
-      }
-      return api.getArtifactVersion(artifactId, version);
-    },
-    queryKey: ["artifact", artifactId, "version", version],
-  });
 }
 
 function useNewestRow(listed: InboxRow): InboxRow {
