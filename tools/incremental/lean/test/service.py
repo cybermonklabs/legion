@@ -45,6 +45,11 @@ needs = ["data"]
 name = "Fast"
 precompileModules = true
 srcDir = "quick"
+
+[[lean_lib]]
+name = "Zoo"
+precompileModules = true
+srcDir = "quick"
 """
 # A module that compiles to one thing until a moment of the machine's clock, which stands at TURNS, and to another one after it
 CHANGES = """open Lean Elab Command
@@ -79,6 +84,10 @@ run_cmd do
     "Look/Top.lean": "".join(f"import Look.L3{name}\n" for name in "wxyz") + "def top : Nat := 1\n",
     "Look/After.lean": "import Look.Moment\nimport Look.Later\ndef after : Nat := moment + later + 1\n",
     "Look/Last.lean": "import Look.After\nimport Look.Again\ndef last : Nat := after + again + 1\n",
+    # native code of several modules, imported in another order than that of their names
+    "quick/Zoo/Zebra.lean": "def zebra (n : Nat) : Nat := n + 1\n",
+    "quick/Zoo/Ant.lean": "def ant (n : Nat) : Nat := n + 2\n",
+    "quick/Zoo.lean": "import Zoo.Zebra\nimport Zoo.Ant\n#eval zebra (ant 1)\n",
     # a compile that takes its time, so that something can change meanwhile
     "Look/Slow.lean": 'import Look.D\n#eval (IO.sleep 2000 : IO Unit)\ndef slow : Nat := b + 0\n',
 }
@@ -369,6 +378,10 @@ def main():
         lake = build("lake", "Look.Top")
         wrong = [name for name in files("lake").keys() | files("lazy").keys() if re.search(r"/(L\d\w|Top)\.", name) and files("lake").get(name) != files("lazy").get(name)]
         case("and all sixteen and what imports them have the files of Lake", (brought.returncode, lake.returncode, wrong) == (0, 0, []) and sum("/L" in name for name in files("lazy")) >= 16, (said(brought), said(lake), wrong))
+
+    lake, done = build("lake", "Zoo"), build("ours", "Zoo")
+    found = on_service(done), native(done)
+    case("a module that loads the code of several others: the service had Lake's result", (lake.returncode, done.returncode, found) == (0, 0, ((0, 3), (0, 4))), (said(lake), said(done)))
 
     write("lakefile.toml", LAKEFILE.replace(str(DEPTH), str(DEPTH + 1)))
     done = build("ours")

@@ -164,13 +164,16 @@ struct View<'a> {
     libs: &'a [project::Lib],
     modules: &'a [Module],
     graph: &'a Graph,
+    /// Whether the modules compile on a build service.
+    is_elsewhere: bool,
     /// What [`View::deps`] found of each that was asked. Most modules load the same few libraries.
     known: RefCell<HashMap<Kind, std::result::Result<Vec<Kind>, String>>>,
 }
 
 impl<'a> View<'a> {
     fn of(project: &'a Project, graph: &'a Graph) -> Self {
-        Self { libs: &project.libs, modules: &project.modules, graph, known: RefCell::default() }
+        let is_elsewhere = project.is_elsewhere;
+        Self { libs: &project.libs, modules: &project.modules, graph, is_elsewhere, known: RefCell::default() }
     }
 
     fn lib(&self, node: usize) -> Option<usize> {
@@ -314,6 +317,21 @@ impl<'a> View<'a> {
         }
     }
 
+    /// The name by which a library is met once. On a build service it is the one that it has there, and there those that are loaded
+    /// side by side are in the order of these names (`mkLoadOrder`, `getNeutralLoadPath`).
+    fn key(&self, kind: Kind) -> String {
+        let (name, file, _) = self.file(kind);
+        if self.is_elsewhere { there::library(self.libs, &file) } else { name }
+    }
+
+    /// These in the order in which Lake goes through them.
+    fn in_order(&self, mut libs: Vec<Kind>) -> Vec<Kind> {
+        if self.is_elsewhere {
+            libs.sort_by_cached_key(|kind| self.key(*kind));
+        }
+        libs
+    }
+
     /// What the compile of a module loads, in Lake's order: each library after those it loads with it (`loadOrder`).
     fn plan(&self, node: usize) -> std::result::Result<Vec<Load>, String> {
         let Some(lib) = self.lib(node) else { return Ok(Vec::new()) };
@@ -380,7 +398,7 @@ impl<'a> View<'a> {
     fn loads(&self, libs: Vec<Kind>) -> std::result::Result<Vec<Load>, String> {
         let mut seen: HashSet<String> = HashSet::new();
         let mut order = Vec::new();
-        for kind in libs {
+        for kind in self.in_order(libs) {
             self.order(kind, &mut Vec::new(), &mut seen, &mut order)?;
         }
         let mut loads = Vec::with_capacity(order.len());
@@ -406,7 +424,7 @@ impl<'a> View<'a> {
         seen: &mut HashSet<String>,
         out: &mut Vec<Kind>,
     ) -> std::result::Result<(), String> {
-        let (name, _, _) = self.file(kind);
+        let name = self.key(kind);
         if seen.contains(&name) {
             return Ok(());
         }
@@ -415,7 +433,7 @@ impl<'a> View<'a> {
         }
         path.push(name.clone());
         seen.insert(name);
-        for dep in self.deps(kind)? {
+        for dep in self.in_order(self.deps(kind)?) {
             self.order(dep, path, seen, out)?;
         }
         path.pop();
@@ -1022,7 +1040,8 @@ mod tests {
             let module = |at| Module { lib: chance.below(5), dynlib: format!("M{at}"), ..Module::default() };
             let modules: Vec<Module> = (0..count).map(module).collect();
             let graph = Graph::of((0..count).map(|at| some_node(&mut chance, at)).collect());
-            let view = View { libs: &libs, modules: &modules, graph: &graph, known: RefCell::default() };
+            let is_elsewhere = chance.below(2) == 0;
+            let view = View { libs: &libs, modules: &modules, graph: &graph, is_elsewhere, known: RefCell::default() };
             for (node, plan) in view.plans().into_iter().enumerate() {
                 let walked = view.plan(node);
                 several += usize::from(walked.as_ref().is_ok_and(|loads| loads.len() > 1));
@@ -1050,7 +1069,8 @@ mod tests {
                 lib.native.roots = own.map(|module| format!("M{module}")).collect();
             }
             let graph = Graph::of((0..count).map(|at| some_node(&mut chance, at)).collect());
-            let view = View { libs: &libs, modules: &modules, graph: &graph, known: RefCell::default() };
+            let is_elsewhere = false;
+            let view = View { libs: &libs, modules: &modules, graph: &graph, is_elsewhere, known: RefCell::default() };
             for lib in 0..libs.len() {
                 let mut names = vec![libs[lib].name.as_str()];
                 let mut alone = Vec::new();

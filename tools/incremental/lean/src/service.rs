@@ -257,7 +257,7 @@ impl Service {
         let project = ready.project;
         let source = out.source();
         let (argv, outputs) = self.command(ready, out);
-        let setup = ready.setup_there(|load| there::library(project, &load.file));
+        let setup = ready.setup_there(|load| there::library(&project.libs, &load.file));
         let Ok(text) = std::str::from_utf8(&ready.source) else { return Ok(Err("its source is no UTF-8".to_owned())) };
         let can_run = ready.module.source.metadata().is_ok_and(|there| there.mode() & 0o100 != 0);
         let as_written = ready.module.source_name.trim_start_matches("./");
@@ -276,7 +276,7 @@ impl Service {
         let mut libraries = Vec::new();
         for load in ready.loads() {
             let digest = there::digest(&load.file)?;
-            inputs.push(json!({"rel": there::library(project, &load.file), "digest": digest}));
+            inputs.push(json!({"rel": there::library(&project.libs, &load.file), "digest": digest}));
             libraries.push((digest, load.step.as_str()));
         }
         let (names, files): (Vec<&String>, Vec<PathBuf>) =
@@ -810,7 +810,7 @@ impl Service {
         if ["lib/", "ir/", "native/"].iter().any(|dir| name.starts_with(dir)) {
             let is_own = name.starts_with(&format!("lib/{}/{}.", out.package, out.path)) || name.starts_with(&out.c());
             let is_given = || ready.modules_there().any(|(_, of)| of.files.iter().any(|(given, _)| given == name));
-            let is_loaded = || ready.loads().iter().any(|load| there::library(ready.project, &load.file) == name);
+            let is_loaded = || ready.loads().iter().any(|load| there::library(&ready.project.libs, &load.file) == name);
             if is_own || is_given() || is_loaded() {
                 return Stands::ForItself;
             }

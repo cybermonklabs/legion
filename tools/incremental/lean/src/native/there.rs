@@ -5,7 +5,7 @@
 
 use super::{Input, Made, Step, VERSION, object_files, on, output_of};
 use crate::compile::{THERE, away};
-use crate::project::{Project, sha256};
+use crate::project::{Lib, Project, sha256};
 use incremental::message::{Answer, Asked, Output, Question};
 use incremental::{Error, Result};
 use serde_json::{Value, json};
@@ -50,11 +50,11 @@ pub(crate) fn digest(file: &Path) -> Result<String> {
 }
 
 /// The name there of a shared library (`Lake.remoteModulePluginPath`, `Lake.remoteLibraryPath`).
-pub(crate) fn library(project: &Project, file: &Path) -> String {
-    match project.libs.iter().find(|lib| lib.native.shared_file == file) {
+pub(crate) fn library(libs: &[Lib], file: &Path) -> String {
+    match libs.iter().find(|lib| lib.native.shared_file == file) {
         Some(lib) => format!("native/{}/library/lib{}.so", lib.package_there, lib.native.lib_name),
         None => {
-            let lib = project.libs.iter().find(|lib| file.parent() == Some(&lib.lib_dir));
+            let lib = libs.iter().find(|lib| file.parent() == Some(&lib.lib_dir));
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             format!("native/{}/module/{name}", lib.map_or("", |lib| &lib.package_there))
         }
@@ -85,7 +85,7 @@ pub(crate) fn action(project: &Project, step: &Step) -> Result<Action> {
     };
     Ok(Action {
         kind: if step.made == Made::ModuleLib { "linkShared" } else { "linkSharedLibrary" },
-        name: library(project, &step.output),
+        name: library(&project.libs, &step.output),
         inputs: step.needs.iter().take(step.inputs.len()).map(object).collect::<Result<_>>()?,
         args: lib.link_args.clone(),
     })
