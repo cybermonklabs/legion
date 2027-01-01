@@ -499,13 +499,11 @@ func marksDoNotPileUpBesideAnOlderProcess(t *testing.T, f *fixture, closes bool)
 	})
 	requireNoMarkLeft(t, f)
 	requireHeadCounts(t, f)
-	for _, path := range coveragePaths {
-		data := f.request(t, http.MethodGet, path, nil, http.StatusOK)
-		var got model.SearchCoverage
-		must(t, json.Unmarshal(data, &got))
-		if got.Kinds.Issue.Items != 1 || got.Kinds.Issue.Lacking != 1 {
-			t.Fatalf("%s: issue counts = %+v, want one lacking issue", path, got.Kinds.Issue)
-		}
+	data := f.request(t, http.MethodGet, coveragePath, nil, http.StatusOK)
+	var got model.SearchCoverage
+	must(t, json.Unmarshal(data, &got))
+	if got.Kinds.Issue.Items != 1 || got.Kinds.Issue.Lacking != 1 {
+		t.Fatalf("%s: issue counts = %+v, want one lacking issue", coveragePath, got.Kinds.Issue)
 	}
 	requireItemState(t, f, nil)
 	requireCoverageRoutes(t, f, "")

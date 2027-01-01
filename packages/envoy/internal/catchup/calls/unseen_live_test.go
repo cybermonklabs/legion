@@ -419,7 +419,7 @@ func TestALostCopyThatAServerBringsBackComesLateAndMarked(t *testing.T) {
 	require.Len(t, numbers.MustAsk, 2)
 	require.Equal(t, lost.Seq, numbers.MustAsk[0].Seq, "its server can still come back")
 
-	s.serversSay(lost.Seq, single{entry, chains.Here})
+	s.serversSay(lost.Seq, chains.Single{Entry: entry, Found: chains.Here})
 	s.advance(lateEvery)
 	s.tellsNothing(session)
 	numbers = s.numbersIn(session)
@@ -461,7 +461,7 @@ func TestALateCopyThatNoServerHasLeavesWithoutAWord(t *testing.T) {
 			s.comesLate(replaced, gone, unanswered)
 			s.tellsNothing(session)
 			require.Equal(t, []uint64{gone.Seq, unanswered.Seq}, lateIn(s.numbersIn(replaced)), "nobody has said yet that they have ended")
-			s.serversSay(gone.Seq, single{found: chains.Nowhere})
+			s.serversSay(gone.Seq, chains.Single{Found: chains.Nowhere})
 			s.tellsNothing(session)
 			require.Equal(t, []uint64{unanswered.Seq}, lateIn(s.numbersIn(replaced)))
 
