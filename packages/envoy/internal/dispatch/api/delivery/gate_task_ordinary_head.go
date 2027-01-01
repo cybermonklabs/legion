@@ -35,8 +35,10 @@ import (
 // lag the branch: a merge of a newer main then reads as not carrying. So the return is held,
 // with no write, unless GitHub's head of the default branch is the recorded base. A held return
 // names the repository in waits, and the caller's mark then waits for the next write of that base
-// (check_states_base_waits), with an hourly backstop. While such a mark of the issue waits, the
-// return makes no read for that repository's pull requests on the default branch.
+// (check_states_base_waits), for a change of the base branch of an open pull request of the issue,
+// or for a push to another branch that such a pull request is on, with an hourly backstop. While
+// such a mark of the issue waits, the return makes no read for that repository's pull requests on
+// the default branch.
 //
 // A pull request on another base, whose base_ref is not the default branch, uses that base's own
 // classification: Dispatch records no tip for that branch, so the read is against GitHub's head of

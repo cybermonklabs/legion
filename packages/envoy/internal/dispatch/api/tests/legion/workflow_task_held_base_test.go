@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	windowdelivery "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -104,6 +105,19 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     that owe judges the pull request on release and sends join's delivery back by three
 //     minutes, as on main: the mark that waits for the default branch's base does not hold a pull
 //     request on another base.
+//   - moved_to_another_base_alone: the same move with no own commit, which owes the issue nothing.
+//     The change of the base branch (check_states_pull_base_moved) makes the waiting mark due at
+//     main's next backoff step, and join's delivery is sent back by twelve minutes, as on main.
+//   - moved_while_the_wait_is_stored: the pull request moves to release, with no own commit, after
+//     the settle that holds the return read it and before it stored its wait
+//     (CheckStatesHooks.AfterCompute), so the change finds no mark that waits. It owes the issue
+//     again while that settle's mark is due, and join's delivery is sent back by 35 seconds (main's
+//     first backoff step is 30 seconds).
+//   - pushed_to_another_base: while the return waits, another open pull request of the issue is on
+//     release. The merge window's record of a push to a branch that no pull request of the issue is
+//     on, at three minutes, leaves the branch head of main unread; its record of a push to release,
+//     at five minutes (check_states_wake_pushed_branch), makes the settler read it again by main's
+//     backoff step, and join's receipt still passes, as on main.
 func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("nothing_moves", func(t *testing.T) {
@@ -156,34 +170,67 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 			}
 		}
 	})
-	t.Run("moved_to_another_base", func(t *testing.T) {
+	for _, moved := range []struct {
+		name   string
+		commit bool
+		by     time.Duration
+	}{
+		{"moved_to_another_base", true, 3 * time.Minute},
+		{"moved_to_another_base_alone", false, 12 * time.Minute},
+	} {
+		t.Run(moved.name, func(t *testing.T) {
+			t.Parallel()
+			var waiting int64
+			decided := ""
+			run := newHeldRun(t, heldPath{name: moved.name, ownCommit: true, events: []heldEvent{
+				{2 * time.Minute, func(t *testing.T, run *heldRun) {
+					waiting = apitest.CountRows(t, run.r.f.Database, `select count(*) from check_states_base_waits w
+						join check_states_owed o on o.id = w.mark where o.issue_key = $1 and o.due_at > now()`, run.r.f.Issue.Key)
+					heldMoveToRelease(t, run, moved.commit)
+				}},
+				{moved.by, func(t *testing.T, run *heldRun) { decided = run.r.Decision(t) }},
+			}})
+			heldServeRelease(run)
+			run.until(t, moved.by+time.Minute)
+			if waiting == 0 {
+				t.Fatal("no mark waited for the base before the pull request moved to release")
+			}
+			if decided != "stale" {
+				t.Fatalf("join's receipt is %q at %v after the move to release at 2m0s (with an own commit: %t); want stale", decided, moved.by, moved.commit)
+			}
+		})
+	}
+	t.Run("moved_while_the_wait_is_stored", func(t *testing.T) {
 		t.Parallel()
-		var waiting int64
 		decided := ""
-		run := newHeldRun(t, heldPath{name: "moved_to_another_base", ownCommit: true, events: []heldEvent{
-			{2 * time.Minute, func(t *testing.T, run *heldRun) {
-				waiting = apitest.CountRows(t, run.r.f.Database, `select count(*) from check_states_base_waits w
-					join check_states_owed o on o.id = w.mark where o.issue_key = $1 and o.due_at > now()`, run.r.f.Issue.Key)
-				var head string
-				if err := run.r.f.Database.Pool.QueryRow(t.Context(), `select head_sha from pull_request_heads
-					where repo = $1 and number = $2 and state = 'open'`, mergewindowtest.Repo, apitest.SettlementPull).Scan(&head); err != nil {
-					t.Fatal(err)
-				}
-				run.r.release = run.r.h.Origin.Commit(t, run.r.worktree, run.r.base, "release moves past main", map[string]string{"release.txt": "release\n"})
-				head = run.r.h.Origin.Commit(t, run.r.worktree, head, "An own commit on release", map[string]string{"own_release.txt": "own\n"})
-				run.r.readHead(t, head, "release")
-			}},
-			{3 * time.Minute, func(t *testing.T, run *heldRun) { decided = run.r.Decision(t) }},
-		}})
-		run.github.next = approvalBranchTransport{next: run.github.next, tip: func(branch string) (string, bool) {
-			return run.r.release, branch == "release"
-		}}
-		run.until(t, 4*time.Minute)
-		if waiting == 0 {
-			t.Fatal("no mark waited for the base before the pull request moved to release")
+		run := newHeldRun(t, heldPath{name: "moved_while_the_wait_is_stored", ownCommit: true,
+			events:    []heldEvent{{35 * time.Second, func(t *testing.T, run *heldRun) { decided = run.r.Decision(t) }}},
+			whileHeld: func(t *testing.T, run *heldRun) { heldMoveToRelease(t, run, false) }})
+		heldServeRelease(run)
+		run.until(t, time.Minute)
+		if !run.wroteWhileHeld {
+			t.Fatal("the pull request did not move to release while the return was held")
 		}
 		if decided != "stale" {
-			t.Fatalf("join's receipt is %q at 3m0s after the move to release with an own commit at 2m0s; want stale", decided)
+			t.Fatalf("join's receipt is %q at 35s after the move to release while the return was held; want stale", decided)
+		}
+	})
+	t.Run("pushed_to_another_base", func(t *testing.T) {
+		t.Parallel()
+		run := newHeldRun(t, heldPath{name: "pushed_to_another_base", events: []heldEvent{
+			{time.Minute, func(t *testing.T, run *heldRun) {
+				apitest.WriteHeadOnBase(t, run.r.f.Database, mergewindowtest.Repo, apitest.SettlementPull+1, run.r.base, "open", run.r.f.Issue.Key, "release")
+			}},
+			{3 * time.Minute, heldPush("topic")},
+			{5 * time.Minute, heldPush("release")},
+		}})
+		run.until(t, 10*time.Minute)
+		reads := run.github.branchReads()
+		if len(reads) < 2 || reads[1] < 5*time.Minute || reads[1]-reads[0] > 7*time.Minute+35*time.Second {
+			t.Fatalf("the branch head was read at %v; want a read when the head moved, none after the push to topic at 3m0s, and the next one from the push to release at 5m0s, at most 7m35s after the first", reads)
+		}
+		if decision := run.r.Decision(t); decision != "pass" {
+			t.Fatalf("join's receipt is %q at 10m0s; want pass", decision)
 		}
 	})
 	for _, held := range []struct {
@@ -279,6 +326,36 @@ func heldReconcile(t *testing.T, run *heldRun) {
 
 func heldOwe(t *testing.T, run *heldRun) {
 	run.r.h.Exec(`select check_states_owe($1)`, run.r.f.Issue.Key)
+}
+
+func heldMoveToRelease(t *testing.T, run *heldRun, commit bool) {
+	t.Helper()
+	var head string
+	if err := run.r.f.Database.Pool.QueryRow(t.Context(), `select head_sha from pull_request_heads
+		where repo = $1 and number = $2 and state = 'open'`, mergewindowtest.Repo, apitest.SettlementPull).Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	run.r.release = run.r.h.Origin.Commit(t, run.r.worktree, run.r.base, "release moves past main", map[string]string{"release.txt": "release\n"})
+	if commit {
+		head = run.r.h.Origin.Commit(t, run.r.worktree, head, "An own commit on release", map[string]string{"own_release.txt": "own\n"})
+	}
+	run.r.readHead(t, head, "release")
+}
+
+func heldServeRelease(run *heldRun) {
+	run.github.next = approvalBranchTransport{next: run.github.next, tip: func(branch string) (string, bool) {
+		return run.r.release, branch == "release"
+	}}
+}
+
+func heldPush(branch string) func(t *testing.T, run *heldRun) {
+	return func(t *testing.T, run *heldRun) {
+		payload := fmt.Sprintf(`{"kind":"push","repo":%q,"ref":"refs/heads/%s","before":%q,"after":%q,"forced":"false"}`,
+			mergewindowtest.Repo, branch, run.mains[2], run.mains[3])
+		if _, err := windowdelivery.RecordWindowEnvelope(t.Context(), run.r.f.Database.Pool, []string{mergewindowtest.Repo}, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 type heldRun struct {

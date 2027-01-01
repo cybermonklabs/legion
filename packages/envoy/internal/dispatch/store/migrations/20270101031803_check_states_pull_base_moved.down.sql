@@ -1,0 +1,1 @@
+drop trigger check_states_pull_base_moved on pull_request_heads;
