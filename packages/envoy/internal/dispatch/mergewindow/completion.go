@@ -318,6 +318,17 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	for _, i := range members {
 		addRun(i)
 	}
+	if w.s.QueueCap > 0 {
+		for _, i := range members {
+			for _, layer := range w.chain[i] {
+				if head := w.prs[layer].Head; layer != i && head != w.prs[i].Head && !w.queued(layer) {
+					for _, j := range w.atHead[head] {
+						addRun(j)
+					}
+				}
+			}
+		}
+	}
 	if trackQueueWait || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] }) {
 		for i, viable := range x.viable {
 			if viable && !slices.Contains(members, i) && (trackQueueWait || w.capContends(x, members, i)) {
