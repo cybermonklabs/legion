@@ -489,14 +489,13 @@ func TestARegistrationAnswered503KeepsItsRoleFromASecondProcess(t *testing.T) {
 				asked = append(asked, row.asks)
 			}
 
+			counted := countsRefusals(rig.deps)
 			refused := as(by, "INFRA")(subscribeRoute, registration(asked...))
 			mend()
 			claimed := as(owner, "INFRA")("/v1/roles/set", map[string]any{"role": own, "client_instance_id": secondProcess, "soft": true})
 
 			requireStatus(t, refused, row.status, "the first process's next registration")
-			if !strings.Contains(refused.Body.String(), row.cause.String()) {
-				t.Errorf("the registration is refused with %s, want %s", refused.Body.String(), row.cause)
-			}
+			counted(t, row.cause, 1)
 			status, holds := http.StatusConflict, holdingProcess
 			if row.given {
 				status, holds = http.StatusOK, secondProcess
