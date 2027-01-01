@@ -224,7 +224,7 @@ export function VersionView({
   usePageReadsPending(versionQuery.isPending);
 
   if (versionQuery.isPending) {
-    return <p>Loading version…</p>;
+    return <p aria-busy="true">Loading version…</p>;
   }
   if (
     markdown === undefined ||
@@ -234,7 +234,11 @@ export function VersionView({
   }
 
   return (
-    <section aria-label={`Document version ${version}`} className="space-y-3">
+    <section
+      aria-busy={(editorHandle === undefined && renderError === undefined) || undefined}
+      aria-label={`Document version ${version}`}
+      className="space-y-3"
+    >
       {factsInHeader ? null : (
         <h2>
           Version {version}
