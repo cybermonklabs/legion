@@ -615,8 +615,10 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
+  `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
+  `pass person-nodes-fill` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -979,6 +981,12 @@ more, so each such start logs the ERROR again until this statement gives those c
 ```sql
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
+
+Two counters count writes that met another write in Postgres, labelled `route`, the method and the pattern.
+`envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
+`envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
+A route whose second counter rises has writes that keep each other from finishing.
+`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
@@ -1613,7 +1621,7 @@ What a reader sees while two servers are serving:
 
 - A document that a server of the earlier version removes or makes again during the rollout can
   leave this version's record of it out of step: `envoy-dispatch census --store` then names it
-  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
+  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone`.
 - Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
   command bar recorded before this version its interaction node, and it clears each `gone` line.
 - A comment that a server of the earlier version writes during the rollout, and a document block
@@ -1675,7 +1683,7 @@ Where their logs show a pause most of the time and no failed read of that number
 A running build of the meaning graphs and a running step of the search index compaction do not count.
 The walk does not pause, and it goes first: while the fill works or pauses, the job looks about once a minute for a project whose counts are owed, and where it finds one the fill stops until the walk is done.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
-At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
+At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the two parts of the shared pool (`shared_requests` and `shared_system`), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
 The legacy CI reconcile counts as started in a process that watches the CI serving mode, also while the event-fed CI record serves and only the CI verify runs.
 
@@ -1683,13 +1691,23 @@ The recipients' catch-up runs in `api`, once before the process serves and then 
 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
-In a process whose roles include `worker`, the background index builds have a pool of six connections of their own: the owed and search index builds take their sessions and lock watches from it, and the meaning graph pass takes its one session from it, while the graph builds that the pass starts run on the shared pool and leave two of its connections to all other callers.
-`DISPATCH_POOL_SIZE_SHARED` counts those six, whether it is set or left at its default: the shared pool is the size less six, so the two pools together hold the size the shared pool alone holds in any other process, and the size's floor there is 9: 3 for the shared pool and those six.
+A server divides its shared pool into a request pool and a system pool.
+The request pool runs callers' statements: today, what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time.
+It has four connections in a process whose roles include `api` or `rooms`, fewer in a shared pool of less than seven, and two in any other process.
+The system pool has the rest, at least three, and runs every other statement, those of the searches too.
+Once row security is on or a person is limited, the statements of the request pool run in the database role of requests, which the row policies hold.
+In a process whose roles include `worker`, the background index builds have a pool of six connections of their own: the owed and search index builds take their sessions and lock watches from it, and the meaning graph pass takes its one session from it, while the graph builds that the pass starts run on the system pool and leave two of its connections to all other callers.
+`DISPATCH_POOL_SIZE_SHARED` counts those six, whether it is set or left at its default: the shared pool is the size less six, so the two pools together hold the size the shared pool alone holds in any other process, and the size's floor there is 11: 5 for the shared pool and those six.
 A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run with `DISPATCH_ROLES=api`, builds the search indexes on the shared pool.
+
+A server opens no request pool where the database role `dispatch_app` or `dispatch_open` is missing, may not be taken by the server's login, or can pass the row policies.
+While row security is off and nobody is limited, it logs `dispatch: requests run as the tables' owner until this server starts again` with what to repair, and serves.
+Repair what the line names, and restart the server.
+While row security is on or a person is limited, the server refuses to start instead.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 48, or 42 with `worker`, beside the background index builds' 6 | 3, or 9 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared, the request pool and the system pool together | Every role | 48, or 42 with `worker`, beside the background index builds' 6 | 5, or 11 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
@@ -1710,7 +1728,7 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
-The shared pool starts with the `application_name` that `DATABASE_URL` gives.
+Both parts of the shared pool start with the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The shared listener hub always uses `dispatch-listener <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
 
@@ -1738,11 +1756,11 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 141 | 51 |
+| `worker` or `rooms,worker` | 142 | 52 |
+| `api,worker` or `all` | 142 | 52 |
 
-All 51 lease callers run in `worker`.
-They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
+All 52 lease callers run in `worker`.
+They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
 The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.
@@ -1871,7 +1889,9 @@ files and configuration that its servers will use:
    It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the workflow step order fill, the workflow task attempt keys fill,
+   release passes in this order: the copy of what messages say about their writers,
+   the workflow step order fill, the workflow task attempt keys fill,
+   the `person_nodes` fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
    are outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -2201,6 +2221,16 @@ the step off only logs a warning for that count.
 
 What most of the release passes leave, and how some of them fail:
 
+- The copy of what messages say about their writers gives each comment that was made from a message, and each delivery attempt of one,
+  what the message says about who wrote it.
+  It commits up to 50 rows at a time, looks again at each release, and records a receipt in `release_pass_receipts` for this build.
+  It does not wait for the key fill.
+  The row `moved_post_writers` in `key_fills` has its `done_at` once the comments and attempts that stand lack nothing,
+  and the last step of the key fill waits for it.
+  A batch that meets the statement's time limit is tried again at half its size.
+  Where one post alone meets it, `migrate` logs that post as `stopped_at` and goes on, the row stays open,
+  and there is no receipt until a later release has brought the rest.
+  With the receipt, `migrate` logs "the pass has its receipt" and `"pass":"moved-post-writers-copy"`.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.
@@ -2250,6 +2280,13 @@ What most of the release passes leave, and how some of them fail:
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 
+- The `person_nodes` fill writes the row of each node that a person wrote or received before the
+  table's triggers, and counts each comment among them in its hour of the person's list.
+  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` would leave such a node out
+  without its row. It commits 250 rows at a time, and a run that stops halfway goes on from what is
+  missing. It logs how many rows it wrote, if it wrote any, ends with a vacuum of the tables, and
+  records a receipt in `release_pass_receipts` for this build. Where an earlier build has a receipt,
+  the pass writes no row and records this build's receipt alone.
 - The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) is no release pass, but a data-only restore with the triggers on needs it once more.
   Such a restore can store a row before the item whose project the row takes.
   Most such rows stay closed, and the fill repairs them.
@@ -2478,7 +2515,8 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
+Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the rollback floor.
+A build before `legion-envoy-v80.1.0` reads and writes tables and columns that this version removes
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A server of a release before `legion-envoy-v66.1.0` stores words joined by a `/` in a name as one word, so a search by one of them can miss the item until the item next changes under this version.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
@@ -2589,8 +2627,8 @@ declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `
 `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
-and `DELETE` take no `Idempotency-Key`.
+lists no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they
+do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built

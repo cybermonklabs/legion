@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -43,13 +44,14 @@ func TuplesTheWriteAppended(t *testing.T, database *store.Store, kind, id string
 	var tuples []graphstore.Tuple
 	for rows.Next() {
 		var tuple graphstore.Tuple
-		if err := rows.Scan(&tuple.FromKind, &tuple.FromID, &tuple.Kind, &tuple.ToKind, &tuple.ToID,
+		var name string
+		if err := rows.Scan(&tuple.FromKind, &tuple.FromID, &name, &tuple.ToKind, &tuple.ToID,
 			&tuple.At, &tuple.SourceEvent); err != nil {
 			t.Fatalf("read a tuple the write of %s %s appended: %v", kind, id, err)
 		}
 		t.Logf("the write appended %s %s %s -> %s %q, cause %d",
-			tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.SourceEvent)
-		tuples = append(tuples, tuple)
+			tuple.FromKind, tuple.FromID, name, tuple.ToKind, tuple.ToID, tuple.SourceEvent)
+		tuples = append(tuples, graphseedtest.Named(name, tuple))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the tuples the write of %s %s appended: %v", kind, id, err)
@@ -78,7 +80,7 @@ func WriteAgentNodes(t *testing.T, database *store.Store, person, role, session 
 	}
 	arms, params, err := graphstore.WriteArms(1, nodes, nil, []graphstore.Claim{{
 		FromKind: graphstore.KindPage, FromID: graphstore.RolePageID(role),
-		Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: role,
+		Kind: graphstore.LinkPartOf, ToKind: graphstore.KindRole, ToID: role,
 		At: at, Who: who, SourceEvent: graphstore.NoEvent,
 	}})
 	if err != nil {

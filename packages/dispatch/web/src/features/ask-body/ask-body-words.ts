@@ -160,11 +160,17 @@ export const ASK_DECLINE_WORDS = Object.freeze({
   failed: "Could not decline this question. Try again.",
   left: "left",
   note: "Note (optional)",
-  stopped: Object.freeze({ done: "made", what: "your decline" } as const),
+  stopped: Object.freeze({
+    done: "made",
+    late: stillSendingText("decline", "made"),
+    what: "your decline",
+  } as const),
 } as const);
 
 export const ASK_RECORD_WORDS = Object.freeze({
+  answered: "answered",
   answered_by: "Answered by",
+  approved: "approved",
   asked: "Asked",
   change_answer: "Change answer",
   changed: "Changed",
@@ -173,10 +179,14 @@ export const ASK_RECORD_WORDS = Object.freeze({
   edited: "Edited",
   options: "Options",
   other: "Other",
+  other_option: "1 other option",
+  other_options: "other options",
   previous_version: "Show 1 previous version",
   previous_versions: Object.freeze({ after: "previous versions", before: "Show" } as const),
+  requested_changes: "requested changes to",
   reworded_by: "Reworded by",
   option_selected: "Selected",
+  you: "You",
 } as const);
 
 export const ASK_SHARED_WORDS = Object.freeze({

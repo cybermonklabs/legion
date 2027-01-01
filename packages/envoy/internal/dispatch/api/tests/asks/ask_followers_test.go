@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -784,7 +783,7 @@ func TestAFollowApprovedInAPlanIsRefusedOnceTheFollowingMoved(t *testing.T) {
 			askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
 			var kept bool
 			approved := core.NewGoingRouteMutationForTest(core.GoingRouteMutationFieldsForTest{Item: askID, Session: row.session, Following: &row.shown,
-				Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error {
+				Keep: func(context.Context, pgx.Tx, core.GoingKept) error {
 					kept = true
 					return nil
 				}})

@@ -497,12 +497,21 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 }
 
 func windowPushMovesBase(p map[string]string) (branch string, moved, uncertain bool) {
-	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
+	before, after, forced := p["before"], p["after"], windowPushForced(p)
 	created, deleted := commitid.Zero(before), commitid.Zero(after)
 	uncertain = forced == "" && !created && !deleted && before != "" && before != after
 	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
 	moved = isBranch && branch != "" && (forced == "true" || created || deleted || uncertain)
 	return branch, moved, moved && uncertain
+}
+
+func windowPushForced(p map[string]string) string {
+	switch forced := p[contracts.GithubPushForcedField]; forced {
+	case "true", "false":
+		return forced
+	default:
+		return ""
+	}
 }
 
 func windowPushTime(value string, received time.Time) *time.Time {
@@ -549,8 +558,6 @@ func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string
 		select true, case when exists (
 			select from pull_request_heads h where lower(h.repo) = lower(m.repo)
 				and h.state = 'open' and h.base_ref = m.base_ref
-		) or exists (
-			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
 		) then pg_notify($5, '') end from marked m`,
 			repo, branch, pushedAt, uncertain, mergewindow.MergeWindowChannel, older).Scan(&wrote, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
