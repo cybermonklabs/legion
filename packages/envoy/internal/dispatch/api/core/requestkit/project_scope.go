@@ -43,13 +43,6 @@ func artifactProject(ctx context.Context, q core.Queryer, id string) (string, bo
 	`, id))
 }
 
-func (s *Server) ProjectOfMarkedDocument(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	if path.PathValue("kind") != "document" {
-		return "", false, nil
-	}
-	return artifactProject(ctx, q, path.PathValue("id"))
-}
-
 func (s *Server) ProjectOfAsk(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
 	return AskProject(ctx, q, path.PathValue("id"))
 }

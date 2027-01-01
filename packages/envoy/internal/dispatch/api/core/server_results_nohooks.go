@@ -22,4 +22,4 @@ func (*resultsTestHooks) BeforeStoredHeadsRead(ctx context.Context, _, _ string)
 	return ctx
 }
 
-func (*resultsTestHooks) BeforeResultsLearningWait(context.Context, string) {}
+func (*resultsTestHooks) beforeResultsLearningWait(context.Context, string) {}

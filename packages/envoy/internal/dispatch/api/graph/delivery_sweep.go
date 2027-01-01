@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -15,7 +14,7 @@ import (
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 
 	"github.com/sjawhar/envoy/poolguard"
@@ -34,7 +33,7 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 	workers := min(deliverySweepWorkers, len(owed))
 	pending := make(chan string, workers)
 	ready := make(chan struct{}, workers)
-	var sends sync.WaitGroup
+	var sends duty.Work
 	var taken atomic.Int64
 	for range workers {
 		ready <- struct{}{}

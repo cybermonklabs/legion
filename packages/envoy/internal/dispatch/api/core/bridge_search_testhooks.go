@@ -103,10 +103,6 @@ type ServerSearchStateFieldsForTest struct {
 
 const ServiceLoginPrefixForTest = ServiceLoginPrefix
 
-var (
-	RelatedTermReadOptionsForTest = relatedTermReadOptions
-)
-
 func FillRecordReadLastForTest(v *fillRecordRead) *atomic.Int32 { return &v.last }
 
 func FillRecordReadRereadAtForTest(v *fillRecordRead) *atomic.Int64 { return &v.rereadAt }

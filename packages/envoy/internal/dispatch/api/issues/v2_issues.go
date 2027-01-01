@@ -77,7 +77,11 @@ const planEventText = "A closed issue takes a write too. But while the issue's o
 // planSourceDefaultText says, for both plan routes, how putIssuePlanFrom answers a task-form write
 // with source default once the issue's newest plan has source owner.
 const planSourceDefaultText = "A task-form write with source default writes nothing if the issue's newest plan has source " +
-	"owner and the same or a later generation. If no earlier step answers, it answers 200 with that plan, under the " +
+	"owner and the same or a later generation, unless the write passes over that plan. It passes over an owner plan of " +
+	"tasks whose plan_group is owner or unset when the proven daemon of the issue's project writes plan_group default, " +
+	"with passes_over_version set to that plan's version and generation set to that plan's generation, while the issue " +
+	"has no task attempt and no recorded step. The default plan it writes then becomes the issue's newest plan. " +
+	"Otherwise, if no earlier step answers, it answers 200 with that plan, under the " +
 	"plan's own id, or 400 PLAN_INPUT if it names transfers. This check comes before Dispatch validates the plan record " +
 	"that it would store. "
 
@@ -1070,7 +1074,10 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
-	"the reader may not see it, so the row reads as a root; blocked_by and needs list only the blockers the reader may "+
+	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
+	"the session that it reaches, which route_status= reads alike; of such a session that holds its claim, last_seen "+
+	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
+	"unknown; blocked_by and needs list only the blockers the reader may "+
 	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
 	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
 	"priority_from is null where the reader may not see the project of the issue it names; and advances lists no "+

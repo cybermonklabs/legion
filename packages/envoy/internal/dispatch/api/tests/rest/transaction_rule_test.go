@@ -289,7 +289,7 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 }
 
 // The delete's last statement evicts another from a statement cache of one, so the store closes that
-// one's preparation just before the COMMIT (store.Commit). The proxy drops everything Postgres sends
+// one's preparation just before the COMMIT. The proxy drops everything Postgres sends
 // after that close, so the bound ends the transaction while the close waits, and the COMMIT is never
 // sent: 503 TRANSACTION_TIMEOUT at the bound, and nothing written.
 func TestADeleteStoppedInTheCloseBeforeItsCommitAnswersTransactionTimeout(t *testing.T) {

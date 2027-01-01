@@ -557,10 +557,13 @@ bridge_access_testhooks.go	RouteAnswerForTest	core
 bridge_access_testhooks.go	RuleCallerSessionForTest	core
 bridge_access_testhooks.go	SearchFallbackKeywordForTest	search/searchkit
 bridge_access_testhooks.go	SeenDescendantsForTest	core/documentkit
+bridge_access_testhooks.go	ServerLookUpPersonalTokenForTest	core
 bridge_access_testhooks.go	ServerRecordNamedSessionForTest	core
 bridge_access_testhooks.go	ServerRecordSessionTokenForTest	core
 bridge_access_testhooks.go	ServiceTokenClaimsTokenIDForTest	core
 bridge_access_testhooks.go	SessionMoveCurrentSandboxForTest	core
+bridge_access_testhooks.go	SessionRecordForTest	core
+bridge_access_testhooks.go	SessionRecordPersonForTest	core
 bridge_access_testhooks.go	SessionRecordsForTest	core
 bridge_access_testhooks.go	SessionRecordsItemsForTest	core
 bridge_access_testhooks.go	SessionRecordsLimitForTest	core
@@ -718,7 +721,10 @@ bridge_checks_testhooks.go	PlainPunctuationForTest	core/checkkit
 bridge_checks_testhooks.go	PlainWordForTest	core/checkkit
 bridge_checks_testhooks.go	PreparedCloseChecksForTest	core/checkkit
 bridge_checks_testhooks.go	RepositoryAnswerForTest	core
+bridge_checks_testhooks.go	ResultsComputationConcurrencyForTest	core
 bridge_checks_testhooks.go	ResultsReadConcurrencyForTest	core/checkkit
+bridge_checks_testhooks.go	Server.ResultsReadSlotsUsedForTest	core
+bridge_checks_testhooks.go	Server.SetResultsReadWaitForTest	core
 bridge_checks_testhooks.go	SpecFormApprovedSpecTextsForTest	core
 bridge_checks_testhooks.go	SpecFormCarryBreaksFormFuncForTest	core
 bridge_checks_testhooks.go	SpecFormFieldsForTest	core
@@ -1299,6 +1305,7 @@ bridge_legion_testhooks.go	KindComputationForTest	core
 bridge_legion_testhooks.go	LoadMessageDeliveryAttemptForTest	core/conversationkit
 bridge_legion_testhooks.go	NewCheckStateCIForTest	core/checkkit
 bridge_legion_testhooks.go	NewCheckStateSubjectForTest	core/checkkit
+bridge_legion_testhooks.go	RaiseOutcomeInputForTest	core
 bridge_legion_testhooks.go	RaiseOutcomeRefusedForTest	core
 bridge_legion_testhooks.go	ReadTaskPlanHolderForTest	core
 bridge_legion_testhooks.go	ReportSessionRefusalForTest	core
@@ -1457,6 +1464,7 @@ bridge_rest_testhooks.go	V2RequestMembersForTest	core
 bridge_rest_testhooks.go	V2UploadForTest	documents
 bridge_rest_testhooks.go	WithSweepCutoffForTest	core
 bridge_routes_testhooks.go	ActorInputForTest	core
+bridge_routes_testhooks.go	AgentListenerServeForTest	going
 bridge_routes_testhooks.go	AnswerNotModifiedForTest	core
 bridge_routes_testhooks.go	ApiRouteBodyLimitForTest	core
 bridge_routes_testhooks.go	ApiRouteRichRefusalsForTest	core
@@ -1554,6 +1562,8 @@ bridge_routes_testhooks.go	QuestionMapETagSealSealForTest	core
 bridge_routes_testhooks.go	QuestionMapTagStateForTest	core
 bridge_routes_testhooks.go	ReceivingBodiesForTest	core
 bridge_routes_testhooks.go	ReceivingBodiesReceivedForTest	core
+bridge_routes_testhooks.go	RelatedEmbeddingDoneForTest	search/searchkit
+bridge_routes_testhooks.go	RelatedEmbeddingErrForTest	search/searchkit
 bridge_routes_testhooks.go	RequestKeyClaimAttemptForTest	core
 bridge_routes_testhooks.go	RequestKeyClaimLoginForTest	core
 bridge_routes_testhooks.go	RequestKeyLoginForTest	core
@@ -1578,7 +1588,9 @@ bridge_routes_testhooks.go	ServerOwedBlockTextForTest	graph/graphkit
 bridge_routes_testhooks.go	ServerQuestionsStateFieldsForTest	core
 bridge_routes_testhooks.go	ServerReadEventsAfterIDOnLogForTest	core
 bridge_routes_testhooks.go	ServerReadEventsAheadForTest	core
+bridge_routes_testhooks.go	ServerRetryRecordForTest	search/searchkit
 bridge_routes_testhooks.go	ServerRunTestHookForTest	core
+bridge_routes_testhooks.go	ServerStartRelatedEmbeddingForTest	search/searchkit
 bridge_routes_testhooks.go	ServiceListPrivacyStoresForTest	core
 bridge_routes_testhooks.go	SnapshotViewerOfForTest	core
 bridge_routes_testhooks.go	SocketMountsForTest	core
@@ -2202,6 +2214,7 @@ bridge_search_testhooks.go	ServerQueryEmbeddersForTest	search/searchkit
 bridge_search_testhooks.go	ServerReadAfterPageForTest	search/searchkit
 bridge_search_testhooks.go	ServerReadDuplicateCandidatesForTest	graph/graphkit
 bridge_search_testhooks.go	ServerRecordRelatedCheckForTest	search/searchkit
+bridge_search_testhooks.go	ServerRunMeaningSearchWithFallbackForTest	search/searchkit
 bridge_search_testhooks.go	ServerSearchAsksAtTheCutForTest	search/searchkit
 bridge_search_testhooks.go	ServerSearchFallbackAllowanceForTest	search/searchkit
 bridge_search_testhooks.go	ServerSearchKeywordListsForTest	search/searchkit
@@ -2437,6 +2450,7 @@ bridge_shared_testhooks.go	EveryReaderForTest	core
 bridge_shared_testhooks.go	ExternalURLForTest	issues/issuekit
 bridge_shared_testhooks.go	FailedAttemptTimesSQLForTest	core/conversationkit
 bridge_shared_testhooks.go	FootnoteParseOfForTest	graph/graphkit
+bridge_shared_testhooks.go	GitHubSnippetFilesInitForTest	core
 bridge_shared_testhooks.go	GoingActionV2ForTest	core
 bridge_shared_testhooks.go	GoingCataloguePathForTest	going
 bridge_shared_testhooks.go	GoingEventForTest	core
@@ -2664,6 +2678,7 @@ bridge_shared_testhooks.go	ProjectPathResultForTest	core
 bridge_shared_testhooks.go	ProjectPathSessionForTest	core
 bridge_shared_testhooks.go	ProjectPrivacyAckPatternForTest	access
 bridge_shared_testhooks.go	ProjectPrivacyStatePatternForTest	access
+bridge_shared_testhooks.go	PullRequestIssuesSQLForTest	core
 bridge_shared_testhooks.go	QueryerForTest	core
 bridge_shared_testhooks.go	QueuedLiveEventForTest	core
 bridge_shared_testhooks.go	QueuedLiveEventWireForTest	core
@@ -2911,6 +2926,7 @@ broker_token.go	BrokerSocketKept.Get	core
 broker_token.go	BrokerSocketKept.Set	core
 broker_token.go	BrokerSocketKeptKey	core
 broker_token.go	BrokerTokenRefusal	core
+broker_token.go	CheckBrokerAuthority	core
 broker_token.go	CheckBrokerSessionAssignment	core
 broker_token.go	ErrNoBrokerConfigured	core
 broker_token.go	JudgeCalls	core
@@ -2920,9 +2936,14 @@ broker_token.go	Server.BrokerTokenActor	core
 broker_token.go	Server.BrokerTokenRefusal	core
 broker_token.go	Server.CallerStillResolves	core
 broker_token.go	Server.HoldJudgeToQueries	issues
+broker_token.go	Server.RecordBorrowedSession	core
 broker_token.go	Server.VerifyRefusal	core
+broker_token.go	Server.recordBrokerSession	core
 broker_token.go	Server.recordSessionToken	core
+broker_token.go	WithBorrowedToken	core
 broker_token.go	WithoutResolvedCaller	core
+broker_token.go	borrowedToken	core
+broker_token.go	borrowedTokenKey	core
 broker_token.go	brokerApproveOnlyScopes	core
 broker_token.go	brokerPersonScopes	core
 broker_token.go	brokerSignInApproveScopes	core
@@ -2932,6 +2953,7 @@ broker_token.go	isDispatchJudge	core
 broker_token.go	issueCreateScopes	core
 broker_token.go	judgeAdmits	core
 broker_token.go	judgeRefusal	core
+broker_token.go	noteBrokerCaller	core
 broker_token.go	notedSession	core
 broker_token.go	proofStoreFault	core
 broker_token.go	sessionRecord	core
@@ -3653,8 +3675,12 @@ delivery_live_hub_freshness.go	DeliveryHub.readFreshness	core
 delivery_live_hub_freshness.go	SeenDeliveryError	core
 delivery_live_hub_freshness.go	SeenDeliveryEventAt	core
 delivery_live_hub_freshness.go	deliveryFreshnessRow	core
+delivery_live_hub_freshness.go	deliveryFreshnessVerdict.asUnseen	core
+delivery_live_hub_freshness.go	deliveryFreshnessVerdict.equal	core
+delivery_live_hub_freshness.go	hubGeneration.countAnsweredLocked	core
 delivery_live_hub_freshness.go	hubGeneration.freshnessFrameLocked	core
 delivery_live_hub_freshness.go	hubGeneration.missesLocked	core
+delivery_live_hub_freshness.go	hubGeneration.sendFreshnessLocked	core
 delivery_live_hub_freshness.go	hubGeneration.verdictLocked	core
 delivery_live_hub_freshness.go	hubHeard.hearFreshness	core
 delivery_live_hub_freshness.go	hubInbox.holdsErrorFreeRow	core
@@ -3670,12 +3696,14 @@ delivery_live_hub_intake.go	DeliveryHub.hear	core
 delivery_live_hub_intake.go	DeliveryHub.intake	core
 delivery_live_hub_intake.go	DeliveryHub.markChangesLocked	core
 delivery_live_hub_intake.go	DeliveryHub.markDirtyLocked	core
+delivery_live_hub_intake.go	DeliveryHub.markLegion	core
 delivery_live_hub_intake.go	DeliveryHub.markWaiting	core
 delivery_live_hub_intake.go	DeliveryHub.readChangeCursor	core
 delivery_live_hub_intake.go	DeliveryHub.receive	core
 delivery_live_hub_intake.go	DeliveryHub.recheckHeardLocked	core
 delivery_live_hub_intake.go	DeliveryHub.retryRead	core
 delivery_live_hub_intake.go	DeliveryHub.seedEvents	core
+delivery_live_hub_intake.go	DeliveryHub.showsLegion	core
 delivery_live_hub_intake.go	DeliveryHub.untilRead	core
 delivery_live_hub_intake.go	deliveryLiveSpec.days	core
 delivery_live_hub_intake.go	deliveryView.countMark	core
@@ -3695,6 +3723,7 @@ delivery_live_hub_intake.go	hubInbox.take	core
 delivery_live_hub_intake.go	hubReadRetry	core
 delivery_live_hub_intake.go	issueEventP0	core
 delivery_live_hub_intake.go	issueEventP0.openP0	core
+delivery_live_hub_intake.go	legionLookUpLimit	core
 delivery_live_hub_testhooks.go	DeliveryHub.catchUpNow	core
 delivery_live_hub_testhooks.go	generationTestHooks	core
 delivery_live_hub_testhooks.go	generationTestHooks.ask	core
@@ -3727,6 +3756,7 @@ delivery_live_hub_worker.go	DeliveryHub.startDue	core
 delivery_live_hub_worker.go	DeliveryHub.work	core
 delivery_live_hub_worker.go	deliveryLiveCompute	core
 delivery_live_hub_worker.go	deliveryRecomputeTimes	core
+delivery_live_hub_worker.go	deliverySub.position	core
 delivery_live_hub_worker.go	deliveryView.dueAt	core
 delivery_live_hub_worker.go	deliveryViewRead	core
 delivery_live_hub_worker.go	deliveryViewRead.noteSight	core
@@ -4138,9 +4168,11 @@ github_snippet.go	GitHubSnippetFiles.Read	core
 github_snippet.go	GitHubSnippetFiles.Shared	core
 github_snippet.go	GitHubSnippetFiles.init	core
 github_snippet.go	GitHubSnippetFiles.keepBranch	core
+github_snippet.go	ReleaseGitHubSnippetClaim	core
 github_snippet.go	gitHubCommitRef	core
 github_snippet.go	gitHubSnippetBranch	core
 github_snippet.go	gitHubSnippetFileKey	core
+github_snippet.go	gitHubSnippetReleaseBound	core
 github_snippet_authority.go	GitHubReaderReadKey	core
 github_snippet_authority.go	GitHubSnippetFiles.WaitForClaim	core
 github_snippet_authority.go	GitHubSnippetPublication	core
@@ -4668,7 +4700,7 @@ issue_claim.go	Server.seesHolder	core
 issue_claim.go	Server.withoutHiddenHolder	core
 issue_claim.go	claimConflict	core
 issue_claim.go	claimConflict.Error	core
-issue_claim.go	claimConflict.saidOf	core
+issue_claim.go	claimConflict.said	core
 issue_claim.go	claimTakeability	core
 issue_claim.go	holderLiveness	issues/issuekit
 issue_claim.go	holderRefusals	core
@@ -4689,9 +4721,10 @@ issue_close.go	IssueCloseRecord	core
 issue_close.go	IssueCloseRecord.refuse	core
 issue_close.go	IssueCloseRecord.refusedForChecks	core
 issue_close.go	LockCloseReads	issues/issuekit
-issue_close.go	OpenCheckDefectIDs	core/checkkit
+issue_close.go	OpenCheckDefects	core/checkkit
 issue_close.go	ReaderCloseRecord	core
 issue_close.go	RetainedCheckDefectIDs	issues/issuekit
+issue_close.go	RetainedCheckDefects	core
 issue_close.go	ScanCloseRecord	core
 issue_close.go	Server.CheckDefectChecks	issues/issuekit
 issue_close.go	Server.ReadVerifiedCloseChecks	issues/issuekit
@@ -4709,6 +4742,7 @@ issue_close.go	closeBlockers	issues/issuekit
 issue_close.go	closeCheckList	issues/issuekit
 issue_close.go	closeCheckList.add	issues/issuekit
 issue_close.go	closeCheckVerdicts	issues/issuekit
+issue_close.go	closeDefectReason	core
 issue_close.go	closeDefectRule	issues/issuekit
 issue_close.go	closeDeliveryJoin	core
 issue_close.go	closeDeliveryReason	core
@@ -4723,6 +4757,8 @@ issue_close.go	closeOutcomeRefused	core
 issue_close.go	closeProductionChecks	issues/issuekit
 issue_close.go	closeReasonDetail	core
 issue_close.go	closeUnknownDefaultBranches	issues/issuekit
+issue_close.go	defectID	core
+issue_close.go	defectsOfOlderRefusal	core
 issue_close.go	issueCloseActor	core
 issue_close.go	issueCloseRequest	core
 issue_close.go	issueCloseRequest.StoredAnswer	core
@@ -4735,8 +4771,11 @@ issue_close.go	issueCloseRequest.refuseChangedRequest	core
 issue_close.go	legacyCloseDeliveryReason	core
 issue_close.go	lockCloseDeploys	issues/issuekit
 issue_close.go	namedAndCounted	core
+issue_close.go	namedAndHidden	core
+issue_close.go	namedOf	core
 issue_close.go	openChildren	issues/issuekit
 issue_close.go	readCloseJoinProjects	issues/issuekit
+issue_close.go	scanDefect	core
 issue_close.go	undeliveredPlannedMerges	issues/issuekit
 issue_close.go	verifiedCloseCheckRead	issues/issuekit
 issue_close.go	verifiedCloseCheckRead.readsExactBranches	issues/issuekit
@@ -5108,6 +5147,7 @@ issue_patch.go	Server.leaveRelinkedHeadsUnread	issues/issuekit
 issue_patch.go	Server.patchStatusRights	issues/issuekit
 issue_patch.go	Server.queueInheritedPriorityEvents	issues/issuekit
 issue_patch.go	Server.readChecksOfClose	issues/issuekit
+issue_patch.go	Server.readChecksOfVerifiedClose	issues/issuekit
 issue_patch.go	Server.readCloseBeforeWrite	issues/issuekit
 issue_patch.go	Server.writeIssueAttempt	issues/issuekit
 issue_patch.go	Server.writeIssueTransaction	issues/issuekit
@@ -5282,9 +5322,12 @@ issue_refs.go	IssueRefResolved	issues/issuekit
 issue_refs.go	Server.IssueRefKeys	issues
 issue_refs.go	Server.ResolveIssueRef	issues/issuekit
 issue_refs.go	Server.ResolveSeenIssueRef	issues
+issue_refs.go	ambiguousIssueRef	core
 issue_refs.go	externalRef	issues/issuekit
 issue_refs.go	externalURL	issues/issuekit
 issue_refs.go	externalURLs	issues/issuekit
+issue_refs.go	hiddenLinkHolder	core
+issue_refs.go	importedIssueKey	issues/issuekit
 issue_refs.go	oneIssueRefKey	issues/issuekit
 issue_refs.go	resolveIssueRefOn	issues/issuekit
 issue_refs.go	validateExternalURL	issues/issuekit
@@ -5363,6 +5406,7 @@ issue_route_status.go	Server.currentRouteRoster	core
 issue_route_status.go	Server.fetchRouteRoster	core
 issue_route_status.go	Server.fetchRouteRosterAhead	core
 issue_route_status.go	Server.finishRouteRoster	core
+issue_route_status.go	Server.hideUnseenSessions	core
 issue_route_status.go	Server.readRouteRosterOnArrival	core
 issue_route_status.go	Server.sendRouteRoster	core
 issue_route_status.go	Server.startRouteRosterFetch	core
@@ -5376,6 +5420,7 @@ issue_route_status.go	errListenerSilence	core
 issue_route_status.go	orderedSessionIDs	core
 issue_route_status.go	queuedRouteRoster	core
 issue_route_status.go	queuedRouteRoster.finish	core
+issue_route_status.go	queuedRouteRoster.whole	core
 issue_route_status.go	rosterFetch	core
 issue_route_status.go	rosterStorage	core
 issue_route_status.go	routeRosterQuery	core
@@ -5500,6 +5545,7 @@ json_fault_test.go	faultRange	core
 json_fault_test.go	faultRange.UnmarshalJSON	core
 json_fault_test.go	refuseFaultBody	core
 json_members.go	DeclaresMember	core
+json_members.go	EachDeclaredMember	core
 json_members.go	LogUndeclaredMembers	core
 json_members.go	MembersDeclaredBy	core
 json_members.go	UndeclaredMembers	core
@@ -5560,15 +5606,31 @@ legion_board.go	withheldRankReason	core
 legion_board.go	withheldReadError	core
 legion_board.go	without	core
 legion_fence.go	DaemonSessionProject	core
+legion_fence.go	DaemonWriteProject	core
+legion_fence.go	FenceRefusal	core
+legion_fence.go	KeepFenceRefusal	core
+legion_fence.go	PutLegionFenceInput	core
 legion_fence.go	Server.JudgedRaise	core
+legion_fence.go	Server.refuseFenceInput	core
 legion_fence.go	Server.refuseFenceRaiser	core
+legion_fence.go	WithFenceRefusalSoFar	core
 legion_fence.go	WithFencedWrite	legion
+legion_fence.go	WithStaleEpochAnswered	core
+legion_fence.go	fenceEpoch	core
+legion_fence.go	fenceEpoch.InlineJSONSchema	core
+legion_fence.go	fenceEpoch.JSONSchemaBytes	core
+legion_fence.go	fenceEpoch.UnmarshalJSON	core
 legion_fence.go	fencedWrite	core
 legion_fence.go	fencedWriteKey	core
+legion_fence.go	forgetFenceRefusal	core
 legion_fence.go	legionFenceRaiseMessage	core
+legion_fence.go	raiseOutcomeInput	core
 legion_fence.go	raiseOutcomeRefused	core
 legion_fence.go	refusesFenceRaiser	core
 legion_fence.go	staleAtOwnEpoch	core
+legion_fence.go	staleEpochAnsweredKey	core
+legion_fence.go	staleTransactionMessage	core
+legion_fence.go	writeFenceRefusal	core
 legion_issue.go	DaemonWaitOf	core
 legion_issue.go	LegionIssueResponse	core
 legion_issue.go	Server.ReadLegionIssue	core
@@ -6015,6 +6077,7 @@ ownerless_comment_guard.go	Server.WriteMissingMessage	core
 ownerless_comment_guard.go	namesLaterPost	core
 p0_scope.go	SpecWriterArchitectRole	core
 p0_scope.go	decidePatchP0	issues/issuekit
+p0_scope.go	hiddenAncestor	core
 p0_scope.go	isPriorityZero	core
 p0_scope.go	issuePriorityStanding	issues/issuekit
 p0_scope.go	issuePriorityStandingQuery	issues/issuekit
@@ -7105,6 +7168,16 @@ results_comparison.go	repositoryNotSeen	core
 results_comparison.go	repositoryNotSeenReason	core
 results_comparison.go	unattributedAt	core/checkkit
 results_comparison.go	unattributedPast	core/checkkit
+results_delivery_currency.go	AfterMergeCurrencyText	core
+results_delivery_currency.go	ComparisonReader.onRecordedBase	core/checkkit
+results_delivery_currency.go	ComparisonReader.onRecordedBranch	core/checkkit
+results_delivery_currency.go	ComparisonReader.placeAfterMergeResults	core/checkkit
+results_delivery_currency.go	atRecordedBase	core
+results_delivery_currency.go	exactRecordedBases	core/checkkit
+results_delivery_currency.go	landingVisit	core/checkkit
+results_delivery_currency.go	recordedBase	core
+results_delivery_currency.go	recordedBranchHead	core
+results_delivery_currency.go	sourcesOfLanding	core/checkkit
 results_deploys.go	ComparisonReader.withLiveDeploy	core/checkkit
 results_deploys.go	DeployRecorderOwner	core
 results_deploys.go	DeployRecorderRow	core
@@ -7143,6 +7216,7 @@ results_merge.go	ComparisonReader.afterMergeIn	core/checkkit
 results_merge.go	ComparisonReader.afterMergeLandings	core/checkkit
 results_merge.go	ComparisonReader.afterMergePullBase	core/checkkit
 results_merge.go	ComparisonReader.childContainingPulls	core/checkkit
+results_merge.go	ComparisonReader.defaultBranchMerge	core/checkkit
 results_merge.go	ComparisonReader.followMerge	core/checkkit
 results_merge.go	ComparisonReader.holdOf	core/checkkit
 results_merge.go	ComparisonReader.holds	core/checkkit
@@ -7254,7 +7328,9 @@ results_supersession.go	Server.ExactResultCommitOnBranch	core/checkkit
 results_supersession.go	VerifiedLegacyBranchAttestation	core/checkkit
 results_supersession.go	sameSupersessionSession	core/checkkit
 results_supersession.go	supersessionPerson	core/checkkit
+results_visibility.go	ProjectKeptResult	core
 results_visibility.go	SeenResults	core
+results_visibility.go	SeesResult	core
 results_visibility.go	WithholdUnseenSupersession	core
 results_visibility.go	evidenceAmong	core
 results_visibility.go	wholeSubject	core
@@ -7666,6 +7742,7 @@ search.go	searchCountWorkMem	search/searchkit
 search.go	searchCountWorkMemReset	search/searchkit
 search.go	searchCountWorkMemSize	search/searchkit
 search.go	searchCustomPlans	search/searchkit
+search.go	searchDefaultPlans	core
 search.go	searchDocumentDisplay	search/searchkit
 search.go	searchDocumentKind	search/searchkit
 search.go	searchEmbedBudget	search/searchkit
@@ -7689,7 +7766,6 @@ search.go	searchKeywordScan	search/searchkit
 search.go	searchKeywordWeight	search/searchkit
 search.go	searchKindsCTE	search/searchkit
 search.go	searchLabelReadable	search/searchkit
-search.go	searchListCountSavepoint	core
 search.go	searchMeaningArms	search/searchkit
 search.go	searchMeaningAskProjection	search/searchkit
 search.go	searchMeaningCommentArm	search/searchkit
@@ -8352,7 +8428,6 @@ search_meaning_vectors_parallel.go	meaningArmsLockWait	search/searchkit
 search_meaning_vectors_parallel.go	meaningArmsUnreadSQL	search/searchkit
 search_meaning_vectors_parallel.go	meaningColdBudget	search/searchkit
 search_meaning_vectors_parallel.go	meaningConn	search/searchkit
-search_meaning_vectors_parallel.go	meaningConn.Exec	search/searchkit
 search_meaning_vectors_parallel.go	meaningConn0	search/searchkit
 search_meaning_vectors_parallel.go	meaningConn0,meaningFirstHelper,meaningOtherHelper	search/searchkit
 search_meaning_vectors_parallel.go	meaningConnState	search/searchkit
@@ -8382,6 +8457,7 @@ search_meaning_vectors_parallel.go	meaningQueue.countCold	search/searchkit
 search_meaning_vectors_parallel.go	meaningQueue.degraded	search/searchkit
 search_meaning_vectors_parallel.go	meaningQueue.helper	search/searchkit
 search_meaning_vectors_parallel.go	meaningQueue.idle	search/searchkit
+search_meaning_vectors_parallel.go	meaningQueue.importSnapshot	search/searchkit
 search_meaning_vectors_parallel.go	meaningQueue.itemArguments	search/searchkit
 search_meaning_vectors_parallel.go	meaningQueue.join	search/searchkit
 search_meaning_vectors_parallel.go	meaningQueue.leave	search/searchkit
@@ -8612,6 +8688,7 @@ server.go	DetachedFrom	core
 server.go	EncodeJSON	core
 server.go	ErrCredentialExpired	core
 server.go	ErrIssueClosed	core
+server.go	ErrShuttingDown	core
 server.go	ErrorBody	core
 server.go	Errorf	core
 server.go	GitHubCaller	core
@@ -8636,6 +8713,7 @@ server.go	MinMeaningSlots	core
 server.go	MissingScopeError	core
 server.go	MountedServiceList	core
 server.go	NoteActorSession	core
+server.go	OnContextEnd	core
 server.go	PathSessionPersonRefusal	core
 server.go	PolicyTokenFacts	core
 server.go	PresentedCredential	core
@@ -8711,6 +8789,7 @@ server.go	WriteBody	core
 server.go	WriteDestinationResolver	core
 server.go	WriteError	core
 server.go	WriteJSON	core
+server.go	WriteSignInRefusal	core
 server.go	actScopes	core
 server.go	actorWithOriginLineFeeds	core
 server.go	closedWrite	core
@@ -8726,6 +8805,7 @@ server.go	errMeaningSlotsBusy	core
 server.go	fencedInTurn	core
 server.go	insufficientScopeChallenge	core
 server.go	issueStatusRead	core
+server.go	joinedCallback	core
 server.go	limitedTokenFacts	core
 server.go	limitedTokenMessages	core
 server.go	limitedTokenRefusal	core
@@ -8812,9 +8892,12 @@ server_read_workers_state.go	ServerReadWorkersState	core
 server_results_state.go	Server.TakeResultsRead	core
 server_results_state.go	Server.storedHeadsReadOn	core/checkkit
 server_results_state.go	Server.takeResultsLearning	core/checkkit
+server_results_state.go	Server.takeResultsReadForWriter	core
 server_results_state.go	ServerResultsState	core
 server_results_state.go	resultsComputationConcurrency	core
 server_results_state.go	resultsReadConcurrency	core/checkkit
+server_results_state.go	resultsReadLimit	core
+server_results_state.go	resultsReadLimit.take	core
 server_results_testhooks.go	resultsTestHooks	core
 server_results_testhooks.go	resultsTestHooks.afterResultsClaim	core
 server_results_testhooks.go	resultsTestHooks.afterResultsPrefetch	core
@@ -8854,6 +8937,7 @@ server_testhooks.go	serverTestHooks.afterDeliveryCommit	core
 server_testhooks.go	serverTestHooks.afterIssueLoad	core
 server_testhooks.go	serverTestHooks.beforeMessageCommit	core
 server_writes_state.go	ServerWriteState	core
+session_list.go	OrderedSessionPage	core
 session_list.go	SessionListQuery	core
 session_list.go	SessionListQuery.Position	core
 session_list.go	SessionOrderText	core
@@ -8897,6 +8981,7 @@ session_use_test.go	requiredAnswer.QueryRow	core
 session_use_test.go	requiredAnswer.Scan	core
 session_use_test.go	requiredAnswer.WithOwnerReads	core
 sight.go	AdminReachesCaller	core
+sight.go	Administers	core
 sight.go	AsksSeen	core
 sight.go	CallerMissesProject	core
 sight.go	FullMemberRefusal	core
@@ -8938,7 +9023,6 @@ sight.go	ViewerFrom	core
 sight.go	ViewerHidesRows	core
 sight.go	ViewerReadRefusal	core
 sight.go	WithheldIssueKeys	core
-sight.go	WritesByItsListAlone	core
 sight.go	askSeen	core
 sight.go	cachedViewerFrom	core
 sight.go	seenDescendants	core/documentkit
@@ -9886,6 +9970,7 @@ write_recipients.go	Server.recipientsShown	core
 write_recipients.go	Server.recoveredPostRecipients	core
 write_recipients.go	Server.refreshWriteRecipients	core
 write_recipients.go	Server.replayedWriteRecipients	core
+write_recipients.go	Server.seenWriteEvents	core
 write_recipients.go	Server.subjectInterests	core
 write_recipients.go	StoredWriteRecipients	core
 write_recipients.go	TopLevelMember	core
@@ -9913,6 +9998,7 @@ write_recipients.go	writeEventCapture.finish	core
 write_recipients.go	writeEventCapture.markPartial	core
 write_recipients.go	writeEventCapture.observe	core
 write_recipients.go	writeEventCapture.withhold	core
+write_recipients.go	writeEventProjects	core
 write_recipients.go	writeRecipientFields	core
 write_recipients.go	writeRecipientsWait	core
 write_recipients.go	writeSubjectsAtOnce	core

@@ -128,7 +128,6 @@ func (s *Server) judgeCheckRefusalAgain(ctx context.Context, tx pgx.Tx, before m
 type closeBlock struct {
 	code          apicode.Code
 	keys          []string
-	count         int
 	reason        string
 	reasonDetails []core.CloseReasonDetail
 }
@@ -138,7 +137,7 @@ func (block closeBlock) Blocker() IssueCloseBlocker {
 	if keys == nil {
 		keys = []string{}
 	}
-	return IssueCloseBlocker{Rule: block.code.Name(), Keys: keys, Count: block.count}
+	return IssueCloseBlocker{Rule: block.code.Name(), Keys: keys, Count: len(keys)}
 }
 
 func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []displaymodel.CheckBlock, sees func(string) bool,
@@ -151,7 +150,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	}
 	if len(children) > 0 {
 		reason, named := core.CloseChildReason(before.Key, children, sees)
-		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, count: len(children), reason: reason, reasonDetails: children})
+		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, reason: reason, reasonDetails: children})
 	}
 	workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, q, before.Key, inclusions)
 	if err != nil {
@@ -179,18 +178,18 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 		}
 	}
 	if len(open) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, count: len(open),
+		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open,
 			reason: fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))})
 	}
 	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
 	var deliveryBlock *closeBlock
 	switch {
 	case len(missing) > 0:
-		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: missing, count: len(missing),
+		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: missing,
 			reason: fmt.Sprintf("%s stays open: %s", before.Key, strings.Join(deliveryReasons, " "))}
 	case protected:
 	case len(intermediate) > 0:
-		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: intermediate, count: len(intermediate),
+		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: intermediate,
 			reason: fmt.Sprintf("%s stays open: delivery is pending.", before.Key)}
 		if len(unprotected) > 0 {
 			deliveryBlock.reason = fmt.Sprintf("%s stays open: %s have no recorded merge commit into their repositories' default branches.",
@@ -222,32 +221,31 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	failed, pending := closeCheckVerdicts(checks)
 	closeProductionChecks(workflow, checks, &failed, &pending)
 	if len(failed.keys) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
+		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys,
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
 	}
 	if len(pending.keys) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, count: len(pending.keys),
+		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys,
 			reason: fmt.Sprintf("%s stays open: its checks %s have no standing pass.", before.Key, strings.Join(pending.named, ", "))})
 	}
-	lateResults, err := RetainedCheckDefectIDs(ctx, q, before.Key, nil, false)
+	lateResults, err := core.RetainedCheckDefects(ctx, q, before.Key, nil, false)
 	if err != nil {
 		return nil, err
 	}
-	openResults, err := checkkit.OpenCheckDefectIDs(ctx, q, before.Key, checks, nil, false)
+	openResults, err := checkkit.OpenCheckDefects(ctx, q, before.Key, checks, nil, false)
 	if err != nil {
 		return nil, err
 	}
-	lateResults = append(lateResults, openResults...)
-	if defects := closeDefectRule(workflow, lateResults); len(defects) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: defects, count: len(defects),
-			reason: fmt.Sprintf("%s stays open: its defects %s still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason.", before.Key, strings.Join(defects, ", "))})
+	if defects := closeDefectRule(workflow, before.Project, slices.Concat(lateResults, openResults)); len(defects) > 0 {
+		reason, named := core.CloseDefectReason(before.Key, defects, sees)
+		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: named, reason: reason, reasonDetails: defects})
 	}
 	asks, err := closeAskRule(ctx, q, before.Key)
 	if err != nil {
 		return nil, err
 	}
 	if len(asks) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseAskOpen, keys: asks, count: len(asks),
+		blocks = append(blocks, closeBlock{code: apicode.CloseAskOpen, keys: asks,
 			reason: fmt.Sprintf("%s stays open: its asks %s are neither answered nor resolved.", before.Key, strings.Join(asks, ", "))})
 	}
 	return blocks, nil
@@ -385,35 +383,8 @@ func closeUnknownDefaultBranches(ctx context.Context, q core.Queryer, repositori
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func RetainedCheckDefectIDs(ctx context.Context, q core.Queryer, issue string, named []string, includeRetracted bool) ([]string, error) {
-	rows, err := q.Query(ctx, `
-		select result.id::text
-		from check_results result
-		join events recorded on recorded.issue_key = result.check_issue_key and recorded.seq = result.event_seq
-			and recorded.type = 'result.recorded' and recorded.payload->>'result_id' = result.id::text
-		join lateral (
-			select event.seq, event.type, event.payload from events event
-			where event.issue_key = result.check_issue_key and event.seq < result.event_seq
-				and (event.type = 'issue.closed' or
-					(event.type = 'issue.updated' and event.payload->'changed' ? 'closed_at'))
-			order by event.seq desc limit 1
-		) boundary on boundary.type = 'issue.closed' and boundary.payload->>'status' = 'done'
-			and boundary.payload->>'parent' is null and boundary.payload#>>'{close,disposition}' = $3
-		join issue_close_requests receipt on receipt.issue_key = result.check_issue_key
-			and receipt.revision = boundary.seq and receipt.request_id::text = boundary.payload#>>'{close,request_id}'
-			and receipt.outcome = $4
-		where result.check_issue_key = $1 and result.verdict = 'fail'
-			and ($2::uuid[] is null or result.id = any($2::uuid[]))
-			and ($5 or not exists (select 1 from check_result_retractions where result_id = result.id))
-		order by result.event_seq, result.id`, issue, named, model.IssueCloseVerified, core.CloseOutcomeClosed, includeRetracted)
-	if err != nil {
-		return nil, fmt.Errorf("read the retained verified-close check failures of %s: %w", issue, err)
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 // CheckDefectChecks reads the issue's checks as its verified close compares them, the checks that
-// OpenCheckDefectIDs judges from. A closed issue answers none.
+// OpenCheckDefects judges from. A closed issue answers none.
 func (s *Server) CheckDefectChecks(ctx context.Context, issue string) ([]displaymodel.CheckBlock, error) {
 	read, err := s.ReadVerifiedCloseChecks(ctx, issue)
 	if err != nil || read == nil {
@@ -422,7 +393,7 @@ func (s *Server) CheckDefectChecks(ctx context.Context, issue string) ([]display
 	return read.checks, nil
 }
 
-func closeDefectRule(workflow *workflowstore.TaskWorkflow, resultReceipts []string) []string {
+func closeDefectRule(workflow *workflowstore.TaskWorkflow, project string, lateResults []core.CloseReasonDetail) []core.CloseReasonDetail {
 	answered := func(receipt string) bool {
 		named := false
 		for i := range workflow.Tasks {
@@ -440,14 +411,14 @@ func closeDefectRule(workflow *workflowstore.TaskWorkflow, resultReceipts []stri
 		}
 		return named
 	}
-	receipts := slices.Clone(resultReceipts)
+	defects := slices.Clone(lateResults)
 	for _, defect := range workflow.Defects {
-		receipts = append(receipts, defect.Receipt)
+		defects = append(defects, core.CloseReasonDetail{Key: defect.Receipt, Project: project})
 	}
-	var open []string
-	for _, receipt := range receipts {
-		if !answered(receipt) && !slices.Contains(open, receipt) {
-			open = append(open, receipt)
+	var open []core.CloseReasonDetail
+	for _, defect := range defects {
+		if !answered(defect.Key) && !slices.ContainsFunc(open, func(listed core.CloseReasonDetail) bool { return listed.Key == defect.Key }) {
+			open = append(open, defect)
 		}
 	}
 	return open
@@ -543,10 +514,11 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		ctx = githubrate.WithCaller(ctx, checkkit.ResultsCaller)
 	}
 	if s.Deps.ResultsGitHubForAPI() != nil {
-		if err := s.TakeResultsRead(ctx); err != nil {
+		release, err := s.CheckReads.Take(ctx)
+		if err != nil {
 			return nil, err
 		}
-		defer func() { <-s.ResultsReads }()
+		defer release()
 	}
 	var repo *string
 	if inputs.Basis.Repo != "" {

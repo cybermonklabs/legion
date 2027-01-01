@@ -101,7 +101,10 @@ func (s *Server) searchRequestKey(parameters searchkit.SearchParameters) string 
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
-	record := s.startSearchRecord(w, r)
+	record, admitted := s.startSearchRecord(w, r)
+	if !admitted {
+		return
+	}
 	defer record.finish()
 	w, r = &record.writer, record.request
 	who, viewer, ok := s.ActingViewer(w, r)

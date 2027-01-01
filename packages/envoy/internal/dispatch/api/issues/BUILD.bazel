@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 exports_files(
@@ -325,6 +325,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/conversationnodes",
+        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/issuelist",
         "//packages/envoy/internal/dispatch/issuetree",
@@ -356,7 +357,6 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
-        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )
@@ -367,4 +367,21 @@ go_test(
     srcs = ["server_stand_ins_test.go"],
     embed = [":issues"],
     deps = ["//packages/envoy/internal/dispatch/api/core"],
+)
+
+# issues_test compiles with testhooks, so only this target runs what api/core compiles without it
+# (server_nohooks.go and the server_*_nohooks.go files).
+# keep
+go_test_part(
+    name = "issues_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "issues_test",
+    args = [
+        "-test.run",
+        anchored(["TestAServerWithNoHookSetTakesProductionsSteps"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )

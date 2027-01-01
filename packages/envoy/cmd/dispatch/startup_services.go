@@ -117,7 +117,7 @@ func (startup *startupState) configureRuntime() {
 	requestIdentity, identityCache, signIn := startup.requestIdentity, startup.identityCache, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
 	specForm, broker := startup.specForm, startup.broker
-	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
+	appCfg, agentStream := startup.appCfg, startup.agentStream
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
 	var embedder embed.Embedder
@@ -169,7 +169,7 @@ func (startup *startupState) configureRuntime() {
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
-		PostsDepsInput: conversations.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: boot.SessionCopyForm},
+		PostsDepsInput: startup.postsDeps(),
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
@@ -336,4 +336,13 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
 	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+}
+
+// postsDeps is what the API needs to send comments and messages, and to take the replies to them. A process
+// without the worker role has no role sender, and still takes the replies to what the role service sent.
+func (state *startupState) postsDeps() conversations.PostsDepsInput {
+	return conversations.PostsDepsInput{
+		AgentPublisher: state.agentPublisher, SessionCopyForm: state.boot.SessionCopyForm,
+		RoleSender: state.roleSender, RolesAtService: state.boot.RoleDelivery == roleDeliveryService,
+	}
 }

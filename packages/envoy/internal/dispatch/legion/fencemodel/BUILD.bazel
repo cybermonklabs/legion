@@ -52,7 +52,6 @@ go_model_test(
         "//packages/envoy/internal/dispatch/api/core:route_callers.go",
         "//packages/envoy/internal/dispatch/api/core:server.go",
         "//packages/envoy/internal/dispatch/api/core:server_fence_state.go",
-        "//packages/envoy/internal/dispatch/api/core/requestkit:handler_errors.go",
         "//packages/envoy/internal/dispatch/api/core/requestkit:legion_fence.go",
         "//packages/envoy/internal/dispatch/api/core/requestkit:route_callers.go",
         "//packages/envoy/internal/dispatch/api/legion:legion_fence.go",

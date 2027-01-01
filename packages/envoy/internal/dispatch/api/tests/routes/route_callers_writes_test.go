@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -327,6 +328,7 @@ func callerWrites() map[string]callerRequest {
 	})
 	passingResult := func(t *testing.T, tour *testserver.RouteTour, key string) any {
 		testserver.SetDefaultRepository(t, tour.Handler, key, callerResultsRepo)
+		cieventstest.New(t, tour.Database.Pool).Runs(apitest.SpecResultCheckRun(apitest.SpecResultsCheckRun, "go-checks", apitest.SpecResultsCommit))
 		return apitest.PassOf(apitest.ProbeCheck)
 	}
 	add("POST /api/v1/projects/{key}/results", project("/results", passingResult))

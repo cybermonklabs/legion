@@ -6,14 +6,12 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -23,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,7 +42,7 @@ func TestALateCancelOnANestedAdviceReadsEndCostsThatReadAlone(t *testing.T) {
 
 			(*api.ServerAdviceQueryHookForTest(served)) = func(_ context.Context, tx pgx.Tx, query string) error {
 				if query == read {
-					late.next.Store(tx.Conn())
+					late.next.Store(store.ConnForTest(tx))
 				}
 				return nil
 			}
@@ -140,8 +139,9 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 		t.Run(read, func(t *testing.T) {
 			t.Parallel()
 			logs, logger := apitest.ServerLog()
+			sent := new(storetest.SentStatements)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				Clock: clocktest.Held(), Settle: apitest.PastTheRun, Logger: logger,
+				Store: storetest.SentStore(t, storetest.Open(t), sent), Clock: clocktest.Held(), Settle: apitest.PastTheRun, Logger: logger,
 			})
 			issueKey, _, _ := testserver.IssueWithADeclinedAsk(t, handler, "LOST", "session-lost")
 
@@ -155,16 +155,18 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if _, err := write.Exec(ctx, "set local statement_timeout = '"+ownBound+"'"); err != nil {
 				t.Fatalf("set the write's own statement_timeout: %v", err)
 			}
-			tx := &failingNestedEnd{Tx: write}
+			end := new(nestedEnd)
+			tx := &failingNestedEnd{Tx: write, end: end}
 			(*api.ServerAdviceQueryHookForTest(served)) = func(_ context.Context, _ pgx.Tx, query string) error {
 				if query == read {
-					tx.armed = true
+					end.armed = true
 				}
 				return nil
 			}
+			before := len(sent.Savepoints())
 			advice := api.ServerWriteAdviceForTest(served, ctx, tx, "POST /api/v1/issues/{key}/asks", issueKey, model.Actor{Kind: "session", ID: "session-lost"},
 				documentkit.AdviceAsksForTest{}, model.IssueStatusTriage, "ask.opened", true)
-			if !tx.failed {
+			if !end.failed {
 				t.Fatalf("the %s read never sent its end", read)
 			}
 			omitted := logs.Lines(`msg="dispatch: write advice omitted"`)
@@ -178,9 +180,13 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if advice != nil {
 				t.Fatalf("advice = %#v, want none: a read nested in it lost its savepoint", advice)
 			}
-			_, err = write.Exec(ctx, "release savepoint "+tx.outer)
+			opened := sent.Savepoints()[before:]
+			if len(opened) < 2 {
+				t.Fatalf("the advice opened the savepoints %q, want its own and then the read's", opened)
+			}
+			_, err = store.ConnForTest(write).Exec(ctx, "release savepoint "+opened[0])
 			if !store.ReadSQLState(err).Is(pgerrcode.InvalidSavepointSpecification) {
-				t.Fatalf("release savepoint %s after the advice: %v, want %s: the advice left its savepoint open", tx.outer, err, pgerrcode.InvalidSavepointSpecification)
+				t.Fatalf("release savepoint %s after the advice: %v, want %s: the advice left its savepoint open", opened[0], err, pgerrcode.InvalidSavepointSpecification)
 			}
 		})
 	}
@@ -188,20 +194,26 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 
 const failingEnd = "select 1/0"
 
+type nestedEnd struct{ armed, failed bool }
+
 type failingNestedEnd struct {
 	pgx.Tx
-	armed  bool
-	failed bool
-	outer  string
+	end *nestedEnd
 }
 
-func (f *failingNestedEnd) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	if savepoint, opens := strings.CutPrefix(sql, "savepoint "); opens && f.outer == "" {
-		f.outer = savepoint
+func (f *failingNestedEnd) Begin(ctx context.Context) (pgx.Tx, error) {
+	savepoint, err := f.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if f.armed && strings.HasPrefix(sql, "rollback to savepoint ") {
-		f.armed, f.failed = false, true
-		sql = failingEnd
+	return &failingNestedEnd{Tx: savepoint, end: f.end}, nil
+}
+
+func (f *failingNestedEnd) RollbackAndRelease(ctx context.Context) error {
+	if f.end.armed {
+		f.end.armed, f.end.failed = false, true
+		_, err := f.Tx.Exec(ctx, failingEnd)
+		return err
 	}
-	return f.Tx.Exec(ctx, sql, arguments...)
+	return store.RollbackAndRelease(ctx, f.Tx)
 }

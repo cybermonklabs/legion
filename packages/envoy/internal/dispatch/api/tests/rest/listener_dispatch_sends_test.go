@@ -243,10 +243,11 @@ func (rig *dispatchSendRig) AsSession(t *testing.T, method, target string, body 
 	return rig.Request(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
 }
 
-func (rig *dispatchSendRig) asSessionKeyed(t *testing.T, method, target, key string, body any) *httptest.ResponseRecorder {
+func (rig *dispatchSendRig) asSessionKeyed(t *testing.T, method, target, key string, body any, prefer ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := rigRequest(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	request.Header["Prefer"] = prefer
 	recorder := httptest.NewRecorder()
 	rig.dispatch.ServeHTTP(recorder, request)
 	return recorder
@@ -1114,12 +1115,20 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	t.Parallel()
 	t.Run("direct Send becomes one user turn after a minute", func(t *testing.T) {
 		t.Parallel()
-		testDelayedDirectSend(t, false)
+		testDelayedDirectSend(t, delayedDirectSend{})
 	})
 	t.Run("direct Send can be accepted before the attempt settles", func(t *testing.T) {
 		t.Parallel()
-		testDelayedDirectSend(t, true)
+		testDelayedDirectSend(t, delayedDirectSend{holdSettlement: true})
 	})
+	t.Run("direct Send becomes one user turn though the listener stores its first handling late", func(t *testing.T) {
+		t.Parallel()
+		testDelayedDirectSend(t, delayedDirectSend{storeHandlingLate: true})
+	})
+}
+
+type delayedDirectSend struct {
+	holdSettlement, storeHandlingLate bool
 }
 
 // heldToTheGiveUp is a held clock that moves past every bound armed on it when the test gives up,
@@ -1157,7 +1166,7 @@ func heldToTheGiveUp(t *testing.T) *clocktest.Fake {
 	return fake
 }
 
-func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
+func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	t.Helper()
 	const sessionID = "s1"
 	const body = "Take this as my next turn."
@@ -1205,7 +1214,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		enrolled.Lock()
 		enrolled.send, enrolled.request = stored, send
 		enrolled.Unlock()
-		if holdSettlement {
+		if row.holdSettlement {
 			publication <- item.EventID
 			select {
 			case <-settle:
@@ -1235,7 +1244,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	message := decodeRigBody[model.Message](t, created)
 	wantState := "sent"
 	var envelopeID string
-	if holdSettlement {
+	if row.holdSettlement {
 		wantState = "pending"
 		envelopeID = testwait.Receive(t, "the listener to store and enroll the Send", publication)
 	} else {
@@ -1255,10 +1264,10 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	`, message.ID, sessionID, (time.Minute + time.Second).Milliseconds(), wantState).Scan(&settledEnvelopeID); err != nil {
 		t.Fatalf("age the pinned Send attempt: %v", err)
 	}
-	if !holdSettlement && settledEnvelopeID != nil {
+	if !row.holdSettlement && settledEnvelopeID != nil {
 		envelopeID = *settledEnvelopeID
 	}
-	if envelopeID == "" || holdSettlement && settledEnvelopeID != nil {
+	if envelopeID == "" || row.holdSettlement && settledEnvelopeID != nil {
 		t.Fatalf("publication ID = %q, stored settlement ID = %v, attempt state = %s", envelopeID, settledEnvelopeID, wantState)
 	}
 
@@ -1326,12 +1335,34 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	}
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const token = "BCDEFGHIJKLMNOPQRSTUVWXYZ2"
-	if err := sends.RecordHandling(ctx, stored, key, token, time.Now()); err != nil {
-		t.Fatalf("record the session's first handling of the Send: %v", err)
+	storeHandling := func() {
+		t.Helper()
+		if err := sends.RecordHandling(ctx, stored, key, token, time.Now()); err != nil {
+			t.Fatalf("record the session's first handling of the Send: %v", err)
+		}
 	}
-	accepted := dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
-		"actor": actor["actor"], "first_handling": token,
-	})
+	var prefer []string
+	if row.storeHandlingLate {
+		prefer = []string{"wait=10"}
+	} else {
+		storeHandling()
+	}
+	looked := looks.Load()
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answers <- dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
+			"actor": actor["actor"], "first_handling": token,
+		}, prefer...)
+	}()
+	if row.storeHandlingLate {
+		testwait.UntilBeforeAnswer(t, "Dispatch looked for the first handling again after an answer that there is none", "the accept", answers, func() (string, bool) {
+			seen := looks.Load() - looked
+			return fmt.Sprintf("%d reads", seen), seen >= 2
+		})
+		accepts.Advance(conversations.DirectSendReceiptWait)
+		storeHandling()
+	}
+	accepted := testwait.Receive(t, "Dispatch to answer the accept", answers)
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
 			accepted.Code, decodeRigBody[refusal](t, accepted).Code, accepted.Body.String())

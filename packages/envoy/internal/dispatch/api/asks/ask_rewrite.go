@@ -110,7 +110,7 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 	asking := conversationkit.Of(s.Server).PostContext()
 	waiting, stopWaiting := context.WithCancel(asking)
 	defer stopWaiting()
-	answers := s.askRewriteSideQuestion(asking, waiting, run, subject, deadline)
+	answers := s.AskRewriteSideQuestion(asking, waiting, run, subject, deadline)
 	rd := s.Deps.RewriteDefine
 	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.Config.Rules, record, reviewer.Answer{}, run.Instructions, func(text reviewer.Text) {
 		drafts.put(ctx, text)
@@ -155,7 +155,7 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 	refined = s.refineAskRewrite(ctx, run, applied, side, refine, err)
 }
 
-func (s *Server) refineAskRewrite(ctx context.Context, run AskRewriteRun, applied AskRewriteWrite, side sideAnswer, refine reviewer.Rewritten, made error) time.Time {
+func (s *Server) refineAskRewrite(ctx context.Context, run AskRewriteRun, applied AskRewriteWrite, side SideAnswer, refine reviewer.Rewritten, made error) time.Time {
 	reason, _ := rewriteTrouble(run, refine, made)
 	var (
 		written AskRewriteWrite
@@ -220,31 +220,33 @@ func (s *Server) recordAskRewriteCalls(ctx context.Context, run AskRewriteRun, c
 	}
 }
 
-type sideAnswer struct {
+type SideAnswer struct {
 	answer  reviewer.Answer
 	message string
 }
 
-func (s *Server) askRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
-	answers := make(chan sideAnswer, 1)
-	s.Detached.Go(func() {
+func (s *Server) AskRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan SideAnswer {
+	answers := make(chan SideAnswer, 1)
+	if !s.Detached.Go(func() {
 		switch {
 		case run.waiting != nil:
 			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
 		case conversationkit.Of(s.Server).SideQuestionSession(ctx, subject.Writer):
 			answers <- s.sendRewriteSideQuestion(ctx, waiting, run, subject, deadline)
 		default:
-			answers <- sideAnswer{}
+			answers <- SideAnswer{}
 		}
-	})
+	}) {
+		answers <- SideAnswer{}
+	}
 	return answers
 }
 
-func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time) sideAnswer {
+func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRewriteRun, subject reviewer.Subject, deadline time.Time) SideAnswer {
 	question, err := reviewer.RewriteQuestion(conversationkit.Of(s.Server).AskAddress(ctx, run.AskID), subject.Text)
 	if err != nil {
 		s.Log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
-		return sideAnswer{}
+		return SideAnswer{}
 	}
 	message, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.Message, error) {
 		target, delivery := "session:"+subject.Writer, "btw"
@@ -258,14 +260,14 @@ func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRe
 	})
 	if err != nil {
 		s.Log().Warn("dispatch: send a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
-		return sideAnswer{}
+		return SideAnswer{}
 	}
 	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{message: message.ID, question: question, deadline: deadline})
 }
 
-func (s *Server) awaitRewriteAnswer(waiting context.Context, writer string, asked waitingSideQuestion) sideAnswer {
+func (s *Server) awaitRewriteAnswer(waiting context.Context, writer string, asked waitingSideQuestion) SideAnswer {
 	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.message, writer, asked.deadline)}
-	return sideAnswer{answer: answer, message: asked.message}
+	return SideAnswer{answer: answer, message: asked.message}
 }
 
 func (s *Server) awaitSideAnswer(ctx context.Context, id, session string, deadline time.Time) string {
@@ -379,12 +381,11 @@ func (s *Server) writeRunRewrite(ctx context.Context, run AskRewriteRun, rewrite
 	}
 	s.Publish(ctx, rewritten.Events...)
 	previous := rewritten.Previous
-	graphkit.Of(s.Server).StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(
-		texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options), previous.Question, previous.Options)...)
-	return AskRewriteWrite{
-		at: at, editedAt: *rewritten.Ask.EditedAt,
-		original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
-	}, "", nil
+	original := rewritten.Original
+	texts := texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options)
+	texts = texttrees.AskWrittenTexts(texts, previous.Question, previous.Options)
+	graphkit.Of(s.Server).StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(texts, original.Body, original.Options)...)
+	return AskRewriteWrite{at: at, editedAt: *rewritten.Ask.EditedAt, original: original}, "", nil
 }
 
 func sameAskWording(ask asks.Ask, read reviewer.Text) bool {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
@@ -62,8 +64,7 @@ type ArtifactUploadInput struct {
 }
 
 type JsonArtifactUpload struct {
-	Name         string                  `json:"name" required:"true"`
-	Content      *string                 `json:"content"`
+	documents.ArtifactUpload
 	Primary      json.RawMessage         `json:"primary"`
 	Summary      string                  `json:"summary"`
 	Actor        *model.Actor            `json:"actor"`

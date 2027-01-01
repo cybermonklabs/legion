@@ -23,6 +23,7 @@ func CompressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		answer := &compressingWriter{ResponseWriter: w}
+		defer answer.release()
 		handler(answer, r)
 		if err := answer.finish(); err != nil {
 			if accesslog.MarkClosedByClient(w) {
@@ -237,6 +238,13 @@ func (w *compressingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 func (w *compressingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *compressingWriter) release() {
+	if w.gzip != nil {
+		core.ReleaseGzip(w.gzip)
+		w.gzip = nil
+	}
+}
 
 func (w *compressingWriter) finish() error {
 	if w.gzip != nil {

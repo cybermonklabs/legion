@@ -3,6 +3,7 @@ package documents
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -27,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getArtifactChangesV2,
 		Resource: "changes", Kind: core.KindReportForAPI,
 		Query: artifactChangesV2Query{},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: artifactChanges{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: documents.ArtifactChanges{}},
 		IDs:   documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,

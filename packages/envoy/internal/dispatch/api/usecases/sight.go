@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -18,7 +19,7 @@ import (
 func (s *Server) HoldOwnListedProject(r *http.Request) error {
 	caller, _, _ := core.AdmittedCallerOf(r)
 	viewer, carried := core.ViewerFrom(r.Context())
-	if !carried || !core.WritesByItsListAlone(caller.Credential) {
+	if !carried || !access.WritesByItsListAlone(caller.Credential) {
 		return nil
 	}
 	listed, err := s.CallerProject(r)

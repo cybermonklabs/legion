@@ -20,7 +20,7 @@ import (
 )
 
 // TestHooks is the switch of the server's test hooks (Deps.TestHooks). Enabled mounts each hook
-// at its two paths (ServedDeclarations) and starts the hooks' fan-out (StartTestHooks); a server
+// at its two paths (ServedDeclarations) and starts the hooks' fan-out (startTestHooks); a server
 // built without it mounts none. dispatchd-test's main turns it on. The production build's
 // TestHooks is empty.
 type TestHooks struct {

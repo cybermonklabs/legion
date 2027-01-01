@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	"net/url"
-
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -25,7 +25,19 @@ func resolveIssueRefOn(ctx context.Context, q core.Queryer, ref string) (string,
 	if err != nil {
 		return "", err
 	}
-	return OneIssueRefKey(ref, keys)
+	return importedIssueKey(ctx, ref, keys)
+}
+
+func importedIssueKey(ctx context.Context, ref string, holders []string) (string, error) {
+	if len(holders) < 2 {
+		return OneIssueRefKey(ref, holders)
+	}
+	seen := core.IssueKeySeen(ctx)
+	named := slices.DeleteFunc(slices.Clone(holders), func(key string) bool { return !seen(key) })
+	if len(named) < len(holders) {
+		named = append(named, core.HiddenLinkHolder)
+	}
+	return "", core.AmbiguousIssueRef(ref, named)
 }
 
 // OneIssueRefKey applies the same missing and ambiguous reference rules to reads and imports.
@@ -36,12 +48,7 @@ func OneIssueRefKey(ref string, keys []string) (string, error) {
 	case 1:
 		return keys[0], nil
 	default:
-		return "", core.Errorf(
-			apicode.AmbiguousIssueRef,
-			"external issue reference %q is linked to multiple Dispatch issues: %s",
-			strings.TrimSpace(ref),
-			strings.Join(keys, ", "),
-		)
+		return "", core.AmbiguousIssueRef(ref, keys)
 	}
 }
 

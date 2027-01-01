@@ -263,6 +263,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them.
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
+  The `expected_revision` of an issue's role-holder set is another: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them;
   extending either Rewrite request therefore needs a new route.
   Deploy Dispatch before enabling clients that send plan `cancellations` or `fixes_defect`.
@@ -506,5 +507,5 @@ A protection in the server's code, such as a generation, a hold or a lock, works
 ## Native GitHub cost receipts
 
 Keep opening-through-closing coverage of Dispatch's `github-native-cost-receipt/v1` receipts for the approved interval, including boundary-spanning attempts and their later prices.
-Run the [native-cost reader's binary](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/githubrate/native-cost.md) directly, not through `go run`, which replaces its nonzero statuses with exit 1.
+Run the native-cost reader's binary directly, not through `go run`, which replaces its nonzero statuses with exit 1.
 Do not treat sampled installation usage as a caller's charge or reading-only historical inputs as prospective evidence.

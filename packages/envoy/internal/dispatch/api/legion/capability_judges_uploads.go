@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
@@ -46,7 +46,7 @@ func (s *Server) judgeUpload(ctx context.Context, q core.Queryer, caller core.Ru
 	if err != nil {
 		return nil, err
 	}
-	kind, _, err := documents.UploadKind(input, target)
+	kind, _, err := apidocuments.UploadKind(input, target)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func (s *Server) judgeFileUpload(ctx context.Context, q core.Queryer, caller cor
 	}
 	var answers []answer
 	for index := range oneFileOfEachKind {
-		input, err := documents.FormUploadInput(body, &oneFileOfEachKind[index])
+		input, err := apidocuments.FormUploadInput(body, &oneFileOfEachKind[index])
 		if err != nil {
 			return nil, err
 		}
@@ -158,12 +158,12 @@ func (s *Server) judgeFileUpload(ctx context.Context, q core.Queryer, caller cor
 }
 
 func (s *Server) fileUploadRefusal(ctx context.Context, q core.Queryer, writer core.IssueWriter, target core.ArtifactTarget, input documentkit.ArtifactUploadInput) error {
-	kind, _, err := documents.UploadKind(input, target)
+	kind, _, err := apidocuments.UploadKind(input, target)
 	if err != nil {
 		return err
 	}
 	if kind != "doc" && s.Deps.Files != nil {
-		if err := documents.Of(s.Server).RefuseUploadBeforeItsObject(ctx, q, target, input, kind); err != nil {
+		if err := apidocuments.Of(s.Server).RefuseUploadBeforeItsObject(ctx, q, target, input, kind); err != nil {
 			return err
 		}
 	}
@@ -174,7 +174,7 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q core.Queryer, writer c
 	if err := judgeUploadReplacing(ctx, q, writer, target, destination, input, kind); err != nil || kind == "doc" {
 		return err
 	}
-	return documents.FileBaseRefusal(kind, input.Name, input.Precondition, destination.Standing())
+	return apidocuments.FileBaseRefusal(kind, input.Name, input.Precondition, destination.Standing())
 }
 
 func blankUploadAtCall(destination documentkit.UploadDestination) *core.RuleAtCall {

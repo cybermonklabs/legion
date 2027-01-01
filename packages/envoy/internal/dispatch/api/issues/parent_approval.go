@@ -13,11 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/swaggest/jsonschema-go"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -337,7 +337,7 @@ func lockParentApprover(ctx context.Context, tx pgx.Tx, key string, callerProjec
 	}
 	_, issue, agent, proved := legionclaim.CutClaimToken(claim)
 	if !stillParent || !proved || issue != *parent || agent != "architect" ||
-		callerProject.Tied() && !access.CredentialCovers(core.ListedCredential(ctx, callerProject), project, private) {
+		!issuekit.SeesAnswerProject(ctx, callerProject, project, private) {
 		return "", forbidden
 	}
 	if childProject != project {

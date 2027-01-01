@@ -7,12 +7,14 @@ import (
 	apicontext "context"
 	"mime/multipart"
 	"net/http"
+	apihttp "net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
@@ -33,6 +35,10 @@ var ServerDocumentSocketStillResolvesForTest = func(apiMoveServer *server, arg0 
 	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillResolves(arg0)
 }
 
+var ServerDrainBeforeAnswerForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return requestkit.Of(s.Server).DrainBeforeAnswer(route, handler)
+}
+
 var ServerFindArtifactByNameOrSlugForTest = func(s *server, ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (model.Artifact, error) {
 	return documentkit.Of(s.Server).FindArtifactByNameOrSlug(ctx, q, target, name)
 }
@@ -50,6 +56,8 @@ var ServerLoadArtifactAtSlugForTest = func(s *server, ctx context.Context, q cor
 var ServerMultipartArtifactUploadForTest = func(s *server, r *http.Request) (documentkit.ArtifactUploadInput, multipart.File, bool, error) {
 	return documentkit.Of(s.Server).MultipartArtifactUpload(r)
 }
+
+var ServerReadForForTest = func(s *server, w apihttp.ResponseWriter) func() { return requestkit.Of(s.Server).ReadFor(w) }
 
 var ServerReadHeldRequestKeyForTest = func(s *server, ctx apicontext.Context, login string, key string) (apicore.HeldRequestKey, bool, error) {
 	return usecases.Of(s.Server).ReadHeldRequestKey(ctx, login, key)

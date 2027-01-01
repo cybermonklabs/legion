@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -32,6 +33,7 @@ const (
 
 type projectArtifactStream struct {
 	ctx          context.Context
+	deadline     time.Time
 	w            http.ResponseWriter
 	controller   *http.ResponseController
 	line         accesslog.Stream
@@ -51,12 +53,11 @@ func (s *Server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	stream := projectArtifactStream{
-		ctx: ctx, w: w, controller: http.NewResponseController(w),
+		ctx: ctx, deadline: deadline, w: w, controller: http.NewResponseController(w),
 		line: accesslog.StartStream(r.Context()), nextObject: '[',
 		origins: s.StreamOriginsFor(ctx, w),
 	}
 	stream.artifacts = json.NewEncoder(&stream.artifactJSON)
-	issues.SetListStreamDeadline(stream.controller, stream.line, deadline)
 	stream.body = bufio.NewWriterSize(&stream, projectArtifactBuffer)
 	err := s.readProjectArtifactStream(&stream, query, project, texttrees.Wanted(r))
 	if err == nil {
@@ -325,8 +326,7 @@ func (stream *projectArtifactStream) Write(body []byte) (int, error) {
 		return 0, err
 	}
 	if !stream.began {
-		stream.w.Header().Set("Content-Type", "application/json")
-		stream.w.WriteHeader(http.StatusOK)
+		issues.BeginListingStream(stream.w, stream.line, stream.deadline)
 		stream.began = true
 	}
 	written, err := stream.w.Write(body)

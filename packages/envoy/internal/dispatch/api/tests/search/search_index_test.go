@@ -43,7 +43,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	const prepared = "meaning_value_aware_cache"
-	if _, err := tx.Conn().Prepare(ctx, prepared, searchkit.SearchStatementsMeaningScopedForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0)))); err != nil {
+	if _, err := store.ConnForTest(tx).Prepare(ctx, prepared, searchkit.SearchStatementsMeaningScopedForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0)))); err != nil {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(apitest.QueryVector())
@@ -55,7 +55,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
 	for execution := 1; execution <= 6; execution++ {
 		var raw []byte
-		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+		if err := store.ConnForTest(tx).QueryRow(ctx, explain).Scan(&raw); err != nil {
 			t.Fatalf("execution %d: %v", execution, err)
 		}
 		explaintest.OnePlan(t, raw)

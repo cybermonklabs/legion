@@ -258,7 +258,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
 	var staleEpoch *legion.StaleEpochError
 	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
-		WriteError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
+		WriteError(w, r, apicode.StaleEpoch, staleTransactionMessage(staleEpoch))
 		return
 	}
 	if !roomFailed && errors.Is(err, legion.ErrFenceIsolation) {
@@ -292,9 +292,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var claimed *ClaimConflict
 	if errors.As(err, &claimed) {
-		holder := s.ClaimHolderInAnswer(r, claimed.Claim.Actor, claimed.LiveTitle)
+		hidden := !s.callerSeesHolder(r, claimed.Claim.Actor)
 		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
-			return IssueClaimedError{Claim: &claimed.Claim, Code: name, Error: claimed.saidOf(holder)}
+			return IssueClaimedError{Claim: &claimed.Claim, Code: name, Error: claimed.said(hidden)}
 		})
 		return
 	}
@@ -592,6 +592,7 @@ func init() {
 		(*Server).LogHandlerError,
 		(*Server).WriteAuthenticationError,
 		writeSignInUnavailable,
+		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,

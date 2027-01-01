@@ -67,7 +67,7 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
 	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
 	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
-	"message thread), a row only for a thread the caller wrote in; " +
+	"message thread), a row only for a thread the caller wrote in or was mentioned in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
 
 const hiddenAgentMarkText = "While a project is private, only the person's own sign-in writes the mark of an agent " +
@@ -214,27 +214,18 @@ var (
 
 func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	statement, viewer := core.HeldStatement(r.Context(), threadHeldSQL, threadSeenSQL)
-	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, "thread", statement,
-		core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(id)), viewer...)
+	return s.requireSeen(w, r, id, "thread", statement,
+		core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(id)), viewer)
 }
 
 func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id string) bool {
 	statement, viewer := core.HeldStatement(r.Context(), conversationkit.MessageHeldSQL, messageSeenSQL)
-	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, "message", statement, conversationkit.MissingMessageV2(id), viewer...)
+	return s.requireSeen(w, r, id, "message", statement, conversationkit.MissingMessageV2(id), viewer)
 }
 
-func (s *Server) requireMarkedDocument(w http.ResponseWriter, r *http.Request, id string) bool {
-	if viewer, _ := core.ViewerFrom(r.Context()); core.ViewerHidesRows(r.Context()) {
-		found, sees, err := core.ReadSightRow(r.Context(), s.Database(), core.ProjectPathArtifact, core.StepPath{"id": id}, viewer)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return false
-		}
-		if canonical, valid := access.CanonicalID(id); valid && found && !sees {
-			r = apiaccess.MarkHidden(r, []string{canonical}, nil)
-		}
-	}
-	return documentkit.Of(s.Server).RequireArtifactV2(w, r, id)
+func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
+	defer core.AuthTimeOf(r.Context()).Span()()
+	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, what, statement, missing, viewer...)
 }
 
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -244,7 +235,7 @@ func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "agent":
 		return true
 	case "document":
-		return s.requireMarkedDocument(w, r, id)
+		return documentkit.Of(s.Server).RequireArtifactV2(w, r, id)
 	case "thread":
 		return s.requireThreadV2(w, r, id)
 	case "message":
@@ -311,15 +302,14 @@ func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
+	r, actor, writes, ok := s.requestedMarks(w, r)
 	if !ok {
 		return
 	}
-	kind, id := r.PathValue("kind"), r.PathValue("id")
-	if _, ok := s.writeMarks(w, r, actor, []markWrite{{kind: kind, id: id, arm: core.V2BodyArm(r)}}); !ok {
+	if _, ok := s.writeMarks(w, r, actor, writes); !ok {
 		return
 	}
-	mark, err := s.MarkOf(r.Context(), actor, kind, id)
+	mark, err := s.MarkOf(r.Context(), actor, r.PathValue("kind"), r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -328,32 +318,14 @@ func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
+	r, actor, writes, ok := s.requestedMarks(w, r)
 	if !ok {
 		return
 	}
 	body := core.V2Body[marksPatchV2Input](r)
 	var updated int
 	switch {
-	case len(body.Items) > 0 && (body.Filter != nil || body.Set != nil):
-		core.WriteError(w, r, apicode.InvalidQuery, "name items, or a filter with set, not both")
-		return
-	case len(body.Items) > 0:
-		writes := make([]markWrite, 0, len(body.Items))
-		named := map[string]bool{}
-		for _, item := range body.Items {
-			write, err := markItemWrite(item)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			if named[write.kind+"/"+write.id] {
-				core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("items names the %s mark on %s twice", write.kind, write.id))
-				return
-			}
-			named[write.kind+"/"+write.id] = true
-			writes = append(writes, write)
-		}
+	case len(writes) > 0:
 		if updated, ok = s.writeMarks(w, r, actor, writes); !ok {
 			return
 		}
@@ -371,6 +343,26 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 type markWrite struct {
 	kind, id string
 	arm      any
+}
+
+func (body marksPatchV2Input) itemWrites() ([]markWrite, error) {
+	if len(body.Items) > 0 && (body.Filter != nil || body.Set != nil) {
+		return nil, core.Errorf(apicode.InvalidQuery, "name items, or a filter with set, not both")
+	}
+	writes := make([]markWrite, 0, len(body.Items))
+	named := map[string]bool{}
+	for _, item := range body.Items {
+		write, err := markItemWrite(item)
+		if err != nil {
+			return nil, err
+		}
+		if named[write.kind+"/"+write.id] {
+			return nil, core.Errorf(apicode.InvalidQuery, "items names the %s mark on %s twice", write.kind, write.id)
+		}
+		named[write.kind+"/"+write.id] = true
+		writes = append(writes, write)
+	}
+	return writes, nil
 }
 
 func markItemWrite(item MarkItemV2) (markWrite, error) {
@@ -410,18 +402,59 @@ type markStale struct {
 
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 
-// (markHiddenMarkTargets, by the rule WithinSeenDocument and WithinSeenTarget state).
-func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
-	r, err := s.markHiddenMarkTargets(r, writes)
+func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.Request, model.Actor, []markWrite, bool) {
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return r, actor, nil, false
+	}
+	var writes []markWrite
+	var err error
+	if kind := r.PathValue("kind"); kind != "" {
+		writes = []markWrite{{kind: kind, id: r.PathValue("id"), arm: core.V2BodyArm(r)}}
+	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(); err == nil {
+		r, err = s.markHiddenMarkTargets(r, writes)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return 0, false
+		return r, actor, nil, false
 	}
 	for _, write := range writes {
 		if !s.requireMarkTarget(w, r, write.kind, write.id) {
-			return 0, false
+			return r, actor, nil, false
 		}
 	}
+	return r, actor, writes, true
+}
+
+// SeesMarked is whether a repeated mark passes what a first one is asked about each target that it names. If not, it
+// answers as a first one does. Both read their targets through requestedMarks: a check of the repeat's own would tell a
+// hidden target from a missing one wherever the two differ.
+func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
+	if !core.ViewerHidesRows(r.Context()) {
+		return true
+	}
+	r, _, writes, ok := s.requestedMarks(w, r)
+	if !ok {
+		return false
+	}
+	for _, write := range writes {
+		mark, marksAgent := write.arm.(agentMarkV2Input)
+		if !marksAgent {
+			continue
+		}
+		state, err := parseUserAgentStateInput(s.Clock().Now(), write.id, userAgentStateInput(mark))
+		if err == nil {
+			err = requireMarkableAgent(r.Context(), s.Database(), write.id, state.readReplies)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
 	}
@@ -451,11 +484,7 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	return updated, true
 }
 
-// checks in front of it (WithinSeenDocument, WithinSeenTarget), so this reads nothing for it, nor
 func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
-	if r.PathValue("kind") != "" {
-		return r, nil
-	}
 	var documents, asks, issues []string
 	for _, write := range writes {
 		canonical, ok := access.CanonicalID(write.id)

@@ -31,8 +31,6 @@ func (s *Server) ResolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bo
 		return requestkit.Of(s.Server).ProjectOfMessage, true
 	case core.ProjectPathResultForAPI:
 		return requestkit.Of(s.Server).ProjectOfCheckResult, true
-	case core.ProjectPathMarkedDocument:
-		return requestkit.Of(s.Server).ProjectOfMarkedDocument, true
 	}
 	return nil, false
 }

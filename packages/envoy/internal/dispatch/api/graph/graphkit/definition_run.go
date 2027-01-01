@@ -218,12 +218,17 @@ func (s *Server) ResumeDefinition(ctx context.Context, id, person string) error 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
+	worker, admitted := s.Detached.Reserve()
+	if !admitted {
+		return fmt.Errorf("claim a stopped Define: %w", core.ErrShuttingDown)
+	}
+	defer worker.Release()
 	claiming, cancel := s.Clock().WithTimeout(conversationkit.Of(s.Server).PostContext(), definitionClaimWait)
 	defer cancel()
 	waiting, stopWaiting := context.WithCancel(claiming)
 	defer stopWaiting()
 	defer context.AfterFunc(ctx, stopWaiting)()
-	conn, err := s.Deps.Store.Pool.Acquire(waiting)
+	conn, err := s.Deps.Store.Pool.AcquireJudged(waiting)
 	if err == nil {
 		defer conn.Release()
 		if core.SweepStopped(ctx) {
@@ -252,7 +257,7 @@ func (s *Server) ResumeDefinition(ctx context.Context, id, person string) error 
 		return core.OwnTime(fmt.Errorf("claim a stopped Define: %w", err))
 	}
 	if !ended {
-		s.Detached.Go(func() { s.RunDefinition(run, nil, model.Actor{}) })
+		worker.Go(func() { s.RunDefinition(run, nil, model.Actor{}) })
 	}
 	return nil
 }

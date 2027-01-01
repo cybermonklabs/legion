@@ -9,10 +9,12 @@ import (
 
 	"net/http"
 	apiMoveHttp "net/http"
+	"time"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -22,6 +24,7 @@ import (
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	apilegion2 "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -136,6 +139,10 @@ func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return 
 
 var ServerReadEventsForTest = (*server).ReadEvents
 
+var ServerReadPressTimeForTest = func(apiMoveServer *server, arg0 context.Context, arg1 time.Time) (*conversations.PressTime, bool) {
+	return (&conversations.Server{Server: apiMoveServer.Server}).ReadPressTime(arg0, arg1)
+}
+
 var ServerReadV2BodyForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
 	return usecases.Of(s.Server).ReadV2Body(decoder, handler)
 }
@@ -144,11 +151,31 @@ var ServerRenewRequestKeyForTest = func(s *server, claim apicore.RequestKeyClaim
 	return requestkit.Of(s.Server).RenewRequestKey(claim)
 }
 
+var ServerRenewRequestKeyLeaseForTest = func(s *server, run apicontext.Context, claim apicore.RequestKeyClaim) func() {
+	return requestkit.Of(s.Server).RenewRequestKeyLease(run, claim)
+}
+
+var ServerReportsContextEndForTest = func(s *server, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return requestkit.Of(s.Server).ReportsContextEnd(handler)
+}
+
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
 	return &v.Hooks.RouteStatusBeforeSummaries
 }
 
+var ServerRunSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
+	return (&apiaccess.Server{Server: apiMoveServer.Server}).RunSubscription(arg0, arg1, arg2)
+}
+
+var ServerServeLiveSocketForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
+	(&apiaccess.Server{Server: apiMoveServer.Server}).ServeLiveSocket(arg0, arg1)
+}
+
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
+
+var ServerStartBoundedCheckForTest = func(s *server, r *apihttp.Request, check func(*apihttp.Request) error) <-chan error {
+	return usecases.Of(s.Server).StartBoundedCheck(r, check)
+}
 
 var ServerThroughLayersForTest = (*server).throughLayers
 
@@ -174,14 +201,7 @@ var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
 const SocketsGaugeForTest = socketsGauge
 
-var StartTestHookFanoutForTest = func(s *server, lifetime apicontext.Context) *apicore.TestHookFanout {
-	return requestkit.StartTestHookFanout(func() *apicore.Server {
-		if s == nil {
-			return nil
-		}
-		return s.Server
-	}(), lifetime)
-}
+var StartTestHookFanoutForTest = startTestHookFanout
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 

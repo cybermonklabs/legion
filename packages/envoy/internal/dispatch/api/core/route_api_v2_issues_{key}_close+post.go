@@ -47,8 +47,7 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 		return nil
 	}
 	request := &IssueCloseRequest{RequestID: strings.ToLower(input.RequestID), Expected: *input.ExpectedRevision,
-		Actor: closeActorOf(writer.Actor), Sees: CloseSight(ctx),
-		byToken: writer.Credential != nil && writer.Credential.TokenID != ""}
+		Actor: closeActorOf(writer.Actor), Sees: CloseSight(ctx)}
 	if input.Reason != nil {
 		request.Reason = *input.Reason
 		if strings.TrimSpace(request.Reason) == "" || strings.ContainsRune(request.Reason, 0) {

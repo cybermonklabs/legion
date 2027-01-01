@@ -7,6 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+type askRewriteStreamQuery struct {
+	At *string `query:"at"`
+}
+
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
@@ -18,10 +22,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"`data:` {} once the run no longer runs or its bound passed. The stream ends with no end frame once the " +
 			"credential that opened it no longer resolves. Any other caller who reads the ask gets the end " +
 			"frame alone. A reader that connects again gets the whole draft at once, so it takes no Last-Event-ID. An ask " +
-			"with no run in progress answers one end frame. It reads as the ask reads: an ask of a project the caller " +
-			"does not read answers as one that does not exist, 404 NOT_FOUND.",
-		Handler:  func(w http.ResponseWriter, r *http.Request) { (&Server{Server: s}).AskRoutes().StreamRewrite(w, r) },
+			"with no run in progress answers one end frame. Supply the Rewrite response's at to read only that run. " +
+			"If that run is not current or at is invalid, the stream sends one end frame. It reads as the ask reads: " +
+			"an ask of a project the caller does not read answers as one that does not exist, 404 NOT_FOUND.",
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			input := core.V2Query[askRewriteStreamQuery](r)
+			(&Server{Server: s}).AskRoutes().StreamRewrite(w, r, input.At)
+		},
 		Resource: "stream", Kind: core.KindStreamForAPI,
+		Query: askRewriteStreamQuery{},
 		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",

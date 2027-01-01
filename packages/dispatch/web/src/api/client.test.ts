@@ -105,6 +105,47 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
+const RUN_STREAM = "/api/v2/asks/a/rewrites/stream?at=2026-12-30T03%3A17%3A43.824174Z";
+
+test("a Rewrite stream refused by the old server retries with the same run selector", async () => {
+  const frame = 'event: draft\ndata: {"body":"Read the second run."}\n\n';
+  const stub = scriptedFetch([
+    () =>
+      Response.json(
+        { code: "QUERY_KEY_UNKNOWN", error: "Unknown query key", key: "at" },
+        { status: 400 }
+      ),
+    () => new Response(frame, { headers: { "Content-Type": "text/event-stream" } }),
+  ]);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+
+  const response = await api.readStream(RUN_STREAM, new AbortController().signal);
+  expect(await response.text()).toBe(frame);
+  expect(stub.requests.map(({ path }) => path)).toEqual([RUN_STREAM, RUN_STREAM]);
+  expect(wait.waits).toHaveLength(1);
+});
+
+test("a Rewrite stream that refuses another query key fails without a retry", async () => {
+  const stub = scriptedFetch([
+    () =>
+      Response.json(
+        { code: "QUERY_KEY_UNKNOWN", error: "Unknown query key", key: "unknown" },
+        { status: 400 }
+      ),
+  ]);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+  const path = `${RUN_STREAM}&unknown=1`;
+
+  await expect(api.readStream(path, new AbortController().signal)).rejects.toMatchObject({
+    code: "QUERY_KEY_UNKNOWN",
+    status: 400,
+  });
+  expect(stub.requests.map((request) => request.path)).toEqual([path]);
+  expect(wait.waits).toEqual([]);
+});
+
 function problem(
   status: number,
   title: string,

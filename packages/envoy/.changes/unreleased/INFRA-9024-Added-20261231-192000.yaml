@@ -2,7 +2,7 @@ kind: Added
 body: |-
   `natsgrant.NativeSession`, the NATS grant of a session on the path `native`, allows the four calls of
   session mail beside the heartbeat: `list`, `mail`, `receipt` and `refuse`, each for the session's own id
-  and context alone. No sign-in uses this grant yet, so no session's rights change.
+  and context alone.
 time: 2026-12-31T19:20:00Z
 custom:
   Issue: INFRA-9024

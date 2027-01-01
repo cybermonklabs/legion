@@ -30,6 +30,8 @@ type CommentRelay struct {
 	target     ResolvedMention
 	recorded   model.CommentDelivery
 	renewed    AttemptClaim
+
+	throughRoleService bool
 }
 
 var commentAttemptLeftToLaterRelease = `
@@ -136,6 +138,13 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	c.Comment = comment
+	c.throughRoleService = (&Server{Server: c.S}).throughRoleService(c.Intent.Target, false)
+	if c.throughRoleService {
+		c.read.ResolveError = nil
+		if !state.mayHaveArrived(c.Intent) {
+			c.read.SessionID = nil
+		}
+	}
 	created, err := (&Server{Server: c.S}).commentFrameEvent(ctx, c.S.Deps.Store.Pool, comment)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -146,7 +155,11 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	target, resolveError := (&Server{Server: c.S}).commentMentionResolution(ctx,
 		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
-	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, target, state.claim, resolveError)
+	kept := target
+	if c.throughRoleService {
+		kept, resolveError = target.naming(core.Deref(c.read.SessionID)), nil
+	}
+	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, kept, state.claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
@@ -174,7 +187,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
-		anyPrivate: state.anyPrivate,
+		anyPrivate: state.anyPrivate, throughRoleService: c.throughRoleService,
 	}, nil, nil
 }
 
@@ -182,10 +195,22 @@ func (c *CommentRelay) undoStopped(ctx context.Context, fence model.Fence) error
 	return (&Server{Server: c.S}).undoStoppedMentionResolution(ctx, c.Intent, c.read, c.recorded, fence)
 }
 
+func (c *CommentRelay) nameHolder(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `
+		update comment_deliveries set session_id = nullif($4, '')
+		where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and session_id is null
+		  and `+intentClaimHeldHere("$5"),
+		c.Intent.PostID, c.Intent.Target, c.Intent.Attempt, c.target.holder(), c.Intent.ID)
+	return err
+}
+
 func (c *CommentRelay) createdAt() time.Time { return c.read.CreatedAt }
 
 func (c *CommentRelay) answer(_ context.Context, outcome SendOutcome, _ relayAttemptState) (relayAnswer, error) {
 	answered := listenerAnswered{sessionID: c.recorded.SessionID, resolveError: c.recorded.ResolveError}
+	if holder := c.target.holder(); c.throughRoleService && answered.sessionID == nil && holder != "" {
+		answered.sessionID = &holder
+	}
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
 		answered.sessionID, answered.resolveError = answer.SessionID, &answer.ResolveError
 		outcome.failure = answer.ResolveError
@@ -319,11 +344,11 @@ func (s *Server) RecordCommentIntentResolution(
 	recorded, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
 		`,
 			    delivery = $4,
-			    session_id = coalesce(session_id, $5),
+			    session_id = case when $8 then $5 else coalesce(session_id, $5) end,
 			    resolve_error = $6`,
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
-		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
+		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID, target.namesExactly),
 		&renewed.claimedAt, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{

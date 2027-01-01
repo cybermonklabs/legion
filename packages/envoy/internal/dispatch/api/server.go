@@ -372,14 +372,8 @@ type RouteMux interface {
 // server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooks on and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Wait blocks until every keyed write's handler, every delivery a handler detached from its
-// request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
-// settled, and until the hub, every live socket (and every subscription it ran), the relay, the
-// horizon's observer (StartHorizonObserver), the refresh of the sockets' access
-// (StartSocketAccessRefresh) and the test hooks' listener have ended. Call it only after lifetime
-// has been cancelled and before the database pool closes.
-// ArmExit sets the deadline for agent subscriptions and queued publishes before the server
-// drains HTTP. Wait still joins the database work that prepares and settles delivery.
+// Stop and Wait are shutdown's one stop and one join of the work the server counts (Background
+// says when shutdown calls each).
 //
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
@@ -393,6 +387,8 @@ func Register(mux RouteMux, lifetime context.Context, deps core.Deps) Background
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
+		Stop:                      s.stopAdmission,
+		Running:                   s.running,
 		ListenAgent:               (&apigoing.Server{Server: s.Server}).ListenAgentAtItsDirectory,
 		ArmExit:                   s.NatsExit.Arm,
 		SettleDeliveries:          (&conversations.Server{Server: s.Server}).SettleOwedDeliveries,
@@ -423,15 +419,15 @@ func (s *server) background() Background {
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
-// that serves it to drive.
+// that serves it to drive. Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which
+// refuses new work, then Wait, which joins the work in flight, and closes the pools last.
 type Background struct {
-	// Wait is the wait Register describes, for shutdown.
-	Wait func()
+	Wait    func()
+	Stop    func()
+	Running func() map[string]int
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*apigoing.AgentListener, error)
-	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
-	// Call it once, before draining HTTP.
-	ArmExit func(time.Time)
+	ArmExit     func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
 	// delivery (dispatch://INFRA-7343). RunDeliveryResume runs it under a lease of its own.
@@ -520,18 +516,73 @@ type Background struct {
 	StartSocketAccessRefresh func()
 }
 
-func (s *server) waitBackground() {
-	s.Detached.Wait()
-	s.LiveSockets.Wait()
-	if count := s.NatsExit.AbandonedSubscriptions.Swap(0); count != 0 {
-		s.Log().Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
+func (s *server) stopAdmission() {
+	s.joinRelay()
+	for _, counted := range s.backgroundKinds() {
+		counted.work.Stop()
 	}
-	s.DeliveryHub.Wait()
-	s.EventRelay.Wait()
-	s.DeliveryChanges.Close()
-	s.HorizonObserver.Wait()
-	s.SocketAccessRefresh.Wait()
-	requestkit.Of(s.Server).WaitTestHooks()
+}
+
+func (s *server) joinRelay() { s.RelayJoin.Go(s.EventRelay.Wait) }
+
+func (s *server) waitBackground() {
+	s.joinRelay()
+	kinds := s.backgroundKinds()
+	var passed []any
+	for _, counted := range kinds {
+		if !counted.passable || counted.work.WaitContext(s.NatsExit.Ctx) == nil {
+			continue
+		}
+		if count := counted.work.Running(); count != 0 {
+			passed = append(passed, counted.kind, count)
+		}
+	}
+	if len(passed) != 0 {
+		s.Log().Warn(backgroundExitWarning, passed...)
+	}
+	for _, counted := range kinds {
+		if !counted.passable {
+			counted.work.Wait()
+		}
+	}
+}
+
+const backgroundExitWarning = "dispatch: stopped waiting for agent-stream work at the exit deadline"
+
+type countedWork struct {
+	kind     string
+	work     *duty.Work
+	passable bool
+}
+
+func (s *server) backgroundKinds() []countedWork {
+	kinds := []countedWork{
+		{kind: "listeners", work: &s.AgentListeners},
+		{kind: "detached", work: &s.Detached},
+		{kind: "sockets", work: &s.LiveSockets.Serving},
+		{kind: "socket_handlers", work: &s.SocketHandlers},
+		{kind: "subscriptions", work: &s.Subscriptions},
+		{kind: "agent_subscriptions", work: &s.AgentSubscriptions, passable: true},
+		{kind: "interrupts", work: &s.AgentInterrupts, passable: true},
+		{kind: "hub", work: &s.DeliveryHub.Running},
+		{kind: "relay", work: &s.RelayJoin},
+		{kind: "delivery_changes", work: s.DeliveryChanges.Work()},
+		{kind: "fetches", work: &s.GithubSnippets.Running},
+		{kind: "workers", work: &s.ReadWork},
+		{kind: "horizon", work: &s.HorizonObserver},
+		{kind: "socket_access", work: &s.SocketAccessRefresh},
+	}
+	return append(kinds, s.testHookKinds()...)
+}
+
+func (s *server) running() map[string]int {
+	counts := map[string]int{}
+	for _, counted := range s.backgroundKinds() {
+		if count := counted.work.Running(); count != 0 {
+			counts[counted.kind] = count
+		}
+	}
+	return counts
 }
 
 // register is Register, answering the server it mounted, whose delivery hub and event stream
@@ -574,6 +625,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	apigraph.RegisterQuestionsState(s.Server, deps)
 	apidelivery2.RegisterCheckStatesState(s.Server)
 	s.NatsExit.Ctx, s.NatsExit.Expire = context.WithCancel(context.Background())
+	s.GithubSnippets.Exit = s.NatsExit.Ctx
 	s.SourceMapReads = semaphore.NewWeighted(platform.MaxSourceMapReads)
 	search.RegisterSearchState(s.Server, deps)
 	s.LiveKinds = map[string]core.LiveKind{
@@ -625,7 +677,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.Handle(events.EventsChannel, func(string) { s.EventRelay.Wake() })
 		s.DeliveryHub.Listen(deps.Notices)
 	}
-	requestkit.Of(s.Server).StartTestHooks(lifetime)
+	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler = s.getOpenAPIV2
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
@@ -834,11 +886,6 @@ func routeLayerTable() []routeLayer {
 			return requestkit.Of(s.Server).GateApproveOnlyAskAnswer(route, next)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeApproveOnlyAskAnswer(ctx, q, caller, step, arg4)
-		}},
-		{applies: func(route core.ApiRoute) bool { return requestkit.CallerRuleRaisesFence(route.Caller) }, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			return requestkit.Of(s.Server).RefuseFenceInput(next)
-		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
-			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
 		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).RefuseUploadToAClosedIssue(route, handler)

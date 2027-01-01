@@ -258,9 +258,37 @@ func PendingIntentNamesSession(ctx context.Context, q core.Queryer, message mode
 }
 
 // DirectSendReceiptWait is how long the accept of a direct Send older than a minute waits for the
-// listener's records of it. It is exported because a test whose server runs on a held clock moves
-// that clock past the wait to make an accept find no record.
+// listener's records of it, where the session does not say how long it waits for the answer
+// (receiptEnd). It is exported because a test whose server runs on a held clock moves that clock
+// past the wait to make an accept find no record.
 const DirectSendReceiptWait = 750 * time.Millisecond
+
+const receiptAnswerMargin = time.Second
+
+const acceptWaitDescription = "The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
+	"and accepts nothing by the record after it. "
+
+func receiptEnd(r *http.Request) (end time.Time, said bool) {
+	arrived, known := accesslog.Arrived(r.Context())
+	if !known {
+		return time.Time{}, false
+	}
+	for _, value := range r.Header.Values("Prefer") {
+		for _, preference := range strings.Split(value, ",") {
+			name, seconds, _ := strings.Cut(strings.TrimSpace(preference), "=")
+			if !strings.EqualFold(strings.TrimSpace(name), "wait") {
+				continue
+			}
+			wait, err := strconv.ParseUint(strings.TrimSpace(seconds), 10, 31)
+			if err != nil {
+				return time.Time{}, false
+			}
+			return arrived.Add(min(time.Duration(wait)*time.Second, contracts.UserTurnAcceptLongest) - receiptAnswerMargin), true
+		}
+	}
+	return time.Time{}, false
+}
 
 type directSendReceiptReader interface {
 	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
@@ -270,6 +298,7 @@ type acceptReceipt struct {
 	token      string
 	receivedAt time.Time
 	eventID    string
+	acceptBy   time.Time
 }
 
 type repeatedAcceptAnswer func(w http.ResponseWriter, r *http.Request, tx pgx.Tx, message model.Message, number int)
@@ -411,17 +440,25 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			proofCtx, cancel := s.Clock().WithTimeout(ctx, DirectSendReceiptWait)
+			end, said := receiptEnd(r)
+			var proofCtx context.Context
+			var cancel context.CancelFunc
+			if said {
+				proofCtx, cancel = s.Clock().WithDeadline(ctx, end)
+			} else {
+				proofCtx, cancel = s.Clock().WithTimeout(ctx, DirectSendReceiptWait)
+			}
 			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.Logical, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {
 				stale()
 				return
 			}
-			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID}, repeated)
+			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID, acceptBy: end}, repeated)
 			return
 		}
-		if envelopeID != nil && *envelopeID != receipt.eventID {
+		if envelopeID != nil && *envelopeID != receipt.eventID ||
+			!receipt.acceptBy.IsZero() && !s.Clock().Now().Before(receipt.acceptBy) {
 			stale()
 			return
 		}
@@ -862,14 +899,9 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if intentNamesActor {
-		if _, err := tx.Exec(r.Context(), `
-			update message_deliveries set session_id = $3 where message_id = $1 and attempt = $2
-		`, message.ID, input.Attempt, actor.ID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		attempt.SessionID = actor.ID
 	}
+	session := s.answeredBy(conversationkit.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID)
 	if err := CommandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -929,9 +961,9 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		updated, err := conversationkit.ScanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3, error_author = $4 where message_id = $1 and attempt = $2
+			update message_deliveries set state = 'failed', error = $3, error_author = $4, session_id = $5 where message_id = $1 and attempt = $2
 			returning `+conversationkit.MessageDeliveryColumns,
-			message.ID, input.Attempt, *input.Error, errorAuthor,
+			message.ID, input.Attempt, *input.Error, errorAuthor, session,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -959,11 +991,11 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null
+				update message_deliveries set reply_id = $3, state = 'sent', error = null, session_id = $4
 				where message_id = $1 and attempt = $2
-			`, message.ID, input.Attempt, reply.ID)
+			`, message.ID, input.Attempt, reply.ID, session)
 			return queueAnsweredDelivery(b, answeredDelivery{
-				session: attempt.SessionID, was: attempt.State,
+				session: session, was: attempt.State,
 			}, actor, answered.CreatedAt, answered.ID)
 		}); err != nil {
 			s.WriteHandlerError(w, r, err)

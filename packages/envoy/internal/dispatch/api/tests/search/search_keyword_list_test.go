@@ -200,7 +200,7 @@ func scoredItems(t testing.TB, ctx context.Context, tx pgx.Tx, engine searchkit.
 	for _, kind := range keywordListKinds {
 		fmt.Fprintf(&own, " when '%s' then %s", kind, searchkit.SearchBM25TextScoreForTest(searchkit.SearchBM25KindIndexForTest(kind)))
 	}
-	rows, err := tx.Query(ctx, `
+	text, err := store.WithLiterals(`
 		select c.kind, c.id, c.written_at,
 		       `+searchkit.SearchBM25TextScoreForTest(searchkit.SearchBM25IndexForTest)+`,
 		       case c.kind`+own.String()+` end,
@@ -208,7 +208,11 @@ func scoredItems(t testing.TB, ctx context.Context, tx pgx.Tx, engine searchkit.
 		  from (select s.kind, s.id, s.written_at, s.ctid as item from search_items s
 		         where s.project_key = any($2::text[]) and s.search @@ `+searchkit.SearchBM25AnyWordForTest("$1")+`
 		           and ($3 = '' or s.search @@ $3::tsquery)) c`,
-		pgx.QueryExecModeSimpleProtocol, searchkit.SearchEngineRankedForTest(&engine), projects, searchkit.SearchEngineConditionsForTest(&engine))
+		searchkit.SearchEngineRankedForTest(&engine), projects, searchkit.SearchEngineConditionsForTest(&engine))
+	if err != nil {
+		t.Fatalf("write the arguments into the score of every matching row: %v", err)
+	}
+	rows, err := tx.Query(ctx, text, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		t.Fatalf("score every matching row: %v", err)
 	}

@@ -135,8 +135,6 @@ var ComparisonReaderAfterMergeInForTest = (*ComparisonReader).afterMergeIn
 
 var ComparisonReaderLearnForTest = (*ComparisonReader).Learn
 
-var ComparisonReaderMergeOnForTest = (*ComparisonReader).mergeOn
-
 var EqualCheckWordsForTest = EqualCheckWords
 
 var EventAbsenceVerifiedForTest = EventAbsenceVerified

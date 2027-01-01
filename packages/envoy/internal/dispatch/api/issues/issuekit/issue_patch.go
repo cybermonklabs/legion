@@ -18,14 +18,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -321,7 +322,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 			if call.CloseRetry.Ctx != nil {
 				settleCtx = ctx
 			}
-			s.SettleIssueBeforeClose(settleCtx, key)
+			if err := s.SettleIssueBeforeClose(settleCtx, key); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
 	}
 	facts := checkkit.NewGitHubFacts()
@@ -347,21 +350,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 
 func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCall, write core.IssueWriteRead) (*verifiedCloseCheckRead, error) {
 	if call.Close != nil {
-		call.Close.Cancelled, call.Close.Record = false, nil
-		read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
-		if err == nil && read != nil {
-			checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(ctx, call.Key, read.checks)
+		read, err := s.readChecksOfVerifiedClose(ctx, call)
+		if refused := core.FenceRefusal(ctx); refused != nil {
+			return nil, refused
 		}
-		if err != nil || !read.readsExactBranches() {
-			return read, err
-		}
-		if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
-			return nil, err
-		}
-		if call.CloseRetry.Ctx == nil {
-			call.CloseRetry.Ctx, call.CloseRetry.Stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
-		}
-		return read, nil
+		return read, err
 	}
 	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
 		return nil, nil
@@ -376,10 +369,30 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 	}
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
-		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {
+			return nil, err
+		}
 		s.Hooks.AfterCloseSettlementForAPI(ctx, call.Key)
 	}
 	return nil, nil
+}
+
+func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.IssueWriteCall) (*verifiedCloseCheckRead, error) {
+	call.Close.Cancelled, call.Close.Record = false, nil
+	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
+	if err == nil && read != nil {
+		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(store.WithoutBeforeCommit(ctx), call.Key, read.checks)
+	}
+	if err != nil || !read.readsExactBranches() {
+		return read, err
+	}
+	if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
+		return nil, err
+	}
+	if call.CloseRetry.Ctx == nil {
+		call.CloseRetry.Ctx, call.CloseRetry.Stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
+	}
+	return read, nil
 }
 
 func (s *Server) writeIssueTransaction(
@@ -1727,17 +1740,16 @@ func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, e
 	}
 	viewer, held := core.ViewerFrom(ctx)
 	hides := held && !access.SeesEveryRow(viewer)
-	const hiddenOwner = "an issue of another project"
 	exactOwners := make(map[string]string, len(links))
 	foldedOwners := make(map[string]string, len(foldedURLs))
 	var url, owner, project string
 	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = hiddenOwner
+			owner = core.HiddenLinkHolder
 		}
 		exactOwners[url] = owner
 		if github, ok := githubLinkForms(url); ok {
-			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenOwner {
+			if prior := foldedOwners[github.comparison]; prior == "" || prior == core.HiddenLinkHolder {
 				foldedOwners[github.comparison] = owner
 			}
 		}
@@ -1754,7 +1766,7 @@ func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, e
 			return err
 		}
 		owner := exactOwners[link.URL]
-		if (owner == "" || owner == hiddenOwner) && !retained[link.URL] {
+		if (owner == "" || owner == core.HiddenLinkHolder) && !retained[link.URL] {
 			if github, ok := githubLinkForms(link.URL); ok {
 				owner = cmp.Or(foldedOwners[github.comparison], owner)
 			}

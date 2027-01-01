@@ -172,7 +172,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer GoingDoer, name s
 		}
 	}
 	if name == "dispatch_read" {
-		if issue == "" || project != "" || artifact != "" || args.Given("message") || args.Given("events") || args.Picks("all_events", goingtools.GuardTrue{}) || args.Picks("history", goingtools.GuardTrue{}) || args.Given("view") {
+		if issue == "" || project != "" || artifact != "" || args.Given("message") || args.Given("events") || args.Picks("all_events", goingtools.GuardTrue{}) || args.Picks("history", goingtools.GuardTrue{}) || args.Given("view") || args.Given("references") || args.Given("offset") {
 			return refuse("candidate issue reads name one issue or its children")
 		}
 		query := url.Values{"exclude": {"artifacts"}}

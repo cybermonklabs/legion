@@ -1,3 +1,3 @@
 package core
 
-const SearchListCountSavepoint = "search_list_count"
+const SearchDefaultPlans = `set local plan_cache_mode to default`
