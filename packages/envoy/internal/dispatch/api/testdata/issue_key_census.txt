@@ -2358,9 +2358,14 @@ routes.CreateAskV2Input actor.proven none
 routes.CreateAskV2Input actor.service none
 routes.CreateAskV2Input after issue
 routes.CreateAskV2Input anchor.artifact none
+routes.CreateAskV2Input anchor.block_range.block_id none
+routes.CreateAskV2Input anchor.block_range.from none
+routes.CreateAskV2Input anchor.block_range.quote none
+routes.CreateAskV2Input anchor.block_range.to none
 routes.CreateAskV2Input anchor.mark_id none
 routes.CreateAskV2Input anchor.occurrence none
 routes.CreateAskV2Input anchor.quote none
+routes.CreateAskV2Input anchor.source_snapshot none
 routes.CreateAskV2Input asked_of none
 routes.CreateAskV2Input authored_question none
 routes.CreateAskV2Input kind none
