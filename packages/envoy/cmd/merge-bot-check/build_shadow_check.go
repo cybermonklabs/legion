@@ -90,6 +90,9 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 			out.fail("group %s of staging %s was admitted in %s mode, not stage", s.GroupID, s.ID, g.Mode)
 		}
 		checkShadowMembers(&out, s)
+		if s.SHA == r.Planted {
+			checkPlantedMembers(&out, s)
+		}
 		if g := groupOf[s.ID]; g != nil && s.SHA == r.Group {
 			checkShadowSize(&out, s, g)
 		}
@@ -1352,6 +1355,23 @@ func checkShadowMembers(out *result, s shadowStaging) {
 			out.fail("staging %s holds #%d %d times; a group holds each pull request once", s.ID, number, in[number])
 		}
 	}
+}
+
+// checkPlantedMembers fails a planted staging of fewer than two different pull requests: with one,
+// the bot's refusal cannot show that it finds the member that broke the group.
+func checkPlantedMembers(out *result, s shadowStaging) {
+	in := map[int]bool{}
+	for _, m := range s.Members {
+		in[m.Number] = true
+	}
+	if len(in) >= 2 {
+		return
+	}
+	held := "no pull request"
+	if len(in) == 1 {
+		held = listed(slices.Sorted(maps.Keys(in)))
+	}
+	out.fail("the planted staging %s holds %s; it must hold at least two pull requests, so that the bot shows which member broke the group", s.ID, held)
 }
 
 func checkShadowSize(out *result, s shadowStaging, g *shadowGroup) {
