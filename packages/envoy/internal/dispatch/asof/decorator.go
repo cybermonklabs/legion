@@ -85,6 +85,13 @@ func (d decorator) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 	return tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
 }
 
+type literalBatchPlanProbeKey struct{}
+
+// WithLiteralBatchPlanProbe selects the diagnostic preparation mode for one batch.
+func WithLiteralBatchPlanProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, literalBatchPlanProbeKey{}, true)
+}
+
 func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	cut, ok := CutFrom(ctx)
 	if !ok || batch.Len() == 0 {
@@ -93,6 +100,13 @@ func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRes
 	statements, err := bindBatch(batch, cut)
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
+	}
+	if ctx.Value(literalBatchPlanProbeKey{}) == true {
+		for index := range statements {
+			if statements[index].sql != batch.QueuedQueries[index].SQL {
+				statements[index].args[0] = pgx.QueryExecModeCacheStatement
+			}
+		}
 	}
 	tx, err := d.inner.BeginRead(ctx)
 	if err != nil {
