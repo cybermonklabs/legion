@@ -58,7 +58,19 @@ _TABLE_CLASSES = [
 
 # keep
 _STATE_FOLLOWS = [
+    "TestTheStateFollowsItsFactsAndStartsNothingElse",
+    "TestTheStateFollowsItsFactsAsTheReleaseBeforeWroteIt",
+    "TestTheStateFollowsItsFactsAtReadCommittedAlone",
+    "TestTheStateFollowsItsFactsInSearch",
+    "TestTheStateFollowsItsFactsOrTheCommitIsRefused",
+    "TestTheStateFollowsItsFactsToTheLastOfTwoEndings",
+    "TestTheStateFollowsItsFactsWhereAQuestionComesBesideThem",
+    "TestTheStateFollowsItsFactsWhereTheLowerNumberWaits",
+    "TestTheStateFollowsItsFactsWhereTwoWritersMeet",
     "TestTheStateFollowsItsFactsWithNoAnswerInTheRow",
+    "TestTheStateFollowsItsFactsWithOneWrite",
+    "TestTheStateFollowsItsFactsWithTheAnswerOfTheView",
+    "TestTheStateFollowsItsFactsWithTheHighestNumber",
 ]
 
 _ONE_SOURCE = [

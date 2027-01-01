@@ -155,3 +155,4 @@
 20270101000500_named_person_times.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270102000100_asks_state_stands_alone.up.sql
+20270102000200_asks_state_follows_graph.up.sql
