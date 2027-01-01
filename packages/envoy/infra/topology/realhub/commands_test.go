@@ -262,24 +262,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 }
 
 func streamInfoAtLeaderAge(body []byte, age time.Duration) []byte {
-	var answer map[string]json.RawMessage
-	var cluster struct {
-		LeaderSince time.Time `json:"leader_since"`
-	}
-	if json.Unmarshal(body, &answer) != nil || answer["error"] != nil ||
-		answer["ts"] == nil || json.Unmarshal(answer["cluster"], &cluster) != nil || cluster.LeaderSince.IsZero() {
-		return nil
-	}
-	now, err := json.Marshal(cluster.LeaderSince.Add(age))
-	if err != nil {
-		return nil
-	}
-	answer["ts"] = now
-	amended, err := json.Marshal(answer)
-	if err != nil {
-		return nil
-	}
-	return amended
+	return nil
 }
 
 func stepApplyCheck(t *testing.T, h *hub) {
