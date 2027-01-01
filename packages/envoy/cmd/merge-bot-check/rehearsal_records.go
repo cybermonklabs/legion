@@ -267,6 +267,7 @@ type rehearsalLogEntry struct {
 
 type rehearsalLogResource struct {
 	openObject
+	Type   string            `json:"type,omitempty"`
 	Labels map[string]string `json:"labels"`
 }
 
@@ -324,13 +325,14 @@ type rehearsalAlertPolicy struct {
 }
 
 type rehearsalLine struct {
-	at      time.Time
-	level   string
-	message string
-	fields  map[string]string
-	labels  map[string]string
-	insert  string
-	app     string
+	at       time.Time
+	level    string
+	message  string
+	fields   map[string]string
+	labels   map[string]string
+	insert   string
+	app      string
+	resource string
 }
 
 var (
@@ -341,7 +343,7 @@ var (
 func (e rehearsalLogEntry) line() (rehearsalLine, error) {
 	out := rehearsalLine{at: e.Timestamp, level: e.Severity, fields: map[string]string{}, labels: map[string]string{}, insert: e.InsertID, app: e.Labels["k8s-pod/app"]}
 	if e.Resource != nil {
-		out.labels = e.Resource.Labels
+		out.labels, out.resource = e.Resource.Labels, e.Resource.Type
 	}
 	unparsed := fmt.Errorf("the entry at %s (insertId %s) is neither the bot's JSON line nor slog's text line", utcText(e.Timestamp), e.InsertID)
 	if e.JSONPayload != nil {
@@ -605,7 +607,7 @@ func (v *rehearsalView) unlisted() ([]string, error) {
 	}
 	lines, linesErr := v.lines()
 	for _, line := range lines {
-		if id := line.fields["staging"]; id != "" && v.botLine(line) {
+		if id := line.fields["staging"]; id != "" {
 			named[id] = true
 		}
 	}
@@ -745,7 +747,7 @@ func (v *rehearsalView) departedAt(st rehearsalStaging, l rehearsalLeft) (from, 
 	}
 	if lines, err := v.lines(); err == nil {
 		for _, line := range lines {
-			if line.message == rehearsalLeaves && v.botLine(line) && line.fields["staging"] == st.ID && line.fields["number"] == strconv.Itoa(lowest.Number) {
+			if line.message == rehearsalLeaves && line.fields["staging"] == st.ID && line.fields["number"] == strconv.Itoa(lowest.Number) {
 				from = line.at
 				break
 			}
@@ -881,7 +883,7 @@ func (v *rehearsalView) lines() ([]rehearsalLine, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", rehearsalLogKey, err)
 		}
-		if !rehearsalLogKept(line) || !v.inWindow(line.at) {
+		if !rehearsalLogKept(line) || !v.inWindow(line.at) || !v.botLine(line) {
 			continue
 		}
 		if repo, named := line.fields["repo"]; named && !strings.EqualFold(repo, v.repo) {
@@ -894,7 +896,8 @@ func (v *rehearsalView) lines() ([]rehearsalLine, error) {
 }
 
 func (v *rehearsalView) botLine(l rehearsalLine) bool {
-	return l.labels["cluster_name"] == v.log.Cluster && l.labels["namespace_name"] == v.log.Namespace && l.labels["container_name"] == v.log.Container
+	return l.resource == "k8s_container" && l.labels["project_id"] == v.log.Project && l.labels["cluster_name"] == v.log.Cluster &&
+		l.labels["namespace_name"] == v.log.Namespace && l.labels["container_name"] == v.log.Container
 }
 
 type rehearsalPage struct {
@@ -944,7 +947,7 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 			return rehearsalLine{}, false, false
 		}
 		i := slices.IndexFunc(lines, func(l rehearsalLine) bool {
-			return l.message == line.message && l.level == line.level && v.botLine(l) && l.labels["pod_name"] == pod && l.fields[field] == value &&
+			return l.message == line.message && l.level == line.level && l.labels["pod_name"] == pod && l.fields[field] == value &&
 				!l.at.Before(a.OpenTime.Add(-pageWait)) && !l.at.After(a.OpenTime) && (l.insert != line.insert || !l.at.Equal(line.at))
 		})
 		if i < 0 {
@@ -1011,10 +1014,12 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 				undelivered = &rehearsalPage{alert: id, opened: a.OpenTime, failed: why}
 			}
 		case late && matching[a.Policy.Name]:
-			if _, found, read := otherLine(a); !found || !read {
-				unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s from the line's pod for %s, %s after the line, past the %s the check allows a page, so whether it is the line's page is unknown",
-					id, a.Policy.Name, utcText(a.OpenTime), value, a.OpenTime.Sub(line.at), pageWait))
+			besides := ""
+			if other, found, _ := otherLine(a); found {
+				besides = fmt.Sprintf(", and the bot's line at %s from that pod, with the same message and %s, came in the %s before it", utcText(other.at), field, pageWait)
 			}
+			unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s from the line's pod for %s, %s after the line, past the %s the check allows a page%s, so whether it is the line's page is unknown",
+				id, a.Policy.Name, utcText(a.OpenTime), value, a.OpenTime.Sub(line.at), pageWait, besides))
 		case (opened || late) && !known[a.Policy.Name]:
 			unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s, from the line's pod for %s, and the policy's condition does not match the line now, or the policy no longer exists, so whether it is the line's page is unknown",
 				id, a.Policy.Name, utcText(a.OpenTime), value))

@@ -1850,6 +1850,7 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		var old []rehearsalProcess
 		var unsure []string
 		stopped := false
+		ran := map[string]bool{}
 		for _, p := range processes {
 			if !p.started.IsZero() && p.started.After(began) {
 				continue
@@ -1862,11 +1863,23 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 			case !last.Before(began):
 				old = append(old, p)
 				stopped = stopped || p.stopped
+				ran[p.pod] = true
 			case p.shutdown || (p.stopped && !p.next.After(began)):
 			default:
 				unsure = append(unsure, fmt.Sprintf("the process of pod %s logged its last line at %s, before the landing began at %s (staging %s), and no line that it stopped before then, so whether it ran the landing is unknown",
 					p.pod, utcText(last), utcText(began), st.ID))
+				ran[p.pod] = true
 			}
+		}
+		started := map[string]bool{}
+		for _, p := range processes {
+			if p.started.After(began) && !p.started.After(end) && !ran[p.pod] {
+				started[p.pod] = true
+			}
+		}
+		if len(started) > len(ran) {
+			unsure = append(unsure, fmt.Sprintf("pods of the bot that started during the landing of staging %s, from %s to %s: %s; pods that the bot's log shows ran when it began: %s; a rollout replaces each pod, so a pod that ran the landing may be missing from the log, and whether the bot restarted during the landing is unknown",
+				st.ID, utcText(began), utcText(end), podCount(started), podCount(ran)))
 		}
 		var ranOn []string
 		var last time.Time
@@ -1995,7 +2008,7 @@ func (v *rehearsalView) processes(lines []rehearsalLine) []rehearsalProcess {
 	current := map[string]int{}
 	for _, line := range lines {
 		pod := line.labels["pod_name"]
-		if !v.botLine(line) || pod == "" {
+		if pod == "" {
 			continue
 		}
 		i, running := current[pod]
@@ -2022,6 +2035,13 @@ func (v *rehearsalView) processes(lines []rehearsalLine) []rehearsalProcess {
 		}
 	}
 	return out
+}
+
+func podCount(pods map[string]bool) string {
+	if len(pods) == 0 {
+		return "0"
+	}
+	return fmt.Sprintf("%d (%s)", len(pods), strings.Join(slices.Sorted(maps.Keys(pods)), ", "))
 }
 
 func windowRepositories(text string) []string {

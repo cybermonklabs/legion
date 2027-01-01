@@ -63,7 +63,10 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               the repository by the journal's first merge intent of a member that remained; a process
               whose lines carry a pod label app other than --log-app (an API pod's) is not the bot's, and
               one whose lines carry no app is; each try of a worker at the merge window's lease logs a
-              line, a failed try too; a process that ran when the landing began and logged after
+              line when it ends, a failed try too; a rollout replaces each pod, so where more pods start
+              during the landing than the log shows pods that ran when it began, a pod may be missing
+              from the log, and the restart reads UNKNOWN; a process that ran when the landing began
+              and logged after
               the staging ended, with no line that it stopped, shows no restart; an intent written before
               one of those processes could last write the journal (its last line, and 30 seconds after its
               shutdown line, as a merge unit it began before then runs on), or a process whose start the
@@ -91,7 +94,9 @@ t-second-run's record of the runs; GitHub's unknown answer before the 405, and h
 the silent member unanswered while it answered the others (the fault proxy's log); and whether a
 page reached Slack past the channel's Pub/Sub topic (the alert sink's log).
 A live run reads what the steps ask for until they ask for nothing new: --record writes each read,
-answer or error, and --from-file judges that record again. A live run needs --repo, --since, --until
+answer or error, and --from-file judges that record again. A replay reads only the lines of the
+bot's log that the live read returns: the bot's container in its project, cluster and namespace, in
+the window, with the messages the steps read. A live run needs --repo, --since, --until
 and the five --log-* flags, none of which has a default. Beside --from-file, each of them that is
 given must name the record's value, or the replay reads UNKNOWN and names the flag; an empty value,
 or a time that is not RFC 3339, exits 2; a record that holds no app takes --log-app, which --record
