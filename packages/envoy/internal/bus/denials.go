@@ -1125,9 +1125,6 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	var replyRefused error
 	for {
 		changed := refusals.changes()
-		if denial := refusals.confirmed(msg.Subject); denial != nil {
-			return nil, denial
-		}
 		if replyRefused == nil {
 			replyRefused = refusals.replyRefusal(reply)
 		}
