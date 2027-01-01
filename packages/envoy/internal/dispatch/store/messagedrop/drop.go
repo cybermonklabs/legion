@@ -57,11 +57,8 @@ const stateOfTables = `
 		exists (select from pg_catalog.pg_trigger where tgname = '` + holdOfFill + `'),
 		exists (` + "%s" + `)`
 
-// limits bound a try. Its last transaction lasts for try at most. Within that it asks for the tables of other requests again
-// and again, holds them for locks at most each time, and leaves them alone for rest in between.
 type limits struct{ try, locks, rest time.Duration }
 
-// A request that waits behind the step for less than the deadlock_timeout of a second is never the one that PostgreSQL ends.
 var served = limits{try: time.Minute, locks: store.MovedPostsLockBound, rest: 2 * time.Second}
 
 // Drop is one try. With no error, the tables are gone.
@@ -257,8 +254,6 @@ func (d dropping) free(ctx context.Context) error {
 	return nil
 }
 
-// dropWithin takes every table that a request uses and runs drop.sql in one statement, so one limit holds for the waits and the
-// work together. Where it ends the statement, or the process stands still with the locks, all of them go.
 func (d dropping) dropWithin(ctx context.Context, tx pgx.Tx) error {
 	point, err := tx.Begin(ctx)
 	if err != nil {
@@ -293,7 +288,6 @@ func (d dropping) within(ctx context.Context, tx pgx.Tx, name, statement string)
 	return failed(name, err)
 }
 
-// rounds runs work until it has its locks. Each round that reaches its limit has given all of its locks back.
 func (d dropping) rounds(ctx context.Context, until time.Time, name string, work func() error) error {
 	for first := true; ; first = false {
 		err := work()
@@ -396,8 +390,6 @@ type failure struct {
 	cause     error
 }
 
-// failed names the statement and the SQLSTATE of err, and leaves its message out: PostgreSQL can quote a row there, and a row
-// holds the words of a post.
 func failed(statement string, err error) error {
 	if known := (*failure)(nil); errors.As(err, &known) {
 		return err

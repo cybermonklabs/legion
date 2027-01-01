@@ -132,9 +132,6 @@ const lateWrites = `
 	with sent as (insert into broadcasts (author, body, delivery) values ('{"kind":"user","id":"carol","proven":true}', 'A late broadcast.', 'btw') returning id, author, body)
 		insert into comments (author, body, direct_session_id, broadcast_id) select author, body, 's-moved-two', id from sent`
 
-// keysOfRows reads the columns by which the rules judge a row, for every row of every table that stays, by its primary key. Two
-// kinds of row are left out: the old notice of undelivered events with its events, which was for everybody who sees every project
-// while its author was the outbox, and a window over the words of a message, which the background work deletes.
 func keysOfRows(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `

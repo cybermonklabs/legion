@@ -18,7 +18,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// released opens a database of the release before, which its rules and its triggers wrote, with the saved rows of file.
 func released(t *testing.T, file string) *store.Store {
 	t.Helper()
 	database := storetest.OpenThrough(t, beforeTheMigration)

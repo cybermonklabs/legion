@@ -15,7 +15,6 @@ import (
 
 const stateOfThePause = `select concat_ws(' ', case when paused then 'paused' else 'goes on' end, coalesce(stopped_because, '-')) from key_fill_control`
 
-// stateAfterRun runs the step beside the test until the tables are gone and its last look at the fill is over.
 func stateAfterRun(t *testing.T, database *store.Store) string {
 	t.Helper()
 	ctx, stop := context.WithCancel(testwait.Context(t))

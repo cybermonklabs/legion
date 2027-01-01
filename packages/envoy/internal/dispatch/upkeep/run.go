@@ -44,10 +44,8 @@ type Config struct {
 	Wake           <-chan struct{}
 	Logger         *slog.Logger
 	ReleaseTimeout time.Duration
-	// Commit is the build of this process, and Embeds whether it has an embedder: the deletion of the
-	// messages' rows waits for the other builds to end and for the windows of the comments.
-	Commit string
-	Embeds bool
+	Commit         string
+	Embeds         bool
 }
 
 func (c Config) releaseBound() time.Duration {

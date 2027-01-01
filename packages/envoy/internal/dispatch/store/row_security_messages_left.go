@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// messageTables held the second record of a post, and the block texts that its comment still owed. The files before
-// 20270101080000_message_tables_gone are rendered withMessages, which gives these tables their classes back.
 var messageTables = []string{
 	"comment_block_texts_owed",
 	"message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys", "messages", "user_agent_thread_dismissed",
@@ -23,20 +21,15 @@ func StepsOfMessages() []string {
 	}
 }
 
-// beforeMessagesLeft is what the files up to 20270101060200_comment_act_tables install.
 var beforeMessagesLeft RowSecurityList
 
 var entriesBeforeMessagesLeft = map[string]RowSecurityTable{}
 
-// targetOfMessage is the party that a post was written to while it was a message. An edit can have added a mention since, and
-// its attempts have numbers of their own.
 func targetOfMessage(comment string) string {
 	return "coalesce((select min(own.target) from public.comment_mentions own where own.comment_id = " + comment + " and own.added_at is null), " +
 		"(select post.answer_target from public.comments post where post.id = " + comment + "))"
 }
 
-// readCommentsOfMessages gives each rule that reads a message the comment of the same id, and each that reads an attempt of
-// a message the attempt of that comment. The files before 20270101070000_messages_left render withMessages.
 func readCommentsOfMessages(classes RowSecurityList) {
 	for _, name := range messageTables {
 		entriesBeforeMessagesLeft[name] = classes[name]
@@ -66,11 +59,8 @@ func readCommentsOfMessages(classes RowSecurityList) {
 	}
 }
 
-// onlyOfMessages are the conditions of the edges that go. A row with a message_id has a comment_id too, the windows of messages
-// are deleted, and nothing stored names messages as the source of a request's answer.
 var onlyOfMessages = []string{"t.message_id", "t.kind = 'message_block' and p.id::text = split_part(", "t.source_relation = 'messages'"}
 
-// commentsIn returns the edges with the comment in place of the message. One that an edge on the comment says already goes.
 func commentsIn(edges []RowSecurityParent) []RowSecurityParent {
 	var read []RowSecurityParent
 	for _, edge := range edges {
@@ -106,8 +96,6 @@ func withMessages(classes RowSecurityList) RowSecurityList {
 	return earlier
 }
 
-// keptFactsSQL keeps what a row of FactsKeptWhen holds about its writer and its recipient, whatever an update writes. A row
-// with keys keeps its own, and its targets still follow its copies. A row without keys stays without them outside the fill.
 func (l RowSecurityList) keptFactsSQL(name string) string {
 	moved := l[name].FactsKeptWhen
 	if moved == "" {
@@ -125,8 +113,6 @@ func (l RowSecurityList) keptFactsSQL(name string) string {
 		"  if was_unfilled then\n" + keys.String() + "    return new;\n  end if;\n  facts_kept := true;\n  replacing := false;\nend if;\n"
 }
 
-// messagesLeftRegistry is what 20270101070000_messages_left installs. Until the server drops the message tables, the build
-// before writes them, and their own rules stand.
 func messagesLeftRegistry() RowSecurityList {
 	installed := cloneRowSecurityClasses(contentNewestInstalled)
 	for _, name := range messageTables {

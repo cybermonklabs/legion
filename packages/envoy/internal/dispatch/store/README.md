@@ -1325,6 +1325,9 @@ For a comment that was a message, the key fill and the stamps keep the facts of 
 It compares the tables (`compare.sql`) before it takes a lock that a request waits for, and again once it holds the message tables, so a difference that comes in between stops it too.
 Where the two differ for one message, every table stays and nothing is lost.
 The server then logs, at each try, `dispatch: a message differs from its comment, so the message tables, the readers of these posts and the key fill stay as they are until their repair is written`, with the id of each such message and what differs.
+Each round holds the tables of other requests for at most `MovedPostsLockBound`, less than PostgreSQL's `deadlock_timeout` of a second, so PostgreSQL never ends a request that waits behind the drop.
+A round that reaches this limit gives all of its locks back, and the next one starts two seconds later, for a minute at most.
+An error of the drop is logged as the name of the statement and its SQLSTATE, since PostgreSQL's own message can quote a row, and with it the words of a post.
 A database that no server has used and that holds no message loses the tables in the migration `20270101080000_message_tables_gone`.
 
 To compare them yourself, run the same script from this directory, with a login that reads every row of the tables:

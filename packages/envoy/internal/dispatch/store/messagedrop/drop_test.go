@@ -54,7 +54,6 @@ const (
 	hasSend = `insert into comment_deliveries select * from by_hand.sends`
 )
 
-// plant writes what no trigger and no rule of the store would let through.
 func plant(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
 	if err := storetest.RunScript(t.Context(), database.Pool, "begin; set local session_replication_role = replica; "+strings.Join(statements, "; ")+"; commit"); err != nil {
@@ -62,7 +61,6 @@ func plant(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// everything counts the rows of each table that names a message, and lists what of the catalog names one.
 func everything(t *testing.T, database *store.Store) string {
 	t.Helper()
 	named, err := messagedrop.Named(t.Context(), database.Pool)

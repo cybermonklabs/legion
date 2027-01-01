@@ -125,7 +125,6 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 		join outbox_role_copy_expiries x on x.event_id = e.id join word_questions w on w.event_id = e.id where e.seq = 900001`, "SEEDB SEEDB SEEDB")
 }
 
-// lastWithMessages is the last migration before 20270101070000_messages_left, which refuses a message that has no comment.
 const lastWithMessages = 20270101060200
 
 // firstOfRequestRoles begins the migrations that put requests under row policies.

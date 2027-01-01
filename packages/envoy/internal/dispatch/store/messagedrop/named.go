@@ -55,7 +55,6 @@ func (o catalogObject) names() bool {
 	return namesTable.MatchString(text) || (o.Kind != "function" || namesHolder.MatchString(text)) && namesColumn.MatchString(text)
 }
 
-// goes says whether drop.sql takes the object away. An index goes with the column that it names.
 func (o catalogObject) goes() bool {
 	name, _, _ := strings.Cut(o.Name, "(")
 	if table, part, of := strings.Cut(name, "."); of {
