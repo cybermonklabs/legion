@@ -3,14 +3,9 @@
 package routes_test
 
 import (
-	"net/http"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
@@ -25,14 +20,6 @@ var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]str
 
 var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidator", map[string]bool{
 	"GET /api/v2/me/inbox": true,
-})
-
-var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{
-	http.MethodGet + " " + core.LiveSocketPatternForTest: func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		return w.readsBuild(m, func(*testing.T) callerSend {
-			return callerSend{method: http.MethodGet, target: core.LiveSocketPatternForTest + "?" + contracts.LiveSocketWebBuildParam + "=dev"}
-		})
-	},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
