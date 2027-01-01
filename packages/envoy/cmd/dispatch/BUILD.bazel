@@ -2,7 +2,7 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
-load("//bazel/go:test_pipeline.bzl", "part_of", "parts_suite")  # keep
+load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -1680,23 +1680,23 @@ _MEMORY_SMALL_PARTS = {
         "postgres_large",
         ["TestEmptyFootnoteDefinitionsWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_other_test_shard_1": (
+    "dispatch_full_margin_memory_list_items_test": (
         "postgres_large",
-        ["TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+        ["TestListItemsWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_other_test_shard_2": (
+    "dispatch_full_margin_memory_empty_quotes_test": (
         "postgres_large",
-        ["TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+        ["TestEmptyQuotesWithAFullMarginStayWithinTheMemoryBound"],
     ),
     "dispatch_full_margin_memory_delimiters_test": (
         "postgres_dispatch",
         ["TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_tables_links_test_shard_1": (
+    "dispatch_full_margin_memory_four_column_tables_test": (
         "postgres_dispatch",
         ["TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_tables_links_test_shard_2": (
+    "dispatch_full_margin_memory_autolinks_test": (
         "postgres_dispatch",
         ["TestAutolinksWithAFullMarginStayWithinTheMemoryBound"],
     ),
@@ -1778,18 +1778,6 @@ go_tagged_test(
         ],
     )
     for name, (service, cases) in _MEMORY_SMALL_PARTS.items()
-]
-
-# keep
-[
-    parts_suite(
-        name,
-        len([part for part in _MEMORY_SMALL_PARTS if part.startswith(name + "_shard_")]),
-    )
-    for name in [
-        "dispatch_full_margin_memory_other_test",
-        "dispatch_full_margin_memory_tables_links_test",
-    ]
 ]
 
 # keep

@@ -98,7 +98,7 @@ var contentSeedEvents = map[string]string{
 }
 
 func (l RowSecurityList) fillStatement(name string) (string, error) {
-	return l.keyStatement(name, l.fillRows(name), false)
+	return l.keyStatement(name, l.fillRows(name))
 }
 
 func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityList) {

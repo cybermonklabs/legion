@@ -673,7 +673,7 @@ func TestAMigrateKilledWhileItCopiesWhatMessagesKnowGoesOnWhereItStopped(t *test
 		}
 		p := startReleaseCommand(t, env, "migrate")
 		waitForReleaseLock(t, db, "transactionid", stop.waits, 1, p)
-		killWaitingMigrate(t, db, p, int32(store.BackendPID(tx)), stop.waits)
+		killWaitingMigrate(t, db, p, int32(storetest.ConnOf(tx).PgConn().PID()), stop.waits)
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
