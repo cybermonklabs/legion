@@ -16,6 +16,9 @@
     "cleared_before": {
       "type": "string"
     },
+    "current": {
+      "type": "boolean"
+    },
     "dismissed": {
       "type": "boolean"
     },
