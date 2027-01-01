@@ -167,6 +167,7 @@ type campaignConfig struct {
 	RulesSeedDSNFile    string            `json:"rules_seed_dsn_file"`
 	NamedChanges        string            `json:"named_changes"`
 	VersionPass         string            `json:"version_pass"`
+	VersionPassReason   string            `json:"version_pass_reason,omitempty"`
 	ServerCommit        string            `json:"server_commit"`
 	Repo                string            `json:"repo"`
 	PublicProjects      string            `json:"public_projects,omitempty"`
@@ -7979,8 +7980,10 @@ In order:
      DISPATCH_MEANING_GRAPH_BUILD_CPUS an eighth of its vCPUs (at least 1),
      DISPATCH_MEANING_GRAPH_BUILD_WORKERS 0, DISPATCH_MEANING_PREWARM_SCOPE the shape's scope and
      DISPATCH_MEANING_PREWARM_SESSIONS the session count below at that scope. Every run, the base's
-     control too, and every prepared copy also take DISPATCH_VERSION_PASS at -version-pass,
-     production's value on the day of the calibration. The base's control also takes
+     control too, and every prepared copy also take DISPATCH_VERSION_PASS at -version-pass:
+     production's value on the day of the calibration, or another for the reason that
+     -version-pass-reason gives. The campaign reads no value of production's, so its rule in run.json
+     is the flag, with that reason, or that the campaign is a dry run. The base's control also takes
      DISPATCH_FILE_SEARCH all, as every shape's dispatch_env must give it: the record of each prepared
      copy has file_search all, and a new campaign refuses a table with a shape that gives another
      value or none. run.json's
@@ -8352,7 +8355,8 @@ A common defect stays held until -first-passed.`)
 	degradedEvidence := fs.String("degraded-mark-evidence", "", "request lines of the head's build, a log of a run of it while a meaning graph was cold, of which a search answer must carry search_degraded= (required)")
 	rulesSeed := fs.String("rules-seed-dsn-file", "", "a file holding the DSN of a seed the run's build migrated, on which each dump's check for tables with no copy rule runs (required)")
 	namedChanges := fs.String("named-changes", "", "judge -named-changes's file of the named changes the head's build carries, given to the judge of every run but the base's control (required)")
-	versionPass := fs.String("version-pass", "", "on or off, production's value of DISPATCH_VERSION_PASS on the day of the calibration (required, with no default; the whole campaign keeps it): each copy is prepared and each run made with it, the base's control too, each run's run.json records it, and a run whose record lacks it does not count")
+	versionPass := fs.String("version-pass", "", "on or off, the value of DISPATCH_VERSION_PASS: production's on the day of the calibration, or another for a -version-pass-reason (required, with no default; the whole campaign keeps it): each copy is prepared and each run made with it, the base's control too, each run's run.json records it, and a run whose record lacks it does not count")
+	versionPassReason := fs.String("version-pass-reason", "", "why -version-pass has its value whatever production's is, which each run's run.json gives as its rule (default: none, and the rule names the flag, and a dry run as one)")
 	serverCommit := fs.String("server-commit", "", "the commit of the head's Dispatch build, at which meaning-bounds reads each kind's exact-read bound and the depth constants (required; with -resume, the next dump's server commit where the architect and the check's owner gave one after a recall check missed, whatever its depths, or a server-code fix's)")
 	repo := fs.String("repo", "", "the git repository holding -server-commit, which meaning-bounds reads (required)")
 	floors := fs.String("floors", floorsTenfold, "judge -floors: tenfold at ten times, or none on a dry run's copy")
@@ -8873,7 +8877,7 @@ A common defect stays held until -first-passed.`)
 				ScopeBytes: scopeBytes, ColdReadRate: coldReadRate, AfterHourBound: campaignDuration(*afterHourBound),
 				AfterHourCollection: campaignDuration(*afterHourCollection), AfterHourRestart: campaignDuration(*afterHourRestart),
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
-				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, VersionPass: *versionPass, ServerCommit: *serverCommit, Repo: *repo, PublicProjects: *publicProjectsPath, Floors: *floors,
+				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, VersionPass: *versionPass, VersionPassReason: *versionPassReason, ServerCommit: *serverCommit, Repo: *repo, PublicProjects: *publicProjectsPath, Floors: *floors,
 				NoRecallCheck: *noRecallCheck, RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
 				DryRunAlone: *dryRunAlone, DryRunShared: *dryRunShared,
 				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB, RecallRootIssue: *recallRootIssue, Issue: *issue,

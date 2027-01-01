@@ -515,7 +515,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"HNSW freeze", "freezes a vector table's heap when its transaction age passes the threshold at the hourly check (internal/dispatch/hnswfreeze/freeze.go's Worker.Run); no write owes it an item"},
 	{"merge window journal prune", "deletes journal rows 30 days old and Dispatch changes a day old (internal/dispatch/mergewindow/decisions.go's RunJournalPrune): a row is owed only that long after its write, past any window"},
 	{"version pass", "packs the stored versions of the documents that a version's write marks, a pass each interval, only where DISPATCH_VERSION_PASS is not off (cmd/dispatch/startup_version_pass.go's startVersionPass): " +
-		"production's processes run with it off, and the copy's take production's value"},
+		"the copy's processes run with the value given for the run"},
 	{"comment list warm-up", "builds the answers of up to 200 issues' comment lists once, in the 30 seconds after this process starts and at half of its time (internal/dispatch/api/comment_list_warm.go's server.warmCommentLists), and then stops; per-process memory"},
 	{"event horizon observer", "reads the event log's safe horizon at an interval for the process's own gauge (internal/dispatch/api/metrics_horizon.go's server.observeHorizon); no write owes it an item"},
 	{"CI record revisions", "watches the CI records' bucket and keeps each record's revision in memory for the merge bot (cmd/dispatch/cireconcile.go's startCIRecordRevisions, internal/cistore/revisions.go's RecordRevisions.Run); per-process state"},
