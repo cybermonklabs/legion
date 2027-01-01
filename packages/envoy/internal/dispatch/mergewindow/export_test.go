@@ -142,7 +142,8 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 }
 
 func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
-	e.memo(repo, base).answers = answers
+	memo := e.memo(repo, base)
+	memo.answers, memo.complete = answers, nil
 }
 
 // PeerReadDeferred is, by pull request number, whether the window gives the pull request a wait
