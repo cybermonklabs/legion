@@ -28,11 +28,11 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, type WriteFailure, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { ReadWaitLine, useReadWait } from "../writes/read-hold";
+import { type AskSubmitGuard, useAskSubmitGuard } from "../writes/second-press";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
 import {

@@ -15,12 +15,14 @@ var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTex
 		why:      "a past time answers none of the members that the drive asks for",
 	},
 	"GET /api/v2/projects/{key}/issues": {
+		also:     []string{"/api/v2/projects/$project/issues?include=plan_facts&status=done&limit=50"},
 		atTheCut: []string{"/api/v2/projects/$project/issues?limit=50"},
-		why:      "a past time answers no continued list, which the drive reads",
+		why:      "a page carries the plans of its issues on request alone, and a past time answers no continued list, which the drive reads",
 	},
-	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
+	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50", "/api/v2/issues?project=$project&include=plan_facts&status=done&limit=50"},
 		atTheCut: []string{"/api/v2/issues?project=$project&limit=50", "/api/v2/issues?advances=$priority&limit=50"},
 		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership; " +
+			"a page carries the plans of its issues on request alone; " +
 			"a past time answers no continued list, which the drive reads"},
 	"GET /api/v2/issues/{key}/events": {also: []string{"/api/v2/issues/$closedIssue/events"},
 		why: "the drive names an issue that stands open and was created with no reason for its components"},
