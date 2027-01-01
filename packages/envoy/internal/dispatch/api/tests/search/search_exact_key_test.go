@@ -63,7 +63,7 @@ func searchForIssueKey(t *testing.T, w *searchAtCutWorld, login, path string, qu
 	var answer issueKeyAnswer
 	if path == issueKeySearchPathV2 {
 		page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
-		answer.hits, answer.total, answer.reachable = page.Items, page.Total, page.Reachable
+		answer.hits, answer.total, answer.reachable = page.Items, *page.Total, *page.Reachable
 		answer.capped, answer.degraded = page.TotalCapped, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)

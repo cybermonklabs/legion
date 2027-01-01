@@ -17,6 +17,7 @@ type searchResultsRouteQuery struct {
 	Author        string   `query:"author"`
 	UpdatedSince  string   `query:"updated_since"`
 	KeywordsOnly  bool     `query:"keywords_only"`
+	Count         string   `query:"count" enum:"capped,none"`
 	Limit         int      `query:"limit"`
 	Offset        int      `query:"offset"`
 	Kind          []string `query:"kind" enum:"issue,document,comment,ask,message"`

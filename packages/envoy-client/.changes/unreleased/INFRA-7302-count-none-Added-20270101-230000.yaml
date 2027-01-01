@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch search` and the `dispatch_search` tool read a search answer whose `total` and `reachable`
+  are null: the text names no number of matches, and it names the next page after a full one.
+time: 2027-01-01T23:00:00Z
+custom:
+  Issue: INFRA-7302

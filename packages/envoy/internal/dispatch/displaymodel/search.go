@@ -59,8 +59,8 @@ type SearchProtection struct {
 
 type SearchResponse struct {
 	Results        []SearchResult           `json:"results"`
-	Total          int                      `json:"total"`
-	Reachable      int                      `json:"reachable"`
+	Total          int                      `json:"total" nullable:"true"`
+	Reachable      int                      `json:"reachable" nullable:"true"`
 	TotalCapped    bool                     `json:"total_capped,omitempty"`
 	Limit          int                      `json:"limit"`
 	Offset         int                      `json:"offset"`

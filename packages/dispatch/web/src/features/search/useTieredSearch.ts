@@ -2,7 +2,7 @@ import type { SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { SearchRequest } from "./search-filters";
 
 export const KEYSTROKE_DEBOUNCE_MS = 150;
@@ -14,6 +14,25 @@ export interface TieredSearch {
   readonly wholeError: Error | null;
   readonly pausedAt: number | undefined;
   readonly waiting: boolean;
+}
+
+async function searchKeywords(
+  words: string,
+  request: SearchRequest,
+  signal: AbortSignal
+): Promise<SearchResultsV2> {
+  try {
+    return await api.search(words, request, { signal });
+  } catch (error) {
+    if (
+      !(error instanceof ApiError) ||
+      error.code !== "QUERY_KEY_UNKNOWN" ||
+      error.body.key !== "count"
+    ) {
+      throw error;
+    }
+    return await api.search(words, { ...request, count: undefined }, { signal });
+  }
 }
 
 export function useTieredSearch({
@@ -63,7 +82,7 @@ export function useTieredSearch({
     }
     askedIn.current.words.add(words);
   }, [asksKeywords, holdWithin, words]);
-  const keywordRequest: SearchRequest = { ...request, keywords_only: true };
+  const keywordRequest: SearchRequest = { ...request, count: "none", keywords_only: true };
   const keywords = useQuery<SearchResultsV2>({
     enabled: asksKeywords,
     placeholderData:
@@ -79,7 +98,7 @@ export function useTieredSearch({
               (words.startsWith(from) || from.startsWith(words));
             return held ? previous : undefined;
           },
-    queryFn: ({ signal }) => api.search(words, keywordRequest, { signal }),
+    queryFn: ({ signal }) => searchKeywords(words, keywordRequest, signal),
     queryKey: ["search", words, keywordRequest],
   });
   const meaning = useQuery({
