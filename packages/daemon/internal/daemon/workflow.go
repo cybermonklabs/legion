@@ -98,6 +98,7 @@ type workflowRuntime struct {
 	outboxWake                                              atomic.Pointer[outbox]
 	overSupervisor                                          atomic.Pointer[supervisor]
 	gatewayClassLane                                        atomic.Pointer[outbox]
+	taskNotices                                             atomic.Pointer[taskwayNotices]
 	stopGatewayClassLane                                    func()
 	stopLaunchMarks                                         func()
 	catchUps                                                *catchUpPacing
@@ -335,7 +336,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}, deliveryReady{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err

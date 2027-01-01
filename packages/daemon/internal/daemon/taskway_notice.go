@@ -9,9 +9,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
@@ -91,22 +95,53 @@ func (n *taskwayNotices) run(ctx context.Context) {
 }
 
 func (n *taskwayNotices) shorten(token claim.Token) {
-	now, wanted := n.now(), n.agents.WantsTask(token)
+	n.bringForward(token, taskNoticeFirstRepeat, func(*taskNoticeState) bool { return true })
+	n.lookNow()
+}
+
+// reached takes a report that messages reach session again: a notice sent before it can be lost, so each task that still
+// waits for that session is said again at once. An agent that has read its task hears nothing.
+func (n *taskwayNotices) reached(session string) {
+	for token := range n.registry.Runs() {
+		n.bringForward(token, 0, func(held *taskNoticeState) bool { return held.session == session })
+	}
+	n.lookNow()
+}
+
+func (n *taskwayNotices) bringForward(token claim.Token, wait time.Duration, of func(*taskNoticeState) bool) {
+	soon, wanted := n.now().Add(wait), n.agents.WantsTask(token)
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	for _, held := range n.told[token] {
-		if held.done && !wanted {
+		if held.done && !wanted || !of(held) {
 			continue
 		}
 		held.gap = taskNoticeFirstRepeat
-		if soon := now.Add(taskNoticeFirstRepeat); soon.Before(held.nextAt) {
+		if soon.Before(held.nextAt) {
 			held.nextAt = soon
 		}
 	}
-	n.mu.Unlock()
+}
+
+func (n *taskwayNotices) lookNow() {
 	select {
 	case n.taken <- struct{}{}:
 	default:
 	}
+}
+
+// deliveryReady hands the report that messages reach a session again to the notices, once the report is stored.
+type deliveryReady struct{ w *workflowRuntime }
+
+func (h deliveryReady) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if wake, ok := fact.(intake.ListenerWake); ok && wake.Kind == intake.ListenerWakeReady {
+		pg.OnCommit(ctx, func() {
+			if notices := h.w.taskNotices.Load(); notices != nil {
+				notices.reached(wake.Session)
+			}
+		})
+	}
+	return intake.Result{}, nil
 }
 
 func (n *taskwayNotices) pass(ctx context.Context) {

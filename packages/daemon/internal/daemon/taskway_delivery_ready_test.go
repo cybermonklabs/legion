@@ -1,0 +1,99 @@
+package daemon
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+)
+
+// Envoy reports that messages reach a session again. A notice of a waiting task that went out before that report can be
+// lost, so the daemon says it again at once, and only to an agent that has not read its task.
+
+func (r *taskNoticeRig) reports(t *testing.T, kind, session string) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	w := &workflowRuntime{}
+	w.taskNotices.Store(r.notices)
+	if _, err := intake.ApplyFact(t.Context(), pool, "envoy", "ready-"+session, intake.ListenerWake{
+		Kind: kind, Session: session, At: r.at, Report: "ready-" + session,
+	}, deliveryReady{w}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAReportThatMessagesReachASessionAgainSaysItsWaitingTaskAtOnce(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		kind, session string
+		before        func(*taskNoticeRig)
+		want          int
+		asksNothing   bool
+	}{
+		"the agent has not read its task": {session: startTaskSession, want: 1},
+		"the agent read its task": {session: startTaskSession, before: func(r *taskNoticeRig) {
+			r.authority.textRead = true
+		}},
+		"the agent read its task, and a pass saw it": {session: startTaskSession, asksNothing: true, before: func(r *taskNoticeRig) {
+			r.authority.textRead = true
+			r.at = r.at.Add(time.Hour)
+			r.pass()
+			r.at = r.at.Add(time.Second)
+		}},
+		"the agent read its task and waits for its start": {session: startTaskSession, want: 1, before: func(r *taskNoticeRig) {
+			r.authority.textRead = true
+			r.wantsTask(true)
+		}},
+		"the report names another session": {session: "another-session"},
+		"another kind of report":           {kind: intake.ListenerWakeAgent, session: startTaskSession},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNoticeRigOf(t)
+			rig.passes(20 * time.Minute)
+			rig.pass()
+			before := len(rig.sent)
+			if before == 0 {
+				t.Fatal("UNKNOWN: the daemon told the agent of no task before the report")
+			}
+			if c.before != nil {
+				c.before(rig)
+			}
+			before = len(rig.sent)
+			rig.pass()
+			if len(rig.sent) != before {
+				t.Fatalf("UNKNOWN: a notice was due before the report: %d sent, then %d", before, len(rig.sent))
+			}
+			if c.kind == "" {
+				c.kind = intake.ListenerWakeReady
+			}
+			asked := rig.authority.asked
+			rig.reports(t, c.kind, c.session)
+			rig.pass()
+			rig.pass()
+			if sent := len(rig.sent) - before; sent != c.want {
+				t.Fatalf("the daemon sent %d notices after the report, want %d", sent, c.want)
+			}
+			if c.asksNothing && rig.authority.asked != asked {
+				t.Fatalf("the daemon asked Dispatch %d times about a task that it knows is read", rig.authority.asked-asked)
+			}
+			if c.want == 1 && rig.sent[before].IdempotencyKey == rig.sent[before-1].IdempotencyKey {
+				t.Fatal("the notice after the report carries the key of the notice before it, so Envoy takes it for the same message")
+			}
+		})
+	}
+}
+
+// TestAReportThatMessagesReachASessionAgainDoesNotEndTheWaitOfItsAgent: a message would end a wait that the agent declared.
+func TestAReportThatMessagesReachASessionAgainDoesNotEndTheWaitOfItsAgent(t *testing.T) {
+	t.Parallel()
+	r := newWaitingAgentRig(t)
+	r.declared()
+	r.passes(1)
+	r.notices.pass(r.ctx)
+	r.notices.reached(r.board.proof.Session)
+	r.looks(time.Minute)
+	if len(r.told) != 0 {
+		t.Fatalf("an agent that waits got %+v after the report, want no message", r.told)
+	}
+}

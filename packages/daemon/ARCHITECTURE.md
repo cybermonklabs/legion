@@ -609,6 +609,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
 
+- Envoy's report `delivery_ready` says that messages reach a session again after they may not have.
+  The daemon then says at once, and not at the end of the growing gap, that a task waits for that session (`taskwayNotices.reached`).
+  The message names the task's attempt and launch, and goes only to an agent that has not read its task, so a report brings no task a second time.
+  The daemon keeps no record of what it sent before the report, and the report wakes no agent.
+
 - The review launch pins the head and base revisions its Dispatch task names.
   A reviewer posts its own GitHub review; the daemon posts none.
 
