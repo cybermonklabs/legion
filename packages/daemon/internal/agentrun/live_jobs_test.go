@@ -279,6 +279,35 @@ func ends(m *sdkMessage) bool {
 		m.Subtype == "task_updated" && slices.Contains([]string{"completed", "failed", "killed", "stopped"}, m.Patch.Status)
 }
 
+// text gives the message in one line: its kind, and what it says of the tasks and turns.
+func (m *sdkMessage) text() string {
+	flag := func(on *bool) string {
+		if on == nil {
+			return "-"
+		}
+		return strconv.FormatBool(*on)
+	}
+	switch m.Subtype {
+	case "background_tasks_changed":
+		tasks := []string{}
+		for _, task := range m.Tasks {
+			name := task.Task + ":" + task.Kind
+			if task.Ambient {
+				name += ":ambient"
+			}
+			tasks = append(tasks, name)
+		}
+		return "system/background_tasks_changed [" + strings.Join(tasks, " ") + "]"
+	case "task_started":
+		return fmt.Sprintf("system/task_started %s %s backgrounded=%s ambient=%t", m.Task, m.Kind, flag(m.Backgrounded), m.Ambient)
+	case "task_updated":
+		return fmt.Sprintf("system/task_updated %s status=%q backgrounded=%s", m.Task, m.Patch.Status, flag(m.Patch.Backgrounded))
+	case "task_notification":
+		return fmt.Sprintf("system/task_notification %s %s reason=%q ambient=%t", m.Task, m.Status, m.Reason, m.Ambient)
+	}
+	return strings.TrimSpace(strings.Trim(m.Type+"/"+m.Subtype, "/") + " " + m.State)
+}
+
 // ended gives the row at which the task ended, or -1.
 func (l *timeline) ended(task string) int {
 	l.mu.Lock()
