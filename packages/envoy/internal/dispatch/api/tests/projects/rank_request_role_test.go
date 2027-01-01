@@ -360,7 +360,7 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 		}
 		got := map[string]int64{}
 		for index, key := range keys {
-			var row core.IssueSummaryRow
+			var row issues.IssueSummaryRow
 			issues.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
 			got[key] = *row.Issue.RankRevision
 		}

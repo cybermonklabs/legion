@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -220,7 +221,12 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 			after = event.Event.ID
 			continue
 		}
-		if err := d.cut(&event, &names); err != nil {
+		err := d.cut(&event, &names)
+		if d.leavesOut(event.Event, err) {
+			after = event.Event.ID
+			continue
+		}
+		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
 			return false
 		}
@@ -229,6 +235,15 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		}
 		after = event.Event.ID
 	}
+	return true
+}
+
+func (d *socketEventDelivery) leavesOut(event model.Event, err error) bool {
+	var undecodable *core.UndecodablePlanError
+	if !errors.As(err, &undecodable) {
+		return false
+	}
+	d.server.Log().Warn("dispatch: an events subscription leaves out a recorded plan that does not decode", "event_id", event.ID, "event_type", event.Type, "error", err)
 	return true
 }
 
@@ -261,7 +276,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 		}
 		placed, shown = append(placed, agents.Placed()...), append(shown, event.Event)
 	}
-	sessions, readable, unread := d.server.ReadEventNames(d.ctx, viewer, shown)
+	sessions, readable, unread := checkkit.Of(d.server).ReadEventNames(d.ctx, viewer, shown)
 	for _, session := range sessions {
 		placed = append(placed, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
@@ -525,7 +540,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 	for i, frame := range frames {
 		ids[i] = frame.Position
 	}
-	rows, err := d.server.ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
+	rows, err := Of(d.server).ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		  and e.id = any($4)
@@ -560,7 +575,12 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 			frames[i].Wire.Event = nil
 			continue
 		}
-		if err := d.cut(&page[i], &names); err != nil {
+		err := d.cut(&page[i], &names)
+		if d.leavesOut(page[i].Event, err) {
+			frames[i].Wire.Event = nil
+			continue
+		}
+		if err != nil {
 			return err
 		}
 		frames[i].Wire.Event = page[i].Encoded
