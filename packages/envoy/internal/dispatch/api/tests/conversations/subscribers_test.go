@@ -1183,6 +1183,42 @@ func TestTheReportOfTheOnlyRequestTakesTheSessionOutOfTheList(t *testing.T) {
 	}
 }
 
+// The unsubscribe routes took each session id that RequestSessionID takes before check-ins came,
+// and a colon is no character of the native wire's session ids.
+func TestAnUnsubscribeRequestOfASessionWhoseIDHoldsAColonIsListedAndReported(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	const session = "session:prior"
+	place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
+	rig.register(session, "planner", 200)
+	rig.Follow(session, place.topic)
+	rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
+	want := fmt.Sprintf("dispatch-%d", rig.requireRequests(t, place, session, []string{place.topic})[0].ID)
+	open := func() []string {
+		t.Helper()
+		listed := apitest.AgentRequest(t, rig.handler, http.MethodGet, requests, nil, "agent-token")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list the requests of %s: status=%d body=%s, want 200", session, listed.Code, listed.Body.String())
+		}
+		var ids []string
+		for _, item := range apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, listed).Items {
+			ids = append(ids, item.EventID)
+		}
+		return ids
+	}
+	if ids := open(); !slices.Equal(ids, []string{want}) {
+		t.Fatalf("the open requests of %s are %v, want [%s]", session, ids, want)
+	}
+	reported := apitest.AgentRequest(t, rig.handler, http.MethodPut, requests+"/"+want+"/report",
+		map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "agent-token")
+	if reported.Code != http.StatusNoContent {
+		t.Fatalf("report the request of %s: status=%d body=%s, want 204", session, reported.Code, reported.Body.String())
+	}
+	if ids := open(); len(ids) != 0 {
+		t.Fatalf("the open requests of %s after the report are %v, want none", session, ids)
+	}
+}
+
 func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1783,11 +1819,15 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 	// The triggers on events cost ten times the insert itself, and no read here needs what they write.
 	apitest.SeedExec(t, rig.database, "a long event log", `
 		set local session_replication_role = replica;
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select 'NOISE-' || 2 + n % 500, 1000 + n,
-			case n % 10 when 0 then 'subscription.removed' when 1 then 'subscription.remove_requested' else 'issue.updated' end,
-			'{"kind":"user","id":"alice"}', jsonb_build_object('session_id', 'ses_noise_' || n % 1000), false, now()
-		from generate_series(1, 50000) n`)
+		with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'NOISE-' || 2 + n % 500, 1000 + n,
+				case n % 10 when 0 then 'subscription.removed' when 1 then 'subscription.remove_requested' else 'issue.updated' end,
+				'{"kind":"user","id":"alice"}', jsonb_build_object('session_id', 'ses_noise_' || n % 1000), false
+			from generate_series(1, 50000) n
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written`)
 	if err := testdb.ExecSetupMaintenance(ctx, rig.database.Pool, `analyze events`); err != nil {
 		t.Fatal(err)
 	}
