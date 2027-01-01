@@ -18,7 +18,7 @@ type skip struct {
 	pairing bool
 }
 
-var shapeOnly = skip{all: true, text: true}
+var shapeOnly = skip{all: true, text: true, pairing: true}
 
 func (s skip) has(nodeType, name string) bool {
 	return s.all || s.names[name] || !s.pairing && nodeType == "heading" && name == "id"
@@ -412,14 +412,12 @@ func writtenChildren(node *Node) []*Node {
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
 		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
-		if only || readFirst || !isEmptyParagraph(child) {
+		if only || readFirst || child.Type != "paragraph" || len(child.Children) != 0 {
 			written = append(written, child)
 		}
 	}
 	return written
 }
-
-func isEmptyParagraph(node *Node) bool { return node.Type == "paragraph" && len(node.Children) == 0 }
 
 func writtenIndexes(doc *Node) []int {
 	written := writtenChildren(doc)
@@ -535,7 +533,7 @@ func readDifference(want, got *Node, ignore skip) string {
 		return own.text
 	}
 	written := writtenChildren(want)
-	if !ignore.pairing && len(written) == 0 && len(got.Children) == 1 && isEmptyParagraph(got.Children[0]) {
+	if !ignore.pairing && len(written) == 0 && holdsOnlyAnEmptyParagraph(got) {
 		written = got.Children
 	}
 	for index := range max(len(written), len(got.Children)) {

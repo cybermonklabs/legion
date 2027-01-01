@@ -315,6 +315,30 @@ func TestAnEditBesideAQuoteThatAPersonEmptiedIsStored(t *testing.T) {
 	}
 }
 
+func TestAReplacementThatEmptiesAQuoteIsRefused(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, artifactID, "> One.\n>\n> Two.\n\nText.\n")
+	peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+	peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[0].Children[0].Children = nil
+		return tree
+	})
+	before := roomMarkdown(t, service, artifactID)
+
+	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Two.", With: ""}}, editingSession, nil)
+
+	var refused *ErrInvalidOp
+	if !errors.As(err, &refused) || refused.Field != "with" {
+		t.Errorf("the replacement answered %v, want its new text refused", err)
+	}
+	if after := roomMarkdown(t, service, artifactID); after != before {
+		t.Errorf("the refused replacement left\n%q\nin place of\n%q", after, before)
+	}
+}
+
 func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 	t.Parallel()
 	const units = 32_000
