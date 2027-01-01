@@ -139,6 +139,7 @@ func TestAllThatAProcessSeesOfAPlaceCounts(t *testing.T) {
 			text("more_test.go", another), false},
 		"programlooked": {`"os"`, `name, _ := os.Executable(); info, err := os.Stat(name); t.Log(info.Size(), err)`, "", nil, text("more_test.go", another), false},
 		"programnamed":  {`"os"`, `_, err := os.Executable(); t.Log(err)`, "", nil, text("more_test.go", another), true},
+		"programhashed": {`"google.golang.org/protobuf"`, `t.Log(protobuf.Seed())`, "", nil, text("more_test.go", another), true},
 		"output": {`"fmt"; "io"; "os"; "strings"`, `t.Log("hello")`, `
 func TestMain(m *testing.M) {
 	out := os.Stdout
@@ -156,7 +157,33 @@ func TestMain(m *testing.M) {
 `, nil, shifted, false},
 		"outputunread": {`"os"`, `t.Log("hello", os.Getenv("WORD"))`, "", nil, shifted, true},
 	}
-	files := map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n",
+	files := map[string]string{
+		"go.mod":               "module example.com/m\n\ngo 1.26\n\nrequire google.golang.org/protobuf v1.36.0\n\nreplace google.golang.org/protobuf => ./protobuf\n",
+		"protobuf/go.mod":      "module google.golang.org/protobuf\n\ngo 1.26\n",
+		"protobuf/protobuf.go": "package protobuf\n\nimport \"google.golang.org/protobuf/internal/detrand\"\n\nfunc Seed() int { return detrand.Seed }\n",
+		"protobuf/internal/detrand/rand.go": `package detrand
+
+import (
+	"hash/fnv"
+	"os"
+)
+
+var Seed = hash()
+
+func hash() int {
+	name, err := os.Executable()
+	if err != nil {
+		return 0
+	}
+	all, err := os.ReadFile(name)
+	if err != nil {
+		return 0
+	}
+	h := fnv.New32()
+	h.Write(all)
+	return int(h.Sum32())
+}
+`,
 		"embeds/m.go":          "package embeds\n\nfunc Count(all []string) int { return len(all) }\n",
 		"embeds/testdata/a.in": "",
 		"embeds/m_test.go": `package embeds_test

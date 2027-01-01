@@ -169,20 +169,35 @@ func legionKey(kind byte, text string, line int) uintptr {
 //go:linkname legionSame
 //go:noinline
 func legionSame() {
-	if legionAt == 0 {
-		return
+	if legionAt != 0 && !legionBy("os.", "internal/poll.", "testing.") {
+		legionHears("T", "numbers")
 	}
-	// The first is this function, the second the one that was called, and the third asked.
-	var by [1]uintptr
-	if callers(2, by[:]) == 1 {
-		name := funcname(findfunc(by[0] - 1))
-		for _, of := range [...]string{"os.", "internal/poll.", "testing."} {
-			if len(name) > len(of) && name[:len(of)] == of {
-				return
-			}
+}
+
+// legionHidden says whether a function of this package asks for the name of its program, and must not learn it.
+//
+//go:linkname legionHidden
+//go:noinline
+func legionHidden(pkg string) bool {
+	return legionAt != 0 && legionBy(pkg)
+}
+
+// legionBy says whether the name of the function that asked begins with one of these. The first on the stack is this function, the second the one
+// that calls it here, the third that of a package of Go which was asked, and the fourth asked.
+//
+//go:noinline
+func legionBy(names ...string) bool {
+	var at [1]uintptr
+	if callers(3, at[:]) != 1 {
+		return false
+	}
+	name := funcname(findfunc(at[0] - 1))
+	for _, one := range names {
+		if len(name) > len(one) && name[:len(one)] == one {
+			return true
 		}
 	}
-	legionHears("T", "numbers")
+	return false
 }
 
 // legionFrame hears of a frame that Frames.Next gives.

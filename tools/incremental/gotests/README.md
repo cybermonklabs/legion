@@ -91,6 +91,9 @@ A kept result can be wrong after one of these changes, and `go test` keeps it to
 
 Other things to know:
 
+- `google.golang.org/protobuf` reads a part of its own program at the start, and by that puts more or fewer spaces into its texts, so that nobody relies on them.
+  Under `gotests` it always puts the same ones. Otherwise each edit would run every test of a program that holds it.
+  A process that reads its own program in another way is kept only while the program is the same file.
 - `gotests` does not run `go vet`, which `go test` does first.
 - Ten tests share a process, so a test that leaves something behind in a variable can change the next one, as in `go test`.
 

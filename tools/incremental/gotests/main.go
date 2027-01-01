@@ -18,8 +18,9 @@
 //   - which files a program uses that a test started. Such a process is kept only while the built test program is the same file, which is all
 //     that go test asks for, and a change of a file that only the started program reads goes unnoticed. The file of the started program
 //     counts. Only where a test starts its own program again is that one heard too, and where it can't be, the process runs each time;
-//   - code that looks through all variables with os.Environ;
+//   - code that looks through all variables with os.Environ, or a variable that only a started program reads;
 //   - a file that code opens with a system call of its own, past packages os and syscall, as golang.org/x/sys does;
+//   - files, variables and shared libraries that C code asks for, and the extended attributes of a file;
 //   - what a server answers, the time, chance, the number of processors, and what stands below /proc, /sys and /dev.
 //
 // go test runs a package again when a file that it read has another time. This plug-in does that only for a process that asked for a time.

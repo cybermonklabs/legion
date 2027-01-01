@@ -25,8 +25,8 @@ import (
 //go:embed told.go.txt
 var toldGo []byte
 
-// asksGo goes into each of these packages, sameGo into os and syscall, and the others into one alone: standsGo into syscall, logGo into
-// internal/testlog and outGo into testing.
+// asksGo goes into each of these packages, sameGo into os and syscall, and the others into one alone: standsGo into syscall, hiddenGo into
+// os, logGo into internal/testlog and outGo into testing.
 const (
 	asksGo = `
 import _ "unsafe" // for go:linkname
@@ -100,6 +100,10 @@ func legionFrom(kind string, dirfd int, name string) {
 	sameGo = `
 //go:linkname legionSame runtime.legionSame
 func legionSame()
+`
+	hiddenGo = `
+//go:linkname legionHidden runtime.legionHidden
+func legionHidden(pkg string) bool
 `
 	// Package testing prints in which line a test says something, which counts for nothing where only people read it. But a TestMain can put
 	// something else in the place of the output before it runs the tests, and read there what they print.
@@ -301,6 +305,9 @@ var allHooks = []hook{
 	{"os", "fileStat", "ModTime", false, with(`legionHears("T", "` + Times + `"); `)},
 	{"os", "fileStat", "Sys", false, with(`legionHears("T", "` + Numbers + `"); `)},
 	{"os", "", "SameFile", false, with("legionSame(); ")},
+	// Package protobuf reads a part of its own program at the start, and by that puts more or fewer spaces into its texts, so that nobody relies on
+	// them. With it, each edit would run every test of the program. Where it does not learn the name of the program it always puts the same.
+	{"os", "", "Executable", false, with(`if legionHidden("google.golang.org/protobuf/internal/detrand.") { return "", ErrNotExist }; `)},
 	// An os.Root says what it opens and looks at, but not these.
 	{"os", "Root", "Readlink", false, with("%[1]s.logStat(%[2]s); ", receiver, params(1))},
 	{"os", "Root", "Mkdir", false, with("%[1]s.logStat(%[2]s); ", receiver, params(2))},
@@ -383,7 +390,7 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 		"runtime":          toldGo,
 		"syscall":          []byte(generated + "package syscall\n" + asksGo + standsGo),
 		"internal/testlog": []byte(generated + "package testlog\n" + asksGo + logGo),
-		"os":               []byte(generated + "package os\n" + asksGo + sameGo),
+		"os":               []byte(generated + "package os\n" + asksGo + sameGo + hiddenGo),
 		"testing":          []byte(generated + "package testing\n\nimport (\"os\"; \"syscall\")\n" + asksGo + outGo),
 	} {
 		at := slices.IndexFunc(b.Packages, func(p *analysis.Package) bool { return p.Std && p.Path == path })
