@@ -662,6 +662,94 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
+  test.each([
+    ["still runs", false],
+    ["is killed", true],
+  ])(
+    "a topic that one process left and another one followed again stays on the row through two heartbeats of the first, where the other one %s",
+    async (_end, isKilled) => {
+      const sessionID = "ses_rows_followed_elsewhere";
+      const topic = "notifications.team.rows-followed-elsewhere";
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 91 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      const follow = (host: PiHost) =>
+        acted(scheduler, host, "follow", () => host.tool("envoy_subscribe", { topics: [topic] }));
+      await follow(first);
+      const second = await opened(processes, processes.start("p2", { offset: 2_000 }), {
+        sessionID,
+        entries,
+      });
+      await acted(scheduler, first, "unfollow", () =>
+        first.tool("envoy_unsubscribe", { topics: [topic] })
+      );
+      const onTheRow = [registered(listener, sessionID, topic)];
+      await follow(second);
+      onTheRow.push(registered(listener, sessionID, topic));
+      if (isKilled) processes.kill(second.process);
+      try {
+        for (let beat = 0; beat < 2; beat += 1) {
+          await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+          await takeDueTimers(scheduler, "p1");
+          onTheRow.push(registered(listener, sessionID, topic));
+        }
+
+        expect(onTheRow).toEqual([false, true, true, true]);
+      } finally {
+        await scheduler.settled("p1's shutdown", first.shutdown());
+        if (!isKilled) await scheduler.settled("p2's shutdown", second.shutdown());
+      }
+    }
+  );
+
+  test("a topic that the lost first try of a follow puts back on the row, after its second try was answered and the topic was unfollowed, is taken out again", async () => {
+    const sessionID = "ses_rows_lost_try";
+    const topic = "notifications.team.rows-lost-try";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 92 });
+    const { scheduler } = processes;
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [],
+    });
+    const firstTry = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+      "before-apply"
+    );
+    try {
+      const { pending } = await act(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      const { topics } = await firstTry.reached;
+      firstTry.drop();
+      const { details } = await onItsClock(scheduler, host, "follow", pending);
+      await acted(scheduler, host, "unfollow", () =>
+        host.tool("envoy_unsubscribe", { topics: [topic] })
+      );
+      const onTheRow = [registered(listener, sessionID, topic)];
+      await listener.fetchFor("p1")("http://listener/v1/interests/subscribe", {
+        method: "POST",
+        body: JSON.stringify({ session_id: sessionID, topics }),
+      });
+      onTheRow.push(registered(listener, sessionID, topic));
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p1");
+      onTheRow.push(registered(listener, sessionID, topic));
+
+      expect({ added: details.added, onTheRow }).toEqual({
+        added: [topic],
+        onTheRow: [false, true, false],
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
   test("a follow made while the unfollow before it has no answer starts anew, so a message stored between the two does not reach the agent", async () => {
     const sessionID = "ses_rows_anew";
     const topic = "notifications.team.rows-anew";

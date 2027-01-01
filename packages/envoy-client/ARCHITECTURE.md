@@ -193,7 +193,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
   A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
-  A running host takes such a topic out too: Claude Code compares the row at each heartbeat, and Oh My Pi looks for the topics that it removed itself.
+  A running host takes such a topic out too, at a heartbeat.
+  Claude Code takes out each topic that its own process does not follow, so also one that only another process of the session follows.
+  Oh My Pi takes out only a topic that it removed itself, and only where a late call can have put it back (`expectLateCall`).
+  That is so where a try of a registration that named the topic got no answer, a 5xx or a 408, and where a start took the topic off the row, since a killed process can have left a call on its way.
+  It looks once, at its first registration at least 20 seconds after that try or start, when no such call can still arrive.
+  A registration that was answered cannot arrive after the unfollow, since the calls of one process go out one after another.
+  Each other topic that came back can be a follow of another process, so it stays, and the next start takes it out if no saved follow names it.
+  One loss is left: where a late call was possible, and another process follows the topic before that look, its follow goes off the row.
   A list without a follow has no mark, and so has one that was saved while the row could not be read, so the next start asks the row again.
   An older plugin that runs in between keeps the mark, so a follow that it could not save is lost at the next start of the newer one.
 

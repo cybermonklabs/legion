@@ -4290,6 +4290,40 @@ describe("the subscribes and unsubscribes of one session", () => {
     }
   );
 
+  test.each([
+    ["no try is lost", [200], 0],
+    ["the first try gets no answer and the second one does", ["reset", 200], 1],
+    ["the first try gets a 503 and the second one a 200", [503, 200], 1],
+    ["the listener refuses the first try", [400], 0],
+  ] as const)(
+    "a subscribe tells its caller of each try that may still arrive: %s",
+    async (_case, answers, lost) => {
+      const left = [...answers];
+      let told = 0;
+      const client = clientOn((async () => {
+        const answer = left.shift();
+        if (answer === "reset") throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        return Response.json(
+          { session_id: SESSION, machine_id: "host-a", dir: "/work", topics: [TOPIC] },
+          { status: answer ?? 500 }
+        );
+      }) as EnvoyFetch);
+      const ended = failureOf(
+        client.subscribe({
+          ...registration([TOPIC]),
+          onUnanswered: () => {
+            told += 1;
+          },
+        })
+      );
+      await pass(0);
+      await pass(LISTENER_CALL_RETRY_DELAY_MS);
+      await ended;
+
+      expect({ told, left }).toEqual({ told: lost, left: [] });
+    }
+  );
+
   test("a heartbeat, a person's removal and a subagent's call behind a silent call go out one by one once it is given up", async () => {
     const listener = heldListener([TOPIC]);
     const client = clientOn(listener.fetch);
