@@ -2586,7 +2586,7 @@ type historyFailKeyValue struct {
 }
 
 func (kv *historyFailKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.KeyValueEntry, error) {
-	return nil, kv.err
+	panic("History was called during delete reconciliation")
 }
 
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
