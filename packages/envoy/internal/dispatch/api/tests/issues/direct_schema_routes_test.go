@@ -32,23 +32,23 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMovesPart2(t *testing.T) {
 
 func TestTheDirectSchemaRouteCensusHalvesHoldEveryRow(t *testing.T) {
 	t.Parallel()
-	unrun := map[string]int{}
+	want, ran := map[string]int{}, map[string]int{}
 	for _, step := range directSchemaSteps() {
-		unrun[step.NameMethod()]++
+		want[step.NameMethod()]++
 	}
 	first, second := directSchemaHalves(directSchemaSteps())
 	committing, refused := map[string]bool{}, map[string]bool{}
 	for _, step := range slices.Concat(first, second) {
-		unrun[step.NameMethod()]--
+		ran[step.NameMethod()]++
 		if step.Status >= http.StatusBadRequest {
 			refused[step.NameMethod()] = true
 		} else {
 			committing[step.Route()] = true
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(unrun)) {
-		if unrun[name] != 0 {
-			t.Errorf("the halves run the row %s %d times too few", name, unrun[name])
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if ran[name] != want[name] {
+			t.Errorf("the halves run the row %s %d times, want %d", name, ran[name], want[name])
 		}
 	}
 	for _, route := range directSchemaRoutes {
