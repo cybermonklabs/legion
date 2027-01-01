@@ -212,10 +212,6 @@ func ReplayedStacks(s Snapshot, a Answers, number int) map[string][]int {
 
 func replayInputs(s Snapshot, a Answers, number int) (*window, []replayFact, []bool) {
 	w := newWindow(s)
-	x := w.completionIndex()
-	for i, qs := range x.questions {
-		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
-	}
-	inputs, relevant := w.relevantFacts(x, []int{w.byNumber(number)}, a, false, true)
+	inputs, relevant := w.relevantFacts(w.answeredIndex(a), []int{w.byNumber(number)}, a, false, true)
 	return w, inputs, relevant
 }

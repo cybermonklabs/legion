@@ -53,6 +53,8 @@ type completionIndex struct {
 	firstSeats []bool
 	underCap   bool
 	unplaced   []int
+	tieRanks   [][]int
+	incomplete bool
 }
 
 func (w *window) stackFact(i int) bool {
@@ -92,15 +94,38 @@ func (w *window) tiesAtBest(x completionIndex, q int) bool {
 }
 
 func (w *window) mayTie(x completionIndex, i, q int) bool {
-	ranks := func(j int) []int { return slices.Concat([]int{j}, w.sources[j].holds, x.lenders[j]) }
-	for _, a := range ranks(i) {
-		for _, b := range ranks(q) {
+	for _, a := range x.tieRanks[i] {
+		for _, b := range x.tieRanks[q] {
 			if CompareRank(w.prs[a].Rank, w.prs[b].Rank) == Equal {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func (w *window) headRanks(lenders [][]int) [][]int {
+	out := make([][]int, len(w.prs))
+	byHead := make(map[string][]int)
+	for i, p := range w.prs {
+		if r, ok := byHead[p.Head]; ok {
+			out[i] = r
+			continue
+		}
+		mates := []int{i}
+		if p.Head != "" {
+			mates = w.atHead[p.Head]
+		}
+		var r []int
+		for _, m := range mates {
+			r = append(append(append(append(r, m), w.sources[m].judged...), w.sources[m].holds...), lenders[m]...)
+		}
+		out[i] = r
+		if p.Head != "" {
+			byHead[p.Head] = r
+		}
+	}
+	return out
 }
 
 func (w *window) unstable(i int) bool {
@@ -120,6 +145,32 @@ func (w *window) movesWithPlace(i, q int) bool {
 		slices.ContainsFunc(w.chain[i], func(layer int) bool { return layer == q || head != "" && w.prs[layer].Head == head })
 }
 
+func (w *window) mayShareRun(members []int, facts []replayFact, relevant []bool, i int) bool {
+	mates := []int{i}
+	if head := w.prs[i].Head; head != "" {
+		mates = w.atHead[head]
+	}
+	var run []int
+	for _, m := range members {
+		if w.movesWithPlace(m, i) {
+			return true
+		}
+		run = append(append(run, m), w.chain[m]...)
+	}
+	unread := func(group []int) bool {
+		return slices.ContainsFunc(facts, func(f replayFact) bool {
+			return f.key.kind == replayStack && slices.ContainsFunc(f.members, func(l int) bool { return slices.Contains(group, l) })
+		})
+	}
+	placed := func(group []int) bool {
+		return slices.ContainsFunc(group, func(j int) bool {
+			stack, ok := w.nativeStack(j)
+			return ok && relevant[j] && stack.Trunk == w.s.DefaultBranch
+		})
+	}
+	return unread(run) && placed(mates) || unread(mates) && placed(run)
+}
+
 func queueFactName(number int) string {
 	return fmt.Sprintf("the queue of #%d", number)
 }
@@ -137,7 +188,7 @@ func (w *window) completionIndex() completionIndex {
 			x.viable[i] = true
 		}
 		counted := false
-		atQueuedHead := p.Draft && p.stateUnread() && slices.ContainsFunc(w.atHead[p.Head], func(j int) bool { return w.subject(j) && w.queued(j) })
+		atQueuedHead := p.Draft && p.stateUnread() && w.mayLandOnDefault(i) && w.placesFirst(p.Head)
 		if (w.subject(i) || p.Draft && (x.viable[i] || atQueuedHead)) && !w.queued(i) && !w.recorded(p.Number) {
 			x.firstSeats[i] = w.placesFirst(p.Head)
 			if x.viable[i] || x.firstSeats[i] {
@@ -161,6 +212,7 @@ func (w *window) completionIndex() completionIndex {
 		}
 	}
 	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue)+len(x.unplaced) > w.s.QueueCap
+	x.tieRanks = w.headRanks(x.lenders)
 	var mutable = make([]bool, len(w.prs))
 	stacksMove, stackedOn := false, make([][]int, len(w.prs))
 	for i := range w.prs {
@@ -172,11 +224,13 @@ func (w *window) completionIndex() completionIndex {
 			}
 		}
 	}
+	against := make([]int8, len(w.prs))
 	for i := range w.prs {
 		capDraft := x.underCap && w.prs[i].Draft && x.viable[i]
 		if !w.subject(i) && !capDraft || w.queued(i) || w.chain[i] == nil || !w.trunkKnown[i] && !w.stackFact(i) {
 			continue
 		}
+		clear(against)
 		x.questions[i] = w.questions(i)
 		seen := make(map[peerQuestion]bool, len(x.questions[i]))
 		for _, q := range x.questions[i] {
@@ -195,7 +249,7 @@ func (w *window) completionIndex() completionIndex {
 				if !w.holder(q) && !w.runningHolder(q) && !w.holderUnread(q) && !w.inFlight(q) && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
 					continue
 				}
-				if !stacksMove && !w.queueEntry(q) && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) &&
+				if !stacksMove && !w.queueEntry(q) && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q], against) &&
 					(w.s.QueueCap == 0 || !w.placesFirst(p.Head)) {
 					continue
 				}
@@ -222,17 +276,27 @@ type peerQuestion struct {
 // ranks upper layers lend it beside that one (layerRanks), and q ranks by itself or by a pull
 // request stacked on it. Where none of those counts against any of those layers, no reading lets q
 // hold i by rank. Only a stack fact changes which pull requests stand on which.
-func (w *window) couldRankAbove(i, q int, stackedOnQ []int) bool {
+func (w *window) couldRankAbove(i, q int, stackedOnQ []int, against []int8) bool {
 	countsAgainstTheRun := func(source int) bool {
-		against := func(j int) bool { return counts(w.prs[source].Rank, w.prs[j].Rank) }
-		return slices.ContainsFunc(w.chain[i], func(layer int) bool {
-			head := w.prs[layer].Head
-			return against(layer) || head != "" && slices.ContainsFunc(w.atHead[head], func(j int) bool {
-				return against(j) || slices.ContainsFunc(w.chain[j], against)
-			})
-		})
+		if against[source] == 0 {
+			against[source] = -1
+			if w.countsAgainstTheRun(i, source) {
+				against[source] = 1
+			}
+		}
+		return against[source] > 0
 	}
 	return countsAgainstTheRun(q) || slices.ContainsFunc(stackedOnQ, countsAgainstTheRun)
+}
+
+func (w *window) countsAgainstTheRun(i, source int) bool {
+	against := func(j int) bool { return counts(w.prs[source].Rank, w.prs[j].Rank) }
+	return slices.ContainsFunc(w.chain[i], func(layer int) bool {
+		head := w.prs[layer].Head
+		return against(layer) || head != "" && slices.ContainsFunc(w.atHead[head], func(j int) bool {
+			return against(j) || slices.ContainsFunc(w.chain[j], against)
+		})
+	})
 }
 
 func (w *window) placesFirst(head string) bool {
@@ -253,14 +317,15 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 		aboveOrTied := func(j int) bool {
 			return !w.prs[j].Rank.Known || CompareRank(w.prs[j].Rank, w.prs[i].Rank) != Below
 		}
-		if aboveOrTied(sibling) || slices.ContainsFunc(x.lenders[sibling], aboveOrTied) {
+		if aboveOrTied(sibling) || slices.ContainsFunc(w.sources[sibling].judged, aboveOrTied) || slices.ContainsFunc(x.lenders[sibling], aboveOrTied) {
 			return true
 		}
 	}
 	return false
 }
 
-func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trackQueueWait, places bool) ([]replayFact, []bool) {
+func (w *window) relevantFacts(x completionIndex, members []int, a Answers, waits, places bool) ([]replayFact, []bool) {
+	trackQueueWait := waits && x.incomplete
 	var facts []replayFact
 	ids := map[replayKey]int{}
 	add := func(key replayKey, cause string, member int) {
@@ -325,8 +390,18 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			}
 		}
 	}
+	addHead := func(i int) {
+		if head := w.prs[i].Head; head != "" {
+			for _, m := range w.atHead[head] {
+				if m != i {
+					addWithLenders(m)
+				}
+			}
+		}
+	}
 	addRun := func(i int) {
 		addPR(i)
+		addHead(i)
 		addRunRanks := func() {
 			for _, layer := range w.chain[i] {
 				addWithLenders(layer)
@@ -353,12 +428,18 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			}
 			addRunRanks()
 			addWithLenders(q.q)
+			addHead(q.q)
 		}
 	}
 	for _, i := range members {
 		addRun(i)
 	}
-	group := places && !trackQueueWait && x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })
+	contends := x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })
+	group := places && !trackQueueWait && contends
+	skipUnplaced := group || trackQueueWait && !slices.ContainsFunc(members, func(i int) bool {
+		return slices.ContainsFunc(w.chain[i], func(layer int) bool { return layer != i && !w.queued(layer) })
+	})
+	var entering []int
 	if places && w.s.QueueCap > 0 {
 		if len(members) > 1 {
 			for _, i := range members {
@@ -367,11 +448,11 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 				}
 			}
 		}
-		if x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] || x.firstSeats[i] }) {
+		if contends || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.firstSeats[i] }) {
 			for i := range w.prs {
-				if !slices.Contains(members, i) && !w.recorded(w.prs[i].Number) && !((group || trackQueueWait) && slices.Contains(x.unplaced, i)) {
-					if p := &w.prs[i]; w.subject(i) && w.onItsWayIn(i) && !w.strictQueueUnread[i] && w.queueFact(i) {
-						add(replayKey{kind: replayEntry, name: queueFactName(p.Number)}, p.UnreadCauses[UnreadQueue], i)
+				if !slices.Contains(members, i) && !w.recorded(w.prs[i].Number) && !(skipUnplaced && slices.Contains(x.unplaced, i)) {
+					if w.subject(i) && w.onItsWayIn(i) && !w.strictQueueUnread[i] && w.queueFact(i) {
+						entering = append(entering, i)
 					} else {
 						addQueue(i)
 					}
@@ -379,13 +460,13 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			}
 		}
 	}
-	if places && (trackQueueWait || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })) {
+	if places && (trackQueueWait || contends) {
 		for i, viable := range x.viable {
 			switch {
 			case slices.Contains(members, i):
 			case viable && (trackQueueWait || w.capContends(x, members, i)):
 				addRun(i)
-			case !viable && x.firstSeats[i] && w.prs[i].Draft:
+			case !viable && x.firstSeats[i] && w.prs[i].stateUnread():
 				addPR(i)
 			}
 		}
@@ -413,13 +494,22 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		ids[key] = len(facts)
 		facts = append(facts, replayFact{key: key, cause: p.UnreadCauses[UnreadQueue], pull: p.Number, members: grouped})
 	}
-	facts = slices.DeleteFunc(facts, func(f replayFact) bool {
-		_, queued := ids[replayKey{kind: replayQueue, name: f.key.name}]
-		return f.key.kind == replayEntry && queued
-	})
+	for _, i := range entering {
+		p := &w.prs[i]
+		name := queueFactName(p.Number)
+		if _, known := ids[replayKey{kind: replayQueue, name: name}]; known {
+			continue
+		}
+		switch {
+		case w.mayShareRun(members, facts, seen, i):
+			addQueue(i)
+		case !waits:
+			add(replayKey{kind: replayEntry, name: name}, p.UnreadCauses[UnreadQueue], i)
+		}
+	}
 	for k := range facts {
 		f := &facts[k]
-		if (f.key.kind != replayReady && f.key.kind != replayState) || !x.underCap {
+		if len(facts) > maxCompletionFacts || (f.key.kind != replayReady && f.key.kind != replayState) || !x.underCap {
 			continue
 		}
 		for _, i := range f.members {
@@ -977,6 +1067,15 @@ func (w *window) samePeerReads(original judgement, unread facts, inputs []replay
 	return true
 }
 
+func (w *window) answeredIndex(a Answers) completionIndex {
+	x := w.completionIndex()
+	for i, qs := range x.questions {
+		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
+		x.incomplete = x.incomplete || slices.ContainsFunc(x.questions[i], func(q question) bool { return !q.noHead && !answered(a[q.key]) })
+	}
+	return x
+}
+
 func (w *window) evaluateCompletions(a Answers) Evaluation {
 	base := w.baseConflicts(a)
 	judged := w.judgeHeads(a, base, nil)
@@ -992,34 +1091,22 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	if w.s.GiveWay || w.s.Unread != "" || w.s.QueueCap > 0 && w.s.QueueUnread != "" {
 		return w.renderPass(judged, admissions)
 	}
-	x := w.completionIndex()
-	for i, qs := range x.questions {
-		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool {
-			return a[q.key].Verdict == conflicts.VerdictClean
-		})
-	}
+	x := w.answeredIndex(a)
 	cache := make(map[[maxCompletionFacts]replayKey][]replaySet)
 	byNumber := make(map[int]Admission, len(admissions))
 	for _, c := range admissions {
 		byNumber[c.Number] = c
-	}
-	passIncomplete := false
-	for _, qs := range x.questions {
-		if slices.ContainsFunc(qs, func(q question) bool { return !q.noHead && !answered(a[q.key]) }) {
-			passIncomplete = true
-			break
-		}
 	}
 	for k := range judged {
 		h := &judged[k]
 		if h.queued >= 0 || h.kept {
 			continue
 		}
-		trackQueueWait := false
+		waits := false
 		for m := range h.members {
-			trackQueueWait = trackQueueWait || passIncomplete && h.at(m).kind == WaitsForCap
+			waits = waits || h.at(m).kind == WaitsForCap
 		}
-		inputs, relevant := w.relevantFacts(x, h.members, a, trackQueueWait, !w.queueEntryHolds(*h))
+		inputs, relevant := w.relevantFacts(x, h.members, a, waits, !w.queueEntryHolds(*h))
 		if len(inputs) == 0 {
 			continue
 		}
@@ -1077,7 +1164,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 						if first.kind == Queued {
 							first.kind = Free
 						}
-					} else if passIncomplete && !sameCompletionWait(first, verdict) {
+					} else if x.incomplete && !sameCompletionWait(first, verdict) {
 						agree = false
 					}
 				}
@@ -1103,7 +1190,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				continue
 			}
 			if original, exists := byNumber[n]; h.judged[m].kind == first.kind && first.kind != NotJudged &&
-				(!passIncomplete || sameCompletionWait(h.judged[m], first)) &&
+				(!x.incomplete || sameCompletionWait(h.judged[m], first)) &&
 				(!exists || original.Kind == first.kind || own >= 0) {
 				continue
 			}
