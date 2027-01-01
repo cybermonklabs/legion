@@ -114,6 +114,7 @@ const maxSessionsQueryParams = 10000
 // or untitled other than true or false, and an ids or exclude_ids of more than MaxSessionQueryIDs
 // sessions. A pair of any other key that does not decode is dropped, and a key it does not know is
 // ignored.
+// The GODEBUG setting urlmaxqueryparams changes the bound url.ParseQuery keeps, but not the listener's.
 func ParseSessionsRawQuery(raw string) (SessionsQuery, *SessionsQueryError) {
 	if strings.Count(raw, "&") >= maxSessionsQueryParams {
 		return SessionsQuery{}, &SessionsQueryError{Reason: fmt.Sprintf("the query holds more than %d parameters", maxSessionsQueryParams)}
