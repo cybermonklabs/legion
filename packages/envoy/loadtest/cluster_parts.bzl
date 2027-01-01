@@ -91,6 +91,7 @@ CLUSTER_TEST_PARTS = [
     "prewindow",
     "prewindow-failures",
     "prewindow-lists",
+    "prewindow-lists-limit",
     "prewindow-copies",
     "prewindow-lost-drive",
     "prewindow-stop-pods",

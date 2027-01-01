@@ -493,8 +493,8 @@ run_cluster down --namespace "$ns"
 pass "the pre-window phase stops the run naming why at a failed step 1 count (counting the check states settler's failures in the Dispatch pods' logs since the phase began, which it keeps in time order in a file that it names), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping the phase's replay, naming since when the copy holds its writes, and stopping and deleting the drive as it exits)"
 }
 
-part_prewindow_lists() {
-local fake_image rates utc_rates bgbase hook override load at what args
+# The setup of both parts on the phase's lists, which are two so that each ends within its test's time limit.
+prewindow_lists_setup() {
 prewindow_setup
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
 override="$lists_clock
@@ -507,6 +507,11 @@ args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_
   --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500)
 rm -f -- "$tmp/phase-helpers" "$fake/bounds"
 date +%s >"$fake/clock"
+}
+
+part_prewindow_lists() {
+local fake_image rates utc_rates bgbase hook override load at what args
+prewindow_lists_setup
 FAKE_LISTS_SECONDS=1800 run_cluster_override "$override" replay-mix --namespace "$ns" pl "${args[@]}"
 ((RC == 0)) || fail "a pre-window phase with lists of 1800 s exited $RC: $(tail -n 5 "$tmp/out")"
 read -r _ load _ <"$fake/load-starts/phase-pl"
@@ -516,7 +521,12 @@ for what in "phase&copies=10&for=5m" webhooks-phase-pl; do
   ((at >= load)) || fail "the phase's helper $what started $((load - at)) s before the phase's load, whose lists took 1800 s, so its 300 s ended before the writes"
 done
 grep -qx 'wait phase-pl 3020' "$fake/bounds" || fail "the phase's own limit, from its load's start, is not its 300 s, 20 and 2700: $(grep phase-pl "$fake/bounds")"
-rm -f -- "$tmp/phase-helpers"
+pass "the pre-window phase counts its own limit, its webhook sender and the Legion stand-in's copies from its load's start, 1800 s of lists after the program's"
+}
+
+part_prewindow_lists_limit() {
+local fake_image rates utc_rates bgbase hook override args
+prewindow_lists_setup
 FAKE_LISTS_SECONDS=1000000 run_cluster_override "$override" replay-mix --namespace "$ns" pk "${args[@]}"
 ((RC != 0)) || fail "replay-mix passed a pre-window phase whose lists never ended: $(tail -n 5 "$tmp/out")"
 grep -qF "replay-mix pk: the pre-window phase's replay was still making its lists from the copy after 3600 s (REPLAY_LISTS_SECONDS), so it was stopped and no load was sent" "$tmp/out" ||
@@ -529,7 +539,7 @@ FAKE_LISTS_SECONDS=1000000 FAKE_RC_FAIL_JOB=phase-pj run_cluster_override "$over
 ((RC != 0)) || fail "replay-mix passed a pre-window phase whose replay ended during its lists: $(tail -n 5 "$tmp/out")"
 grep -qF "replay-mix pj: the pre-window phase stopped at step 3: its loadgen run ended with 1 before its load began" "$tmp/out" ||
   fail "the failed phase does not say that its replay ended before its load: $(tail -n 5 "$tmp/out")"
-pass "the pre-window phase counts its own limit, its webhook sender and the Legion stand-in's copies from its load's start, 1800 s of lists after the program's; it stops a replay that has not made its lists within 3600 s, and names one that ended during them"
+pass "the pre-window phase stops a replay that has not made its lists within 3600 s with no load sent, and names one that ended during them"
 }
 
 part_prewindow_copies() {
