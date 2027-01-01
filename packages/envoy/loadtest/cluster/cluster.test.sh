@@ -1604,7 +1604,7 @@ case $verb in
     # database outside the pod and the SQL pod's, runs here as that pod runs it, with each /work of
     # its arguments mapped to FAKE_DIR/restore/work, its loadgen the run's fake one and its psql the
     # fake below.
-    if [[ " $* " == *" exec graph-reads-x5k1d -c restore "* ]] && [ -f "$FAKE_DIR/pods.role.graph-reads.json" ]; then
+    if [[ " $* " =~ \ exec\ (-i\ )?graph-reads-x5k1d\ -c\ restore\  ]] && [ -f "$FAKE_DIR/pods.role.graph-reads.json" ]; then
       DSN_HOST=$(grep -A1 -- '- name: DSN_HOST' "$FAKE_DIR/graph-reads.yaml" | sed -n 's/.*value: "\(.*\)"/\1/p') \
         "${cmd[@]//\/work/$FAKE_DIR/graph-reads/work}"
       exit $?
@@ -5671,7 +5671,7 @@ pass "a prepare that stops in a seed-finish names --graph-build-timeout, and a p
   PREPARE_GUARD_BEFORE=refused PREPARE_GUARD_AFTER=passed PREPARE_SEARCH_NEXT=f PREPARE_SEARCH_OLD=f
   jq -cn '{payload:("x" * 150000)}' >"$RUN_DIR/payload.json"
   PREPARE_GRAPH_DROP=$(cat "$RUN_DIR/payload.json")
-  PREPARE_SEARCH_BUILD=$PREPARE_GRAPH_DROP PREPARE_BEFORE_WRITES="[$PREPARE_GRAPH_DROP]" PREPARE_FIRST_COUNT=null PREPARE_COPY_CHECK=null PREPARE_MIGRATED=null
+  PREPARE_SEARCH_BUILD=$PREPARE_GRAPH_DROP PREPARE_BEFORE_WRITES="[$PREPARE_GRAPH_DROP]" PREPARE_FIRST_COUNT=null PREPARE_COPY_CHECK=null PREPARE_GRAPH_READS=null PREPARE_MIGRATED=null
   PREPARE_DATABASES='["dispatch","postgres"]' PREPARE_SEARCH_ITEMS='{"rows":{"issue":3},"eligible":{"issue":3},"queued":{"issue":0}}'
   copy_image_migrated() { return 1; }
   runner_put() { :; }
