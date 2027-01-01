@@ -571,6 +571,33 @@ test("a conversation Dispatch no longer holds says it is kept for seven days", a
   }
 });
 
+test("a conversation whose approver signed out after the approval says so at its end, with what it made", async () => {
+  const rows = [0, 1, 2].map((row) => planRow(row, { state: "approved" }));
+  const plan = changePlan(rows, { run: "run-1", state: "approved" });
+  const stopped = changeRun({
+    id: "run-1",
+    plan,
+    state: "stopped",
+    stop_reason: "SESSION_ENDED: the person this run acts for signed out",
+    words: "Set DEMO-15 to P1",
+  });
+  const read = {
+    ...conversation({ state: "stopped", stop_reason: stopped.stop_reason }),
+    turns: [{ ...stopped, context: null, frames: [], plan, steps: [], undoable: false }],
+  } as GoingConversationRead;
+  const page = open({ read, runs: new Map([["run-1", stopped]]) }, "/command-bar/run-1");
+  try {
+    await flush();
+    await tick(PLAN_READ_MS + 100, 100);
+    const view = screen.getByTestId("command-bar-conversation");
+    expect(view.querySelector("[data-plan-end]")?.textContent).toBe(
+      "Stopped because your sign-in ended. Made 0 of 3 changes."
+    );
+  } finally {
+    page.restore();
+  }
+});
+
 test("on a phone a conversation's title keeps a readable width, and its state, page, level and time wrap under it", async () => {
   const page = open({ listed: [conversation()] });
   try {

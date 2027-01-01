@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { GOING_ERROR_AGENT_UNAVAILABLE, GOING_ERROR_NO_MODEL_CONFIGURED } from "@legion/contracts";
 
 import { NO_MODEL_WORDS } from "./answer-status";
-import { endWords, providerRefused, reasonCode, withdrawalOf } from "./run-states";
+import { endWords, providerRefused, reasonCode, signInEnded, withdrawalOf } from "./run-states";
 
 test("a bound reads as a pause at the run's level with what it did so far, and offers Continue", () => {
   expect(
@@ -72,14 +72,36 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
   expect(
     endWords("stopped_person", "SESSION_ENDED: the person this run acts for signed out", "fast", "")
   ).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because your sign-in ended",
+  });
+  expect(
+    endWords(
+      "stopped_person",
+      "SESSION_ENDED: the person this run acts for signed out",
+      "fast",
+      "Made 0 of 8 changes"
+    )?.text
+  ).toBe("Stopped because your sign-in ended. Made 0 of 8 changes.");
+  expect(endWords("stopped_person", "SIGN_IN_EXPIRED: …", "fast", "Made 1 of 3 changes")).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because your sign-in ended. Made 1 of 3 changes.",
+  });
+  expect(signInEnded("SESSION_ENDED: the person this run acts for signed out")).toBe(true);
+  expect(signInEnded("SIGN_IN_EXPIRED: …")).toBe(true);
+  expect(signInEnded("MEMBERSHIP_ENDED: …")).toBe(false);
+  expect(signInEnded("STOPPED: its person stopped it")).toBe(false);
+  expect(endWords("stopped_person", "MEMBERSHIP_ENDED: …", "fast", "Made 1 of 3 changes")).toEqual({
     action: undefined,
     continueInDeep: false,
     noModel: false,
-    text: "Stopped because you signed out · kept what it did",
+    text: "Stopped because you may no longer use Dispatch · kept what it did",
   });
-  expect(endWords("stopped_person", "SIGN_IN_EXPIRED: …", "fast", "")?.text).toBe(
-    "Stopped because your sign-in expired · kept what it did"
-  );
+  expect(endWords("stopped_person", "TOKEN_REVOKED: …", "fast", "")?.action).toBeUndefined();
 });
 
 test("a stop the model's provider refused says so, with Continue where its end offers it, else Ask in other words", () => {

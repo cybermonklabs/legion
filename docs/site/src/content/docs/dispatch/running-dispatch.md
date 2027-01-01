@@ -512,6 +512,8 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 
 Dispatch stores command-bar runs separately from short answers.
 The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON body `{"state":"stopped"}`.
+The run ends stopped with the reason `STOPPED: its person stopped it`.
+When the person's next message replaces the run, the body is `{"state":"stopped","reason":"superseded"}` and the reason is `SUPERSEDED: its person's next message replaced it`.
 The stop releases the worker's lease before returning.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 

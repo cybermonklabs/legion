@@ -74,6 +74,8 @@ go_test(
         "going_run_issue_patch_test.go",
         "going_run_owner_test.go",
         "going_run_reader_test.go",
+        "going_run_signed_out_test.go",
+        "going_run_superseded_test.go",
         "going_test.go",
         "going_unsent_asks_test.go",
         "going_withdrawn_test.go",
