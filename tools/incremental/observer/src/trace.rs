@@ -2,6 +2,7 @@
 //! answers only the thread that traces. It is the only way under gVisor.
 
 use crate::child;
+use crate::guard::Waits;
 use crate::world::{Asks, Call, World};
 use libc::*;
 use std::collections::HashMap;
@@ -79,7 +80,7 @@ pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
 fn serve(first: i32, world: &World) -> (i32, bool) {
     let mut ended: Option<(i32, Instant)> = None;
     let mut round = Vec::new();
-    let mut behind = HashMap::new();
+    let (mut behind, mut waits) = (HashMap::new(), Waits::default());
     loop {
         let mut status = 0;
         let is_quick = ended.is_some() || !round.is_empty();
@@ -93,7 +94,7 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
                     ended = Some((child::code(status), Instant::now()));
                     crate::mem::disown(first);
                 }
-                stopped(tid, status, world, &mut behind);
+                stopped(tid, status, world, &mut behind, &mut waits);
             });
         } else {
             match (tid, ended) {
@@ -136,8 +137,9 @@ impl Behind {
 
 /// Lets a stopped thread go on. One that has ended needs nothing, but nobody saw what the call gave that it was in. `behind` has
 /// the calls of which that counts, by their threads.
-fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behind>) {
+fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behind>, waits: &mut Waits) {
     if !WIFSTOPPED(status) {
+        waits.forget(tid);
         if let Some(lost) = behind.remove(&tid) {
             lost.lose(world);
         }
@@ -162,6 +164,7 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
         },
         EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
         0 if signal == SIGTRAP | 0x80 => {
+            waits.passes(tid);
             if let Some(one) = behind.remove(&tid) {
                 match gave(tid, &one.call) {
                     // This stands there where a call begins. An old kernel stops there too.
@@ -181,15 +184,19 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
         }
         // The first thread of the process had this number until now. The kernel ended it and says nothing of that.
         EVENT_EXEC => {
+            waits.forget(tid);
             if let Some(lost) = behind.remove(&tid) {
                 lost.lose(world);
             }
         }
         0 => {
             deliver = signal;
-            crate::guard::spare(tid, signal, |_| false);
+            waits.spare(tid, signal, |_| false);
         }
         _ => {}
+    }
+    if how == PTRACE_CONT && waits.has(tid) {
+        how = PTRACE_SYSCALL;
     }
     // It fails for a thread that was killed while it stood there, and the kernel skips the call of that one.
     if unsafe { ptrace(how, tid, 0, deliver as c_ulong) } != 0
@@ -223,7 +230,7 @@ mod tests {
         assert_eq!(unsafe { waitpid(two.pid, &raw mut status, __WALL) }, two.pid);
         assert_eq!((WSTOPSIG(status), status >> 16), (SIGTRAP, EVENT_EXEC), "it says that a program began");
         assert_eq!(gave(two.pid, &call), None, "that is no answer for the call of the other thread");
-        stopped(two.pid, status, &world, &mut behind);
+        stopped(two.pid, status, &world, &mut behind, &mut Waits::default());
         assert!(behind.is_empty());
         let gaps = world.gaps_of_all();
         assert!(gaps.len() == 1 && gaps[0].contains("nobody could see whether the work got the address"), "{gaps:?}");

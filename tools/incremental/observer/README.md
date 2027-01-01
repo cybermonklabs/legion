@@ -274,7 +274,9 @@ How a signal ends no such call (`src/guard.rs`):
   signal then came just before the call. A call that waits for something itself, such as for a lock, still ends by a signal.
 - The kernel wakes a traced thread also for a signal that its process ignores, such as the end of a child, and a wait like
   `epoll_wait` then says `EINTR`. The recorder has the kernel make that call again too, here and where it traces the whole work.
-  Such a call then waits its whole time once more, so where such signals come all the time it ends late.
+  Nobody knows how long such a call had waited by the first of these signals, so from then on it has its whole time once more, however
+  many of them come: it ends after up to twice its time. A call that waits on a socket with a time of its own (`SO_RCVTIMEO`) has its
+  whole time again after each.
 - Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
   Python and Node do.
 - A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
