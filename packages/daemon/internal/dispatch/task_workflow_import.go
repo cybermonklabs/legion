@@ -28,8 +28,7 @@ type TaskWorkflowImport struct {
 
 type TaskImportPlan struct {
 	WorkflowPlan
-	ProductionCheckRole *string              `json:"production_check_role,omitempty"`
-	Tasks               []TaskImportPlanTask `json:"tasks"`
+	Tasks []TaskImportPlanTask `json:"tasks"`
 }
 
 type TaskImportPlanTask struct {
