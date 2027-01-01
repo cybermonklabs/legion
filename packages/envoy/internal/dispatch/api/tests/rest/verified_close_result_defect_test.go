@@ -140,7 +140,7 @@ func TestAPlanThatFixesACheckResultNamesItsUnloadableVerification(t *testing.T) 
 	rig := testserver.NewCloseRig(t, "VCRU")
 	verification := rig.Verification(t, apitest.CloseDocumentCheck)
 	failed := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the failure that the plan fixes",
-		testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
+		testserver.RecordResult(t, rig.StepHandler(t), rig.Issue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
 	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Served).Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", api.ServerDepsForTest(rig.Served).Docs)

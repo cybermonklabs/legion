@@ -141,7 +141,7 @@ func TestAResultsReadStoresAPullRequestOnceHoweverManyCommitsNameIt(t *testing.T
 	t.Parallel()
 	standIn := testserver.NewReadThroughStandIn(t, parityRepo)
 	statements := &apitest.StatementCounter{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	handler, database, _, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{
 		App: &auth.AppConfig{ClientID: "Iv1.test", PEM: standIn.Pem}, GithubAPIBase: standIn.Upstream, Tracer: statements,
 	})
 	issue, commits, ids := cutShortIssue(t, handler, served, "NAMED")
