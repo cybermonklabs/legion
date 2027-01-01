@@ -302,11 +302,14 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       });
 
       await test.step("admin deletion ends the session and refuses the old passkey", async () => {
-        const answer = await adminPage.request.patch(`/api/v2/people/${encodeURIComponent(outsider)}`, {
-          data: { passkeys: null },
-          headers: { Origin: baseURL },
-          maxRedirects: 0,
-        });
+        const answer = await adminPage.request.patch(
+          `/api/v2/people/${encodeURIComponent(outsider)}`,
+          {
+            data: { passkeys: null },
+            headers: { Origin: baseURL },
+            maxRedirects: 0,
+          }
+        );
         expect(answer.status(), "delete the invited member's passkeys").toBe(200);
         expect(await answer.json()).toMatchObject({ email: outsider, logins_ended: true });
         expect((await outsiderPage.request.get("/auth/whoami")).status()).toBe(401);

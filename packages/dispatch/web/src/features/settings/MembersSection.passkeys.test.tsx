@@ -40,7 +40,11 @@ async function fillEmail() {
 
 function mintAnswer() {
   return Response.json(
-    { email: "new@other.example", logins_ended: false, passkey_link: { link, expires_at: expires } },
+    {
+      email: "new@other.example",
+      logins_ended: false,
+      passkey_link: { link, expires_at: expires },
+    },
     { status: 200 }
   );
 }
