@@ -1166,8 +1166,14 @@ func (r *keptRun) parkAs(mode int) {
 		until := time.Now()
 		r.root.issue.LingerUntil = &until
 	}
-	r.putRoot()
-	r.releaseSlot(keptRoot)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(r.ctx, tx, r.records, r.root.issue, r.root.issue.Phase); err != nil {
+			return fmt.Errorf("record the parked root: %w", err)
+		}
+		return r.records.ReleaseSlot(r.ctx, tx, keptRoot)
+	}); err != nil {
+		r.fatalf("park %s and release its slot: %v", keptRoot, err)
+	}
 	if !lingers {
 		r.closeTreeLifecycle(keptRoot)
 	}
@@ -1179,8 +1185,10 @@ func (r *keptRun) parkAs(mode int) {
 
 func (r *keptRun) awaitTheChildsMerge() {
 	r.child.issue.Phase = phase.Merging
-	r.putIssue(r.child.issue)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(r.ctx, tx, r.records, r.child.issue, r.child.issue.Phase); err != nil {
+			return fmt.Errorf("record the child as merging: %w", err)
+		}
 		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: keptChild,
 			Repo: "acme/widgets", Number: keptChildPullRequest, Branch: "legion/" + keptChild, HeadSHA: "head", Failing: []string{}})
 	}); err != nil {
@@ -1244,14 +1252,6 @@ func (r *keptRun) closeTreeLifecycle(key string) {
 		return treelifecycle.ConfirmCleanup(ctx, tx, "legion", key, lifecycle.Epoch)
 	}); err != nil {
 		r.fatalf("close the tree lifecycle of %s: %v", key, err)
-	}
-}
-
-func (r *keptRun) releaseSlot(key string) {
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.ReleaseSlot(r.ctx, tx, key)
-	}); err != nil {
-		r.fatalf("release the slot of %s: %v", key, err)
 	}
 }
 
