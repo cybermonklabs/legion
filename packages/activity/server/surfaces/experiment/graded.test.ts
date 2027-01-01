@@ -903,6 +903,447 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect((await serve(false))?.proofs.points.added).toBe(2);
   });
 
+  describe("the record against the grade listing: baselines, measures, replicas and re-pushes", () => {
+    type RedReading = { at: number; step: number; values: Record<string, number> };
+    async function red3(
+      reply: (params: Params) => Record<string, unknown>[],
+      readings: RedReading[],
+      options: {
+        replica?: boolean;
+        recordReadAt?: number;
+        observedAt?: number;
+      } = {}
+    ) {
+      using model = provedRouteModel();
+      await publish(model.db, standIn(reply), "g", options.observedAt ?? observe);
+      if (options.replica)
+        model.db.run(
+          "INSERT INTO coverage VALUES ('events.graded_runs', NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)"
+        );
+      recordStored(model, {
+        experiment: `${project}/experiment:${launch}`,
+        recordExperiment: launch,
+        readings,
+        observedAt: options.recordReadAt ?? observe,
+      });
+      const { status, item, body } = await served(model);
+      expect([status, status === 200 ? "" : body.slice(0, 800)]).toEqual([200, ""]);
+      const measures = item?.grades.measures ?? [];
+      return {
+        grades: measures.map((m) => ({
+          measure: m.measure,
+          points: m.added?.points ?? null,
+          from: m.added?.from ?? null,
+          through: m.added?.through ?? null,
+          covers: m.added?.covers_window ?? null,
+          reason: m.reason,
+        })),
+        gradedReason: item?.grades.reason ?? null,
+        record: {
+          added: item?.proofs.points.added ?? null,
+          from: item?.proofs.points.from ?? null,
+          through: item?.proofs.points.through ?? null,
+          covers: item?.proofs.points.covers_window ?? null,
+          reason: item?.proofs.points.reason ?? null,
+        },
+        perProof: item?.per_proof.points,
+      };
+    }
+    const reading = (
+      name: string,
+      at: number,
+      points: number,
+      step: number,
+      extra: Record<string, number> = {}
+    ): RedReading => ({
+      at,
+      step,
+      values: {
+        "checked.points": points,
+        "checked.built.functions": 100,
+        "sample.revision12": revisionOf(name),
+        ...extra,
+      },
+    });
+    const row = (
+      name: string,
+      at: number,
+      points: number,
+      fields: Record<string, unknown> = {}
+    ) => ({
+      ...grade(commitOf(name), at, 100, points),
+      ...fields,
+    });
+    const standingRow = row("standing", day.from - 6 * hour, 10);
+    const firstRow = row("first-in", day.from + 2 * hour, 12);
+    const lastRow = row("last-in", day.from + 9 * hour, 17);
+    const threeReadings = [
+      reading("standing", day.from - 6 * hour, 10, 1),
+      reading("first-in", day.from + 2 * hour, 12, 2),
+      reading("last-in", day.from + 9 * hour, 17, 3),
+    ];
+
+    test("both listings complete, the two agree", async () => {
+      const got = await red3(listed([standingRow, firstRow, lastRow]), threeReadings);
+      expect([got.grades[0]?.points, got.record.added]).toEqual([7, 7]);
+    });
+
+    test("the prior listing is refused; the window's listing is complete", async () => {
+      const refusal = "The fixture denied access to the prior listing.";
+      const got = await red3(
+        (params) =>
+          Number(params.until) <= day.from
+            ? [coverage({ state: "refused", reason: refusal })]
+            : listed([firstRow, lastRow])(params),
+        threeReadings
+      );
+      expect(got.record.added).toEqual(got.grades[0]?.points ?? null);
+    });
+
+    test("the prior listing's coverage starts two days before the window", async () => {
+      const got = await red3(
+        (params) =>
+          Number(params.until) <= day.from
+            ? [coverage({ covered_from: day.from - 48 * hour }), standingRow]
+            : listed([firstRow, lastRow])(params),
+        threeReadings
+      );
+      expect(got.record.added).toEqual(got.grades[0]?.points ?? null);
+    });
+
+    test("the prior listing belongs to an earlier run key of the experiment", async () => {
+      const got = await red3(
+        (params) =>
+          Number(params.until) <= day.from
+            ? [coverage({ run_key: "earlier-run" }), { ...standingRow, run_key: "earlier-run" }]
+            : listed([firstRow, lastRow])(params),
+        threeReadings
+      );
+      expect(got.record.added).toEqual(got.grades[0]?.points ?? null);
+    });
+
+    test("the prior listing is refused, and the window's newest push's grade failed while its collector counted", async () => {
+      const got = await red3(
+        (params) =>
+          Number(params.until) <= day.from
+            ? [
+                coverage({
+                  state: "refused",
+                  reason: "The fixture denied access to the prior listing.",
+                }),
+              ]
+            : listed([firstRow, { ...lastRow, grade_failed: 1 }])(params),
+        threeReadings
+      );
+      // Framework v105: where an endpoint push's grade does not stand, both are unknown.
+      expect([got.grades[0]?.points ?? null, got.record.added]).toEqual([null, null]);
+    });
+
+    test("the prior listing is refused, and the window's newest push is still grading (no reading)", async () => {
+      const got = await red3(
+        (params) =>
+          Number(params.until) <= day.from
+            ? [
+                coverage({
+                  state: "refused",
+                  reason: "The fixture denied access to the prior listing.",
+                }),
+              ]
+            : listed([firstRow, { ...lastRow, ...resultMissing }])(params),
+        threeReadings.slice(0, 2)
+      );
+      expect([got.grades[0]?.points ?? null, got.record.added]).toEqual([null, null]);
+    });
+
+    test("two measures, and the window's newest push's grade failed in both", async () => {
+      const other = (r: Record<string, unknown>): Record<string, unknown> => ({
+        ...r,
+        measure: "another-measure",
+      });
+      const failedLast = { ...lastRow, grade_failed: 1 };
+      const got = await red3(
+        (params) =>
+          [
+            coverage(),
+            coverage({ measure: "another-measure" }),
+            standingRow,
+            firstRow,
+            failedLast,
+            other(standingRow),
+            other(firstRow),
+            other(failedLast),
+          ].filter(
+            (r) =>
+              r.kind === "coverage" ||
+              (Number(r.pushed_at) >= Number(params.since) &&
+                Number(r.pushed_at) < Number(params.until))
+          ),
+        threeReadings
+      );
+      expect([got.grades.map((m) => m.points), got.record.added]).toEqual([[null, null], null]);
+    });
+
+    test("replica unchecked, the listing holds every push", async () => {
+      const got = await red3(listed([standingRow, firstRow, lastRow]), threeReadings, {
+        replica: true,
+      });
+      expect([got.grades[0]?.points, got.record.added]).toEqual([7, 7]);
+    });
+
+    test("replica unchecked, the listing lacks the window's newest push the record holds", async () => {
+      const got = await red3(listed([standingRow, firstRow]), threeReadings, { replica: true });
+      // The record holds a graded reading at +9h; a known count from a listing that may be
+      // incomplete should either use it or say that it may miss it.
+      expect(got.record.added === 7 || got.record.reason !== null).toBe(true);
+    });
+
+    test("replica checked, the complete listing lacks the window's newest push the record holds", async () => {
+      const got = await red3(listed([standingRow, firstRow]), threeReadings);
+      expect(got.record.added === 7 || got.record.reason !== null).toBe(true);
+    });
+
+    // One commit pushed twice in the window (a force push back to it): each push has its own run.
+    const againRow = (
+      name: string,
+      at: number,
+      points: number,
+      fields: Record<string, unknown> = {}
+    ) => row(name, at, points, { run_id: String(runOf(`${name}-again`)), ...fields });
+
+    test("the window's oldest graded push's commit is pushed again later in the window", async () => {
+      const got = await red3(
+        listed([
+          row("a", day.from + 1 * hour, 5),
+          row("b", day.from + 2 * hour, 9),
+          againRow("a", day.from + 5 * hour, 5),
+          row("c", day.from + 9 * hour, 12),
+        ]),
+        [
+          reading("a", day.from + 1 * hour, 5, 1),
+          reading("b", day.from + 2 * hour, 9, 2),
+          reading("a", day.from + 5 * hour, 5, 3),
+          reading("c", day.from + 9 * hour, 12, 4),
+        ]
+      );
+      expect([got.record.from, got.record.through]).toEqual([
+        got.grades[0]?.from ?? null,
+        got.grades[0]?.through ?? null,
+      ]);
+    });
+
+    test("as Q1, and CI did not grade the second push (collector missing)", async () => {
+      const got = await red3(
+        listed([
+          row("a", day.from + 1 * hour, 5),
+          row("b", day.from + 2 * hour, 9),
+          againRow("a", day.from + 5 * hour, 5, {
+            evidence: { build: "ok", collector: "missing" },
+          }),
+          row("c", day.from + 9 * hour, 12),
+        ]),
+        [
+          reading("a", day.from + 1 * hour, 5, 1),
+          reading("b", day.from + 2 * hour, 9, 2),
+          {
+            at: day.from + 5 * hour,
+            step: 3,
+            values: {
+              "checked.built.functions": 100,
+              "ci.not_graded": 1,
+              "sample.revision12": revisionOf("a"),
+            },
+          },
+          reading("c", day.from + 9 * hour, 12, 4),
+        ]
+      );
+      expect(got.record.added).toEqual(got.grades[0]?.points ?? null);
+    });
+
+    test("the window's newest push re-pushes an earlier commit, graded after the record's last read", async () => {
+      const got = await red3(
+        listed([
+          standingRow,
+          row("a", day.from + 2 * hour, 12),
+          row("b", day.from + 4 * hour, 15),
+          againRow("a", day.to - hour, 12, {
+            graded_at: String(day.to + 3 * hour),
+            loaded_at: String(day.to + 3.5 * hour),
+          }),
+        ]).bind(null),
+        [
+          reading("standing", day.from - 6 * hour, 10, 1),
+          reading("a", day.from + 2 * hour, 12, 2),
+          reading("b", day.from + 4 * hour, 15, 3),
+        ],
+        { recordReadAt: day.to + 2 * hour, observedAt: day.to + 4 * hour }
+      );
+      // The push the grades end at is not in the record: unknown, as in Q3c, or the same push.
+      expect(got.record.added === null || got.record.through === got.grades[0]?.through).toBe(true);
+    });
+
+    test("the newest push is a new commit graded after the record's last read", async () => {
+      const got = await red3(
+        listed([
+          standingRow,
+          row("a", day.from + 2 * hour, 12),
+          row("b", day.from + 4 * hour, 15),
+          row("d", day.to - hour, 12, {
+            graded_at: String(day.to + 3 * hour),
+            loaded_at: String(day.to + 3.5 * hour),
+          }),
+        ]),
+        [
+          reading("standing", day.from - 6 * hour, 10, 1),
+          reading("a", day.from + 2 * hour, 12, 2),
+          reading("b", day.from + 4 * hour, 15, 3),
+        ],
+        { recordReadAt: day.to + 2 * hour, observedAt: day.to + 4 * hour }
+      );
+      expect(got.record.added).toBeNull();
+    });
+
+    test("two measures of one run give two changes at the pushes of the record's one count, which says so", async () => {
+      const other = (r: Record<string, unknown>, points: number): Record<string, unknown> => ({
+        ...r,
+        measure: "another-measure",
+        checked: { ...(r.checked as object), points },
+      });
+      const got = await red3(
+        (params) => [
+          coverage(),
+          coverage({ measure: "another-measure" }),
+          ...[standingRow, firstRow, lastRow].filter(
+            (r) =>
+              Number(r.pushed_at) >= Number(params.since) &&
+              Number(r.pushed_at) < Number(params.until)
+          ),
+          ...[other(standingRow, 1), other(firstRow, 2), other(lastRow, 4)].filter(
+            (r) =>
+              Number(r.pushed_at) >= Number(params.since) &&
+              Number(r.pushed_at) < Number(params.until)
+          ),
+        ],
+        threeReadings
+      );
+      // One count against two measures: the pushes are the same, and the reason says it can match only one.
+      expect(got.grades.map(({ from, through }) => [from, through])).toEqual(
+        got.grades.map(() => [got.record.from, got.record.through])
+      );
+      expect(got.record.reason).toContain("the record holds one count");
+    });
+  });
+
+  describe("the record against a listing the grade read flags", () => {
+    async function listedRecordedWith(
+      pushes: Listed[],
+      extra: { at: number; step: number; values: Record<string, number> }[],
+      replicaUnavailable: boolean
+    ) {
+      using model = provedRouteModel();
+      await publish(
+        model.db,
+        standIn(
+          listed(
+            pushes.map(({ name, at, points, grade: fields }) => ({
+              ...grade(commitOf(name), at, 100, points),
+              ...fields,
+            }))
+          )
+        ),
+        "g",
+        observe
+      );
+      recordStored(model, {
+        experiment: `${project}/experiment:${launch}`,
+        recordExperiment: launch,
+        readings: [
+          ...pushes.flatMap(({ name, at, points, reading, step }, index) =>
+            reading === null
+              ? []
+              : [
+                  {
+                    at,
+                    step: step ?? index + 1,
+                    values: reading ?? {
+                      "checked.points": points,
+                      "checked.built.functions": 100,
+                      "sample.revision12": revisionOf(name),
+                    },
+                  },
+                ]
+          ),
+          ...extra,
+        ],
+        observedAt: observe,
+      });
+      if (replicaUnavailable)
+        model.db.run(
+          "INSERT INTO coverage VALUES ('events.graded_runs', NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)"
+        );
+      const { status, item, body } = await served(model);
+      expect([status, status === 200 ? "" : body.slice(0, 500)]).toEqual([200, ""]);
+      return item;
+    }
+    const flaggedPushes: Listed[] = [
+      { name: "standing", at: day.from - 6 * hour, points: 10 },
+      { name: "first-in", at: day.from + 2 * hour, points: 12 },
+      { name: "last-in", at: day.from + 9 * hour, points: 17 },
+    ];
+    const newerReading = [
+      {
+        at: day.from + 11 * hour,
+        step: 4,
+        values: {
+          "checked.points": 25,
+          "checked.built.functions": 100,
+          "sample.revision12": revisionOf("newer-than-listing"),
+        },
+      },
+    ];
+
+    test.each([false, true])(
+      "a record reading newer than the listing's newest push is named beside the count (replica unavailable: %p)",
+      async (replica) => {
+        const item = await listedRecordedWith(flaggedPushes, newerReading, replica);
+        const grades = item?.grades.measures[0]?.added;
+        const count = item?.proofs.points;
+        expect([count?.added, count?.through]).toEqual([
+          grades?.points ?? null,
+          grades?.through ?? null,
+        ]);
+        expect(count?.reason ?? "").toContain("the record holds a reading of a newer push");
+        if (replica) expect(count?.reason ?? "").toContain("may be incomplete");
+      }
+    );
+    test("a listing the replica cannot vouch for gives the record's count that caveat", async () => {
+      const item = await listedRecordedWith(flaggedPushes, [], true);
+      expect(item?.proofs.points.added).toBe(item?.grades.measures[0]?.added?.points ?? null);
+      expect(item?.proofs.points.reason ?? "").toContain("may be incomplete");
+      const complete = await listedRecordedWith(flaggedPushes, [], false);
+      expect(complete?.proofs.points.reason).toBeNull();
+    });
+
+    // The same commit pushed twice in the window: oldest graded push X, then Y, then X again, then Z.
+    test.each([
+      ["same points for both X grades", 12, 12],
+      ["X graded differently the second time", 12, 14],
+    ] as [string, number, number][])(
+      "a commit pushed twice is two pushes (%s)",
+      async (_, firstX, secondX) => {
+        const pushes: Listed[] = [
+          { name: "X", at: day.from + 2 * hour, points: firstX },
+          { name: "Y", at: day.from + 4 * hour, points: 13 },
+          { name: "X", at: day.from + 6 * hour, points: secondX, grade: { run_id: "777001" } },
+          { name: "Z", at: day.from + 9 * hour, points: 17 },
+        ];
+        const item = await listedRecordedWith(pushes, [], false);
+        const g = item?.grades.measures[0]?.added;
+        const r = item?.proofs.points;
+        expect([r?.added, r?.from]).toEqual([g?.points ?? null, g?.from ?? null]);
+      }
+    );
+  });
+
   test("passes each grade reason the projection sends through verbatim", async () => {
     using model = provedRouteModel();
     await publish(

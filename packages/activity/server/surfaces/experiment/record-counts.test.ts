@@ -379,7 +379,7 @@ const listing = (
   prior: ListedPush | null,
   oldest: ListedPush | null,
   newest: ListedPush | null
-): Exclude<GradePushes, string> => ({ prior, oldest, newest });
+): Exclude<GradePushes, string> => ({ prior, oldest, newest, caveat: null });
 
 test("with a grade listing, the record counts between the listed pushes, found by their revision", () => {
   const readings = [

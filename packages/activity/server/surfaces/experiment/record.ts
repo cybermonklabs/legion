@@ -701,11 +701,13 @@ interface Endpoints {
 
 /**
  * The endpoint pushes of a count over `[from, to)`. With the CI grade listing's pushes (`listed`),
- * they are those same pushes, each found in the record by its revision (`sample.revision12`). A
- * listed push whose grade does not stand (`ListedPush.grade`: its grade failed, CI is still grading
- * it, or its grading saved no result), or that the record holds no reading of, leaves the change
- * unknown, and no other reading stands in for it. Without the listing, the record's own readings
- * give them by the same rule, and `unchecked` says what the record alone cannot see.
+ * they are those same pushes, each found in the record by its revision (`sample.revision12`) and
+ * the time it was pushed, so a commit pushed twice is two pushes. A listed push whose grade does
+ * not stand (`ListedPush.grade`: its grade failed, CI is still grading it, or its grading saved no
+ * result), or that the record holds no reading of, leaves the change unknown, and no other reading
+ * stands in for it; the listing's caveat says what a known count may miss. Without the listing,
+ * the record's own readings give them (the newest reading of the seven days before the window, or
+ * else the window's oldest reading), and `unchecked` says what the record alone cannot see.
  */
 function endpointsOf(
   pushes: readonly Reading[],
@@ -745,9 +747,11 @@ function endpointsOf(
       };
     const revision = revisionOf(push.commit);
     const reading =
-      revision === null
+      revision === null || push.at === null
         ? undefined
-        : among.filter(({ values }) => values["sample.revision12"] === revision).at(-1);
+        : among
+            .filter(({ at, values }) => values["sample.revision12"] === revision && at === push.at)
+            .at(-1);
     return {
       reading,
       missing:
@@ -770,13 +774,26 @@ function endpointsOf(
             missing:
               "the CI grades list no push in the seven days before the window and fewer than two graded pushes in it, so the change over the window is not known",
           };
+  // A reading of a push newer than the listing's newest is one the listing lacks: say so beside
+  // the count, which ends at the listed push.
+  const listedAt = listed.newest?.at ?? null;
+  const unlisted =
+    listedAt === null ? undefined : inWindow.filter(({ at }) => at > listedAt).at(-1);
   return {
     first: first.reading,
     newest: newest.reading,
     standing: listed.prior !== null,
     newestMissing: newest.missing,
     firstMissing: first.missing,
-    unchecked: null,
+    unchecked:
+      [
+        listed.caveat,
+        unlisted === undefined
+          ? null
+          : `the record holds a reading of a newer push, at ${iso(unlisted.at)}, than the CI grades list, so the count may miss it`,
+      ]
+        .filter((part) => part !== null)
+        .join("; ") || null,
     firstWords:
       listed.prior !== null
         ? "the record's reading of the newest push in the seven days before the window"

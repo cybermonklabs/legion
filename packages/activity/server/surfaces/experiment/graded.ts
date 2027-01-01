@@ -35,9 +35,10 @@ const noMeasure = "the scoped grade read lists no measure for the selected exper
 const competingRuns = "the experiment's saved mapping names more than one run";
 
 /**
- * A push of the CI grade listing, as the record finds it: by its commit. `grade` is why the push's
- * grade gives no count from its collector (`gradeStanding`), such as a grade that failed or a push
- * CI is still grading, and null where the grade stands.
+ * A push of the CI grade listing, as the record finds it: by its commit and the time it was pushed
+ * (a commit pushed twice is two pushes). `grade` is why the push's grade gives no count from its
+ * collector (`gradeStanding`), such as a grade that failed or a push CI is still grading, and null
+ * where the grade stands.
  */
 export interface ListedPush {
   commit: string | null;
@@ -50,11 +51,18 @@ export interface ListedPush {
  * push of the 7 days before it, whatever it holds; with no prior push, `oldest`, the window's
  * oldest graded push where the window lists two or more graded pushes; and `newest`, the window's
  * newest push, whatever it holds. The record takes its counts at these same pushes, and only where
- * each one's grade stands (`graderCountsOf`). Where the listing cannot name them, a reason stands in
- * their place.
+ * each one's grade stands (`graderCountsOf`). `caveat` says what the count may miss where the grade
+ * read itself says so: the 7 days before the window were not read, so the change starts inside the
+ * window, or the listing may be incomplete. Where the listing cannot name the pushes, a reason
+ * stands in their place.
  */
 export type GradePushes =
-  | { prior: ListedPush | null; oldest: ListedPush | null; newest: ListedPush | null }
+  | {
+      prior: ListedPush | null;
+      oldest: ListedPush | null;
+      newest: ListedPush | null;
+      caveat: string | null;
+    }
   | string;
 
 function instant(value: number | null | undefined): string | null {
@@ -468,14 +476,23 @@ function readMeasure(
           : `${standing}: ${[run.state, sent].filter((part) => part !== null).join(", ")}`,
     };
   };
+  // A problem with the 7 days before the window leaves `newestPrior` undefined, so the grades and
+  // the record both start at the window's oldest graded push, and the caveat says why.
+  const caveat =
+    [
+      beforeProblem === null
+        ? null
+        : `the grades of the seven days before the window are not read (${beforeProblem}), so the change starts at the window's oldest graded push`,
+      replicaReason === null
+        ? null
+        : `the CI grade listing of the window may be incomplete (${replicaReason}), so the count may miss a push it does not list`,
+    ]
+      .filter((part) => part !== null)
+      .join("; ") || null;
   const pushes: GradePushes =
     audited === null
       ? (current.reason ?? replicaReason ?? "the grade listing of the window is not complete")
-      : (beforeProblem ?? {
-          prior: listed(newestPrior),
-          oldest: listed(oldest),
-          newest: listed(newest),
-        });
+      : { prior: listed(newestPrior), oldest: listed(oldest), newest: listed(newest), caveat };
   return { item, problem: current.reason, pushes };
 }
 
@@ -496,6 +513,45 @@ function gradeSource(
 
 function unread(reason: string): GradeRead {
   return { graded: { reason }, source: gradeSource(reason, null, null), pushes: reason };
+}
+
+/**
+ * The record's pushes where the read lists `measures`. The record holds one count, so every
+ * measure's listing must name the same endpoint pushes; a push's grade stands only where it stands
+ * in each measure, and a measure whose grade does not stand names itself in the reason.
+ */
+function sharedPushes(measures: readonly { measure: string; pushes: GradePushes }[]): GradePushes {
+  const [first, ...rest] = measures;
+  if (first === undefined) return "the scoped grade read lists no measure";
+  if (rest.length === 0) return first.pushes;
+  const listings: { measure: string; pushes: Exclude<GradePushes, string> }[] = [];
+  for (const { measure, pushes } of measures) {
+    if (typeof pushes === "string")
+      return `the scoped grade read lists ${measures.length} measures, and the listing of ${measure} cannot name the window's pushes (${pushes})`;
+    listings.push({ measure, pushes });
+  }
+  const endpoint = (key: "prior" | "oldest" | "newest"): ListedPush | null | undefined => {
+    const named = listings.map(({ pushes }) => pushes[key]);
+    const [one] = named;
+    if (!named.every((push) => push?.commit === one?.commit && push?.at === one?.at))
+      return undefined;
+    if (one === null || one === undefined) return null;
+    const failed = listings.flatMap(({ measure, pushes }) => {
+      const grade = pushes[key]?.grade ?? null;
+      return grade === null ? [] : [`${measure}: ${grade}`];
+    });
+    return { ...one, grade: failed.length === 0 ? null : failed.join("; ") };
+  };
+  const prior = endpoint("prior");
+  const oldest = endpoint("oldest");
+  const newest = endpoint("newest");
+  if (prior === undefined || oldest === undefined || newest === undefined)
+    return `the scoped grade read lists ${measures.length} measures whose listings name different pushes, so no one listing names the record's pushes`;
+  const caveats = [
+    `the CI grades list ${measures.length} measures (${measures.map(({ measure }) => measure).join(", ")}) and the record holds one count, so it gives the change of at most one of them`,
+    ...listings.flatMap(({ pushes }) => (pushes.caveat === null ? [] : [pushes.caveat])),
+  ];
+  return { prior, oldest, newest, caveat: [...new Set(caveats)].join("; ") };
 }
 
 /** The selected experiment's scoped grade listing and last kept observation. */
@@ -592,9 +648,6 @@ export function readGraded(
       observedAt,
       publishedAt
     ),
-    pushes:
-      results.length === 1 && results[0] !== undefined
-        ? results[0].pushes
-        : `the scoped grade read lists ${results.length} measures, so no one listing names the record's pushes`,
+    pushes: sharedPushes(results.map(({ item, pushes }) => ({ measure: item.measure, pushes }))),
   };
 }
