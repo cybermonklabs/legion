@@ -1462,7 +1462,7 @@ func TestALinkedRootReadmitsOnTheTodoAfterItsParentsStop(t *testing.T) {
 					exec(`delete from slots where issue = $1`, xpRoot)
 					exec(`delete from claims where issue = $1`, xpRoot)
 					exec(`delete from issues where key = $1`, xpRoot)
-					putOutboxIssue(t, r.pool, r.w.records, record.Issue{Key: xpRoot, Tree: xpRoot, Parent: &parent, Project: "LEGION", Title: xpRoot,
+					putOutboxIssue(t, r.pool, r.w.records, record.Issue{Key: xpRoot, Tree: xpRoot, Parent: record.ParentOf(parent), Project: "LEGION", Title: xpRoot,
 						Repo: gcRepo, DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Admitted, Generation: 1,
 						Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 1, HandedOver: true})
 					putOutboxIssue(t, r.pool, r.w.records, record.Issue{Key: filler, Tree: filler, Project: "LEGION", Title: filler,
