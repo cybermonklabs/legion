@@ -186,7 +186,9 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 		return err
 	}
 	stale := deviceLoginAttempt / 2
-	return withDeviceLoginLock(ctx, d.path, stale, func(held func() (bool, error)) error {
+	waits, stop := lockWaitContext(ctx)
+	defer stop()
+	return withDeviceLoginLock(waits, d.path, stale, func(held func() (bool, error)) error {
 		login, err := readDeviceLogin(d.path)
 		if err != nil {
 			return err
