@@ -217,7 +217,7 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 
 func runOutDispatch(t *testing.T, project string) string {
 	t.Helper()
-	failed := project + "-2"
+	held, failed := project+"-1", project+"-2"
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case servedBootCall(t, w, r, project):
@@ -226,6 +226,9 @@ func runOutDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/v2/issues/"+held+"/workflow" || r.URL.Path == "/api/v2/issues/"+failed+"/workflow"):
+			// A reconcile in the background can read the workflow at any time. No notice of this test depends on it.
+			http.Error(w, "the workflow is not served here", http.StatusServiceUnavailable)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+failed && r.URL.RawQuery == "exclude=artifacts":
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{
