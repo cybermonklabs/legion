@@ -743,11 +743,7 @@ export function AskBody({
       </div>
     ) : framed ? (
       <div
-        className={
-          approvalFoot === undefined
-            ? "flex flex-wrap items-center gap-x-2 gap-y-3"
-            : "@container/ask-foot flex flex-wrap items-center gap-x-2 gap-y-3"
-        }
+        className="@container/ask-foot flex flex-wrap items-center gap-x-2 gap-y-3"
         data-ask-box-controls=""
       >
         <AskReaches ask={displayedAsk} thread={threadQuery.data} />
@@ -755,7 +751,7 @@ export function AskBody({
           // biome-ignore lint/plugin/native-control: Decline carries an icon below 768 px and its word above it; the design Button takes no className and only a string child, so it cannot draw this control unchanged
           <button
             aria-label={ASK_MENU_WORDS.decline}
-            className={`${dsGhostControl} ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            className={`${dsGhostControl} @max-[20rem]/ask-foot:hidden ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
             data-ask-decline=""
             onClick={menu.openDecline}
             title={tooltips ? ASK_MENU_WORDS.decline : undefined}
