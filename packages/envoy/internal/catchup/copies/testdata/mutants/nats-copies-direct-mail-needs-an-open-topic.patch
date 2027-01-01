@@ -3,7 +3,15 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -97,7 +97,7 @@
+@@ -5,6 +5,7 @@
+ 	"encoding/json"
+ 	"maps"
+ 	"slices"
++	"strings"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+@@ -98,7 +99,7 @@
  
  func (v Viewer) closes(subject string) bool {
  	subject = contracts.PublicForm(subject)
