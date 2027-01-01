@@ -192,6 +192,17 @@ jq -e '.keyword_index_option | .expected == false and .indexes == 9 and .servers
 pass "where no server of the copy runs that job, prepare waits for nothing and records so, with the indexes that lack the option"
 }
 
+part_prepare_database_setting() {
+prepare_stop_setup "$tmp/root-prepare-database-setting"
+FAKE_DATABASE_SETTING=0 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+{ ((RC != 0)) && grep -qF 'database dispatch keeps no max_parallel_maintenance_workers = 0' "$tmp/out"; } ||
+  fail "prepare took a copy whose database lacks the setting that a restore loses, or does not name it (exit $RC): $(tail -n 5 "$tmp/out")"
+[ "$(grep -oE 'VACUUM|CHECKPOINT|alter database dispatch set max_parallel_maintenance_workers = 0|from pg_db_role_setting' "$fake/pod-calls" | tail -n 4 | paste -sd'|')" = "VACUUM|CHECKPOINT|alter database dispatch set max_parallel_maintenance_workers = 0|from pg_db_role_setting" ] ||
+  fail "prepare did not set the database once the last build and the vacuum had their workers, and then read it back: $(tail -n 6 "$fake/pod-calls")"
+[ ! -s "$fake/mark-ready-runs" ] || fail "prepare marked such a copy ready"
+pass "prepare gives the copy's database max_parallel_maintenance_workers = 0 after its last build and vacuum, and refuses a copy that does not keep it"
+}
+
 part_prepare_keyword_option_expected() {
 prepare_stop_setup "$tmp/root-prepare-keyword-option-expected"
 printf 'source "%s"\nKEYWORD_OPTION_SECONDS=1\nmain "$@"\n' "$cluster" >"$tmp/cluster-short-wait.sh"

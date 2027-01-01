@@ -36,6 +36,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-keyword-option",
     "prepare-keyword-option-none",
     "prepare-keyword-option-expected",
+    "prepare-database-setting",
     "prepare-instance-checks",
     "prepare-track-stops",
     "prepare-no-build",
