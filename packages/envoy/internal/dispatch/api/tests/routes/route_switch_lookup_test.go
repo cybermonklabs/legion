@@ -160,7 +160,7 @@ func TestALookUpOfTheCaseTellsNoCallerWhatTheAddressOfTheCaseHid(t *testing.T) {
 
 type switchedComment struct {
 	Issue string `json:"issue"`
-	Body  string `json:"body"`
+	core.CommentInput
 }
 
 // A command of two writes whose second the switch itself refuses is told of the first, as at the
