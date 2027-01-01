@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  While a project is private, the list of issues without a page costs less for a reader who cannot see every project. It leaves out where a hidden agent works before it writes a row, and no longer reads the finished row again. Each answer stays the same.
+time: 2026-12-31T20:30:00Z
+custom:
+  Issue: hidden-origins-cut

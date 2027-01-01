@@ -630,8 +630,8 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			version int
 			code    string
 		}{{2, pgerrcode.DataCorrupted}, {4, pgerrcode.CharacterNotInRepertoire}} {
-			if _, err := versions.Text(ctx, db.Pool, earlier, corrupt.version); !store.ReadSQLState(err).Is(corrupt.code) {
-				t.Fatalf("read corrupt version %d: %v, want SQLSTATE %s", corrupt.version, err, corrupt.code)
+			if _, err := versions.Text(ctx, db.Pool, earlier, corrupt.version); !errors.Is(err, versions.ErrCorruptVersion) || !store.ReadSQLState(err).Is(corrupt.code) {
+				t.Fatalf("read corrupt version %d: %v, want ErrCorruptVersion with SQLSTATE %s", corrupt.version, err, corrupt.code)
 			}
 		}
 		tx, err := db.Pool.Begin(ctx)
@@ -820,6 +820,7 @@ func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *test
 		Args:          []any{artifactID, "the second"},
 		Markdown:      "second 日本語\n",
 		SchemaVersion: 3,
+		SchemaDigest:  "the schema of the second",
 	})
 	if err != nil {
 		t.Fatalf("Insert: %v", err)
@@ -837,6 +838,13 @@ func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *test
 	}
 	if got.Number != 2 || stored.Text != "second 日本語\n" || stored.File || stored.SchemaVersion != 3 || got.Summary == nil || *got.Summary != "the second" {
 		t.Errorf("Newest = %+v, %+v, want version 2 holding the inserted text, schema version 3 and the caller's summary", got, stored)
+	}
+	for number, want := range map[int]string{1: "", 2: "the schema of the second"} {
+		var named string
+		if err := db.Pool.QueryRow(ctx, `select `+versions.SchemaDigestOf("v")+` from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2`,
+			artifactID, number).Scan(&named); err != nil || named != want {
+			t.Errorf("version %d names the schema %q (%v), want %q", number, named, err, want)
+		}
 	}
 }
 
