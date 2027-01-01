@@ -1,7 +1,0 @@
-file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
-step script server187.py is is=18.7 db=z_own_ends
-step bring ends live 175e90fbc9c371544dd8a0ee3032ca1a0b3d7705
-step plans endsa ends slots=8 61,104,96,59,24,35,86,111
-step plans livea live slots=8 61,104,96,59,24,35,86,111
-step plans liveb live slots=8 61,104,96,59,24,35,86,111
-step plans endsb ends slots=8 61,104,96,59,24,35,86,111
