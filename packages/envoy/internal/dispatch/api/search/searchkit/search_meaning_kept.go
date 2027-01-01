@@ -13,6 +13,8 @@ import (
 
 var meaningListSettings = []core.MeaningSetting{{Name: "enable_seqscan", Value: "off", Restore: "on"}, {Name: "enable_mergejoin", Value: "off", Restore: "on"}}
 
+var meaningPassSettings = append(slices.Clone(meaningListSettings), core.MeaningSetting{Name: "enable_bitmapscan", Value: "off", Restore: "on"})
+
 type meaningKeptEnd struct {
 	graph   string
 	outcome core.MeaningFilteredOutcome

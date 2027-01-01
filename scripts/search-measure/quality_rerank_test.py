@@ -5,10 +5,8 @@ import io
 import json
 import os
 import tempfile
-import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,7 +14,7 @@ from measure_test import FakeClock
 
 import quality_score
 from quality_run import read_saved_run, write_saved_run
-from quality_run_test import SearchHandler
+from quality_run_test import search_server
 from quality_set import read_set
 from quality_set_test import ISSUE, ITEM, agent, data, held_out
 
@@ -24,24 +22,12 @@ MEASUREMENT = {"model": "synthetic-model", "deployment": "synthetic-deployment",
 
 
 class CandidateMeasurementTest(unittest.TestCase):
-    def _search_server(self, answers):
-        """Serve SearchHandler on 127.0.0.1 with answers until the test ends."""
-        server = HTTPServer(("127.0.0.1", 0), SearchHandler)
-        self.addCleanup(server.server_close)
-        server.requests, server.answers = [], answers
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        return server
-
     def test_tuning_filters_before_calls_judging_sampling_and_metrics(self):
         import quality_judge
-        import score_set
-        from quality_judge_test import OTHER_MODEL, PROMPT
+        from quality_judge_test import OTHER_MODEL, publish_prompt
         from quality_rerank import measurement_hook
         from quality_run import run_set
-        from quality_score_test import answer
+        from quality_score_test import answer, run_main
         from stand_in_dispatch import V2Reads, file_path, file_row
 
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -54,7 +40,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         source.write_bytes(payload)
         bearer.write_text("synthetic-token", encoding="utf-8")
         hits = [{"id": "ACME-1", "kind": "issue"}, {"id": "ACME-2", "kind": "issue"}]
-        server = self._search_server([(200, {"items": hits}), (200, {"items": hits})])
+        server = search_server(self, [(200, {"items": hits}), (200, {"items": hits})])
         candidate_queries = []
 
         def candidate(query, project, documents):
@@ -71,17 +57,14 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in run.lines[0]["results"]], ["ACME-2", "ACME-1"])
         write_saved_run(mixed, run.header, [*run.lines, answer(held, held_item)])
         client = V2Reads({
-            f"/api/v2/issues/{ISSUE}/artifacts": [
-                {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
-                file_row(ISSUE, "set-v1-jsonl-gz", name="set-v1.jsonl.gz"),
-            ],
+            f"/api/v2/issues/{ISSUE}/artifacts": [file_row(ISSUE, "set-v1-jsonl-gz", name="set-v1.jsonl.gz")],
             file_path(ISSUE, "set-v1-jsonl-gz"): payload,
-            "/api/v2/artifacts/rubric": {"markdown": PROMPT},
             "/api/v2/issues/INFRA-4896": {"children": []},
             "/api/v2/issues/ACME-1": {"status": "todo", "title": "Parcel"},
             "/api/v2/issues/ACME-2": {"status": "todo", "title": "Another parcel"},
             "/api/v2/issues/ACME-99": {"status": "todo", "title": "Held out item"},
         })
+        publish_prompt(client.routes, client.routes[f"/api/v2/issues/{ISSUE}/artifacts"])
         second = "kimi-k3.1-pro"
         graded = []
 
@@ -99,25 +82,22 @@ class CandidateMeasurementTest(unittest.TestCase):
             self.assertEqual(set(per_query), {tuning})
             return summarize(query_set, per_query, *args, **kwargs)
 
-        out, err = io.StringIO(), io.StringIO()
         with (patch("score_set.ReadOnlyDispatch", return_value=client),
               patch("quality_judge._gateway_grade", side_effect=fake_grade),
               patch("quality_judge._sample_pairs", side_effect=sample),
-              patch("quality_score._summarize", side_effect=metrics),
-              redirect_stdout(out), redirect_stderr(err)):
-            status = score_set.main([
+              patch("quality_score._summarize", side_effect=metrics)):
+            out, _ = run_main(self, [
                 "score", "--set-version", "1", "--set-issue", ISSUE, "--half", "tuning",
                 "--run", f"candidate={mixed}", "--judge-model", OTHER_MODEL, "--second-judge", second,
                 "--model-under-test", "claude-opus-5-5", "--gateway-url", "http://127.0.0.1:1",
                 "--gateway-token-file", str(bearer), "--cache", str(directory / "cache"), "--no-save",
             ])
-        self.assertEqual(status, 0, err.getvalue())
         self.assertCountEqual([judge for judge, _ in graded], [OTHER_MODEL, OTHER_MODEL, second])
         self.assertNotIn(held_text, str(graded))
         self.assertNotIn("ACME-99", str(graded))
-        self.assertIn("over 1 pairs", out.getvalue())
-        self.assertIn("nDCG@10", out.getvalue())
-        self.assertNotIn("held-out", out.getvalue())
+        self.assertIn("over 1 pairs", out)
+        self.assertIn("nDCG@10", out)
+        self.assertNotIn("held-out", out)
         self.assertEqual(source.read_bytes(), payload)
 
     def _measured_run(self, cases, *, timeout_ms=1000):
@@ -135,7 +115,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         hits = [{"kind": "issue", "id": f"ACME-{number}", "rank": number,
                  "owner": {"key": f"ACME-{number}", "title": "PRIVATE_TITLE_SENTINEL"},
                  "snippet": "PRIVATE_SNIPPET_SENTINEL"} for number in (1, 2, 3)]
-        server = self._search_server([(200, {"items": hits}) for _ in cases])
+        server = search_server(self, [(200, {"items": hits}) for _ in cases])
         clock, calls = FakeClock(), []
         attempts = iter(cases)
 
@@ -433,7 +413,7 @@ class CandidateMeasurementTest(unittest.TestCase):
             calls.append((query, project, documents))
             return [2, 0, 3, 1]
 
-        server = self._search_server([(200, {"items": hits, "took_ms": 7, "caller_context": private["context"],
+        server = search_server(self, [(200, {"items": hits, "took_ms": 7, "caller_context": private["context"],
                                              "judge_context": private["judge"]})])
         with patch.dict(os.environ, no_proxy="127.0.0.1"):
             live = run_set(set_path, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0,
@@ -470,17 +450,21 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.assertEqual(server.answers, [])
         self.assertEqual(set_path.read_bytes(), payload)
 
-    def test_hook_runs_only_for_successful_nonempty_full_search(self):
-        from quality_run import RunRefused, run_set
-
+    def one_query(self):
+        """A set of one query and a bearer in a directory that ends with the test: the directory, the query id,
+        the set's bytes, the set as read, and the paths of the set and the bearer."""
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         qid = next(qid for n in range(1, 30) if not held_out(qid := f"A{n:03d}"))
-        payload = data(agent(qid, filters={"project": "ACME"}, pool={ITEM: 3},
-                             opened=[ITEM], unreadable=[]))
-        query_set = read_set(payload, ISSUE)
+        payload = data(agent(qid, filters={"project": "ACME"}, pool={ITEM: 3}, opened=[ITEM], unreadable=[]))
         set_path, bearer = directory / "set.gz", directory / "bearer"
         set_path.write_bytes(payload)
         bearer.write_text("synthetic-search-token", encoding="utf-8")
+        return directory, qid, payload, read_set(payload, ISSUE), set_path, bearer
+
+    def test_hook_runs_only_for_successful_nonempty_full_search(self):
+        from quality_run import RunRefused, run_set
+
+        directory, qid, payload, query_set, set_path, bearer = self.one_query()
         hits = [
             {"kind": "issue", "id": f"ACME-{number}",
              "owner": {"key": f"ACME-{number}", "title": f"Parcel title {number}"},
@@ -496,7 +480,7 @@ class CandidateMeasurementTest(unittest.TestCase):
             ("retry", "full", [(503, failed_body), (200, {"items": hits})],
              [("parcel delivery", "ACME", hits)], [1, 0]),
         )
-        server = self._search_server([])
+        server = search_server(self, [])
         for name, mode, answers, expected_calls, positions in cases:
             with self.subTest(search=name), patch.dict(os.environ, no_proxy="127.0.0.1"):
                 calls = []
@@ -546,14 +530,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         from quality_rerank import measurement_hook
         from quality_run import run_set
 
-        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        qid = next(qid for n in range(1, 30) if not held_out(qid := f"A{n:03d}"))
-        payload = data(agent(qid, filters={"project": "ACME"}, pool={ITEM: 3},
-                             opened=[ITEM], unreadable=[]))
-        query_set = read_set(payload, ISSUE)
-        set_path, bearer = directory / "set.gz", directory / "bearer"
-        set_path.write_bytes(payload)
-        bearer.write_text("synthetic-search-token", encoding="utf-8")
+        directory, qid, payload, query_set, set_path, bearer = self.one_query()
         private = "PRIVATE_PROVIDER_RESPONSE_SENTINEL"
         document = "00000000-0000-0000-0000-000000000001"
         hits = [
@@ -573,7 +550,7 @@ class CandidateMeasurementTest(unittest.TestCase):
                 {"Authorization": private}, io.BytesIO(private.encode()))),
             ("http_exception", http.client.HTTPException(private)),
         )
-        server = self._search_server([])
+        server = search_server(self, [])
         for name, error in errors:
             with self.subTest(error=name), patch.dict(os.environ, no_proxy="127.0.0.1"):
                 calls = []

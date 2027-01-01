@@ -825,6 +825,23 @@ func TestAHeartbeatPastTheTrustKeepsTheTimeOfItsEntryWrite(t *testing.T) {
 	c.fullThenUnchanged(t, s, "a heartbeat with too little time left")
 }
 
+func TestARegistrationIsNotRememberedWhileTheSideIsNotKnown(t *testing.T) {
+	t.Parallel()
+	c, session := newCauseCase(t, causeRigConfig{}), newCauseSession(t, "side_not_known", "notifications.team.moves")
+	records := followMoves(t, c.a.sessionConsumerRig)
+	c.register(t, session, "the first registration", wantFullPath)
+	awaitPulled(t, c.a.consumers, []string{session.id})
+	c.register(t, session, "the heartbeat after it", wantUnchangedPath)
+
+	records.reads.fail.Store(true)
+	session.body["delivery"] = map[string]any{"consumer": true, "epoch": "epoch-2"}
+	for _, what := range []string{"a registration that takes the consumer as it stands", "the heartbeat after it"} {
+		c.register(t, session, what, wantFullPath)
+	}
+	records.reads.fail.Store(false)
+	c.fullThenUnchanged(t, session, "the end of the outage")
+}
+
 func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -869,12 +886,12 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	c.keep(t, s)
 	requireRegistrationMemory(t, c.a, 1, "the kept session, before the listener loses its binding")
 
-	c.a.relays.setOwned(false)
+	c.a.relays.clearOwned(nil)
 	awaitRegistrationMemory(t, c.a, 0, "the listener lost its machine's durable binding")
 	c.register(t, s, "a heartbeat while the listener holds no durable binding", wantFullPath)
 	c.register(t, s, "a second heartbeat while the listener holds no durable binding", wantFullPath)
 
-	c.a.relays.setOwned(true)
+	c.a.relays.setOwned(endlessTerm())
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	requireRegistrationMemory(t, c.a, 0, "the listener regained its machine's durable binding, before any heartbeat")
 	c.register(t, s, "the first registration once the listener regained its machine's durable binding", wantFullPath)

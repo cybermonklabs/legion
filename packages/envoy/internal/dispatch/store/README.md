@@ -569,6 +569,7 @@ The cutover grants a table only where it stands, so a release that first drops a
 A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete two `schema_migrations` rows.
 One is the file's own, or the next deploy skips that migration and the columns stay gone.
 The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
+A rollback that runs the down file of `20270101053000` must also delete its own `schema_migrations` row, or the next deploy skips that migration and the columns stay gone.
 A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
 
 A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
@@ -1414,7 +1415,7 @@ The command refuses a text that is not the stop that stands.
 
 An agent session that wrote before it had a row in `agent_sessions` gets its project from its earliest entry in `events` that notes one (`Store.PlaceSessions`).
 Only a broker's token of exactly one project notes a project on an entry, so the entry proves what a use of that token would.
-`target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects.
+`target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects, and those that a token has lost.
 Where an entry names no project and its session has no row, only that row could say the project, so the entry's trigger leaves its keys empty until the fill of its table has started (`key_fills.started_at`), and the fill then gives it its keys.
 An entry that is written after the start, by a session that still has no row, belongs to its session alone.
 A message to an agent waits in the same way for the agent's row, because it takes the agent's project where it names none, and the message's events wait for the message.
@@ -1477,6 +1478,7 @@ A server of the release before this one records no session's use, and one of a l
 
 A request records its session's use before it writes anything, because a row that names the session takes its project from that record.
 A session that the caller's token proves is recorded before the route's own checks.
+Where a Legion daemon borrowed that token for a write, the record waits until the daemon's fence has let the write through.
 A session that the body names is recorded only where the request goes on as that session, so a check that still refuses it records none.
 A name longer than 1,024 bytes is no session that Dispatch records.
 While nobody is a limited member, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
@@ -1487,6 +1489,7 @@ Where the token is held to that one project, the record also has to place the se
 It is refused too where an agent of which Dispatch has no record reads its own answers with a personal token while a project is private: the record decides whether the agent finds its direct messages, and the cursor of a list that left one out would pass over it.
 The error says that a retry helps, and a later read with the same cursor gives the messages.
 Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
+Where the project's Legion fence holds up the record, the request does not go on without it: it waits within its transaction bound, because its own write needs the same gate.
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.
 After the fill has ended the row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would begin the new step at once, with nobody watching it.
@@ -1535,6 +1538,9 @@ A comment that Dispatch's status rule wrote gets no copy, because its vector is 
 A background sweep deletes the copies that an earlier release left unreadable (`store.SweepStaleMeaningVectorCopies`).
 
 Each meaning arm tests a graph hit against its live rows inside the walk, before the walk's limit counts it: the row's owner's current `project_key` must be the walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and the arm's access and delete rules must admit it.
+Once a database has switched (`search_upkeep_switched`), a changed text waits in `embedding_queue` alone and its `embeddings` row stays as it was, so each arm, in the present and at a past time, also leaves out a vector for which the queue holds the same `kind` and `id` with another `content_hash` (`meaningVectorTextUnchanged`).
+The test asks for the first `id` from the vector's own on, in the order of `embedding_queue_pkey`, and compares that one.
+With a plain lookup of the `id`, an empty queue and no statistics on `embeddings`, the planner ran the test for each row that the search passed, not once for each vector.
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
 Keep `meaningVectorTestNeutral` around a test that compares two columns and around the test of a document's deleted mark: the planner takes the bare test to pass few rows, and then reads and sorts every window in place of the walk, which took 798 ms of a document arm's 1,328 ms.
 
@@ -1560,12 +1566,19 @@ A step that needs an exclusive lock on the partition or the default partition fi
 Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
 Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
 The three steps that make a name, the one that makes the table, the attach and the one that records a graph's first try (`recordMeaningGraphFirstTry`), take the project's owner lock among them; the detach and the drop of the graphs take none.
+So the first two of them end the vacuum in a transaction of its own, which holds no owner lock and ends before they wait for the project (`store.Pool.InBackground`).
+Do not make one transaction of it: a step that has waited takes its owner lock first when it opens its next transaction, so it would hold up every write of the project for as long as it then waits for a vacuum.
+The second transaction locks both tables in that mode again, within 500 ms: another server's attach then waits in its first transaction, where it holds nothing, and no routine autovacuum starts before the exclusive lock.
+The wait for the project ends after 5 s, and a later pass goes on, because the same pass takes away the partition of a project that became private.
+While the project is busy in the same process the step waits with no connection, and behind another process it stands in PostgreSQL's line at one of the process's places (`TurnLimits.Places`).
+The second transaction asks again under the owner lock whether the project is hidden, before it makes a name.
 The step that records the first try takes no other advisory lock: the key of the attach is one for all projects, so a step on another project's partition would keep the row from being written.
+It waits for the project outside the queue, on the session of the build pass and for 500 ms at most, and a later pass tries again.
 The first try is a row of `index_build_declarations`, which the read login can read, so the transaction that drops the partition deletes the rows of its graphs too.
 A process of a release that records no first try drops the partition and leaves its rows: `MeaningVectorNamesHoldKey` answers yes until the next build pass deletes them.
 Under that lock the attach moves at most one batch, and with more left it goes back to the batches.
-It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
-Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
+It counts what is left in the first transaction, so that a large project gets its table without waiting and no writer waits for the count.
+Count only after that transaction's table lock: the count's own lock on the default partition stays until the transaction ends, and the step would then wait for another server's attach while that one waits for it.
 The statement that moves them counts again under the lock, and moves none if more than a batch is left, because a writer can have committed vectors during the wait.
 On the way back look for the project's vectors in the default partition with a range of `project_key`, not with `project_key = $1`, and `order by project_key, kind, id`, which only the primary key can answer in order.
 The table's statistics are from before the batches and promise many vectors, so with `=` the planner can take the index on `(kind, id)`, or no index, and read the vectors of every other project before it finds the few that are left, while writers wait for the step's locks.
@@ -1589,12 +1602,14 @@ The triggers that copy a change of `embeddings` take that key in shared mode bef
 The key is one for each owner and not for each window, because each key takes a place in PostgreSQL's shared lock table.
 Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that the fill committed while the writer waited for the key.
 The key of a comment's window is made from `comment/` and the comment's id, while `owner_id` holds the id alone, so a key made from `owner_id` locks nothing that a writer holds.
-Migration `20261223070000` rewrites the table under ACCESS EXCLUSIVE, which every vector write waits for.
-So where the fill has never run it empties the table first, and the fill then writes every vector; where the fill has begun, it keeps every row and rewrites it.
+Migrations `20261223070000` and `20270101053000` rewrite the table under ACCESS EXCLUSIVE, which every vector write waits for.
+So where the fill has never run they empty the table first, and the fill then writes every vector; where the fill has begun, they keep every row and rewrite it.
+A rewrite also builds each graph of the table again under that lock, so drop large graphs first, as below.
 
 Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`embedqueue/store.go`](../embedqueue/store.go) does.
 A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
 The embedder and search upkeep wait for no slot: they leave the items of a held one to a later pass, because a transaction that writes for two owners takes their slots in the order of its statements.
+Search upkeep keeps an issue's owner lock and slot from the statement that reads the hash of an edit's text to the statement that computes that text again and queues it, because the worker never loads the text: a writer between the two could queue a text under another text's hash.
 Two transactions that lock the same rows in different orders can each hold a row that the other waits for, and PostgreSQL ends one of them.
 An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
 A statement that locks with `skip locked` waits for no row and needs no order.
@@ -1679,7 +1694,9 @@ Give such a name to no session that writes vectors.
 
 To run the first fill:
 
-1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
+1. Read `select done, paused, pause_before, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
+   Migration `20270101053000` pauses each fill that is not done.
+   A pause with `kind` at `comment_block` and `id` and `pause_before` empty is the planned stop of step 5; any other is the migration's or somebody's.
 
 2. Take a backup after the deployment, and note its identifier and time.
 
@@ -1691,6 +1708,11 @@ To run the first fill:
    A sent concurrent index build runs on, and can still fail.
    Set `paused = false` to resume.
    A pause does not stop the partition and owner-repair passes.
+
+5. The fill takes the kinds in the order of `meaning_vectors_fill_order()`: the parts of asks, the issues and the messages first.
+   Before the kind that `pause_before` names, which the migration set to `comment_block`, it pauses itself once and empties that column.
+   The copies of the three kinds are complete from there (`meaning_vectors_kind_filled`), and every later save writes its own copy.
+   To copy the comments and the documents, and then to build the graphs, run `update meaning_vectors_fill set paused = false;`.
 
 Once a partition's graphs exist, a vector copied by a write of its source also inserts into its kind's graph inside that statement, holding the source row's locks until commit.
 The queue uses `embedqueue.commitChunkRows` because a 96-row statement took 26.5 s on the loaded random-vector fixture, whose graph was built at `m = 48`, versus 0.85 s for three rows, and without a graph the whole batch in such chunks took only 0.18 s longer than one statement; the production-count prototype measured about 59 ms per vector.
@@ -1718,10 +1740,18 @@ A graph that failed does not count as built, because a graph that always fails a
 A marked index migration that ships while graphs build is recorded as owed where its table is large, and the job builds it once no session holds the key; on a small table the step's build waits for a running partial graph build within the step's budget and is then recorded as owed too.
 A build at `m = 48` and `ef_construction = 400` took about ten times as long as one at 16 and 64, and a walk 1.6 to 2.3 times as long, at the same recall.
 The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector, and a bits column 136.
+
+`item_vector` is the vector of a part of an ask, an issue or a message once more, inside its row, for a read that compares every vector of these kinds.
+Such a read takes the vectors with the pages of the rows, two rows to a page, where `embedding` stands outside the row and costs three or more pages for each vector.
+It is null on the document and comment kinds, because their rows would then fill a page in pairs too, in place of about 25, and every read of their bits would go through those pages.
+It is null for a vector whose length is below 0.1 or above 1000 too, because half precision can round such a vector worse than the margin that a search allows for: a read takes that text's vector from `embeddings`.
+Keep `storage main` on `id`, `owner_id` and `model`: PostgreSQL may not move `item_vector` out of the row, so it would move these texts out in its place, and each read of them would go outside the row.
+Set no `toast_tuple_target` for it: a target above 2 kB would keep `embedding` in the rows of documents and comments.
+A new partition takes the storage from its parent (`like … including all`), and a later column of more than 24 bytes needs `storage main` too if such a read uses it.
 `meaningWalkVector` must make a query's bits as pgvector's `binary_quantize` makes the stored ones: a bit is one only above zero.
 
 The graph pass analyzes a partition before its first graph build where one of its slices, a project's copies of one kind, is too large to read exactly.
-The fill copies issues and messages last, too few rows for an autovacuum to analyze the partition again, and by the older statistics a search would read such a slice exactly in place of walking its graph.
+The last rows that the fill copies can be too few for an autovacuum to analyze the partition again, and by the older statistics a search would read such a slice exactly in place of walking its graph.
 That `analyze` ends after five minutes (`meaningPartitionAnalyzeBound`), not at the role's default.
 
 Two waits for a lock may outlast that default: a build's wait for its session lock (`readyMeaningGraphBuildSession`), and the stale-copy sweep's wait for its progress row (`lockStaleSweepProgress`).
@@ -1793,6 +1823,7 @@ Keep `meaningVectorArmKinds` joined in its own initializer, not filled by other 
 
 A search filtered by status, author or date first counts the passing windows of its large comment and document slices, because a walk with a filter in it can end long before its limit where few windows pass, and no filter field is copied to `meaning_vectors`.
 The count lists each project's items by an index that starts with the project, and stops after `FilteredPassRows` of them; keep its test that an item is live inside that limit, because the items of deleted documents and comments would otherwise use it up.
+The count runs with `enable_bitmapscan` off, because a bitmap scan reads every index entry that matches before it returns a row, so the row limit could not stop it: on 31 December 2026, in a test project of 413,492 comments, it read all 83,210 entries of one author for a limit of 32,408.
 Only a complete count shows that a short walk missed nothing, and only by the windows' ids, because equal counts prove no equal rows.
 
 In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.

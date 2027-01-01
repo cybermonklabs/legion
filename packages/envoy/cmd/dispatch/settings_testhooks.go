@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -42,6 +42,7 @@ type bootTestSettings struct {
 	MigrateTestRetryBudget    time.Duration
 	DeliveryShortHolds        bool
 	DeliveryStandbyReports    bool
+	CIOverdueAfter            time.Duration
 	SafeDeleteHooks           *safedeletehooks.Switches
 	CoverageStatementTimeout  time.Duration
 	OIDCGiveUp                clock.Deadline
@@ -129,12 +130,6 @@ var testSettingRows = []setting{
 		Description: "Set to `1` so a test process runs the delivery reconcile's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window."},
 	{Name: "DISPATCH_TEST_MIGRATE_WAIT_ONCE", Required: "no",
 		Description: "Set to `1` to make `migrate wait` report the result of its first database check without applying `--timeout`. The test that starts the command must bound the process."},
-	// kept for one release: decisions-step
-	{Name: "DISPATCH_TEST_HOLD_DECISIONS_STEP", Required: "no",
-		Description: "Set to `1` to skip both phases of the decisions step in a test: the backfill in `migrate` or step-off boot and the serving process's catch-up tick. This lets the test driver use `envoy-dispatch backfill-graph-store` to make the first change."},
-	// kept for one release: decisions-step
-	{Name: "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", Default: "`30s`", Required: "no",
-		Description: "Pause between decisions step ticks in a test process, instead of the 30 seconds a deployment waits; a positive Go duration."},
 	{Name: "DISPATCH_TEST_VERSION_PASS_INTERVAL", Default: "`30s`", Required: "no",
 		Description: "Wait before the version pass's first call and after each call in a test process, instead of the 30 seconds before the first call and the 2 or 30 seconds after each that a deployment waits; a positive Go duration."},
 	{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
@@ -163,6 +158,8 @@ var testSettingRows = []setting{
 		Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_CI_OVERDUE_AFTER", Default: "`10m` for the quiet wait, `2m` for each grace", Required: "no",
+		Description: "Shortens each wait of a test process's CI repair to this: the quiet a head keeps before its quiet-head read, the least wait between two reads of one object, and the grace after a proof and after a completed job before the owed object is read; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_LEASE_INTERVAL", Required: "no",
 		Description: "Paces leased background loops in a test process, including their first tick and lease retries, except loops with their own interval setting. A positive Go duration."},
 	{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
@@ -300,12 +297,11 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_DB_SIZE_INTERVAL", &boot.DBSizeInterval},
 		{"DISPATCH_TEST_DB_SIZE_RETRY", &boot.DBSizeRetry},
 		{migrateTestRetryBudgetSetting, &boot.MigrateTestRetryBudget},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", &boot.DecisionsStepInterval},
 		{"DISPATCH_TEST_VERSION_PASS_INTERVAL", &boot.VersionPassInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
+		{"DISPATCH_TEST_CI_OVERDUE_AFTER", &boot.CIOverdueAfter},
 		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
 		{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", &boot.ParentPullRequestReadEvery},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
@@ -379,9 +375,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound))
 	}
-	if boot.SearchIndexRetry > apiMoveSearch.SearchIndexBuildRetry {
+	if boot.SearchIndexRetry > apisearch.SearchIndexBuildRetry {
 		problems.invalid("DISPATCH_TEST_SEARCH_INDEX_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_INDEX_RETRY=%q (expected at most %s, a deployment's retry of the background search index build: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), apiMoveSearch.SearchIndexBuildRetry))
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), apisearch.SearchIndexBuildRetry))
 	}
 	for _, bound := range []struct {
 		name        string
@@ -420,7 +416,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.RetiredIndexes = entries
 		}
 	}
-	grace := shutdownGrace(boot)
+	grace := shutdownGrace(boot.StopGrace)
 	if grace > stopGrace || grace <= shutdownAfterDrain {
 		problems.invalid("DISPATCH_TEST_STOP_GRACE", fmt.Errorf("DISPATCH_TEST_STOP_GRACE=%q (expected more than %s, the document service's %s budget and the %s exit reserve, and at most %s, a deployment's stop grace)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_STOP_GRACE")), shutdownAfterDrain, documentShutdownTimeout, shutdownExitReserve, stopGrace))
@@ -481,8 +477,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
 		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
 		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},

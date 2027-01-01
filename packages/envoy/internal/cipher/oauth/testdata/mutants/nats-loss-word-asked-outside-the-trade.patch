@@ -3,12 +3,23 @@
 # must fail: TestNoTokenAfterALossSaysThatItsPersonIsFull
 --- a/packages/envoy/internal/cipher/oauth/member_word.go
 +++ b/packages/envoy/internal/cipher/oauth/member_word.go
-@@ -33,7 +33,7 @@
+@@ -31,7 +31,7 @@
  	case p.exchange.Member == nil:
  		return "", "this broker has neither Dispatch to ask for the member kind of a person nor a Workspace domain to go by (BROKER_PROJECT_ACCESS_URL, BROKER_SIGNIN_DOMAIN)", nil
  	}
 -	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
-+	read, cancel := projectaccess.ReadContext(projectaccess.EndedWithToken(context.Background()), readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
++	read, cancel := projectaccess.ReadContext(context.Background(), readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
  	member, err := p.exchange.Member(read, person)
  	cancel()
- 	switch {
+ 	if err != nil {
+--- a/packages/envoy/internal/cipher/projectaccess/person.go
++++ b/packages/envoy/internal/cipher/projectaccess/person.go
+@@ -76,7 +76,7 @@
+ 			}
+ 			return CacheTTL
+ 		},
+-		refuses: func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
++		refuses: func(answer cachedPerson) bool { return answer.kind == MemberRestricted }, lossproof: true,
+ 	})
+ 	if err == nil && !knownKind(answer.kind) {
+ 		err = fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)

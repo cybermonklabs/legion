@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -826,6 +827,46 @@ func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 			rig.handler.ServeHTTP(ended, own.Presenting(t, http.MethodDelete, place.removePath+"/ses_following", proof, nil))
 			rig.requireUnsubscribeTaken(t, "the end of its own subscription", place, "ses_following", ended)
 		})
+	}
+}
+
+// The subscriber list reads each session that has an open unsubscribe request and no registration, and
+// the listener's read of one that keeps silent takes its probe's second. 33 such sessions read eight at
+// a time would take the five seconds that the list gives its reads, and the list would be refused. The
+// stand-in holds each read until all of them have arrived, then answers each a stopped session. The
+// server runs on a held clock, so the reads' order alone decides the answer.
+func TestTheListReadsEverySilentSessionWithAnOpenRequestAtOnce(t *testing.T) {
+	t.Parallel()
+	ids, rows := silentSessions(33)
+	hold, arrived := heldUntilEveryReadArrives(t, len(ids))
+	listener, _ := apitest.NewBroadcastListener(t, rows, hold, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/v1/interests/" && r.URL.Path != "/v1/sessions" {
+			return false
+		}
+		_, _ = w.Write([]byte(`[]`))
+		return true
+	})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	key := testserver.CreateTestIssue(t, handler, "TEST", "Issue")
+	user, topics := model.Actor{Kind: "user", ID: "alice"}, []string{contracts.LegacyDispatchIssueSubject(key, ">")}
+	want := make([]conversationkit.SubscriberForTest, len(ids))
+	for index, id := range ids {
+		testserver.SeedUnsubscribeEvent(t, database, core.IssueOwnerForTest(key), "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+			SessionID: id, By: user, Topics: topics,
+		}, time.Time{})
+		want[index] = conversationkit.SubscriberForTest{
+			SessionID: id, Title: fmt.Sprintf("Silent %03d", index), State: envoy.StateStopped, LastSeen: 100,
+			Topics: topics, Removable: true, UnsubscribeRequested: true,
+		}
+	}
+
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("the list of %d silent sessions: status=%d body=%s, want 200; %d of their reads arrived at once",
+			len(ids), response.Code, response.Body.String(), arrived.Load())
+	}
+	if got := apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the list holds %+v, want each silent session stopped and marked, %+v", got, want)
 	}
 }
 
@@ -1743,7 +1784,9 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'NOISE-' || n, 'NOISE', n, 'Noise', '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 4, '0')
 		from generate_series(2, 501) n`)
+	// The triggers on events cost ten times the insert itself, and no read here needs what they write.
 	apitest.SeedExec(t, rig.database, "a long event log", `
+		set local session_replication_role = replica;
 		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
 		select 'NOISE-' || 2 + n % 500, 1000 + n,
 			case n % 10 when 0 then 'subscription.removed' when 1 then 'subscription.remove_requested' else 'issue.updated' end,

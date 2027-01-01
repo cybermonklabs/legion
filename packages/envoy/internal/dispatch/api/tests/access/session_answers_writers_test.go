@@ -228,6 +228,7 @@ type writersRigOptions struct {
 	envoyURL    string
 	session     string
 	readers     []answersReader
+	atSend      bool
 }
 
 // writersRig drives one session's writers and reads its answers as each reader: read is each
@@ -267,7 +268,7 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
-		RecipientsAtCommit: true,
+		RecipientsAtCommit: !options.atSend,
 	})
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
@@ -1294,6 +1295,23 @@ func requireReplied(t *testing.T, session string, answer *httptest.ResponseRecor
 	}
 }
 
+func directMessageRows() []answersWriterRow {
+	var rows []answersWriterRow
+	for recorded, atSend := range map[string]bool{"commit": false, "send": true} {
+		rows = append(rows, answersWriterRow{name: "direct messages between the reads, with recipients recorded at the " + recorded, run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{atSend: atSend})
+			first := rig.DirectMessage(t, "Please look at the shard.", "btw")
+			rig.checkListing(t, "a direct message that the outbox has not published", first, true)
+			second := rig.DirectMessage(t, "And at the pool.", "btw")
+			rig.checkListing(t, "a second one, beside the first", second, true)
+			rig.publishEveryEvent(t, "the outbox to publish both")
+			rig.checkListing(t, "both direct messages published", first, true)
+			rig.requireListed(t, rig.session, second, true)
+		}})
+	}
+	return rows
+}
+
 func otherWriterRows() []answersWriterRow {
 	return []answersWriterRow{
 		{name: "the relay's 24-hour stop, on the clock the relay reads", run: func(t *testing.T) {
@@ -2119,6 +2137,8 @@ func otherWriterRows() []answersWriterRow {
 			}); err != nil {
 				t.Fatalf("store the expiry notice of the kept copy: %v", err)
 			}
+			// The notice wakes no outbox: without a wake the next read of the expiries is up to 30 s away.
+			apitest.WakeTheRelay(t, rig.Database)
 			testwait.Until(t, "the outbox to settle the kept attempt failed at its copy's expiry", func() (string, bool) {
 				attempts := rig.attempts(t, comment.id)
 				return strings.Join(attempts, ", "), len(attempts) == 1 && strings.HasPrefix(attempts[0], model.DeliveryStateFailed)
@@ -2151,10 +2171,21 @@ func otherWriterRows() []answersWriterRow {
 // list as of its horizon (ListAsOf), from the same since, each rendered the same. A row that stands
 // in for an older build's data (an unmarked event, an attempt with no intent) takes a fresh full
 // read after that setup, since the setup is no writer of this build, and so does a row that changes
-// its readers.
+// its readers. The relay's settlements and the changes of an attempt have a test of their own, below.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
-	rows := slices.Concat(relaySettlementRows(), attemptChangeRows(), otherWriterRows())
+	eachWriterKeepsAfterReadsWhole(t, slices.Concat(directMessageRows(), otherWriterRows()))
+}
+
+// TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges holds the
+// relay's settlements and each later change of an attempt to the same three invariants.
+func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges(t *testing.T) {
+	t.Parallel()
+	eachWriterKeepsAfterReadsWhole(t, slices.Concat(relaySettlementRows(), attemptChangeRows()))
+}
+
+func eachWriterKeepsAfterReadsWhole(t *testing.T, rows []answersWriterRow) {
+	t.Helper()
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

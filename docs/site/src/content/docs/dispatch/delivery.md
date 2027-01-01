@@ -20,7 +20,7 @@ The five-minute reconcile does the work of each kept delivery: a pull request's 
 Only a deploy run and a merge's row of this record need the settings, so without settings the reconcile does the rest, and a kept deploy run waits.
 While the settings cannot be read, or the App has no access to the deploy repository, the reconcile stores the head of each kept pull request's event, and a merge waits for its row of this record.
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
-If its head row or the CI of its head cannot be stored either, the delivery goes back to NATS first.
+If its head row cannot be stored either, the delivery goes back to NATS first.
 An event that the merge window cannot apply is parked, for a repair that reads from GitHub what it names, only once the rest of its delivery has its last answer: if another part goes back, nothing is parked.
 If the park fails, the delivery goes back too, however often it has come.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
@@ -133,6 +133,7 @@ contains it, whenever that pull request merged and whatever the query.
 `GET /ws/live` is the one websocket each browser tab keeps open for all of its live views.
 A signed-in person's upgrade must carry a nonempty `web_build` query parameter; otherwise Dispatch refuses it before upgrading with HTTP 400 `WEB_BUILD_REQUIRED`.
 The browser supplies its build; a signed-in probe may use `web_build=dev`.
+The browser also names itself and its tab in `web_browser` and `web_tab`, which the access log shows and no rule reads.
 The shared agent bearer, personal `dsp_` tokens, broker-issued DPoP session tokens and Kubernetes service tokens do not need that parameter.
 Browser cookies are not exempt.
 Only a person may subscribe to an agent conversation.
