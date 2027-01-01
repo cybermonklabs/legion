@@ -351,7 +351,6 @@
       "INTERNAL": 500,
       "INVALID_BODY": 400,
       "INVALID_JSON": 400,
-      "INVALID_KIND": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "ISSUE_CLOSED": 409,

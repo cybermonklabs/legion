@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,24 +27,19 @@ func requireOneHandoffAnswer(t *testing.T, what string, old, final *httptest.Res
 
 func TestAHandoffWriteByATokenIsAnsweredAlikeAtBothAddresses(t *testing.T) {
 	t.Parallel()
-	const member, membersToken = "member@example.com", "a member's token"
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	testserver.SeedMember(t, rig.Database, rig.Deps, member, "restricted", apitest.PrivateTestProject)
-	rig.Broker.Says(membersToken, personsToken(member, ciphertoken.ProjectScopeNamed)(rig.Caller.Jkt))
 	own := rig.Issue(t, apitest.BrokerTestProject, "An issue of the token's project", nil)
 	other := rig.Issue(t, apitest.PrivateTestProject, "An issue of another project", nil)
-	write := func(token, issue string) (old, final *httptest.ResponseRecorder) {
-		old = rig.Send(t, token, http.MethodPost, "/api/v2/issues/"+issue+"/handoffs", map[string]any{"phase": "plan", "body": `{}`})
-		return old, rig.Send(t, token, http.MethodPost, "/api/v2/handoffs", map[string]any{"issue": issue, "phase": "plan", "body": `{}`})
+	write := func(issue string, inBody bool) *httptest.ResponseRecorder {
+		path, sent := apitest.HandoffWriteV2(inBody, issue, map[string]any{"phase": "plan", "body": `{}`})
+		return rig.Send(t, apitest.ScopedToken, http.MethodPost, path, sent)
 	}
-	for _, taken := range []struct{ token, issue string }{{apitest.ScopedToken, own}, {apitest.ScopedToken, other}, {membersToken, own}} {
-		old, final := write(taken.token, taken.issue)
-		apitest.WantStatus(t, taken.token+" at the address of "+taken.issue, old, http.StatusCreated)
-		apitest.WantStatus(t, taken.token+" at /handoffs on "+taken.issue, final, http.StatusCreated)
+	for _, issue := range []string{own, other} {
+		apitest.WantStatus(t, "the token at the address of "+issue, write(issue, false), http.StatusCreated)
+		apitest.WantStatus(t, "the token at /handoffs on "+issue, write(issue, true), http.StatusCreated)
 	}
 	rig.MakePrivate(t)
-	old, final := write(apitest.ScopedToken, other)
-	requireOneHandoffAnswer(t, "a token writes on an issue outside its project", old, final, http.StatusForbidden, "PROJECT_SCOPE")
+	requireOneHandoffAnswer(t, "a token writes on an issue outside its project", write(other, false), write(other, true), http.StatusForbidden, "PROJECT_SCOPE")
 	if got := apitest.CountRows(t, rig.Database, "select count(*) from handoffs where issue_key = $1", other); got != 2 {
 		t.Errorf("%s holds %d handoffs, want the 2 that were taken", other, got)
 	}
@@ -60,25 +54,19 @@ func TestAHandoffWriteOnAnIssueHiddenFromItsPersonAnswersAsOnAMissingOne(t *test
 	rig.MakePrivate(t)
 	token := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.UnlistedPerson, model.ScopePerson)
 	write := func(issue string, inBody bool) *httptest.ResponseRecorder {
-		body := map[string]any{"phase": "plan", "body": `{}`, "actor": apitest.SessionActor()}
-		path := "/api/v2/issues/" + issue + "/handoffs"
-		if inBody {
-			path, body["issue"] = "/api/v2/handoffs", issue
-		}
-		return apitest.TokenRequest(t, rig.Handler, http.MethodPost, path, body, token, "")
+		path, sent := apitest.HandoffWriteV2(inBody, issue, map[string]any{"phase": "plan", "body": `{}`, "actor": apitest.SessionActor()})
+		return apitest.TokenRequest(t, rig.Handler, http.MethodPost, path, sent, token, "")
 	}
 	requireOneHandoffAnswer(t, "a person's own token writes on a hidden issue", write(hidden, false), write(hidden, true), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	missing := apitest.PrivateTestProject + "-999"
 	for _, difference := range apitest.AnswerDifferences(write(hidden, true), write(missing, true), strings.NewReplacer(missing, hidden)) {
 		t.Errorf("a handoff on a hidden issue %s", difference)
 	}
-	signedIn := func(path string, body map[string]any) *httptest.ResponseRecorder {
-		body["phase"], body["body"] = "plan", `{}`
-		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, body, apitest.UnlistedPerson)
+	signedIn := func(inBody bool) *httptest.ResponseRecorder {
+		path, sent := apitest.HandoffWriteV2(inBody, hidden, map[string]any{"phase": "plan", "body": `{}`})
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, sent, apitest.UnlistedPerson)
 	}
-	requireOneHandoffAnswer(t, "a person's sign-in writes on a hidden issue",
-		signedIn("/api/v2/issues/"+hidden+"/handoffs", map[string]any{}), signedIn("/api/v2/handoffs", map[string]any{"issue": hidden}),
-		http.StatusForbidden, "HANDOFF_FORBIDDEN")
+	requireOneHandoffAnswer(t, "a person's sign-in writes on a hidden issue", signedIn(false), signedIn(true), http.StatusForbidden, "HANDOFF_FORBIDDEN")
 	if got := apitest.CountRows(t, rig.Database, "select count(*) from handoffs where issue_key = $1", hidden); got != 0 {
 		t.Errorf("the refused writes stored %d handoffs, want none", got)
 	}

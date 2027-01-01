@@ -3,9 +3,11 @@
 package routes_test
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -43,20 +46,17 @@ func TestEachCallerWritesAHandoffAtBothAddressesAlike(t *testing.T) {
 					write := func(inBody bool) (callerReply, string, string) {
 						body := maps.Clone(sent.body)
 						body["phase"], body["body"] = "plan", `{"plan":"a caller's"}`
-						mount := callerMount{method: http.MethodPost, pattern: "/api/v2/issues/{key}/handoffs"}
-						send := callerSend{method: http.MethodPost, target: "/api/v2/issues/" + issue + "/handoffs", body: body,
-							header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
-						if inBody {
-							body["issue"], mount.pattern, send.target = issue, "/api/v2/handoffs", "/api/v2/handoffs"
-						}
-						request := kind.present(t, w, send, target)
+						pattern, _ := apitest.HandoffWriteV2(inBody, "{key}", body)
+						path, member := apitest.HandoffWriteV2(inBody, issue, body)
+						request := kind.present(t, w, callerSend{method: http.MethodPost, target: path, body: member,
+							header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}, target)
 						answer := httptest.NewRecorder()
 						w.handler.ServeHTTP(answer, request)
 						said := ""
 						if answer.Code >= http.StatusBadRequest {
 							said = strings.ReplaceAll(answer.Body.String(), request.Header.Get(contracts.IdempotencyKeyHeader), "the key")
 						}
-						return callerReplyOf(t, mount.Name(), answer.Code, answer.Result().Header, answer.Body, request.Header.Get(contracts.IdempotencyKeyHeader)),
+						return callerReplyOf(t, http.MethodPost+" "+pattern, answer.Code, answer.Result().Header, answer.Body, request.Header.Get(contracts.IdempotencyKeyHeader)),
 							said, strings.Join(w.strings(t, `
 								delete from handoffs where issue_key = $1
 								returning concat_ws(' ', phase, version, body, author::text, step_session)`, issue), "\n")
@@ -88,10 +88,32 @@ func TestEachCallerWritesAHandoffAtBothAddressesAlike(t *testing.T) {
 				"none, naming a session as its writer":         false,
 				"approve-only, naming a session as its writer": false,
 			} {
-				if written[call] != want {
-					t.Errorf("%s: a handoff was stored: %t, want %t", call, written[call], want)
+				if stored, asked := written[call]; !asked || stored != want {
+					t.Errorf("%s: asked %t, a handoff was stored: %t, want %t", call, asked, stored, want)
 				}
 			}
 		})
+	}
+}
+
+func TestBothHandoffAddressesPublishTheSameRefusalsOfAWrite(t *testing.T) {
+	t.Parallel()
+	document := apitest.WantStatus(t, "the document of the API",
+		apitest.DispatchRequest(t, testserver.NewTestHandler(t), http.MethodGet, "/api/v2/openapi", nil, "alice"), http.StatusOK)
+	var served struct {
+		Paths map[string]map[string]struct {
+			Refusals map[string]any `json:"x-refusal-codes"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(document.Body.Bytes(), &served); err != nil {
+		t.Fatalf("read the document of the API: %v", err)
+	}
+	want := maps.Clone(served.Paths["/api/v2/issues/{key}/handoffs"]["post"].Refusals)
+	if len(want) == 0 {
+		t.Fatal("the document of the API names no refusal of a write at the issue's address")
+	}
+	want["INVALID_BODY"] = float64(http.StatusBadRequest)
+	if got := served.Paths["/api/v2/handoffs"]["post"].Refusals; !reflect.DeepEqual(got, want) {
+		t.Errorf("/handoffs names the refusals\n\t%v\nwant those of the issue's address and INVALID_BODY\n\t%v", got, want)
 	}
 }
