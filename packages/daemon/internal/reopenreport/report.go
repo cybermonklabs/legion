@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,7 +18,7 @@ type Reader interface {
 	Artifacts(ctx context.Context, key string) ([]dispatch.Artifact, error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 	DocumentVersion(ctx context.Context, artifactID string, version int) (string, error)
-	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (dispatch.ArtifactChanges, error)
+	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (documents.ArtifactChanges, error)
 	PlanDocument(ctx context.Context, artifactID string, version int) (dispatch.DocumentVersion, error)
 }
 
@@ -64,11 +65,11 @@ type Version struct {
 	Seq    int64
 	Actor  dispatch.Actor
 	At     time.Time
-	Checks []dispatch.BlockChange
+	Checks []documents.ArtifactBlockChange
 }
 
 func (v Version) wroteChecks() bool {
-	return slices.ContainsFunc(v.Checks, func(check dispatch.BlockChange) bool { return check.Change != dispatch.ChangeRemoved })
+	return slices.ContainsFunc(v.Checks, func(check documents.ArtifactBlockChange) bool { return check.Change != documents.ChangeRemoved })
 }
 
 type Withdrawal struct {
@@ -375,8 +376,8 @@ func (r *Row) readVersions(ctx context.Context, reader Reader, verification stri
 	}
 }
 
-func checksOf(ctx context.Context, reader Reader, verification string, number int) ([]dispatch.BlockChange, error) {
-	var checks []dispatch.BlockChange
+func checksOf(ctx context.Context, reader Reader, verification string, number int) ([]documents.ArtifactBlockChange, error) {
+	var checks []documents.ArtifactBlockChange
 	if number == 1 {
 		document, err := reader.PlanDocument(ctx, verification, 1)
 		if err != nil {
@@ -384,7 +385,7 @@ func checksOf(ctx context.Context, reader Reader, verification string, number in
 		}
 		for _, block := range document.Blocks {
 			if block.Type == record.CheckBlockType {
-				checks = append(checks, dispatch.BlockChange{ID: block.ID, Type: block.Type, Change: dispatch.ChangeAdded})
+				checks = append(checks, documents.ArtifactBlockChange{ID: block.ID, Type: block.Type, Change: documents.ChangeAdded})
 			}
 		}
 		return checks, nil

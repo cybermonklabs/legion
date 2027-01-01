@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -350,8 +351,9 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 	return readable, nil
 }
 
-// keptAnswerFor is a kept answer less the hidden issues that its own members name. What the stored answer has behind its
-// last brace stays, since the encoder of a cut one leaves it out and the repeat would tell by that that it was cut.
+// keptAnswerFor is a kept answer less the hidden issues that its own members name, and less what became of a message that went to
+// an agent whose answers the caller may not read. What the stored answer has behind its last brace stays, since the encoder of a
+// cut one leaves it out and the repeat would tell by that that it was cut.
 func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
 	ctx, stored := r.Context(), held.StoredSuccess()
 	route, mounted := core.MountedRoute(ctx)
@@ -360,9 +362,14 @@ func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byt
 	}
 	var cut []byte
 	var err error
-	if _, plan := route.Shape.Response.(model.PlanRecord); plan {
+	switch route.Shape.Response.(type) {
+	case model.PlanRecord:
 		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
-	} else {
+	case model.MessageDelivery:
+		cut, err = core.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
+	case displaymodel.CheckResult:
+		cut, err = core.ProjectKeptResult(ctx, s.Deps.Store.Pool, stored)
+	default:
 		cut, err = (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, *route, stored)
 	}
 	if err != nil || bytes.Equal(cut, stored) {

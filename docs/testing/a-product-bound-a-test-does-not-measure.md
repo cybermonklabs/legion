@@ -35,7 +35,9 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.
   `ciphertest.NewRig`'s doc names each bound it moves to the test's give-up.
 
-- Give `ciphertoken.Options.WaitArm` `testwait.BoundArm(t)` when the verifier asks the test's own stub broker (`ciphertokentest.StubBroker`), as `StubBrokerTokens` in `internal/dispatch/api/apitest` does.
+- Give `ciphertoken.Options.WaitArm` an arm that ends each introspection at the later of its own bound and the test's give-up when a verifier built in a test asks that test's stub broker (`ciphertokentest.StubBroker`), as `StubBrokerTokens` in `internal/dispatch/api/apitest` does with `stubBrokerArm`.
+  Do not give it `testwait.BoundArm(t)`: that arm ends each introspection at the give-up alone, so each request with a broker token that needs a fresh introspection after the give-up gets 503 `BROKER_UNAVAILABLE` at once from a stub broker that answers.
+  When an introspection runs out on `stubBrokerArm`, the verifier's error carries `the test binary is out of time for broker introspection`.
   An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
   `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
 

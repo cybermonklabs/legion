@@ -38,7 +38,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"of the name that its text does not hold as a word, as legion in Dispatch/Legion/Envoy or main in main.go), "+
 	"or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
+	"(%s, and each issue added above its own document). A search of the "+
 	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
 	"that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on "+
 	"(off by default), adds there, as a row of kind issue, an issue that is "+
@@ -89,7 +89,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, core.SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
+	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, core.SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
 	core.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {
@@ -125,7 +125,10 @@ type searchResultsV2 struct {
 }
 
 func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
-	record := s.startSearchRecord(w, r)
+	record, admitted := s.startSearchRecord(w, r)
+	if !admitted {
+		return
+	}
 	defer record.finish()
 	w, r = &record.writer, record.request
 	who, viewer, ok := s.ActingViewer(w, r)

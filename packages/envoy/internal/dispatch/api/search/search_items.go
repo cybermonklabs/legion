@@ -16,17 +16,14 @@ import (
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // it drains the queue 20261201082432's triggers fill (store.TryDrainSearchItemsQueue) once at start,
-// then on each signal of wake, a wake on events.EventsChannel, at most once each core.SearchItemsWorkerGap,
-// until ctx ends. A statement that queued a row notifies that channel at its commit (migration
-// 20261222175301_search_items_queue_notify), as every commit that appends an event does, and
-// events.LogWaker signals it with no notification for as long as the queue holds a row. So the
-// worker also wakes on events that queued nothing: before each batch a pass reads the queue
-// (store.SearchItemsQueued), which takes no lock, and ends where it holds no row that the pass may
-// take. Between passes it sends no statement. The boot registers
-// wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
-// hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
-// process while the hub had no connection are drained then. Every process whose roles include
-// worker starts it (cmd/dispatch/roles.go).
+// then on each signal of wake, a wake on events.SearchQueueChannel, at most once each
+// core.SearchItemsWorkerGap, until ctx ends. events.LogWaker signals that channel after every commit
+// that appends an event, and for as long as the queue holds a row. So the worker also wakes on
+// events that queued nothing: before each batch a pass reads the queue (store.SearchItemsQueued),
+// which takes no lock, and ends where it holds no row that the pass may take. Between passes it sends
+// no statement. The boot registers wake on the process's listener hub before the hub runs
+// (cmd/dispatch's configureWakes), and the hub signals it after each LISTEN too (pglisten.Hub.Wake).
+// Every process whose roles include worker starts it (cmd/dispatch/roles.go).
 //
 // A pass drains again at once while a batch leaves rows behind (store.SearchItemsBatch's More): one that
 // took every row it asked for, which the time of the one before decides

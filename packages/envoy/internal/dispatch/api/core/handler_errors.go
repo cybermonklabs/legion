@@ -258,7 +258,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
 	var staleEpoch *legion.StaleEpochError
 	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
-		WriteError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
+		WriteError(w, r, apicode.StaleEpoch, staleTransactionMessage(staleEpoch))
 		return
 	}
 	if !roomFailed && errors.Is(err, legion.ErrFenceIsolation) {
@@ -292,9 +292,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var claimed *claimConflict
 	if errors.As(err, &claimed) {
-		holder := s.ClaimHolderInAnswer(r, claimed.claim.Actor, claimed.liveTitle)
+		hidden := !s.callerSeesHolder(r, claimed.claim.Actor)
 		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
-			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.saidOf(holder)}
+			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.said(hidden)}
 		})
 		return
 	}
@@ -306,6 +306,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var nodeRefusal *conversationnodes.Refusal
 	if errors.As(err, &nodeRefusal) {
 		writeNodeRefusal(w, r, nodeRefusal)
+		return
+	}
+	var wordsChanged *refs.WordsChanged
+	if errors.As(err, &wordsChanged) {
+		WriteBody(w, r, apicode.NodeChanged, 0, func(name string) any {
+			return WordsChangedBody{Code: name, Error: wordsChanged.Error(), Node: wordsChanged.Node, CurrentWordsRevision: wordsChanged.Current}
+		})
 		return
 	}
 	var deleted *ArtifactDeletedRefusal
@@ -534,6 +541,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
 		return
 	}
+	var notRead *docs.DeleteCountNotReadError
+	if errors.As(err, &notRead) {
+		WriteError(w, r, apicode.DeleteCountNotRead, notRead.Message())
+		return
+	}
 	if errors.Is(err, docs.ErrDocumentDeletedSinceRead) {
 		WriteError(w, r, apicode.DocumentDeletedSinceRead, docs.DocumentDeletedSinceReadMessage)
 		return
@@ -580,6 +592,7 @@ func init() {
 		(*Server).logHandlerError,
 		(*Server).WriteAuthenticationError,
 		writeSignInUnavailable,
+		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).WriteUploadDocumentError,

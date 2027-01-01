@@ -125,11 +125,6 @@ func (r *IdentityRig) Page(t *testing.T, person, login string) core.PersonNodesF
 	return apitest.DecodeBody[core.PersonNodesForTest](t, response)
 }
 
-func (r *IdentityRig) PagePerson(t *testing.T, login, reader string) string {
-	t.Helper()
-	return r.Page(t, login, reader).Person
-}
-
 func (r *IdentityRig) AliasOf(t *testing.T, session string) string {
 	t.Helper()
 	aliases := r.CurrentOut(t, graphstore.KindSession, session, graphstore.TupleAliasOf)

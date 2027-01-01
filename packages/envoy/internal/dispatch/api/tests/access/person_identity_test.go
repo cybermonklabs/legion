@@ -5,6 +5,7 @@ package access_test
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -75,19 +76,22 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.Database.Pool, graphstore.KindPerson, apitest.BrokerTestPerson); err != nil || !found {
 		t.Fatalf("the store holds no person node of %s once her proved session has written (%v), so her page would answer what a login nobody holds by the earlier rule too", apitest.BrokerTestPerson, err)
 	}
-	early := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/people/"+apitest.BrokerTestPerson+"/nodes", nil, identityTwin)
-	nobody := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/people/a-login-nobody-holds/nodes", nil, identityTwin)
-	if nobody.Code != http.StatusNotFound {
-		t.Fatalf("a login nobody holds answers %d %s, want 404, so the comparison proves nothing", nobody.Code, nobody.Body.String())
+	early := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?person="+apitest.BrokerTestPerson, nil, identityTwin)
+	nobody := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?person=a-login-nobody-holds", nil, identityTwin)
+	if listed := apitest.DecodeBody[personNodesPage](t, nobody); nobody.Code != http.StatusOK || listed.Total != 0 || len(listed.Items) != 0 {
+		t.Fatalf("a login nobody holds answers %d %s, want 200 with no row, so the comparison proves nothing", nobody.Code, nobody.Body.String())
 	}
 	if early.Code != nobody.Code || early.Body.String() != nobody.Body.String() ||
 		early.Header().Get("Content-Type") != nobody.Header().Get("Content-Type") {
 		t.Fatalf("%s reading %s's page once only %s's proved session has written: status=%d body=%s, want what a login nobody holds answers, status=%d body=%s",
 			identityTwin, apitest.BrokerTestPerson, apitest.BrokerTestPerson, early.Code, early.Body.String(), nobody.Code, nobody.Body.String())
 	}
-	if own := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/people/"+apitest.BrokerTestPerson+"/nodes", nil, apitest.BrokerTestPerson); own.Code != http.StatusOK {
-		t.Fatalf("%s reading her own page once only her proved session has written: status=%d body=%s, want 200",
-			apitest.BrokerTestPerson, own.Code, own.Body.String())
+	kept := testserver.SeedAuthorOnlyComment(t, rig.Database, issue, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, "Kept by the person herself.")
+	if own := personNodesOf(t, rig, apitest.BrokerTestPerson, apitest.BrokerTestPerson); own.Total != 1 || !own.lists(kept) {
+		t.Fatalf("%s reading her own page once she keeps a comment: %+v, want that comment alone", apitest.BrokerTestPerson, own)
+	}
+	if hidden := personNodesOf(t, rig, apitest.BrokerTestPerson, identityTwin); hidden.Total != 0 || len(hidden.Items) != 0 {
+		t.Fatalf("%s reading %s's page once she keeps a comment: %+v, want no row", identityTwin, apitest.BrokerTestPerson, hidden)
 	}
 	byPerson := rig.Created(t, "the person's comment", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Written by the person herself."}, apitest.BrokerTestPerson))
@@ -114,17 +118,29 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	}
 	rig.Publish(t, issue)
 
+	pagePerson := func(presented string) string {
+		t.Helper()
+		page := personNodesOf(t, rig, presented, apitest.BrokerTestPerson)
+		switch hers, twins := page.lists(byPerson), page.lists(byTwin); {
+		case hers && !twins:
+			return apitest.BrokerTestPerson
+		case twins && !hers:
+			return identityTwin
+		}
+		t.Fatalf("the page of %q lists %+v, want the comment of one of %s and %s", presented, page.Items, apitest.BrokerTestPerson, identityTwin)
+		return ""
+	}
 	resolve := func(row identityRow) string {
 		t.Helper()
 		switch row.identity {
 		case "a login in mixed case", "the same login with spaces around it", "a login one character from hers":
-			return rig.PagePerson(t, row.presented, apitest.BrokerTestPerson)
+			return pagePerson(row.presented)
 		case "a raw actor id of that person":
 			stored := rig.StoredAuthor(t, byPerson)
 			if stored.ID == "" {
 				t.Fatalf("the person's comment stored no actor id: %+v", stored)
 			}
-			return rig.PagePerson(t, stored.ID, apitest.BrokerTestPerson)
+			return pagePerson(stored.ID)
 		case "a session the server proved theirs":
 			return rig.AliasOf(t, row.presented)
 		case "a role that person held":
@@ -138,7 +154,7 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 			if stored.Kind != "session" || stored.ID != tokenSessions[row.presented] || stored.Owner == nil {
 				t.Fatalf("the comment written under %s stored %+v, want its session and the person the token proved", row.presented, stored)
 			}
-			return rig.PagePerson(t, *stored.Owner, apitest.BrokerTestPerson)
+			return pagePerson(*stored.Owner)
 		}
 	}
 	resolved := map[string]string{}
@@ -220,13 +236,13 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		}
 	}
 
-	before := map[string]core.PersonNodesForTest{
-		apitest.BrokerTestPerson: rig.Page(t, apitest.BrokerTestPerson, apitest.BrokerTestPerson),
-		identityTwin:             rig.Page(t, identityTwin, identityTwin),
+	before := map[string]personNodesPage{
+		apitest.BrokerTestPerson: personNodesOf(t, rig, apitest.BrokerTestPerson, apitest.BrokerTestPerson),
+		identityTwin:             personNodesOf(t, rig, identityTwin, identityTwin),
 	}
-	if testserver.PersonNodeOn(before[apitest.BrokerTestPerson], byTwin) || testserver.PersonNodeOn(before[apitest.BrokerTestPerson], proved) {
+	if before[apitest.BrokerTestPerson].lists(byTwin) || before[apitest.BrokerTestPerson].lists(proved) {
 		t.Errorf("her page holds a comment delivered to the role or written by her session, which ends at the role and at the session: %+v",
-			before[apitest.BrokerTestPerson].Rows)
+			before[apitest.BrokerTestPerson].Items)
 	}
 	mention := apitest.DecodeMentionedComment(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "For her agent.", "mentions": []map[string]any{{"target": "session:" + apitest.BrokerTestSession}},
@@ -239,24 +255,41 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		t.Fatalf("the mention of the proved session settled %+v, want one attempt sent to it", attempts)
 	}
 	rig.Publish(t, issue)
-	after := map[string]core.PersonNodesForTest{
-		apitest.BrokerTestPerson: rig.Page(t, apitest.BrokerTestPerson, apitest.BrokerTestPerson),
-		identityTwin:             rig.Page(t, identityTwin, identityTwin),
+	after := map[string]personNodesPage{
+		apitest.BrokerTestPerson: personNodesOf(t, rig, apitest.BrokerTestPerson, apitest.BrokerTestPerson),
+		identityTwin:             personNodesOf(t, rig, identityTwin, identityTwin),
 	}
-	if !slices.ContainsFunc(after[apitest.BrokerTestPerson].Rows, func(row core.PersonNodeForTest) bool {
+	if !slices.ContainsFunc(after[apitest.BrokerTestPerson].Items, func(row core.PersonNodeForTest) bool {
 		return row.ID == mention.ID && slices.Contains(row.Relations, graphstore.TupleDeliveredTo)
 	}) {
-		t.Errorf("her page after the delivery to her proved session is %+v, want the comment as delivered", after[apitest.BrokerTestPerson].Rows)
+		t.Errorf("her page after the delivery to her proved session is %+v, want the comment as delivered", after[apitest.BrokerTestPerson].Items)
 	}
 	if got, want := after[apitest.BrokerTestPerson].Total, before[apitest.BrokerTestPerson].Total+1; got != want {
 		t.Errorf("her count reads %d after the delivery to her proved session, want %d", got, want)
 	}
-	if testserver.PersonNodeOn(after[identityTwin], mention.ID) {
-		t.Errorf("the page of %s holds the delivery to %s's session: %+v", identityTwin, apitest.BrokerTestPerson, after[identityTwin].Rows)
+	if after[identityTwin].lists(mention.ID) {
+		t.Errorf("the page of %s holds the delivery to %s's session: %+v", identityTwin, apitest.BrokerTestPerson, after[identityTwin].Items)
 	}
 	if got, want := after[identityTwin].Total, before[identityTwin].Total; got != want {
 		t.Errorf("the count of %s reads %d after a delivery to %s's session, and %d before it", identityTwin, got, apitest.BrokerTestPerson, want)
 	}
+}
+
+type personNodesPage struct {
+	core.PageForTest[core.PersonNodeForTest]
+}
+
+func (page personNodesPage) lists(id string) bool {
+	return slices.ContainsFunc(page.Items, func(row core.PersonNodeForTest) bool { return row.ID == id })
+}
+
+func personNodesOf(t *testing.T, rig *testserver.IdentityRig, person, reader string) personNodesPage {
+	t.Helper()
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?person="+url.QueryEscape(person), nil, reader)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the page of %q as %s: status=%d body=%s", person, reader, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[personNodesPage](t, response)
 }
 
 func newIdentityRig(t *testing.T) *testserver.IdentityRig {

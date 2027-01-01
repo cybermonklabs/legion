@@ -138,7 +138,11 @@ func (s *Server) proposedCloseBasis(ctx context.Context, q Queryer, key string, 
 			return false, false, err
 		}
 	}
-	repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
+	movesParent, err := movesSeenParent(ctx, q, key, edit.parent, edit.namesParent)
+	if err != nil {
+		return false, false, err
+	}
+	repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, movesParent, edit.parent)
 	if err != nil {
 		return false, false, err
 	}
@@ -262,6 +266,9 @@ func (s *Server) ReadProjectedCloseChecks(
 	read, schema, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) (*CloseCheckRead, error) {
 		return s.readCloseChecksUnderSchema(ctx, key, edit, readOnly, projection)
 	})
+	if refused := FenceRefusal(ctx); refused != nil {
+		return nil, refused
+	}
 	if err != nil || read == nil {
 		return nil, err
 	}
@@ -289,7 +296,7 @@ func (s *Server) readCloseChecksUnderSchema(
 			return read, nil
 		}
 	}
-	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, readOnly, nil, nil, ResultsView{}, projection)
+	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, readOnly, nil, nil, ResultsView{EveryResult: true}, projection)
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)

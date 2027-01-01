@@ -202,12 +202,12 @@ type handler struct {
 	lru            list.List
 	deadlineWork   sync.WaitGroup
 	clock          deadlineClock
-	observePut     func(k int, kept bool)
 	stall          time.Duration
 	relay          string
-	pause          func(req Request)
 	maintenanceEnd context.Context
 	endMaintenance context.CancelFunc
+	maintenanceMu  sync.RWMutex
+	workerHooks
 }
 
 type deadlineClock interface {
@@ -471,9 +471,7 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 	if len(prepared) == 0 {
 		return
 	}
-	if pause := h.pause; pause != nil {
-		pause(req)
-	}
+	h.runBeforeBaseEntered(req)
 	repo.enterBase(ctx, req.Base)
 	h.landAll(ctx, repo, req, prepared)
 	subBatches := min(len(prepared), h.parallel)
@@ -674,7 +672,7 @@ func answerBy[A any](ctx context.Context, h *handler, deadline time.Time, n int,
 		return answers
 	}
 	respondBy := deadline.Add(-deadlineMargin)
-	answers := &deadlineAnswers[A]{observe: h.observePut, answers: make([]A, n), answered: make([]bool, n)}
+	answers := &deadlineAnswers[A]{hooks: h.workerHooks, answers: make([]A, n), answered: make([]bool, n)}
 	if respondBy.After(arrived) {
 		work, cancel := withDeadline(ctx, respondBy)
 		defer cancel()
@@ -694,7 +692,7 @@ func answerBy[A any](ctx context.Context, h *handler, deadline time.Time, n int,
 
 type deadlineAnswers[A any] struct {
 	work     context.Context
-	observe  func(k int, kept bool)
+	hooks    workerHooks
 	mu       sync.Mutex
 	answers  []A
 	answered []bool
@@ -707,9 +705,7 @@ func (c *deadlineAnswers[A]) put(k int, a A) {
 		c.answers[k], c.answered[k] = a, true
 	}
 	c.mu.Unlock()
-	if c.observe != nil {
-		c.observe(k, kept)
-	}
+	c.hooks.runAfterPut(k, kept)
 }
 
 func (c *deadlineAnswers[A]) take(deadline time.Time, what string, late func(k int, err error) A) []A {

@@ -180,18 +180,13 @@ export const issueFieldWrites = ({
         "On PARENT_STATUS_CONFLICT, read the issues listed in the refusal before changing status or parent. " +
         "Reopening an issue also moves its closed ancestors in projects with that rule to in_progress. " +
         "In a protected Legion tree, a proven managing architect may move an unstarted, unpaused child to todo. " +
-        "In listed projects and projects with proven sessions enabled, a managing architect may park an active child, but not one waiting in todo. " +
+        "In listed projects and projects with proven sessions enabled, that architect may park an active child in backlog, but not one waiting in todo. " +
         "The same architect session may resume its own park if the child is still under that parent and can run. " +
-        "Where proven sessions are enabled, other agents cannot move Legion work to triage, icebox, backlog or done, or change its parent. " +
-        "The proven controller and people retain those operations. The managing architect can move work inside its own tree. " +
+        "Where proven sessions are enabled, an agent other than the project's controller cannot otherwise move Legion work to triage, icebox, backlog or done, " +
+        "or change its parent (clear it, set it, or take off an open child with unlink_children). " +
+        "A person or the controller can make these writes. " +
+        "The managing architect can still fold a cancelled child with folded_into, and move work under another issue of its own tree. " +
         "A person or the child's proven project controller can reopen a closed child. " +
-        "Where the project's proven sessions are on, an agent other than the project's controller cannot " +
-        "move work in a Legion tree to triage, icebox, backlog or done, or change its parent (a clear, each " +
-        "open child unlink_children would take off, or any move): Dispatch refuses the write with " +
-        "STATUS_WRITE_NOT_PERMITTED, and a " +
-        "person or the controller can make it. The managing architect has two exceptions: it can move its " +
-        "child in flight to backlog, but not one waiting in todo; and it can " +
-        "move work under another issue of its own tree. " +
         "If Dispatch refuses a status change with STATUS_WRITE_NOT_PERMITTED, use the authorized person, controller, or daemon. " +
         "On LEGION_LABEL_NOT_PERMITTED, ask a person or the project's proven controller to remove the legion label.",
       arguments: (z) => ({
@@ -319,7 +314,7 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. " +
+            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'. " +
               "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
               "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
               "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
@@ -367,7 +362,7 @@ export const issueFieldWrites = ({
       description:
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
-        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers in total. ` +
+        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers that you can see. ` +
         "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +

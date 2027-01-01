@@ -107,8 +107,10 @@ bun_script_test(
         "tsgo",
         "--noEmit",
     ],
-    data = _IMPORTED_TEST_FIXTURES + glob(["src/**/*.test.ts"]) + [
-        "scripts/gen-go-value-lists.ts",
+    data = _IMPORTED_TEST_FIXTURES + glob([
+        "src/**/*.test.ts",
+        "scripts/**/*.ts",
+    ]) + [
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -128,7 +130,7 @@ bun_script_test(
         "-p",
         "tsconfig.readers.json",
     ],
-    data = [
+    data = glob(["scripts/**/*.ts"]) + [
         "tsconfig.readers.json",
         ":srcs",
     ],
@@ -287,6 +289,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-blank-fields.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/envoy-native/agent-input.json",
         "fixtures/envoy-native/envelope.json",
         "fixtures/envoy-native/heartbeat.json",
         "fixtures/envoy-native/role-calls.json",
@@ -294,6 +297,8 @@ filegroup(
         "fixtures/envoy-native/role-mail-runs.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/role-service.json",
+        "fixtures/envoy-native/session-list.json",
+        "fixtures/envoy-native/session-mail.json",
         "fixtures/envoy-native/session-mail-runs.json",
         "fixtures/envoy-native/source-session.json",
         "fixtures/envoy-session-no-interests.json",
@@ -616,10 +621,12 @@ exports_files(
 )
 
 exports_files(
-    [
-        "fixtures/envoy-native/delivery-mode.json",
-        "fixtures/envoy-native/source-session.json",
-    ],
+    ["fixtures/envoy-native/delivery-mode.json"],
+    visibility = ["//packages/envoy/listenerwire/native:__pkg__"],
+)
+
+exports_files(
+    ["fixtures/envoy-native/source-session.json"],
     visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
