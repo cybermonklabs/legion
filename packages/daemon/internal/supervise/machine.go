@@ -655,61 +655,64 @@ type Machine struct {
 	processGone           bool
 	goneDeath             runtime.Observation
 	previous              *runtime.Locator
-	stopUnconfirmed       bool
-	relaunch              *waitingRelaunch
-	launchCheckWaiting    bool
-	bootReleaseRefused    bool
-	startMu               sync.Mutex
-	cancelStart           context.CancelCauseFunc
-	cancelRow             int64
-	startTree             string
-	startStopped          bool
-	startGeneration       uint64
-	cutStartNoProcess     uint64
-	startAttempt          string
-	cutStartAttempt       string
-	stopRow               int64
-	storeFaultTold        time.Time
-	podRoundWaiting       bool
-	podRoundWakeOwed      bool
-	podRoundWakeIssue     string
-	awaitsPod             *podRoundWait
-	credentialWaits       int
-	credentialSince       time.Time
-	registeredPods        RegisteredPods
-	podLoad               *podHold
-	podPark               *podHold
-	wake                  *wake
-	parkedWake            parkedWake
-	pluginRelaunch        *pluginIntent
-	identity              *heldIdentity
-	enrollmentSent        bool
-	heldNames             map[Hold]bool
-	unheldDelivery        string
-	staleHeldDelivery     string
-	commandMessageTold    string
-	taskBlockedTold       string
-	refusalLogged         string
-	unagedSession         string
-	admitted              atomic.Pointer[admittedSession]
-	registration          *podRegistration
-	registrationRefused   registrationKey
-	helloKey              helloKey
-	stale                 map[string]bool
-	endRetires            string
-	pauseOwed             int64
-	cutShortEnd           *RequestEnd
-	endAsk                *EndCause
-	goroutines            int
-	idle                  *sync.Cond
-	registrationEvents    atomic.Int64
-	view                  atomic.Pointer[publishedView]
-	stopping              bool
-	decidingMu            sync.Mutex
-	deciding              Event
-	section               string
-	launchWritten         chan struct{}
-	answering             *answering
+	// leftTreeWaitLogged is the tree whose launch wait for a refusal of a left tree (runtime.ErrLaunchOfLeftTree) was
+	// logged at Warn; the tries at each probe interval after it log at Debug until a launch starts.
+	leftTreeWaitLogged  string
+	stopUnconfirmed     bool
+	relaunch            *waitingRelaunch
+	launchCheckWaiting  bool
+	bootReleaseRefused  bool
+	startMu             sync.Mutex
+	cancelStart         context.CancelCauseFunc
+	cancelRow           int64
+	startTree           string
+	startStopped        bool
+	startGeneration     uint64
+	cutStartNoProcess   uint64
+	startAttempt        string
+	cutStartAttempt     string
+	stopRow             int64
+	storeFaultTold      time.Time
+	podRoundWaiting     bool
+	podRoundWakeOwed    bool
+	podRoundWakeIssue   string
+	awaitsPod           *podRoundWait
+	credentialWaits     int
+	credentialSince     time.Time
+	registeredPods      RegisteredPods
+	podLoad             *podHold
+	podPark             *podHold
+	wake                *wake
+	parkedWake          parkedWake
+	pluginRelaunch      *pluginIntent
+	identity            *heldIdentity
+	enrollmentSent      bool
+	heldNames           map[Hold]bool
+	unheldDelivery      string
+	staleHeldDelivery   string
+	commandMessageTold  string
+	taskBlockedTold     string
+	refusalLogged       string
+	unagedSession       string
+	admitted            atomic.Pointer[admittedSession]
+	registration        *podRegistration
+	registrationRefused registrationKey
+	helloKey            helloKey
+	stale               map[string]bool
+	endRetires          string
+	pauseOwed           int64
+	cutShortEnd         *RequestEnd
+	endAsk              *EndCause
+	goroutines          int
+	idle                *sync.Cond
+	registrationEvents  atomic.Int64
+	view                atomic.Pointer[publishedView]
+	stopping            bool
+	decidingMu          sync.Mutex
+	deciding            Event
+	section             string
+	launchWritten       chan struct{}
+	answering           *answering
 }
 
 type answering struct {
@@ -2765,6 +2768,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if err == nil {
 			m.previous = nil
 			m.stopUnconfirmed = false
+			m.leftTreeWaitLogged = ""
 			m.credentialSince = time.Time{}
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
@@ -2823,7 +2827,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.persist(starting)
 		}
 		if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
-			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits: its issue left the tree the launch names", err,
+			// The wait tries again at each probe interval, without end if the issue's start in its new tree never
+			// comes, so it warns once for the tree and logs each later try at Debug.
+			level := slog.LevelWarn
+			if m.leftTreeWaitLogged == m.claim.Tree {
+				level = slog.LevelDebug
+			}
+			m.leftTreeWaitLogged = m.claim.Tree
+			m.logFarSideError(ctx, level, "supervise: launch waits: its issue left the tree the launch names", err,
 				"generation", m.claim.Generation, "tree", m.claim.Tree, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
