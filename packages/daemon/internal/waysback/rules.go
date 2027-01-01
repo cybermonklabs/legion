@@ -64,6 +64,13 @@ var OutboxRules = map[string]OutboxRule{
 	"wait_due":                   {},
 	"worker_event":               {},
 	"workspace_remove":           {},
+
+	// Main's #19287 and #20580 added these two kinds. role_failure tells Dispatch and the parent
+	// architect of an agent's failure; outstanding_delivery_check_read tells an architect which
+	// checks a delivery still needs. A release before them tells neither, so a run deletes their
+	// queued rows, as it does those of notice.
+	"outstanding_delivery_check_read": {},
+	"role_failure":                    {},
 }
 
 var (
