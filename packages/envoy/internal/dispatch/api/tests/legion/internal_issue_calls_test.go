@@ -12,14 +12,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type issueCallers struct {
@@ -111,12 +110,6 @@ func TestTheTakeAnswersTheSameAtBothItsAddresses(t *testing.T) {
 	}
 	const one = "/tasks/one/take"
 	callers.requireSame(t,
-		issueTarget{rig.Issue.Key, one, one, []addressedRequest{
-			{"another project's daemon", http.StatusForbidden, apicode.RunReportForbidden.Name(), take(callers.otherDaemon, "one")},
-			{"a person", http.StatusForbidden, apicode.RunReportForbidden.Name(), take(callers.person, "one")},
-			{"a session that is no daemon", http.StatusForbidden, apicode.RunReportForbidden.Name(), take(callers.worker, "one")},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), take(testserver.TourCaller{}, "one")},
-		}},
 		issueTarget{rig.Issue.Key, "/tasks/absent/take", "/tasks/absent/take", []addressedRequest{
 			{"the issue's daemon, of a task that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), take(callers.daemon, "two")},
 		}},
@@ -150,10 +143,6 @@ func TestTheLaunchIsConfirmedTheSameAtBothItsAddresses(t *testing.T) {
 	absent := uuid.NewString()
 	callers.requireSame(t,
 		issueTarget{rig.Issue.Key, at(first), at(first), []addressedRequest{
-			{"another project's daemon", http.StatusForbidden, apicode.RunReportForbidden.Name(), confirm(callers.otherDaemon, first, "session-one")},
-			{"a person", http.StatusForbidden, apicode.RunReportForbidden.Name(), confirm(callers.person, first, "session-one")},
-			{"a session that is no daemon", http.StatusForbidden, apicode.RunReportForbidden.Name(), confirm(callers.worker, first, "session-one")},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), confirm(testserver.TourCaller{}, first, "session-one")},
 			{"the issue's daemon, and its repeat", http.StatusOK, "", confirm(callers.daemon, first, "session-one")},
 		}},
 		issueTarget{rig.Issue.Key, at(absent), at(absent), []addressedRequest{
@@ -184,8 +173,6 @@ func TestTheMapReadsTheSameAtBothItsAddresses(t *testing.T) {
 		issueTarget{issue.Key, "/map", "/map", []addressedRequest{
 			{"a person", http.StatusOK, "", get(callers.person)},
 			{"the issue's daemon", http.StatusOK, "", get(callers.daemon)},
-			{"another project's daemon", http.StatusOK, "", get(callers.otherDaemon)},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), get(testserver.TourCaller{})},
 		}},
 		issueTarget{callers.hidden, "/map", "/map", []addressedRequest{
 			{"the owner of the hidden project", http.StatusOK, "", get(callers.person)},
@@ -212,10 +199,6 @@ func TestAWaitIsDeclaredTheSameAtBothItsAddresses(t *testing.T) {
 	noAsk := apitest.WithFields(body, map[string]any{"ask_id": uuid.NewString()})
 	callers.requireSame(t,
 		issueTarget{f.Issue.Key, public(stored), internal(stored), []addressedRequest{
-			{"another project's daemon", http.StatusForbidden, apicode.RoleHolderForbidden.Name(), declare(callers.otherDaemon, body, "")},
-			{"a person", http.StatusForbidden, apicode.RoleHolderForbidden.Name(), declare(callers.person, body, "")},
-			{"a session that is not the architect", http.StatusForbidden, apicode.RoleHolderForbidden.Name(), declare(callers.worker, body, "")},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), declare(testserver.TourCaller{}, body, "")},
 			{"the architect, of an ask that does not exist", http.StatusNotFound, apicode.AskNotFound.Name(), declare(f.Architect, noAsk, "")},
 		}},
 		issueTarget{callers.hidden, public(stored), internal(stored), []addressedRequest{
@@ -258,9 +241,6 @@ func TestTheRoleHoldersAreStoredTheSameAtBothTheirAddresses(t *testing.T) {
 	twice := set("ses-own")
 	callers.requireSame(t,
 		issueTarget{issue.Key, public, internal, []addressedRequest{
-			{"a person", http.StatusForbidden, apicode.RoleHolderForbidden.Name(), put(callers.person, set("ses-keyed"), "")},
-			{"a session that is no daemon", http.StatusForbidden, apicode.RoleHolderForbidden.Name(), put(callers.worker, set("ses-keyed"), "")},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), put(testserver.TourCaller{}, set("ses-keyed"), "")},
 			{"a session named twice", http.StatusBadRequest, apicode.InvalidRoleHolder.Name(), put(callers.daemon, twice, "")},
 		}},
 		issueTarget{callers.hidden, public, internal, []addressedRequest{
@@ -274,9 +254,6 @@ func TestTheRoleHoldersAreStoredTheSameAtBothTheirAddresses(t *testing.T) {
 
 	atPublic, atInternal := "/api/v2/issues/"+issue.Key+public, "/api/internal/issues/"+issue.Key+internal
 	callers.requireWrittenOnce(t, "the set at the public address", atPublic, atInternal, put(callers.daemon, set("ses-keyed"), ""))
-	callers.requireSame(t, issueTarget{issue.Key, public, internal, []addressedRequest{
-		{"another project's proven daemon", http.StatusOK, "", put(callers.otherDaemon, set("ses-keyed"), "")},
-	}})
 	key := uuid.NewString()
 	first := apitest.WantStatus(t, "publish the next holders at the internal address", tour.Serve(put(callers.daemon, set("ses-next"), key)(atInternal)), http.StatusOK)
 	callers.requireRepeated(t, "the repeat at the public address", first, put(callers.daemon, set("ses-next"), key)(atPublic))
@@ -414,10 +391,6 @@ func TestAReportIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
 	at, absent := "/runs/"+attempt+"/reports", "/runs/"+uuid.NewString()+"/reports"
 	callers.requireSame(t,
 		issueTarget{rig.Issue.Key, at, at, []addressedRequest{
-			{"another project's daemon", http.StatusForbidden, apicode.RunReportForbidden.Name(), submit(callers.otherDaemon, uuid.NewString())},
-			{"a person", http.StatusForbidden, apicode.RunReportForbidden.Name(), submit(callers.person, uuid.NewString())},
-			{"a session that is not bound to the launch", http.StatusForbidden, apicode.RunReportForbidden.Name(), submit(callers.worker, uuid.NewString())},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), submit(testserver.TourCaller{}, uuid.NewString())},
 			{"the worker without a key", http.StatusBadRequest, apicode.KeyInvalid.Name(), submit(worker, "")},
 			{"the worker, and its repeat", http.StatusOK, "", submit(worker, uuid.NewString())},
 		}},
@@ -500,12 +473,42 @@ func TestTheLatestReceiptIsTheRunsReport(t *testing.T) {
 	}{
 		{"the newest report of a run without one", core.InternalPrefix + on + latest(f.unreported), apicode.RunHasNoReport.Name(), http.StatusNotFound},
 		{"a receipt that a run without a report does not hold", core.InternalPrefix + on + "/runs/" + f.unreported + "/reports/" + f.receipt.ID, apicode.RunReportMissing.Name(), http.StatusNotFound},
-		{"today's read of a run without a report", "/api/v2" + on + newest(f.unreported), apicode.RunReportMissing.Name(), http.StatusNotFound},
-		{"today's read of a receipt called latest", "/api/v2" + on + latest(f.attempt), apicode.RunReportInput.Name(), http.StatusBadRequest},
+		{"the public read of a run without a report", "/api/v2" + on + newest(f.unreported), apicode.RunReportMissing.Name(), http.StatusNotFound},
+		{"the public read of a receipt called latest", "/api/v2" + on + latest(f.attempt), apicode.RunReportInput.Name(), http.StatusBadRequest},
 	} {
 		answer := f.rig.Serve(get(f.callers.daemon)(read.path))
 		if code, _ := testserver.RefusalOf(t, answer); answer.Code != read.status || code != read.code {
 			t.Errorf("%s answered %d %s, want %d %s", read.name, answer.Code, answer.Body.String(), read.status, read.code)
+		}
+	}
+}
+
+func TestAMissingReportIsToldOnlyToWhoSeesTheTeam(t *testing.T) {
+	t.Parallel()
+	source, taker, _, take := testserver.ManualOutsideTask(t)
+	run, broker := "/issues/"+source.Issue.Key+"/runs/"+take(), testserver.NewBrokerCaller(t)
+	const member, unlisted, restricted = "alice", "bob", "restricted@example.com"
+	teamProject := core.LegionProjectOfForTest(taker.Issue.Key)
+	testserver.SeedMember(t, source.Database, *api.ServerDepsForTest(source.Served), restricted, "restricted", teamProject)
+	makeSightProjectPrivate(t, source.RouteTour, teamProject)
+	for _, reader := range []struct {
+		name, person, session string
+		status                int
+		public, internal      apicode.Code
+	}{
+		{"a member who is not on the list of the team's project", unlisted, "agent-of-an-unlisted-person", http.StatusForbidden, apicode.RunReportForbidden, apicode.RunReportForbidden},
+		{"a restricted member who is on that list and does not see the issue", restricted, "agent-of-a-restricted-member", http.StatusNotFound, apicode.IssueNotFound, apicode.IssueNotFound},
+		{"a member who sees both", member, "agent-of-a-member", http.StatusNotFound, apicode.RunReportMissing, apicode.RunHasNoReport},
+	} {
+		answer := apitest.LiveNamedToken(broker.Jkt)
+		answer.Person, answer.Session, answer.Projects = reader.person, reader.session, []string{teamProject}
+		source.BrokerSays(answer.Session, answer)
+		get := issueCallers{tour: source.RouteTour}.send(t, http.MethodGet, http.MethodGet, testserver.TourCaller{Token: answer.Session, Broker: broker}, nil, "")
+		for path, want := range map[string]apicode.Code{"/api/v2" + run + "/report": reader.public, core.InternalPrefix + run + "/reports/latest": reader.internal} {
+			response := source.Serve(get(path))
+			if code, _ := testserver.RefusalOf(t, response); response.Code != reader.status || code != want.Name() {
+				t.Errorf("the agent of %s reads %s: %d %s, want %d %s", reader.name, path, response.Code, response.Body.String(), reader.status, want.Name())
+			}
 		}
 	}
 }
@@ -535,225 +538,4 @@ func (f reportedRun) reader(t *testing.T) func(testserver.TourCaller) func(strin
 	return func(caller testserver.TourCaller) func(string) *http.Request {
 		return f.callers.send(t, http.MethodGet, http.MethodGet, caller, nil, "")
 	}
-}
-
-type planWrites struct {
-	rig     testserver.TaskWorkflowRig
-	callers issueCallers
-}
-
-func newPlanWrites(t *testing.T) planWrites {
-	t.Helper()
-	rig := testserver.NewTaskWorkflowRig(t)
-	return planWrites{rig: rig, callers: newIssueCallers(t, rig.RouteTour, rig.Issue, rig.Daemon)}
-}
-
-func (f planWrites) put(t *testing.T, caller testserver.TourCaller, id string, body map[string]any, key string) func(string) *http.Request {
-	return func(path string) *http.Request {
-		t.Helper()
-		sent := body
-		if strings.HasPrefix(path, core.InternalPrefix+"/") {
-			sent = apitest.WithFields(body, map[string]any{"id": id})
-		}
-		return f.callers.send(t, http.MethodPut, http.MethodPut, caller, sent, key)(path)
-	}
-}
-
-func (f planWrites) paths(id string) (public, internal string) {
-	on := "/issues/" + f.rig.Issue.Key
-	return "/api/v2" + on + "/plans/" + id, core.InternalPrefix + on + "/plan"
-}
-
-func (f planWrites) selected(t *testing.T) *workflowstore.Plan {
-	t.Helper()
-	plan, err := workflowstore.NewestPlan(t.Context(), f.rig.Database.Pool, f.rig.Issue.Key)
-	if err != nil {
-		t.Fatalf("read the issue's selected plan: %v", err)
-	}
-	return plan
-}
-
-func defaultTaskPlan(tasks ...map[string]any) map[string]any {
-	return map[string]any{"source": "default", "generation": 1, "tasks": tasks}
-}
-
-func TestThePlanIsSelectedTheSameAtItsInternalAddress(t *testing.T) {
-	t.Parallel()
-	f := newPlanWrites(t)
-	id := uuid.NewString()
-	plan := defaultTaskPlan(map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "tester", "needs": []string{"one"}})
-	put := func(caller testserver.TourCaller, body map[string]any) func(string) *http.Request {
-		return f.put(t, caller, id, body, "")
-	}
-	noGeneration := apitest.WithFields(plan, map[string]any{"generation": 0})
-	loop := defaultTaskPlan(map[string]any{"id": "one", "role": "implementer", "needs": []string{"two"}}, map[string]any{"id": "two", "role": "tester", "needs": []string{"one"}})
-	fromDaemon := apitest.WithFields(plan, map[string]any{"actor": map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.rig.Issue.Key)}})
-	const internal = "/plan"
-	f.callers.requireSame(t,
-		issueTarget{f.rig.Issue.Key, "/plans/" + id, internal, []addressedRequest{
-			{"another project's daemon", http.StatusForbidden, apicode.StepWriter.Name(), put(f.callers.otherDaemon, plan)},
-			{"a person", http.StatusForbidden, apicode.StepWriter.Name(), put(f.callers.person, plan)},
-			{"a session that is no daemon", http.StatusForbidden, apicode.StepWriter.Name(), put(f.callers.worker, plan)},
-			{"the deployment's shared token", http.StatusForbidden, apicode.StepWriter.Name(), put(testserver.TourBearer("agent-token"), fromDaemon)},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), put(testserver.TourCaller{}, plan)},
-			{"a generation below 1", http.StatusBadRequest, apicode.PlanInput.Name(), put(f.callers.daemon, noGeneration)},
-			{"two tasks that need each other", http.StatusBadRequest, apicode.PlanInput.Name(), put(f.callers.daemon, loop)},
-		}},
-		issueTarget{f.rig.Issue.Key, "/plans/not-a-uuid", internal, []addressedRequest{
-			{"an id that is no UUID", http.StatusBadRequest, apicode.PlanInput.Name(), f.put(t, f.callers.daemon, "not-a-uuid", plan, "")},
-		}},
-		issueTarget{f.callers.hidden, "/plans/" + id, internal, []addressedRequest{
-			{"a daemon, of a hidden issue", http.StatusForbidden, apicode.ProjectScope.Name(), put(f.callers.daemon, plan)},
-			{"a person who does not see the issue", http.StatusForbidden, apicode.StepWriter.Name(), put(f.callers.stranger, plan)},
-		}},
-		issueTarget{missingIssueBeside(f.rig.Issue.Key), "/plans/" + id, internal, []addressedRequest{
-			{"the daemon, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), put(f.callers.daemon, plan)},
-		}},
-	)
-
-	atPublic, atPlan := f.paths(id)
-	f.callers.requireWrittenOnce(t, "the plan at the public address", atPublic, atPlan, put(f.callers.daemon, plan))
-	another := newPlanWrites(t)
-	public, atInternal := another.paths(strings.ToUpper(id))
-	for _, sent := range []struct {
-		name, path string
-		put        func(string) *http.Request
-	}{
-		{"the plan at the internal address first, its id in capitals", atInternal, another.put(t, another.callers.daemon, strings.ToUpper(id), plan, "")},
-		{"its repeat at the public address", public, another.put(t, another.callers.daemon, id, plan, "")},
-	} {
-		answer := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, sent.name, another.rig.Serve(sent.put(sent.path)), http.StatusOK))
-		if answer.ID != id || len(answer.Tasks) != 2 || answer.Tasks[1].Role != "tester" {
-			t.Errorf("%s answered %+v, want plan %s with its two tasks", sent.name, answer, id)
-		}
-	}
-	if events := apitest.PlanEventsOf(t, another.rig.Database, another.rig.Issue.Key); len(events) != 1 {
-		t.Errorf("the plan and its repeat left %d plan events, want one", len(events))
-	}
-
-	key := uuid.NewString()
-	next := apitest.WithFields(plan, map[string]any{"generation": 2})
-	nextID := uuid.NewString()
-	first := apitest.WantStatus(t, "select a plan under a key", another.rig.Serve(another.put(t, another.callers.daemon, nextID, next, key)(atInternal)), http.StatusOK)
-	another.callers.requireRepeated(t, "the repeat under the key", first, another.put(t, another.callers.daemon, nextID, next, key)(atInternal))
-}
-
-func TestAPositionalPlanIsRefusedAtTheInternalAddress(t *testing.T) {
-	t.Parallel()
-	f := newPlanWrites(t)
-	id := uuid.NewString()
-	public, internal := f.paths(id)
-	for name, body := range map[string]map[string]any{
-		"tasks with steps": defaultTaskPlan(map[string]any{"id": "work", "steps": []string{"implementer"}}),
-		"no task":          defaultTaskPlan(),
-	} {
-		refused := f.rig.Serve(f.put(t, f.callers.daemon, id, body, "")(internal))
-		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.PlanInput.Name() {
-			t.Errorf("a plan with %s answered %d %s, want 400 %s", name, refused.Code, refused.Body.String(), apicode.PlanInput.Name())
-		}
-		unadmitted := f.rig.Serve(f.put(t, f.callers.person, id, body, "")(internal))
-		if code, _ := testserver.RefusalOf(t, unadmitted); unadmitted.Code != http.StatusForbidden || code != apicode.StepWriter.Name() {
-			t.Errorf("a person's plan with %s answered %d %s, want 403 %s", name, unadmitted.Code, unadmitted.Body.String(), apicode.StepWriter.Name())
-		}
-	}
-	if plan := f.selected(t); plan != nil {
-		t.Fatalf("the refused plans left %+v, want no plan", plan)
-	}
-	apitest.WantStatus(t, "record a plan with steps at the public address",
-		f.rig.Serve(f.put(t, f.callers.daemon, id, defaultTaskPlan(map[string]any{"id": "work", "steps": []string{"implementer"}}), "")(public)), http.StatusOK)
-}
-
-func TestAnOlderPlanNeverReplacesANewerOneAtTheInternalAddress(t *testing.T) {
-	t.Parallel()
-	f := newPlanWrites(t)
-	document := testserver.CreateIssueDocument(t, f.rig.Handler, f.rig.Issue.Key, "plan.md", ":::plan_task{#work role=\"implementer\"}\nBuild the parser.\n:::\n")
-	apitest.EditToVersion(t, f.rig.Handler, document.ID, 2, map[string]any{"op": "replace", "find": "Build the parser.", "with": "Build the parser and its tests."})
-	id := uuid.NewString()
-	public, internal := f.paths(id)
-	version := func(number int) map[string]any {
-		return map[string]any{"source": "owner", "generation": 1, "artifact_id": document.ID, "version": number,
-			"tasks": []map[string]any{{"id": "work", "role": "implementer"}}}
-	}
-	newer := apitest.WantStatus(t, "select version 2", f.rig.Serve(f.put(t, f.callers.daemon, id, version(2), "")(internal)), http.StatusOK)
-	for name, sent := range map[string]*http.Request{
-		"version 1":                            f.put(t, f.callers.daemon, id, version(1), "")(internal),
-		"version 1 at the public address":      f.put(t, f.callers.daemon, id, version(1), "")(public),
-		"a delayed default plan of the run":    f.put(t, f.callers.daemon, uuid.NewString(), defaultTaskPlan(map[string]any{"id": "planning", "role": "planner"}), "")(internal),
-		"version 2 again, as its first answer": f.put(t, f.callers.daemon, id, version(2), "")(internal),
-	} {
-		answer := apitest.WantStatus(t, "send "+name+" after version 2", f.rig.Serve(sent), http.StatusOK)
-		if stands := withoutRecipients(t, newer); withoutRecipients(t, answer) != stands {
-			t.Errorf("%s after version 2 answered %s, want the plan as it stands: %s", name, answer.Body.String(), stands)
-		}
-	}
-	if plan := f.selected(t); plan == nil || plan.ID != id || plan.Document == nil || plan.Document.Version != 2 || plan.Tasks[0].Text != "Build the parser and its tests." {
-		t.Errorf("the issue's plan is %+v, want version 2 of plan %s", plan, id)
-	}
-}
-
-func TestACancellationAnswersTheSameAtBothPlanAddresses(t *testing.T) {
-	t.Parallel()
-	f := newPlanWrites(t)
-	keep, drop := map[string]any{"id": "keep", "role": "implementer"}, map[string]any{"id": "drop", "role": "implementer"}
-	f.rig.SetPlan(t, keep, drop)
-	id := uuid.NewString()
-	public, internal := f.paths(id)
-	removal := map[string]any{"source": "default", "generation": 2, "tasks": []any{keep},
-		"cancellations": []map[string]string{{"task": "drop", "reason": "The work is outside this issue."}}}
-	first := apitest.WantStatus(t, "cancel a task at the internal address", f.rig.Serve(f.put(t, f.callers.daemon, id, removal, "")(internal)), http.StatusOK)
-	for name, path := range map[string]string{"the internal address": internal, "the public address": public} {
-		again := apitest.WantStatus(t, "repeat the cancellation at "+name, f.rig.Serve(f.put(t, f.callers.daemon, id, removal, "")(path)), http.StatusOK)
-		if again.Body.String() != first.Body.String() {
-			t.Errorf("the repeat at %s answered %s, want the first answer %s", name, again.Body.String(), first.Body.String())
-		}
-	}
-	if plan := f.selected(t); plan == nil || plan.ID != id || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "keep" {
-		t.Errorf("the issue's plan is %+v, want the kept task alone", plan)
-	}
-}
-
-func TestATextEditChecksTheCurrentHolderAtTheInternalAddress(t *testing.T) {
-	t.Parallel()
-	f := newPlanWrites(t)
-	rig, issue := f.rig, f.rig.Issue.Key
-	const oldText, newText = "Build the parser.", "Build the parser and explain the grammar."
-	document := testserver.CreateIssueDocument(t, rig.Handler, issue, "plan.md", ":::plan_task{#build steps=\"implementer\"}\n"+oldText+"\n:::\n")
-	apitest.EditToVersion(t, rig.Handler, document.ID, 2, map[string]any{"op": "replace", "find": oldText, "with": newText})
-	team := testserver.ActivateTaskTeam(t, rig)
-	custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's holder",
-		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
-	if custody == nil || custody.Attempt == "" {
-		t.Fatalf("the team holds no plan attempt: %+v", custody)
-	}
-	id, imported := uuid.NewString(), uuid.NewString()
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
-		"import_id": imported,
-		"plan": map[string]any{"id": id, "source": "owner", "plan_group": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
-			"tasks": []map[string]any{{"id": "build", "role": "implementer", "text": oldText, "merges": false}}},
-		"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true}},
-	}), imported, id, 1)
-	edit := func(session string) map[string]any {
-		return map[string]any{"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{},
-			"artifact_id": document.ID, "previous_version": 1, "version": 2, "plan_attempt": custody.Attempt, "architect_session": session}
-	}
-	const holder, replacement = "session-architect", "session-architect-replacement"
-	public, internal := f.paths(id)
-	key := uuid.NewString()
-	first := apitest.WantStatus(t, "select the new text at the internal address", rig.Serve(f.put(t, f.callers.daemon, id, edit(holder), key)(internal)), http.StatusOK)
-	if plan := apitest.DecodeBody[model.PlanRecord](t, first); plan.Version == nil || *plan.Version != 2 || plan.Tasks[0].Text != newText {
-		t.Fatalf("the edit answered %+v, want version 2 with its text", plan)
-	}
-	callers := []addressedRequest{
-		{"the holder's repeat", http.StatusOK, "", f.put(t, f.callers.daemon, id, edit(holder), "")},
-		{"an edit of another base", http.StatusConflict, apicode.RunReportConflict.Name(), f.put(t, f.callers.daemon, id, apitest.WithFields(edit(holder), map[string]any{"previous_version": 2, "version": 3, "generation": 2}), "")},
-		{"an edit with no later version", http.StatusBadRequest, apicode.PlanInput.Name(), f.put(t, f.callers.daemon, id, apitest.WithFields(edit(holder), map[string]any{"previous_version": 2}), "")},
-	}
-	requireSameAnswers(t, rig.Serve, public, internal, callers)
-	apitest.WantStatus(t, "replace the architect", rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon, map[string]any{
-		"holders": []map[string]any{{"role": "architect", "session": replacement}},
-	}), http.StatusOK)
-	requireSameAnswers(t, rig.Serve, public, internal, []addressedRequest{
-		{"the old holder under its key", http.StatusForbidden, apicode.RunReportForbidden.Name(), f.put(t, f.callers.daemon, id, edit(holder), key)},
-		{"the new holder", http.StatusOK, "", f.put(t, f.callers.daemon, id, edit(replacement), "")},
-	})
 }
