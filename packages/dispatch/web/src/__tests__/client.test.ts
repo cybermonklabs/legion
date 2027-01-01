@@ -1188,7 +1188,7 @@ test("a version download carries no deadline, and a file saved as JSON stays its
     const stub = heldFetch();
     const api = createApiClient(stub.fetch);
 
-    const download = api.getArtifactVersion("artifact-1", 1);
+    const download = api.getArtifactVersionBytes("artifact-1", 1);
     jest.advanceTimersByTime(10 * 60_000);
     expect(stub.requests[0]?.init?.signal).toBeUndefined();
     stub.answer(
@@ -1201,7 +1201,6 @@ test("a version download carries no deadline, and a file saved as JSON stays its
     );
 
     const file = await download;
-    if (isText(file)) throw new Error(`a file saved as JSON read as text: ${JSON.stringify(file)}`);
     expect(file).toMatchObject({ mime: "application/json", version: 1 });
     expect(await file.blob.text()).toBe(storedFile);
   });
@@ -2373,6 +2372,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.getArtifactWithVersions("artifact-1");
   await api.getArtifactText("artifact-1");
   await api.getArtifactVersion("artifact-1", 3);
+  await api.getArtifactVersionBytes("artifact-1", 3);
   await api.createArtifactVersion("artifact-1", { summary: "Save" }, keyed("write-9"));
   await api.listArtifactReviews("artifact-1");
   await api.createArtifactReview(
@@ -2430,7 +2430,8 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],
     ["GET", "/api/v1/artifacts/artifact-1/versions/3"],
-    ["POST", "/api/v1/artifacts/artifact-1/versions"],
+    ["GET", "/api/v2/artifacts/artifact-1/versions/3"],
+    ["POST", "/api/v2/artifacts/artifact-1/versions"],
     ["GET", "/api/v1/artifacts/artifact-1/reviews"],
     ["POST", "/api/v1/artifacts/artifact-1/versions/3/reviews"],
     ["GET", "/api/v1/me/state"],
