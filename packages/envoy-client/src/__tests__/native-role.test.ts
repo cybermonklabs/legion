@@ -907,6 +907,14 @@ describe("the lease, one rule at a time", () => {
     expect(rig.since()).toContain("told lost");
   });
 
+  test("section 2: a host that asks again for a role that another session has handed back hears again that it is pending", () => {
+    const holdsStill = { ...refused("s2"), holder: { ...holder("s2"), handed_back: true } };
+    const rig = new Rig().start().answer("claim", holdsStill);
+    expect(rig.since()).toContain("told pending");
+    rig.on({ kind: "want" }).wait(5 * SECOND);
+    expect(rig.answer("claim", holdsStill).since()).toContain("told pending");
+  });
+
   test("K4: a read from before a claim by force does not end that wish", () => {
     const rig = new Rig().holds().on({ kind: "beat" }).on({ kind: "take" });
     expect(rig.since()).toEqual(["read"]);

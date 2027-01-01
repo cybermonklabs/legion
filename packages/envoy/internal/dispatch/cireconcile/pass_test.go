@@ -1261,7 +1261,7 @@ func (h *harness) newIssue() string {
 }
 
 // attribute gives issue repository's pull request number: the row's issue_key, which is how a mark
-// of the pull request (check_states_owe_pull_request) reaches an issue. The write marks the issue
+// of the pull request (check_states_owe_ci_pull_request) reaches an issue. The write marks the issue
 // itself, so a test reads the marks made after it (lastMark).
 func (h *harness) attribute(repository string, number int64, issue string) {
 	h.t.Helper()
@@ -1811,6 +1811,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 	t.Run("an expired head whose rerun runs is written with no mark of the pass", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, verdictAppID)
+		h.clockAt(h.ciClock.Now())
 		h.besideAListenerThatMarksRecords()
 		pull := head(35)
 		h.listHeads(pull)
@@ -1829,6 +1830,15 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		h.requireMarks(mark, map[string]int{}, "a recovery that writes a record")
 		if row := h.ciRow(gitHubRepository, pull.number); !row.expiresWithin(55*time.Minute, 65*time.Minute) {
 			t.Fatalf("the recovered head is %+v, want the new record's expiry", row)
+		}
+
+		h.expireRecord(gitHubRepository, pull.number, pull.sha)
+		sent := h.github.count()
+
+		h.pass()
+
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+			t.Fatalf("the pass after the record expired again, inside the head's wait, read the head's check runs %d times, want once: the expiry ends the wait", len(asked))
 		}
 	})
 

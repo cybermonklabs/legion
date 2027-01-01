@@ -35,8 +35,8 @@ func StoppedBeforeItsPrompt(t *testing.T, orders Orders, id, actor string, block
 	return r.turn.id
 }
 
-func RunOn(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listener, clients net.Listener, now func() time.Time) error {
-	return run(ctx, settings, program, host, daemon, func(socket string) (net.Listener, error) {
+func RunOn(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, dispatch Dispatch, listener, clients net.Listener, now func() time.Time) error {
+	return run(ctx, settings, program, host, daemon, dispatch, func(socket string) (net.Listener, error) {
 		if socket == settings.Clients {
 			return clients, nil
 		}

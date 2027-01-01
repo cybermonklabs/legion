@@ -645,6 +645,16 @@ func (p *legionBoardPopulation) issueKeys() map[string]struct{} {
 	return keys
 }
 
+func (p *legionBoardPopulation) reportedTrees() map[string]struct{} {
+	trees := map[string]struct{}{}
+	for _, tree := range p.reported {
+		if tree != "" {
+			trees[tree] = struct{}{}
+		}
+	}
+	return trees
+}
+
 func (p *legionBoardPopulation) treeRoot(key string) string {
 	return legion.TreeRoot(key, p.treeNode)
 }

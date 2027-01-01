@@ -104,6 +104,52 @@ function answerLines(issue: string, node: ChangedNodeFields, address: string): s
   }
 }
 
+function markedBranch(node: ChangedNodeFields): string {
+  return `${node.fields?.of === "answer" ? "the answer to " : ""}${node.under ?? "?"}`;
+}
+
+function markHeadLine(actor: string, node: ChangedNodeFields, whose: string): string {
+  const mark = `mark ${node.address ?? "?"}`;
+  const branch = `the branch at ${markedBranch(node)}`;
+  const superseded = node.state_after === "settled";
+  if (node.state_before == null) {
+    return `${actor} marked ${branch} as superseded${superseded ? " and agreed to it" : ""}: the ${mark}.`;
+  }
+  switch (node.act) {
+    case "accepted":
+      return `${actor} agreed to ${whose} ${mark}: ${branch} is superseded.`;
+    case "proposed":
+      return `${actor} took back the agreement to ${whose} ${mark} on ${branch}.`;
+    case "rejected":
+    case "withdrawn":
+      return `${actor} ${ACT_VERBS[node.act]} ${whose} ${mark}: it does not supersede ${branch}.`;
+    default:
+      return `${actor} ${ACT_VERBS[node.act ?? ""] ?? "changed"} ${whose} ${mark}${superseded ? `: ${branch} is superseded` : ` on ${branch}`}.`;
+  }
+}
+
+function markLines(
+  issue: string,
+  actor: string,
+  node: ChangedNodeFields,
+  whose: string
+): readonly string[] {
+  const head = `On ${issue}, ${markHeadLine(actor, node, whose)}`;
+  const answer = `To answer, while that node is there: ${commandLine("dispatch_comment", { issue, under: node.under ?? "?", body: "..." })}`;
+  if (node.act === "rejected") return [head, answer];
+  if (node.state_after === "gone") return [head];
+  return [
+    head,
+    `The branch is that ${node.fields?.of === "answer" ? "answer" : "node"} with everything under it and the later posts that respond to it.`,
+    node.state_after === "settled"
+      ? "Its requirements and checks are out of the spec: build on what takes its place, not on the branch."
+      : "It is superseded now, unless a requirement stands in it: then the mark waits until a person agrees.",
+    node.state_before === "settled"
+      ? answer
+      : `To find what takes its place: ${commandLine("dispatch_read", { issue, view: "conversation" })}`,
+  ];
+}
+
 export function nodeChangeLines(
   issue: string,
   actor: string,
@@ -112,6 +158,7 @@ export function nodeChangeLines(
 ): readonly string[] {
   const address = node.address ?? "?";
   const whose = wroteIt(node, sessionID) ? "your" : "the";
+  if (node.kind === "supersession") return markLines(issue, actor, node, whose);
   const whole = ` (cut; the whole stands in ${commandLine("dispatch_read", { issue, view: "conversation" })})`;
   const lines = [
     `On ${issue}, ${headLine(actor, node, whose, address)}`,
@@ -124,5 +171,8 @@ export function nodeChangeLines(
 }
 
 export function nodeChangeHead(node: ChangedNodeFields): string {
+  if (node.kind === "supersession") {
+    return `${node.act ?? "changed"} supersession of ${markedBranch(node)}`;
+  }
   return `${node.act ?? "changed"} ${node.kind ?? "node"} ${node.address ?? "?"}`;
 }

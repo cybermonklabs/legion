@@ -1338,12 +1338,16 @@ test("an artifact reference finds its document by slug or by its current name, a
   expect(read("shot")).toEqual({ missing: true, title: undefined });
 });
 
-test("artifactAtAddress finds an artifact by slug first, then a document by its name, and nothing else", () => {
+test("artifactAtAddress finds an artifact by slug first, then a document by a name that it alone has, and nothing else", () => {
   const artifacts = [
     { id: "notes", kind: "doc", name: "launch-notes", slug: "notes-md" },
     { id: "shot", kind: "image", name: "shot", slug: "shot-png" },
     { id: "plan", kind: "doc", name: "notes-md", slug: "plan" },
+    { id: "log-1", kind: "doc", name: "log.md", slug: "log-md" },
+    { id: "log-2", kind: "doc", name: "log.md", slug: "log-md-2" },
   ];
+  expect(artifactAtAddress(artifacts, "log.md")).toBeUndefined();
+  expect(artifactAtAddress(artifacts, "log-md-2")?.id).toBe("log-2");
   expect(artifactAtAddress(artifacts, "notes-md")?.id).toBe("notes");
   expect(artifactAtAddress(artifacts, "launch-notes")?.id).toBe("notes");
   expect(artifactAtAddress(artifacts, "shot-png")?.id).toBe("shot");
