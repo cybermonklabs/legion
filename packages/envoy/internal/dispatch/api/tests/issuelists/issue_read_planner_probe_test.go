@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func probeIssuePlanning(t *testing.T, database *store.Store, ordinary http.Handler, target string, cut asof.Cut) {
@@ -346,4 +347,47 @@ func issueProbeQuery(t *testing.T, tx pgx.Tx, sql string, mode pgx.QueryExecMode
 		t.Fatal(err)
 	}
 	return encoded
+}
+
+func TestIssueReadPlannerWithPopulatedHistoryProbe(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateReferenceAPIProject(t, handler, "PLAN")
+	parent := apitest.CreateIssue(t, handler, map[string]any{"project": "PLAN", "title": "Planner probe parent"}, "alice").Key
+	add := func(start, n int) {
+		t.Helper()
+		for i := start; i < start+n; i++ {
+			title := fmt.Sprintf("Planner probe child %d", i)
+			apitest.CreateIssue(t, handler, map[string]any{"project": "PLAN", "parent": parent, "title": title}, "alice")
+			apitest.CreateIssueAsk(t, handler, parent, fmt.Sprintf("Question for child %d?", i))
+		}
+	}
+	const before, after = 24, 4
+	add(0, before)
+	var now time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	add(before, after)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze issues, issue_links, asks, events`); err != nil {
+		t.Fatal(err)
+	}
+	cut := asof.CutAt(now)
+	target := "/api/v1/issues/" + parent
+	past := testserver.WithAsOf(t, target, cut)
+	count := func(url string, want int) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, url, nil, "alice")
+		var got struct {
+			OpenAsks []json.RawMessage `json:"open_asks"`
+			Children []json.RawMessage `json:"children"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || response.Code != http.StatusOK || len(got.OpenAsks) != want || len(got.Children) != want {
+			t.Fatalf("GET %s: status=%d asks=%d children=%d want=%d each, err=%v", url, response.Code, len(got.OpenAsks), len(got.Children), want, err)
+		}
+		t.Logf("populated history GET %s: %d open asks and %d children", url, len(got.OpenAsks), len(got.Children))
+	}
+	count(target, before+after)
+	count(past, before)
+	probeIssuePlanning(t, database, handler, past, cut)
 }
