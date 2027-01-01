@@ -169,7 +169,7 @@ func (r *issueRig) intendTaskLaunch(ctx context.Context, t *testing.T, st *store
 		values ($1, 'LEGION', $1, 'Recover a launch a crash interrupted', 'testing', 1, 'in_progress', 'A', 1)`, issue); err != nil {
 		t.Fatal(err)
 	}
-	lifecycle, err := st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func (r *issueRig) intendTaskLaunch(ctx context.Context, t *testing.T, st *store
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := supervise.Claim{Token: token, Project: r.project, Tree: issue, TreeEpoch: lifecycle.Epoch, Issue: issue,
+	c := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue,
 		Role: claim.RoleTester, State: supervise.StateLaunching, Generation: 1, BootTokenHash: supervise.HashBootToken("boot-" + issue)}
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)

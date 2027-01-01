@@ -4,12 +4,11 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -52,7 +51,13 @@ func CheckStatesComputedHeadsForTest(v *checkStatesComputed) []headStates { retu
 
 var CheckStatesProductionForTest = CheckStatesProduction
 
-var CheckStatesSerialForTest = checkStatesSerial
+func CheckStatesSerialForTest(ctx context.Context, q core.Queryer, issue string) (int64, error) {
+	var serial int64
+	if err := q.QueryRow(ctx, `select coalesce((select serial from check_state_serials where issue_key = $1), 0)`, issue).Scan(&serial); err != nil {
+		return 0, fmt.Errorf("read the check states serial of %s: %w", issue, err)
+	}
+	return serial, nil
+}
 
 func CheckStatesSettledEventsForTest(v *checkStatesSettled) int { return v.events }
 
@@ -70,11 +75,15 @@ func CheckStatesSettlerHooksForTest(v *checkStatesSettler) *core.CheckStatesHook
 
 var CheckStatesSettlerPassForTest = (*checkStatesSettler).pass
 
-var CheckStatesSettlerPublishForTest = (*checkStatesSettler).publish
+var CheckStatesSettlerPublishForTest = func(c *checkStatesSettler, ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (checkStatesSettled, error) {
+	return c.publish(ctx, issue, 0, marks, failures, computed)
+}
 
 var CheckStatesSettlerSettleForTest = (*checkStatesSettler).settle
 
-var CheckStatesSettlerSettleRoundForTest = (*checkStatesSettler).settleRound
+var CheckStatesSettlerSettleRoundForTest = func(c *checkStatesSettler, ctx context.Context, issue string) (more bool, err error) {
+	return c.settleRound(ctx, issue, 0)
+}
 
 type DeploysResponseForTest = deploysResponse
 

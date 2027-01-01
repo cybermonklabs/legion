@@ -154,9 +154,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
-  What a start says to such a process that its task and its catch-up do not say goes as one stored message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it waits there until that session answered.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
+
+- What a start says to a process that takes tasks by command, and that its task and its catch-up do not say, goes as one message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it names only that start.
+  Its text is written once, when that session is ready to take it, in one transaction with the marks of the news in it: the start's own words if they still hold just before, and the news of the approved design that the agent is owed at that moment.
+  A try that failed sends the stored text again under the same key, and what the agent is owed after the write goes as a message of its own; the next such message of an agent is written only after the one before it has ended.
+  A message that a daemon before this rule stored has its text already and goes without that order.
+  News alone starts no such agent that a person stopped or whose launches ran out: it waits as a message for the agent's next session.
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
@@ -331,9 +336,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and nothing else; the daemon never installs it.
   Without a pane user, a pane reads every key the daemon reads.
 
-- The daemon shares repository visibility reads across its project: a role's leak guard asks the daemon's API with its launch's boot token and generation, and the daemon answers only for a repository it serves, since its App can see repositories a role's App cannot.
-  A public answer the daemon shares lasts one hour, and a private or internal one, in the daemon's keep or the guard's own, at most two minutes from the GitHub read.
-  The leak guard falls back to its own reads when the daemon gives no answer, and its fresh reads bypass both its own kept answers and the daemon's.
+- The leak guard runs the shared public leak check and keeps no visibility: the only visibility it reads is the one the shared check asks `legion gh` for, read fresh each time.
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
@@ -530,7 +533,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
 
-- A role's settings list (`PI_CONFIG_FILES`) is never empty, and neither is that of a check that reads the settings of the roles.
+- The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.
   Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.
   A role's list starts with the daemon's own file (`OMPWorkerSettingsYAML` in `internal/runtime/omp_worker_settings.go`), the controller's too, in both runtimes.
   The tmux boot gate and the image probe read the settings of the roles without that file, so where the operator names none their list is `:`, which names no file.
@@ -601,7 +604,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Removing a task from a plan does not remove its working copy.
   On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
-- A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/pod.md`).
+- A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), from the role's shim or, for an agent that the pod's launcher runs, from a command beside it (`internal/launcher/agentrun.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/pod.md`).
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   A pod's home goes with the pod; each role's `/tmp` and `/var/tmp` are on the pod's volume.
@@ -728,6 +731,20 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
 
+- An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
+  The round asks no agent anything and reads no workspace.
+  An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends; this is so for an agent that the launcher runs as for one that uses the plugin.
+  A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
+  An agent that the launcher runs also holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
+  The daemon keeps that owed end in its process.
+  After a restart, such an agent holds the pod as a turn does until its launcher says its state, and a report the launcher sends again with no final answer holds it until the end of its turn comes.
+  While the round is open, a task that its agent has not begun waits for the new pod, and the daemon binds no new task to a session in the round's pod.
+  A round that ends with no replacement wakes that task at once.
+
+- A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
+  A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
+  An admission policy keeps the daemon's evictions in its own project ([An eviction stays in its project](../../docs/kubernetes/rbac-the-go-daemon-needs.md#an-eviction-stays-in-its-project)).
+
 - Before an update round replaces a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID.
   Shutdown can report a turn's end before the runtime sees the pod displaced.
   That report leaves the current task for the session that resumes.
@@ -775,7 +792,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Such an App's tokens read `GET /apps/<slug>` once for each role, slug and App id while the daemon runs (`checkAppID`), not once for each token; each token still reads its own `viewer` login.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
-  A round its `replace_pod` opens reads no workspace, and nobody looks for unpushed work first: what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
+  A round its `replace_pod` opens waits for the same holds as any other round, and it reads no workspace: nobody looks for unpushed work first, so what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
   A replacement check that finds the project paused holds the round.
   The sweep reads the issue's claims again before it replaces the pod, and a pause that it finds then holds the round (`readReplacement` in `internal/daemon/podupdate.go`).
   A launch into the round's pod checks the pause as well, and a pause keeps the pod (`launchRoundPodEnds`).

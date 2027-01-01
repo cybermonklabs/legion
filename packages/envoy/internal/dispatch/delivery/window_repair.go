@@ -149,7 +149,7 @@ func (r *WindowReconcile) Sweep(ctx context.Context, complete bool) (bool, error
 		return true, nil
 	}
 	complete = complete || r.events == nil
-	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(store.WithBackgroundPass(ctx), mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()

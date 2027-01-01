@@ -37,6 +37,7 @@ go_test(
         "server_sets_test.go",
         "topology_test.go",
         "waiting_items_test.go",
+        "webhook_handled_test.go",
     ],
     deps = [
         ":topology",
@@ -46,6 +47,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],
 )

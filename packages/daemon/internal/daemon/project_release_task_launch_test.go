@@ -31,9 +31,9 @@ func TestAProjectReleaseCutsShortAClaimLaunchingIntoItsTask(t *testing.T) {
 	rig.startRelease("5s")
 	release, _ := rig.awaitReleaseFinished()
 
-	if line := releaseLine(t, release, issue.pod); line.Outcome != api.ReleaseDeletedUnread || line.Commits != nil ||
+	if line := releaseLine(t, release, issue.pod); line.Outcome != api.ReleaseDeleted || line.Commits != nil ||
 		line.Refusal != "" || len(line.Asked) != 0 {
-		t.Errorf("the line of the pod of %s is %s, want deleted_unread with no read and nobody asked: its role launcher never connected",
+		t.Errorf("the line of the pod of %s is %s, want deleted with no read and nobody asked: the release reads no workspace",
 			issue.name, lineJSON(line))
 	}
 	if line := releaseClaimLine(t, release, token); line.Session != before.Session || line.Ended != api.ReleasedClaimStopped || !line.BootStarts {

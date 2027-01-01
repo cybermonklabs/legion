@@ -30,10 +30,9 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.keepDecisionFrom(w, r, actor, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.keepDecisionFrom(w, r, actor, input)
+	}) {
 		return
 	}
 	s.keepDecisionFrom(w, r, actor, input)

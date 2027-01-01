@@ -188,7 +188,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: child.Key, Role: claim.RolePlanner,
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RolePlanner,
 				Generation: 1, State: supervise.StateQueued, Session: "ses-planner", SessionFile: "/legion/sessions/planner.jsonl"})
 			if err != nil {
 				t.Fatal(err)
@@ -219,8 +219,8 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 				t.Fatalf("the orphan's planner start: %v", err)
 			}
 			got := machine.Claim()
-			if got.Tree != child.Key || got.TreeEpoch != 1 || got.State != supervise.StateLaunching {
-				t.Fatalf("orphan's planner = tree %s epoch %d %s, want tree %s epoch 1 launching", got.Tree, got.TreeEpoch, got.State, child.Key)
+			if got.Tree != child.Key || got.OperatorTree || got.State != supervise.StateLaunching {
+				t.Fatalf("orphan's planner = tree %s (the operator's %t) %s, want the workflow's tree %s launching", got.Tree, got.OperatorTree, got.State, child.Key)
 			}
 			resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn")
 			if len(spawns) != 0 || len(resumes) != 1 || resumes[0].Spec.Tree != child.Key || resumes[0].Spec.ResumeSessionFile != "/legion/sessions/planner.jsonl" {

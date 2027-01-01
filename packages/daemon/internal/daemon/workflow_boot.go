@@ -155,19 +155,21 @@ const replayAcquire = 30 * time.Second
 const taskCustodyTerminalLine = "legion daemon leaves the terminal facts of claims in task custody to their task observation"
 
 func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
-	var terminal []supervise.Claim
+	var terminal, owed []supervise.Claim
+	var ids []string
 	for _, c := range claims {
-		if (c.State != supervise.StateReady && !supervise.IsGone(c.State)) || c.Role == claim.RoleController {
-			continue
+		switch {
+		case stopsChildArchitect(c):
+			// The task observation tells nobody of a stopped architect, so its fact is owed in task custody too.
+			owed, ids = append(owed, c), append(ids, terminalEventID(c, architectStopped))
+		case (c.State == supervise.StateReady || supervise.IsGone(c.State)) && c.Role != claim.RoleController:
+			terminal = append(terminal, c)
 		}
-		terminal = append(terminal, c)
 	}
 	custody, err := w.terminalCustody(ctx, terminal, budget)
 	if err != nil {
 		return fmt.Errorf("read the task custody of the stored claims' terminal facts: %w", err)
 	}
-	var owed []supervise.Claim
-	var ids []string
 	var observed int
 	for _, c := range terminal {
 		if custody[c.Token] {
@@ -199,18 +201,22 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(owed))
 	}
 	for _, c := range unapplied {
-		if w.heldBack(terminalFact(c, c.State)) {
+		state := c.State
+		if stopsChildArchitect(c) {
+			state = architectStopped
+		}
+		if w.heldBack(terminalFact(c, state)) {
 			continue
 		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
-		err := w.applyTerminal(fact, c, c.State)
+		err := w.applyTerminal(fact, c, state)
 		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
 		if ends {
 			return err
 		}
 		if err != nil {
-			w.terminalUnapplied(ctx, c, c.State, err)
+			w.terminalUnapplied(ctx, c, state, err)
 		}
 	}
 	return nil

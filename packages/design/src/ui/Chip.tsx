@@ -1,5 +1,12 @@
 import type { ComponentPropsWithRef } from "react";
-import { BAR_FACE, type BarSize, CHOSEN_EDGE, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import {
+  APP_FLOOR_OFF,
+  BAR_FACE,
+  type BarSize,
+  CHOSEN_EDGE,
+  CONTROL_FACE,
+  CONTROL_TARGET,
+} from "./control-size";
 import { Icon } from "./Icon";
 import type { MarkedValue } from "./marked-value";
 import { usePaletteMark } from "./PaletteScope";
@@ -28,25 +35,29 @@ const PAGE_STATED: Readonly<Record<StatedTone, string>> = {
   waiting: "border-warning-line bg-attention-tint text-attention-text",
 };
 
-const SHAPE = "inline-flex max-w-full items-center gap-1 rounded-full border";
+const SHAPE = "inline-flex max-w-full items-center justify-center gap-1 rounded-full border";
 const ONE_LINE = "shrink-0 whitespace-nowrap";
 const WRAPPED = "min-h-9 min-w-0 py-1 text-left wrap-anywhere md:min-h-7";
+const CHOICE_WORDS = "px-3 text-sm";
+const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 
 interface Look {
   readonly selected: boolean | undefined;
   readonly size: BarSize | "page";
+  readonly smallOnPhone?: boolean;
   readonly tone: StatedTone;
   readonly wrap: boolean;
 }
 
-function lookOf({ selected, size, tone, wrap }: Look): string {
+function lookOf({ selected, size, smallOnPhone = false, tone, wrap }: Look): string {
   const edge = selected ? CHOSEN_EDGE : "";
   if (size !== "page") {
     return `${ONE_LINE} ${BAR_FACE[size]} text-xs font-medium ${edge} ${selected ? SELECTED[tone] : RESTING}`;
   }
   const face = wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`;
   if (selected === undefined) return `${face} px-2 text-xs font-medium ${PAGE_STATED[tone]}`;
-  return `${face} px-3 text-sm font-semibold ${edge} ${selected ? PAGE_SELECTED : PAGE_RESTING}`;
+  const words = smallOnPhone ? SMALL_ON_PHONE : CHOICE_WORDS;
+  return `${face} ${APP_FLOOR_OFF} ${words} font-semibold ${edge} ${selected ? PAGE_SELECTED : PAGE_RESTING}`;
 }
 
 interface WordsProps {
@@ -107,6 +118,7 @@ export type ChipProps = Omit<
         readonly removable?: boolean;
         readonly selected?: boolean;
         readonly size?: BarSize;
+        readonly smallOnPhone?: never;
         readonly tone?: ChipTone;
         readonly value?: never;
         readonly wrap?: never;
@@ -115,6 +127,7 @@ export type ChipProps = Omit<
         readonly removable?: never;
         readonly selected: boolean;
         readonly size: "page";
+        readonly smallOnPhone?: boolean;
         readonly tone?: never;
         readonly value?: MarkedValue | undefined;
         readonly wrap?: never;
@@ -122,6 +135,7 @@ export type ChipProps = Omit<
     | ({
         readonly selected?: never;
         readonly size: "page";
+        readonly smallOnPhone?: never;
         readonly tone?: StatedTone;
         readonly wrap?: boolean;
       } & (
@@ -138,6 +152,7 @@ export function Chip({
   removable = false,
   selected,
   size = "comfortable",
+  smallOnPhone = false,
   title,
   tone = "neutral",
   value,
@@ -154,7 +169,7 @@ export function Chip({
       aria-description={press ?? props["aria-description"]}
       aria-disabled={held}
       aria-pressed={selected}
-      className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] ${SHAPE} cursor-pointer not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, tone, wrap })}`}
+      className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] ${SHAPE} cursor-pointer not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, smallOnPhone, tone, wrap })}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}
       onKeyDown={pressOnce(onKeyDown)}

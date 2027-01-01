@@ -192,26 +192,33 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 	if err != nil || repository == "" {
 		return err
 	}
+	write.readGitHub = true
+	type defaultHeadOf struct{ repository string }
+	write.defaultHead, err = core.FirstAnswer(ctx, defaultHeadOf{repository}, func() (taskLaunchHead, error) {
+		return s.readTaskLaunchHead(ctx, repository)
+	})
+	return err
+}
+
+func (s *Server) readTaskLaunchHead(ctx context.Context, repository string) (taskLaunchHead, error) {
 	owner, name, err := refs.SplitGitHubRepo(repository)
 	if err != nil {
-		return core.Errorf(apicode.RunReportInput, "the placement repository must name a GitHub repository")
+		return taskLaunchHead{}, core.Errorf(apicode.RunReportInput, "the placement repository must name a GitHub repository")
 	}
 	client := s.Deps.GitHub
-	write.readGitHub = true
 	token, err := client.RepositoryToken(ctx, owner, name)
 	if err != nil {
-		return core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
+		return taskLaunchHead{}, core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
 	}
 	repo, err := client.Repository(ctx, token, owner, name)
 	if err != nil {
-		return core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
+		return taskLaunchHead{}, core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
 	}
 	revision, err := client.Branch(ctx, token, owner, name, repo.DefaultBranch)
 	if err != nil {
-		return core.Errorf(apicode.RunReportInput, "cannot read the head of %s's default branch", repository)
+		return taskLaunchHead{}, core.Errorf(apicode.RunReportInput, "cannot read the head of %s's default branch", repository)
 	}
-	write.defaultHead = taskLaunchHead{repository: repository, repositoryID: repo.ID, revision: revision}
-	return nil
+	return taskLaunchHead{repository: repository, repositoryID: repo.ID, revision: revision}, nil
 }
 
 func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) *report.ResultPullRequest {
@@ -432,7 +439,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
-	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.reviewComparison, write.reviewComparisonSupported)
+	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
 	}

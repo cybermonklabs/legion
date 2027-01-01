@@ -419,7 +419,7 @@ type Client struct {
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
 	sessionConsumers            atomic.Pointer[SessionConsumers]
-	deleteFinished              atomic.Pointer[func(sessionID string)]
+	deleteFinished              atomic.Pointer[func(sessionID string, owed uint64)]
 	closeSettleBound            time.Duration
 	keptSearch                  chan struct{}
 	mu                          sync.Mutex
@@ -2350,9 +2350,15 @@ const (
 	maxBytesExceeded    = "maximum bytes exceeded"
 )
 
-func streamFull(err error) error {
+// IsStreamFull reports whether JetStream refused a write because the stream reached its byte limit.
+func IsStreamFull(err error) bool {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded {
+	return errors.Is(err, ErrStreamFull) ||
+		errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded
+}
+
+func streamFull(err error) error {
+	if IsStreamFull(err) && !errors.Is(err, ErrStreamFull) {
 		return fmt.Errorf("%w: %w", ErrStreamFull, err)
 	}
 	return err
@@ -2949,7 +2955,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	defer stopHearing()
 	for {
 		response, err := f.replies.NextMsgWithContext(replyCtx)
-		if err != nil {
+		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
 			if refused := refusalThatEnded(replyCtx); refused != nil {
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, refused)
 			}

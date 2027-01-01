@@ -60,7 +60,7 @@ func write(store, out string, sets []string) error {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		editedVersions := map[int]bool{}
+		var editedVersions []int
 		for _, name := range strings.Split(set, ",") {
 			index := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Name == name })
 			if index < 0 {
@@ -69,13 +69,11 @@ func write(store, out string, sets []string) error {
 			if err := os.WriteFile(filepath.Join(dir, name), edited(migrations[index]), 0o644); err != nil {
 				return err
 			}
-			editedVersions[migrations[index].Version] = true
+			editedVersions = append(editedVersions, migrations[index].Version)
 		}
 		var leftOut strings.Builder
-		for _, m := range migrations {
-			if m.Baseline != nil && slices.ContainsFunc(m.Baseline.Covers, func(covered pgmigrate.Covered) bool { return editedVersions[covered.Version] }) {
-				leftOut.WriteString(m.Name + "\n")
-			}
+		for _, name := range pgmigrate.BaselinesCovering(migrations, editedVersions...) {
+			leftOut.WriteString(name + "\n")
 		}
 		if err := os.WriteFile(dir+".left-out", []byte(leftOut.String()), 0o644); err != nil {
 			return err

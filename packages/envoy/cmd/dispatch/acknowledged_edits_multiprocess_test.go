@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -47,14 +48,25 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled(t *testing.T) {
 	})
 }
 
+// The test holds doc_updates for longer than a room waits for its store, and on a slow machine for
+// longer than the role's statement_timeout. A settlement that took the document before the held append
+// would keep that append from the lock. So startPairWithAHeldStore lets none of the three come due.
 func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	t.Parallel()
-	run := newAcknowledgedEditsRun(t, 2)
+	dispatchSlots.reserve(t, 2)
+	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t))
 	run.sendWhileTheAgentWrites(t)
-	waitForSettlementOwed(t, run.pair.database, run.artifactID, false)
 	gate := holdDocUpdates(t, run.pair)
-	burst := run.sendUnansweredBurst(t)
+	held := []*keptEdit{run.browser.send(t, run.ledger.marker(browserWriter))}
 	roomAppendsWaitingOnTheLock(t, run.pair)
+	behind := run.sendUnansweredBurst(t)
+	held = append(held, behind[:]...)
+	beforeStop := len(run.pair.a.Output.String())
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("A's output from its stop:\n%s", run.pair.a.Output.String()[beforeStop:])
+		}
+	})
 	run.pair.a.Terminate(t)
 	run.browser.awaitEnd(t)
 	run.awaitExitHeldByTheAppends(t)
@@ -64,7 +76,7 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	}
 	run.pair.a.WaitExit(t, "SIGTERM")
 	stored := countMarkers(storedText(t, run.pair, run.artifactID))
-	for _, edit := range burst {
+	for _, edit := range held {
 		if stored[edit.marker] != 1 {
 			t.Errorf("the release stored the held edit %s %d times before the browser reconnected, want once", edit.marker, stored[edit.marker])
 		}
@@ -74,7 +86,7 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 
 func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
 	t.Helper()
-	reading := testwait.ReadingContext(t)
+	reading, health := testwait.ReadingContext(t), sessionName(t, run.pair.a, "dispatch-health")
 	var probes []time.Time
 	testwait.Until(t, "A, which has shut its documents down, to probe Postgres two more times as it waits for the connections in use", func() ([]time.Time, bool) {
 		select {
@@ -85,7 +97,7 @@ func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
 		var probed time.Time
 		if err := run.pair.database.Pool.QueryRow(reading, `
 			select coalesce(max(query_start), 'epoch') from pg_stat_activity
-			where datname = current_database() and split_part(application_name, ' ', 1) = 'dispatch-health'`).Scan(&probed); err != nil {
+			where datname = current_database() and application_name = $1`, health).Scan(&probed); err != nil {
 			t.Fatalf("read when a process last probed Postgres: %v", err)
 		}
 		if len(probes) == 0 || probed.After(probes[len(probes)-1]) {
@@ -109,7 +121,8 @@ type roomStop struct {
 
 func runAcknowledgedEdits(t *testing.T, stop roomStop) *acknowledgedEditsRun {
 	t.Helper()
-	run := newAcknowledgedEditsRun(t, 3)
+	dispatchSlots.reserve(t, 3)
+	run := newAcknowledgedEditsRun(t, startPair(t, nil))
 	run.sendWhileTheAgentWrites(t)
 	run.pair.a.holdPersistence(t, run.artifactID, stop.hold)
 	run.sendUnansweredBurst(t)
@@ -128,10 +141,8 @@ func (run *acknowledgedEditsRun) sendUnansweredBurst(t *testing.T) [burstEdits]*
 	return edits
 }
 
-func newAcknowledgedEditsRun(t *testing.T, slots int) *acknowledgedEditsRun {
+func newAcknowledgedEditsRun(t *testing.T, pair *dispatchPair) *acknowledgedEditsRun {
 	t.Helper()
-	dispatchSlots.reserve(t, slots)
-	pair := startPair(t, nil)
 	project := uniqueProjectKey(t, "ACK")
 	pair.a.createProject(t, project, "Acknowledged edits")
 	_, artifactID := pair.a.createIssueIn(t, project, "Every acknowledged edit is stored once", "Acknowledged edits.")
@@ -246,12 +257,12 @@ func (run *acknowledgedEditsRun) requireEveryAcknowledgedEditStoredOnce(t *testi
 
 func killWithAnAppendHeld(t *testing.T) {
 	t.Helper()
-	run := newAcknowledgedEditsRun(t, 2)
+	dispatchSlots.reserve(t, 2)
+	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t))
 	first := run.browser.send(t, run.ledger.marker(browserWriter))
 	if state := run.browser.answer(t, first); state != editAcknowledged {
 		t.Fatalf("the browser's first edit %s is %s, want acknowledged:\n%s", first.marker, state, run.pair.a.Output.String())
 	}
-	waitForSettlementOwed(t, run.pair.database, run.artifactID, false)
 	gate := holdDocUpdates(t, run.pair)
 	held := run.browser.send(t, run.ledger.marker(browserWriter))
 	waiting := roomAppendsWaitingOnTheLock(t, run.pair)
@@ -287,14 +298,13 @@ func startReplacement(t *testing.T, pair *dispatchPair) *dispatchProcess {
 func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
+	pair := startPairWithAHeldStore(t)
 	project := uniqueProjectKey(t, "HELD")
 	pair.a.createProject(t, project, "Held edits")
 	_, artifactID := pair.a.createIssueIn(t, project, "A browser's edit is answered once stored", "Held edits.")
 	ledger := newMarkerLedger()
 	browser := openStatusPeer(t, pair.a, dispatchTestLogin, artifactID)
 	other := pair.a.openEditorAs(t, "bob", artifactID, "Held edits.\n")
-	waitForSettlementOwed(t, pair.database, artifactID, false)
 
 	gate := holdDocUpdates(t, pair)
 	held := browser.send(t, ledger.marker(browserWriter))
@@ -621,6 +631,18 @@ func roomAppendsWaitingOnTheLock(t *testing.T, pair *dispatchPair) []int32 {
 		}
 		return pids, len(pids) > 0
 	})
+}
+
+func startPairWithAHeldStore(t *testing.T) *dispatchPair {
+	t.Helper()
+	pair := newPair(t)
+	storetest.SetRoleDefault(t, pair.database, testwait.UntilGiveUp(t))
+	pair.start(t, map[string]string{
+		"DISPATCH_TEST_SETTLE_DELAY":             time.Hour.String(),
+		"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
+		"DISPATCH_TEST_STORE_DELIVERY_LIMIT":     testwait.UntilGiveUp(t).String(),
+	})
+	return pair
 }
 
 func holdDocUpdates(t *testing.T, pair *dispatchPair) pgx.Tx {

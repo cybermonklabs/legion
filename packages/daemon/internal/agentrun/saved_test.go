@@ -346,6 +346,38 @@ func TestReportWithoutAnAnswerComesAgain(t *testing.T) {
 	})
 }
 
+// A daemon that restarts has no record of an end that the launcher holds back, and the pod holds the
+// report of that end on its disk. The state says that the launcher holds such an end until the daemon
+// has it.
+func TestTheStateSaysThatTheLauncherHoldsAnEndUntilTheDaemonHasIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			r.save(report())
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		if got := r.daemon.last(); got.Conversation == "" || got.EndsUnsent {
+			t.Fatalf("the state of a run that ended no turn is %+v, want the conversation and no end held", got)
+		}
+		r.daemon.dispatchAway(true)
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour)
+		wantReasons(t, r)
+		if got := r.daemon.last(); got.Turn != "" || !got.EndsUnsent {
+			t.Fatalf("the state after a turn whose report has no answer is %+v, want no turn and an end held", got)
+		}
+		r.daemon.dispatchAway(false)
+		pass(5 * time.Minute)
+		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		if got := r.daemon.last(); got.Turn != "" || got.EndsUnsent {
+			t.Fatalf("the state after the daemon took the end is %+v, want no turn and no end held", got)
+		}
+	})
+}
+
 func TestCorrectionAndOriginalHaveSeparateAnswersForOneLaunch(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -947,20 +979,31 @@ func TestUnreadableReportHoldsTheTaskBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				r := start(t)
-				r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
-				repair := spoil(t, r, r.save(report()))
-				var first any
-				r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome {
-					first = r.startTask()
+				r := newRig(t)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						turn.Until(finish)
+					}
 					return agentruntest.Outcome{}
-				})
-				if answer, waits := first.(launcherwire.MustWait); !waits || answer.Reason == "" || r.daemon.asked != 0 {
+				}
+				r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
+				r.daemon.dispatchAway(true)
+				r.launch()
+				answer := r.turn("m1", "Do it.").next()
+				if _, started := answer.(launcherwire.TurnStarted); !started {
+					t.Fatalf("the work turn did not start: %+v", answer)
+				}
+				repair := spoil(t, r, r.save(report()))
+				r.daemon.dispatchAway(false)
+				if answer, waits := r.startTask().(launcherwire.MustWait); !waits || answer.Reason == "" || r.daemon.asked != 0 {
 					t.Fatalf("the agent may start its finished work again: a saved report could not be read, and the runner took that as no report (the daemon was asked %d times)", r.daemon.asked)
 				}
 				if err := repair(); err != nil {
 					t.Fatal(err)
 				}
+				close(finish)
 				pass(time.Minute)
 				if _, may := r.startTask().(launcherwire.MayStart); !may {
 					t.Fatal("the agent may not start after its report has an answer, or after it heard that nobody can read the report")

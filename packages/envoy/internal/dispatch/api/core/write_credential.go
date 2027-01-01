@@ -31,6 +31,11 @@ func (e *WriteCredentialRefusal) Error() string { return e.Err.Error() }
 
 func (e *WriteCredentialRefusal) Unwrap() error { return e.Err }
 
+// EndsWrite keeps docs.UnderTransactionSchema from running the write again after an install of the
+// block schema. The refusal has already dropped the answer that the write's idempotency key would
+// keep, so a second run that stored the write would leave the key without one.
+func (e *WriteCredentialRefusal) EndsWrite() bool { return true }
+
 func WriteCredentialOf(ctx context.Context) *WriteCredential {
 	held, _ := ctx.Value(WriteCredentialKey{}).(*WriteCredential)
 	return held

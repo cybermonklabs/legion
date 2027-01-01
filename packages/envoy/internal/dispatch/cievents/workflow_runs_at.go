@@ -112,8 +112,8 @@ const workflowRunsAtOwed = `select
 //     deliveries, its last 200 read, its first store, its jobs' deliveries) is newer than 30
 //     minutes by the database's clock (stale_unfinished).
 //
-// Its statements share one snapshot, as ReadHeads' do: its own where q is a store.Pool,
-// and otherwise the caller's transaction, which must be REPEATABLE READ or SERIALIZABLE.
+// Its statements share one snapshot, as ReadHeads' do: its own where q is a store.Pool, and
+// otherwise the caller's transaction, which must be REPEATABLE READ or SERIALIZABLE.
 func WorkflowRunsAt(ctx context.Context, q store.Queryer, repo, sha, path, event string) (StoredRuns, error) {
 	pool, opens := q.(snapshots)
 	if !opens {

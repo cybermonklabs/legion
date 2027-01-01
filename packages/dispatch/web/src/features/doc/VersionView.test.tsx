@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -96,7 +96,7 @@ function renderVersionView({
       queryClient.setQueryData<AuthenticatedUser>(["whoami"], user);
     });
   };
-  return { ...runtime, rerender, setWhoAmI, view };
+  return { ...runtime, queryClient, rerender, setWhoAmI, view };
 }
 
 test("VersionView keeps its editor when the parent renders again with an equal highlight, and builds a new one for another comment", async () => {
@@ -247,6 +247,31 @@ test("VersionView reveals the editor's root once the past version is drawn", asy
     view.unmount();
   }
 });
+
+for (const { error, refused } of [
+  { error: new ApiError(403, { error: "You no longer see this document." }), refused: true },
+  { error: new ApiError(503, { error: "Dispatch could not read the version." }), refused: false },
+]) {
+  test(`VersionView ${refused ? "draws the refusal in place of the version when Dispatch refuses" : "keeps the version drawn when Dispatch fails"} a later read of it`, async () => {
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(error);
+    const { editors, queryClient, view } = renderVersionView({
+      highlight: undefined,
+      markdown: "Read the past specification",
+    });
+    const key = ["artifact", "artifact-1", "version", 1];
+    try {
+      await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
+      await act(() => queryClient.refetchQueries({ exact: true, queryKey: key }));
+      expect(getArtifactVersion).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryState(key)?.status).toBe("error");
+      expect(view.queryByLabelText("Document version 1") === null).toBe(refused);
+      expect(view.queryByText("Could not load this document version.") === null).toBe(!refused);
+    } finally {
+      view.unmount();
+      getArtifactVersion.mockRestore();
+    }
+  });
+}
 
 test("VersionView renders a typed callout with the manifest the page was built with", async () => {
   const markdown = ':::callout{#callout-1 kind="warning" title="Read this"}\nBody text.\n:::\n';

@@ -1,9 +1,9 @@
 # Fan-out pace harness
 
-The harness runs one fan-out replica that owns all eight slices against three `nats-server` processes, and gives it the mail of 23 December 2026.
+The harness runs one fan-out replica that owns all eight slices against three `nats-server` processes, and gives it mail.
 It has two forms, which use the same program (`cmd/pace`), servers' part, loader and judge.
-`pace:pace_test` is a smoke on one machine with Docker: it plays the day's first minute against a replica in a container with 2 CPUs and 8 GiB, and asks that every copy is stored once.
-`pace run` plays and judges the measured loads below, on one machine or on [several](#on-several-machines).
+`pace:pace_test` is a smoke on one machine with Docker: it plays one minute of made-up mail against a replica in a container with 2 CPUs and 8 GiB, with each server in a container of its own, and asks that every copy is stored once.
+`pace run` plays and judges the measured loads below, which are mail of 23 December 2026, on one machine or on [several](#on-several-machines).
 It takes `-job-ends=<time>`, the earliest time at which its Job may be ended. No load starts that could last longer than that.
 Its `-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play`, which is never a pass, and its summary and `result.json` hold no time of a copy.
 
@@ -99,7 +99,7 @@ A quiet copy that got no answer counts with the time until the replica's end.
 The test writes `record.json.gz` to its outputs before it judges: the settings and every raw time.
 In it, `reads`, `log_times`, `stopped_at` and each `at` of a slice or a write are nanoseconds after the replica's `started`, `Sent` is nanoseconds after the load's `Began`, and `known` is nanoseconds since 1970.
 `pace judge -record <record> -replay <staged day> -out <directory>` judges such a record again by the rules of its own build.
-Give it the staged day that `pace stage` of the same build makes. It does not compare that day with the one that the run played, whose sha256 `summary.txt` and `result.json` name.
+Give it the staged day that `pace stage` of the same build makes, or for a record of `pace:pace_test` the `made-day.zst` beside it. It does not compare that day with the one that the run played, whose sha256 `summary.txt` and `result.json` name.
 The outputs also hold `summary.txt`, `result.json`, and two tables of times:
 
 - `copies.tsv.gz` has a line for each copy. It says when the log stored its message (`message_stored_ns`), and when fan-out sent the copy (`sent_ns`), the mailbox stored it (`copy_stored_ns`) and fan-out had the answer (`answered_ns`). `quiet` says whether the session had rested, and `ready_ns` when the loader was ready to send the message. On several machines `ready_ns` can lie after `message_stored_ns` by at most `D`, since two clocks give them.
@@ -116,7 +116,7 @@ Two members that dial each other at once can each drop the other's route as a se
 A measured run also refuses servers whose leaders do not wait 10 ms between two entries of a stream's Raft log: without the wait a write costs less than in production.
 
 Each server is started by a `Member` (`member.go`), which the rig asks over HTTP: to start and stop the server, for its log, its CPU and its clock, and to watch and time its disk.
-The rig starts three of them in its own process, or takes those that `pace server` runs elsewhere.
+The rig starts three of them in its own process, or takes those that `pace server` runs elsewhere, as `pace:pace_test` does in its containers.
 
 - Each start makes a new directory, and a member refuses one that is there already. So the servers of each run have empty stores.
 - A member answers only a caller that knows its word. The word comes in the environment, so that no record and no list of arguments shows it.

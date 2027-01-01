@@ -68,6 +68,7 @@ func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDep
 		return
 	}
 	names := m.failed.take(sessionConsumerSweepCap)
+	defer m.looks.keepThroughDelete(names...)()
 	for i, sessionID := range names {
 		if ctx.Err() != nil || m.tryDelete(ctx, d, sessionID, nil) == consumerNotTried {
 			for _, left := range names[i:] {
@@ -214,6 +215,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
 	}
+	defer m.looks.keepThroughDelete(sessionID)()
 	unlock := m.locks.lock(sessionID)
 	defer func() { unlock() }()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
@@ -249,7 +251,11 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 			m.failed.keep(sessionID)
 			return consumerUnread
 		}
+		if m.looks.remembers(sessionID) {
+			listed = nil
+		}
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		m.looks.look(sessionID, consumerLook{by: lookDelete, steps: deleted.Steps})
 		m.settleLateAnswers(locked, sessionID, evidence)
 		if deleted.Deleted {
 			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
@@ -278,6 +284,9 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		for {
 			repair := m.repairRegistered(locked, d, sessionID, repairFloor{seq: deleted.Floor, created: deleted.CreatedAt}, repairAfterDelete)
 			created = created || repair.created
+			if repair.gone {
+				m.looks.forget(sessionID)
+			}
 			if !m.relockAfterReconnect(ctx, sessionID, &unlock, repair.lost) {
 				break
 			}
@@ -310,7 +319,8 @@ func newFinishedDeletes(ctx context.Context, m *sessionDelivery, sessions *sessi
 	return &finishedDeletes{ctx: ctx, delivery: m, sessions: sessions}
 }
 
-func (f *finishedDeletes) finished(sessionID string) {
+func (f *finishedDeletes) finished(sessionID string, owed uint64) {
+	f.delivery.outcomes.expired(sessionID, expirySessionGone, owed)
 	f.running.Add(1)
 	go func() {
 		defer f.running.Done()
