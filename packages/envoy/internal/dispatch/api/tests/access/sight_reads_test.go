@@ -167,6 +167,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 				// The readers ask side by side at one made-up name, and a read of one of them can give that
 				// name a record while another's is answered. So where the answers differ, both are asked again, alone.
 				if here.Code != there.Code || w.judge.bare(here) != w.judge.bare(there) {
+					w.t.Logf("%s as %s answers otherwise than at a made-up name, so both are asked again alone: %.300q and %.300q", one.call.Target, reader.who, w.judge.bare(here), w.judge.bare(there))
 					w.f.NextNobody()
 					here, there = w.read(reader, route, one.call, one.headers), w.read(reader.atNobodys(), route, w.f.NobodysCall(one.call), one.headers)
 				}
