@@ -133,3 +133,67 @@ func TestARootArchitectsFailureAfterReadyCountsUnlessItsRunStayedUpForTheWindow(
 		})
 	}
 }
+
+// A claim's death after ready counts toward its launch failure limit, since ready keeps the count, unless the run
+// it died in stayed up for launchFailureWindow. With a limit of three, a worker that dies a minute after each ready is
+// relaunched twice, and its third death ends the claim as its launch failures ran out. A run that stayed up starts the
+// count over at its death, before that death's relaunch is weighed against the limit, and only once: each process that
+// then dies before it reaches ready counts, so a run that stayed up cannot pay for relaunches without end.
+func TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp(t *testing.T) {
+	t.Parallel()
+	type death struct {
+		ready bool
+		up    time.Duration
+	}
+	quick, long, early := death{ready: true, up: time.Minute}, death{ready: true, up: 61 * time.Minute}, death{}
+	for _, tc := range []struct {
+		name   string
+		claim  Claim
+		deaths []death
+		endsAt int
+	}{
+		{name: "a worker that dies a minute after each ready", claim: queuedClaim(), deaths: []death{quick, quick, quick, quick, quick, quick}, endsAt: 3},
+		{name: "control: a worker whose each run stays up past the window", claim: queuedClaim(), deaths: []death{long, long, long, long, long, long}},
+		{name: "a run that stayed up starts the count over before its relaunch is weighed", claim: queuedClaim(),
+			deaths: []death{quick, quick, long, quick, quick, quick}, endsAt: 5},
+		{name: "a worker's deaths before ready after a run that stayed up count", claim: queuedClaim(), deaths: []death{long, early, early, early, early, early},
+			endsAt: 3},
+		{name: "a root architect's deaths before ready after a run that stayed up count", claim: rootClaim(),
+			deaths: []death{long, early, early, early, early, early}, endsAt: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			h.deps.Limits.LaunchFailures = 3
+			h.token = tc.claim.Token
+			if _, err := h.store.PutClaim(h.ctx, tc.claim); err != nil {
+				t.Fatal(err)
+			}
+			h.start(tc.claim)
+			h.reach(StateReady)
+			endedAt := 0
+			for i, d := range tc.deaths {
+				if got := h.claim(); i > 0 && got.State != StateLaunching {
+					t.Fatalf("after death %d the claim is %s with failure %q and budgets %+v, want it relaunched or failed", i, got.State, got.Failure, got.Budgets)
+				}
+				if i > 0 && d.ready {
+					h.relaunched()
+				}
+				h.clock.setNow(h.clock.Now().Add(d.up))
+				h.dies()
+				if h.claim().State == StateFailed {
+					endedAt = i + 1
+					break
+				}
+			}
+			got := h.claim()
+			if endedAt != tc.endsAt {
+				t.Fatalf("the claim ended at death %d of %d (0: it did not end), want %d; it is %s with failure %q and budgets %+v",
+					endedAt, len(tc.deaths), tc.endsAt, got.State, got.Failure, got.Budgets)
+			}
+			if tc.endsAt > 0 && !strings.HasPrefix(got.Failure, "launch failures ran out") {
+				t.Fatalf("the claim ended with failure %q, want its launch failures ran out", got.Failure)
+			}
+		})
+	}
+}

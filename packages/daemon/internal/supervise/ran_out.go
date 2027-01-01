@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,9 +43,9 @@ func SessionConflicted(failure string) bool {
 // an acceptance, which the workflow starts again there (RequestRetry.AfterFailure). Each such start counts toward
 // the claim's launch budget, as does each run of the same start again after its launch failed the claim: a failure
 // that stays then ends the claim once the starts spent the budget (restartFailureRanOut), and the outbox runs that
-// start no more, instead of starting it again forever. Ready keeps that count (ready), so a failure after ready
-// counts too, unless the run stayed up for launchFailureWindow (forgiveLaunchFailures). A re-admission starts the
-// claim on a new budget.
+// start no more, instead of starting it again forever. Ready keeps that count, as it does for every claim (ready),
+// so a failure after ready counts too, unless the run stayed up for launchFailureWindow (forgiveLaunchFailures). A
+// re-admission starts the claim on a new budget.
 func (m *Machine) restartCounts(retry RequestRetry) bool { return RestartCounts(m.claim, retry) }
 
 // RestartCounts answers restartCounts for retry of the claim c as it stands before retry. The outbox reads it to tell
@@ -59,7 +60,7 @@ func RestartCounts(c Claim, retry RequestRetry) bool {
 // as a launch refused past the limit does: its launch failures ran out. The workflow starts no claim again whose
 // failure ran out a budget.
 func (m *Machine) restartFailureRanOut(ctx context.Context, why string) string {
-	if !m.claim.keepsLaunchFailures() || BudgetRanOut(why) {
+	if m.claim.Role != claim.RoleArchitect || BudgetRanOut(why) {
 		return why
 	}
 	m.forgiveLaunchFailures()
@@ -69,13 +70,15 @@ func (m *Machine) restartFailureRanOut(ctx context.Context, why string) string {
 	return LaunchFailuresRanOut + ": " + why
 }
 
-// forgiveLaunchFailures starts an architect's count of launch failures over when its run stayed up: it reached
-// ready, no start failed since, and launchFailureWindow passed since its ready. An architect keeps its launch
-// failures through ready (keepsLaunchFailures), because the workflow starts it again after a failure: a root
-// architect wherever its root stands, the owner of an acceptance there. A run that fails soon after each ready must
-// spend the launch budget, or the architect starts again for as long as its issue is open.
+// forgiveLaunchFailures starts a claim's count of launch failures over at a failure that ends a run that stayed up:
+// the claim is still ready, busy or idle, no start failed since its ready, and launchFailureWindow passed since
+// then. Every claim keeps its launch failures through ready (ready): a claim relaunches after each death, and the
+// workflow starts a failed root architect again wherever its root stands and a failed owner at its acceptance, so a
+// run that fails soon after each ready must spend the launch budget, or the claim starts again without end. A failure
+// before ready, as of a process that dies before it registers, ends no such run, so a run that stayed up starts the
+// count over once.
 func (m *Machine) forgiveLaunchFailures() {
-	if m.claim.keepsLaunchFailures() && m.claim.stayedUp(m.deps.Clock.Now()) {
+	if !slices.Contains(unready, m.claim.State) && m.claim.stayedUp(m.deps.Clock.Now()) {
 		m.claim.Budgets.LaunchFailures = 0
 	}
 }
@@ -84,7 +87,3 @@ func (m *Machine) forgiveLaunchFailures() {
 func (c Claim) stayedUp(now time.Time) bool {
 	return !c.LastReady.IsZero() && c.LastStartFailureAt.IsZero() && !now.Before(c.LastReady.Add(launchFailureWindow))
 }
-
-// keepsLaunchFailures answers whether the claim keeps its launch failures through ready: an architect does, since the
-// workflow starts it again after its failures (restartCounts).
-func (c Claim) keepsLaunchFailures() bool { return c.Role == claim.RoleArchitect }

@@ -128,6 +128,8 @@ func (m *Machine) launchExhausted(ctx context.Context, spent bool) bool {
 
 func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
 	cause := failureCause(o)
+	// A run that stayed up starts the count over before the relaunch is weighed against the limit.
+	m.forgiveLaunchFailures()
 	spent := m.relaunchSpends(o)
 	if !m.deathLaunchFailureCharged(cause) {
 		m.claim.PendingCause = cause
