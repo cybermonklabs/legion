@@ -1332,9 +1332,12 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 		if source == nil {
 			return nil
 		}
-		if !w.TaskForAttempt(source).ProducesWork() {
+		task := w.TaskForAttempt(source)
+		if !task.ProducesWork() {
 			pull := ResultPullRequest(source)
-			if pull == nil || w.MergeProducer(pull.Repository, pull.Number) != source {
+			if !mergeResultMatchesPlacement(source, pull) ||
+				source.Report.PullRequest == nil && !report.IsProducerTask(task.Role, task.Type, nil) ||
+				w.MergeProducer(pull.Repository, pull.Number) != source {
 				continue
 			}
 		}

@@ -434,14 +434,15 @@ func TestJoinedPullBindingUsesTheReportedOrAssignedPull(t *testing.T) {
 	const repo = "example-org/source"
 	const head = "2222222222222222222222222222222222222222"
 	for _, tc := range []struct {
-		name         string
-		sharedPull   bool
-		merges       bool
-		wantProducer string
+		name, roleType, wantProducer     string
+		sharedPull, merges, reportedPull bool
 	}{
 		{name: "join brings its own pull", merges: true, wantProducer: "top-run"},
 		{name: "check reads its input pull", sharedPull: true, wantProducer: "base-run"},
-		{name: "two tasks bind the same pull", sharedPull: true, merges: true},
+		{name: "recorded reviewer needs an output", roleType: "review", merges: true},
+		{name: "recorded tester needs an output", roleType: "testing", merges: true},
+		{name: "recorded reviewer names its output", roleType: "review", merges: true, reportedPull: true, wantProducer: "top-run"},
+		{name: "two tasks bind the same pull", roleType: "review", sharedPull: true, merges: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
@@ -458,13 +459,15 @@ func TestJoinedPullBindingUsesTheReportedOrAssignedPull(t *testing.T) {
 			top.Definition = report.AttemptPlanTask(w.Plan.Tasks[1])
 			base.Launches[0].Placement.PullRequest = inputPull
 			top.Inputs[0].Attests = true
-			top.Launches = []AttemptLaunch{{Number: 1, Session: top.Report.Session,
+			top.Launches = []AttemptLaunch{{Number: 1, Session: top.Report.Session, RoleType: tc.roleType,
 				Placement: &report.Placement{Repository: repo, PullRequest: pull.Number, Revision: head, RepositoryID: 501, PullID: 9001}}}
 			if tc.sharedPull {
 				base.Report.Commit, base.Launches[0].Placement.Revision = head, head
 				base.Report.PullRequest = &report.ResultPullRequest{Repository: repo, Number: inputPull}
 			}
-			top.Report.PullRequest = nil
+			if !tc.reportedPull {
+				top.Report.PullRequest = nil
+			}
 			w.byAttempt[base.ID] = taskAttemptState{index: 0, pullRepositoryID: 501, pullRequestID: inputID}
 			w.setSlotResultAttempt(w.Slot(base.TaskKey), base.ID)
 			w.setSlotResultAttempt(w.Slot(top.TaskKey), top.ID)
@@ -474,6 +477,12 @@ func TestJoinedPullBindingUsesTheReportedOrAssignedPull(t *testing.T) {
 			if tc.wantProducer != "" {
 				if got == nil || got.ID != tc.wantProducer || len(refusals) != 0 {
 					t.Fatalf("producer = %v, refusals = %v, want only %s", got, refusals, tc.wantProducer)
+				}
+				return
+			}
+			if !tc.sharedPull {
+				if got != nil || len(refusals) != 0 {
+					t.Fatalf("producer = %v, refusals = %v, want no binder", got, refusals)
 				}
 				return
 			}

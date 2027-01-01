@@ -1204,6 +1204,63 @@ func TestPlanSelectionRefusesOnlyDefiniteDuplicatePullBindings(t *testing.T) {
 	}
 }
 
+func TestReviewAnAssignedPullNeedsAReportedContribution(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, roleType string
+		merges         bool
+		wantBinder     bool
+	}{
+		{name: "recorded check without a merge", roleType: "review"},
+		{name: "recorded check with a merge", roleType: "review", merges: true},
+		{name: "untyped check with a merge", merges: true, wantBinder: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			target := nextChangeWork{head: apitest.TaskWorkflowHead, pull: apitest.SettlementPull}
+			source := nextChangeWork{head: target.head, pull: target.pull + 1}
+			work := map[string]any{"id": "work", "role": "implementer", "merges": true}
+			check := map[string]any{"id": "check", "role": "reviewer", "attests": []string{"work"}, "merges": tc.merges}
+			follow := map[string]any{"id": "follow", "role": "reviewer", "attests": []string{"check"}}
+			f := testserver.NewTaskSettlementFixture(t, work, check, follow)
+			openNextChangePulls(t, f, target, source)
+			check["repository"], check["pull_request"] = apitest.SettlementRepo, target.pull
+			f.SetPlan(t, work, check, follow)
+			workID, binding, writer := source.launch(t, f, "work", "session-unbrought-work")
+			f.ReportFor(t, workID, binding, writer, source.published("Published the only implementation on another pull"))
+
+			confirm := func(attempt, binding string, worker testserver.TourCaller, roleType string) *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+					TeamRun: f.Team, BindingID: binding, AgentKey: worker.Token, Session: worker.Token, RoleType: roleType,
+					Repository: apitest.SettlementRepo, PullRequest: target.pull, Revision: target.head, ReadinessRevision: f.LaunchRevision(t, attempt),
+				})
+			}
+			checkID, checkBinding := f.Take(t, "check", f.Team), uuid.NewString()
+			reviewer := f.Worker(t, "session-unbrought-check")
+			apitest.WantStatus(t, "place the check on its declared pull", confirm(checkID, checkBinding, reviewer, tc.roleType), http.StatusOK)
+			f.ReportFor(t, checkID, checkBinding, reviewer, report.Facts{Summary: "Reviewed the other pull's work", Commit: target.head, Verdict: "pass", Body: "{}"})
+
+			workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempt := workflow.Attempt(checkID)
+			if attempt == nil || attempt.Report == nil || attempt.Report.PullRequest != nil || !attempt.PassStands {
+				t.Fatalf("want a standing check without a reported pull: %+v", attempt)
+			}
+			binder := workflow.MergeProducer(apitest.SettlementRepo, target.pull)
+			if tc.wantBinder && (binder == nil || binder.ID != checkID) || !tc.wantBinder && binder != nil {
+				t.Errorf("merge binder for pull #%d = %+v, want the check to bind = %t", target.pull, binder, tc.wantBinder)
+			}
+			followID := f.Take(t, "follow", f.Team)
+			response := confirm(followID, uuid.NewString(), f.Worker(t, "session-unbrought-follow"), "review")
+			t.Logf("reporting role_type=%q merge binder=%t downstream launch=%d", tc.roleType, binder != nil, response.Code)
+			apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
+		})
+	}
+}
+
 func TestAnUpgradeKeepsAlreadySelectedPullBindings(t *testing.T) {
 	t.Parallel()
 	const migration = 20261231232218

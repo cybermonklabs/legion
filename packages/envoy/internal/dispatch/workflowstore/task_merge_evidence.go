@@ -537,14 +537,21 @@ func resultNamesPull(a *TaskAttempt, repo string, number int) bool {
 	return pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repo)
 }
 
+func mergeResultMatchesPlacement(a *TaskAttempt, pull *report.ResultPullRequest) bool {
+	launch := reportingTaskLaunch(a)
+	if launch == nil || !resultPullMatchesPlacement(pull, launch.Placement) {
+		return false
+	}
+	return a.Report.PullRequest != nil ||
+		launch.RoleType != "testing" && !report.IsReviewTaskRole("", launch.RoleType)
+}
+
 func (w *TaskWorkflow) resultMergeTask(a *TaskAttempt, selected *PlanTask) PlanTask {
 	definition := w.TaskForAttempt(a)
 	definition.Merges = selected.Merges
 	if len(definition.Attests) != 0 && definition.Merges != nil && *definition.Merges {
 		pull := ResultPullRequest(a)
-		launch := reportingTaskLaunch(a)
-		assignedPull := launch != nil && resultPullMatchesPlacement(pull, launch.Placement)
-		if pull == nil || !assignedPull && !slices.ContainsFunc(a.Inputs, func(input AttemptInput) bool {
+		if pull == nil || !mergeResultMatchesPlacement(a, pull) && !slices.ContainsFunc(a.Inputs, func(input AttemptInput) bool {
 			return input.Attests && resultNamesPull(w.Attempt(input.Attempt), pull.Repository, pull.Number)
 		}) {
 			definition.Merges = nil
