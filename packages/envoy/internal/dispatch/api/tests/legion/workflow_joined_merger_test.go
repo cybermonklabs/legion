@@ -123,6 +123,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		mergedAfterRetraction       bool
 		mergeMovedBase              bool
 		mergedInTheRetractionSecond bool
+		attestingInputs             bool
+		runnerByAttestsAlone        bool
+		runnerReviewUnderApproval   string
 	}{
 		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
@@ -141,7 +144,10 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_after_main_moved", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mainMovesBeforeMerge: true, mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_after_main_moved_merging_none_of_the_work", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, mergeLacksWork: true, landHeld: "the merge holds none of the joined work", wantCarries: 5},
+		{name: "land_waiting_with_every_stored_input_attesting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mergeKeepsHead: true, attestingInputs: true, wantCarries: 5},
+		{name: "land_after_switch_off_while_waiting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after switch off", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_after_approvals_at_two_bases_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, reviewAddedBeforeMerge: "review-after-the-retraction", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
+		{name: "land_after_reuse_and_a_review_of_an_input_the_join_attests_alone", joinRunner: true, runnerByAttestsAlone: true, group: planChangesAcrossMergesOfMain, headChange: "plain", reuse: true, land: "after reuse", runnerReviewUnderApproval: "runner-review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the runner that never ran", wantCarries: 5},
 		{name: "missing_runner", group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
@@ -176,7 +182,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 	}
 	contract := testserver.NewTourContract(t)
 	// land picks a path by its phrase; a phrase outside this list would run another path unseen.
-	lands := []string{"", "after reuse", "waiting", "after carry", "after switch on", "after carry retracted", "after base moved and carry retracted"}
+	lands := []string{"", "after reuse", "waiting", "after carry", "after switch on", "after switch off", "after carry retracted", "after base moved and carry retracted"}
 	for _, tc := range cases {
 		if !slices.Contains(lands, tc.land) {
 			t.Fatalf("case %s names the land path %q, which is none of %q", tc.name, tc.land, lands[1:])
@@ -328,6 +334,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			if tc.promotedMerge {
 				tasks[4]["merges"] = false
+			}
+			if tc.runnerByAttestsAlone {
+				tasks[4] = apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"api"}, "attests": []string{"runner"}})
 			}
 			const extraReview = "new-review"
 			var planMarkdown, planID, planArtifact string
@@ -620,7 +629,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			slices.Sort(wantInputs)
 			var gotInputs []string
 			for _, input := range sink.Inputs {
-				if input.Attests {
+				if input.Attests != (tc.runnerByAttestsAlone && input.Attempt == runnerWork.Run) {
 					t.Fatalf("the join misbound its work input: %+v", input)
 				}
 				gotInputs = append(gotInputs, input.Attempt)
@@ -1501,6 +1510,21 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						readiness := checkReadiness(current)
 						t.Logf("%s, before the merge: failing %v, waived %v, bot %+v, joined approvals %d of which live %d", tc.land,
 							current.Failing, current.NoBranchNoResult, readiness, joinedApprovals(next), liveApprovals(next))
+						if tc.attestingInputs {
+							h.Exec(`update workflow_task_attempt_inputs set attests = true where issue_key = $1`, f.Issue.Key)
+							if n := apitest.CountRows(t, f.Database, `select count(*) from workflow_task_attempt_inputs where issue_key = $1 and not attests`, f.Issue.Key); n != 0 {
+								t.Fatalf("%d stored inputs of %s still do not attest, so the row measures nothing", n, f.Issue.Key)
+							}
+							attesting := currentWorkflow()
+							if contributors := attesting.MergeContributors(attesting.Attempt(join.Run)); len(contributors) != 3 {
+								t.Fatalf("with every stored input attesting, the join's attempt %s has %d merge contributors, want itself, api and runner", join.Run, len(contributors))
+							}
+							clearMarks("before a new plan version with every stored input attesting")
+							f.SetPlan(t, tasks...)
+							if marks := dueMarks(); len(marks) == 0 {
+								t.Errorf("a new plan version of %s, whose stored inputs all attest, left no due mark, so no settler reads the join after it", f.Issue.Key)
+							}
+						}
 						tree := git("rev-parse", next+"^{tree}")
 						if tc.mainMovesBeforeMerge {
 							// Main moves once more while the check waits, and the gate reads the head no
@@ -1587,6 +1611,16 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						if tc.reviewAddedBeforeMerge != "" {
 							f.SetPlan(t, append(slices.Clone(tasks), apitest.ReviewOfJoin(tc.reviewAddedBeforeMerge))...)
 						}
+						if tc.runnerReviewUnderApproval != "" {
+							if n := liveApprovals(next); n != 1 {
+								t.Fatalf("with the setting off, %d joined approvals are live at %s before the plan change, want 1, so the row measures nothing", n, next)
+							}
+							f.SetPlan(t, append(slices.Clone(tasks), map[string]any{"id": tc.runnerReviewUnderApproval, "role": "reviewer", "attests": []string{"runner"}})...)
+							if n := liveApprovals(next); n != 0 {
+								t.Errorf("with the setting off, a plan version that adds %s, a review of the runner that the join reaches by attests alone, left %d joined approvals live at %s before any read of the gate, want none",
+									tc.runnerReviewUnderApproval, n, next)
+							}
+						}
 						land(gate)
 						return
 					}
@@ -1595,6 +1629,28 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						on.ForwardMergeManualResults = true
 						api.ServerDepsForTest(f.Served).ForwardMergeManualResults = true
 						land(apidelivery.NewGateReader(on, on.ConflictWorker))
+						return
+					}
+					if tc.land == "after switch off" {
+						off := deps
+						off.ForwardMergeManualResults = false
+						api.ServerDepsForTest(f.Served).ForwardMergeManualResults = false
+						if n := liveApprovals(next); n != 0 {
+							t.Fatalf("with the setting on, %d joined approvals are live at %s while the Verification check holds no result there", n, next)
+						}
+						assertMergers("once the setting is off, before any read of the gate", 0)
+						offSettler := apidelivery.NewCheckStatesSettlerForTest(off, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+						h.Exec(`select check_states_owe($1)`, f.Issue.Key)
+						if _, err := apidelivery.CheckStatesSettlerSettleRoundForTest(offSettler, ctx, f.Issue.Key); err != nil {
+							t.Fatalf("settle with the setting off: %v", err)
+						}
+						if n := liveApprovals(next); n != 1 {
+							t.Errorf("with the setting off and no merge bot, the settler left %d joined approvals at %s, want 1: it reads the gate for the carry kept there, and the gate counts the pass at %s",
+								n, next, joinHead)
+							return
+						}
+						assertMergers("after the settler read the gate with the setting off", 1)
+						land(apidelivery.NewGateReader(off, off.ConflictWorker))
 						return
 					}
 					secondMergeOfMain := func(currentFailure string) string {
