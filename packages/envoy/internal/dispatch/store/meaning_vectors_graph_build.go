@@ -227,10 +227,10 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			switch {
 			case r.err == nil:
 				built = append(built, running.graph.Index.Index)
-			case launchErr == nil && endsIndexPass(r.err):
+			case launchErr == nil && endsIndexPass(r.err) && running.cpu:
 				launchErr = r.err
 				slog.Info(meaningGraphPassStopsLine, "reason", r.err.Error(), "in_flight", len(inFlight), "pending", len(pending))
-			case !endsIndexPass(r.err):
+			case !endsIndexPass(r.err) || !running.cpu:
 				errs = append(errs, r.err)
 			}
 		case <-tick:
