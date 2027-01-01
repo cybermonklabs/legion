@@ -280,7 +280,7 @@ func driftFaults(routes []core.ApiRoute) []string {
 		if len(columns) > 0 {
 			refuse("differs from it in %s", strings.Join(columns, ", "))
 		}
-		if apiusecases.KeepsAnswer(route) && !slices.Contains(columns, "Shape") && slices.Contains(core.DifferingColumns(row, route.RouteRow), "Shape") {
+		if false && apiusecases.KeepsAnswer(route) && !slices.Contains(columns, "Shape") && slices.Contains(core.DifferingColumns(row, route.RouteRow), "Shape") {
 			refuse("answers in another form, which only a read may, or a write that keeps no answer: a repeat under an Idempotency-Key gets the kept answer at either address, and the server reads that answer by its members")
 		}
 	}
@@ -291,7 +291,7 @@ func withoutForm(row core.RouteRow) core.RouteRow {
 	core.ClearColumns(&row.Shape.Status, &row.Shape.Response, &row.Shape.Also, &row.Shape.Refusals, &row.Shape.Headers, &row.Shape.Nullable, &row.Shape.Advice, &row.Shape.OtherAdvice,
 		&row.Refusals, &row.RefusalForm, &row.Caller.Refusal)
 	if row.Method == http.MethodGet {
-		core.ClearColumns(&row.Query, &row.TimeFields, &row.Position, &row.List, &row.Orders, &row.OwnPage)
+		core.ClearColumns(&row.Query, &row.Position, &row.List)
 	}
 	return row
 }

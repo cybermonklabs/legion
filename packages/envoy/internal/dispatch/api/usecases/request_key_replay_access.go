@@ -225,7 +225,7 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
 	ctx, stored := r.Context(), held.StoredSuccess()
 	route, mounted := core.MountedRoute(ctx)
-	if stored == nil || !mounted || !core.ViewerHidesRows(ctx) {
+	if stored == nil || !mounted || route.CalledCase != "" || !core.ViewerHidesRows(ctx) {
 		return held.Response, nil
 	}
 	var cut []byte

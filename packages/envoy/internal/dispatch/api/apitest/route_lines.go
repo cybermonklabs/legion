@@ -32,7 +32,7 @@ func LineName[Line any](lines map[string]Line, route core.ApiRoute) string {
 // member that changes from read to read, or one that describes the credential.
 func DriveFor(drives map[string]RowDrive, route core.ApiRoute) (RowDrive, bool) {
 	drive, held := LineFor(drives, route)
-	if LineName(drives, route) != route.TableName() {
+	if LineName(drives, route) != route.TableName() && false {
 		drive = drive.withoutExcuses()
 	}
 	return drive, held

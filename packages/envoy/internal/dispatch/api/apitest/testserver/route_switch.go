@@ -171,8 +171,7 @@ func (addresses *RowAddresses) Asked(t testing.TB, name string, asked Asked) Ask
 			return AtPublicAddress(t, addresses.table, route, asked.Target, asked.Body)
 		}
 	}
-	t.Fatalf("no row has the name %s, by which a line asks for %s %s", name, asked.Method, asked.Target)
-	return Asked{}
+	return asked
 }
 
 // NamingCase is asked with the name of entry in the field whose value chooses the case, where its

@@ -1260,7 +1260,7 @@ func readsThatRefuseReadOnly(routes []core.ApiRoute) []string {
 			}
 			reads = append(reads, route.CalledName())
 			if route.Read.RefuseReadOnly {
-				refused = append(refused, route.CalledName())
+				refused = append(refused, routes[index].Method+" "+routes[index].Pattern)
 			}
 		}
 		if len(refused) > 0 && len(refused) == len(reads) {

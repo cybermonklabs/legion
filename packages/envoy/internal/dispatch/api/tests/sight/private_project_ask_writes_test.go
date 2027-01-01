@@ -29,7 +29,7 @@ func askWrites(t testing.TB, table []core.ApiRouteForTest) ([]apitest.AskWrite, 
 	for _, route := range judged {
 		rows[route.TableName()] = route
 	}
-	writes := apitest.WithOtherForms(judged, askWriteLines(), func(write *apitest.AskWrite) *string { return &write.Route })
+	writes := askWriteLines()
 	apitest.RequireRows(t, judged, "askWriteLines", func(yield func(string) bool) {
 		for _, write := range writes {
 			if !yield(write.Route) {
