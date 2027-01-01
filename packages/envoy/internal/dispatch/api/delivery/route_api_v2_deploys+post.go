@@ -8,12 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/deploys", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/deploys", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
@@ -65,13 +66,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"DEPLOY_RECEIPTS_NOT_ADMITTED.",
 		Going:    goingapi.Declared{Row: "Record a deployed build", Words: map[string]string{"commit": "commit", "config_fingerprint": "configuration fingerprint", "generation": "generation", "image_digest": "image digest", "program": "program", "repo": "repository", "url": "address"}, Example: "record that build 812 is deployed to production"},
 		Handler:  (&Server{Server: s}).createDeployV2,
-		Resource: "deploys", Kind: core.KindCollectionForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: DeployInput{}},
+		Resource: "deploys", Kind: routing.KindCollection,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: DeployInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: model.Deploy{},
-			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: model.Deploy{}}},
+			Also: []routing.StatusBody{{Status: http.StatusOK, Body: model.Deploy{}}},
 		},
-		Scope:        core.ScopeDeploymentForAPI,
+		Scope:        routing.ScopeDeployment,
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,

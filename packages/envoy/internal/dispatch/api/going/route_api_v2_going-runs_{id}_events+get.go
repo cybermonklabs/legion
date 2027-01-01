@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn,
 		Going: goingapi.Declared{LeftOut: "it is the command bar's own route"},
-		Sight: core.SightOwnForAPI,
 		Description: "Stream the caller's run frames after Last-Event-ID. " +
 			"Each event's name is one that Dispatch writes: reply, text, replace, call, block, plan, row or end. " +
 			"When the caller can no longer see something that Dispatch read for the run, one reply frame with a fixed sentence and no id stands for all that Dispatch said in it; its plan, row and end frames still come. " +
@@ -22,9 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An end event's reason is Dispatch's own words for a code, or a sentence that says Dispatch does not know the reason. " +
 			"A read's call frame comes when the read starts, with state running, and again when it ends, with state done and the same step and call; a read that Dispatch holds until it knows that the question needs it shows only its end. " +
 			"The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves or may no longer read the run (GET /api/v2/going-runs/{id}).",
-		Handler: (&Server{Server: s}).streamGoingRunEvents, Resource: "events", Kind: core.KindStreamForAPI,
+		Handler: (&Server{Server: s}).streamGoingRunEvents, Resource: "events", Kind: routing.KindStream,
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Opaque: "server-sent events with an id, name and JSON data per frame", OpaqueContentTypes: []string{"text/event-stream"}},
-		IDs: &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
+		IDs: &routing.IDRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
 	}

@@ -38,7 +38,7 @@ function right(mail: (call: Call) => Answer = () => ({ result: page() })): Servi
       const { mailbox_id, log_id, places } = request.request;
       return { result: { mailbox_id, log_id, places } };
     }
-    if ("end" in request.request) return { result: { status: "ended" } };
+    if (request.verb !== "list" || "end" in request.request) return { result: { status: "ended" } };
     const { add, remove } = request.request;
     topics = [...topics.filter((topic) => !remove.includes(topic)), ...add];
     list_seq += 1n;
