@@ -147,6 +147,54 @@ func TestInformationRequestsTakeTurnsAndAreTriedAgain(t *testing.T) {
 	}
 }
 
+// TestInformationKeepsItsTurnAndItsAnswersWhenMainMoves: thirty pull requests give 435
+// information questions, more than the 256 that one pass sends, and main moves after the first
+// pass. The pass after the move goes on with the other 179 rather than start again at the first
+// 256, so every pull request gets its turn while main moves. The answers from before the move stay
+// known, so the window still shows them.
+func TestInformationKeepsItsTurnAndItsAnswersWhenMainMoves(t *testing.T) {
+	t.Parallel()
+	s := unreadyLadder(30)
+	all := mergewindow.InformationQuestions(s)
+	moved := windowAt("moved", s.PullRequests...)
+	if got := mergewindow.InformationQuestions(moved); !slices.Equal(got, all) {
+		t.Fatalf("control: the move of main changes the information questions from %d to %d", len(all), len(got))
+	}
+	first := questionSetOf(all[:256])
+	worker := &informationWorker{}
+	e := &mergewindow.Evaluator{Worker: worker.serve(t)}
+	if sent, _, _ := worker.pass(t, e, s); len(sent) != 256 {
+		t.Fatalf("the first pass sent %d questions; want 256", len(sent))
+	}
+	sent, answers, _ := worker.pass(t, e, moved)
+	if got := questionSetOf(sent); slices.ContainsFunc(all[256:], func(q conflicts.Question) bool { return !got[q] }) ||
+		slices.ContainsFunc(sent, func(q conflicts.Question) bool { return first[q] }) {
+		t.Fatalf("the first pass after main moved sent %d questions, %d of them among the first 256; want the other 179, and none of the first 256",
+			len(sent), len(slices.DeleteFunc(slices.Clone(sent), func(q conflicts.Question) bool { return !first[q] })))
+	}
+	if missing := slices.DeleteFunc(slices.Clone(all), func(q conflicts.Question) bool {
+		_, ok := answers[mergewindow.ConflictKey{Base: moved.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok
+	}); len(missing) > 0 {
+		t.Fatalf("after main moved, the window shows no answer to %d of 435 questions; want an answer to each, those from before the move too", len(missing))
+	}
+}
+
+// TestNoInformationQuestionHasALandingWithNoCommit: the conflict worker refuses a whole request for
+// one question whose landing has no commit, so the window asks no information question of a pull
+// request with no recorded head. The control is #3, with its head, whose question about #2 is asked.
+func TestNoInformationQuestionHasALandingWithNoCommit(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.Head = "" }), pull(2, issueAt("ACME", 10), failedChecks), pull(3, issueAt("ACME", 30)))
+	questions := mergewindow.InformationQuestions(s)
+	if !slices.ContainsFunc(questions, func(q conflicts.Question) bool { return q.Head == headOf(3) && q.Protected == headOf(2) }) {
+		t.Fatalf("control: the information questions %+v do not ask about #3's landing against #2", questions)
+	}
+	if slices.ContainsFunc(questions, func(q conflicts.Question) bool { return q.Head == "" }) {
+		t.Fatalf("the information questions %+v ask about a landing with no commit", questions)
+	}
+}
+
 // TestTheInformationWalkKeepsToItsDeadline: the information phase reads its clock while it walks
 // the window's subjects, and stops the walk half way to the end of its 30 seconds, less the
 // worker's margin, so that the questions it found have time to be sent. Here each read of the

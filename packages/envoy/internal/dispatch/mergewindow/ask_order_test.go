@@ -1280,3 +1280,32 @@ func TestTheWalkBelowAHeadSkipsHeadsWithNoUnreadFactBelowThem(t *testing.T) {
 		t.Fatalf("with the checks of #10 at the bottom unread: the replay tries %q and reads %v, want a fact of #10", facts, read)
 	}
 }
+
+// A draft at a ready pull request's head asks about pull requests of higher rank than its own, of
+// the same landing. An answer to one of those questions can still say that the landing conflicts
+// with the default branch only while no answer about that landing is known. Here #1's answer about
+// #6 is known, so while the draft's answers are missing, #1 stays held by #6, as it is with no draft.
+func TestADraftsMissingAnswersLeaveTheConfirmedHoldAtItsHead(t *testing.T) {
+	t.Parallel()
+	for _, draftToo := range []bool{false, true} {
+		prs := []mergewindow.PullRequest{pull(6, issueAt("ACME", 1)), pull(1, issueAt("ACME", 10)),
+			pull(3, issueAt("ACME", 20)), pull(4, issueAt("ACME", 21)), pull(5, issueAt("ACME", 22))}
+		if draftToo {
+			prs = append(prs, pull(2, issueAt("ACME", 30), atHead(headOf(1)), func(p *mergewindow.PullRequest) { p.Draft = true }))
+		}
+		s := window(prs...)
+		for missing := range 4 {
+			a := answer(s, edge{headOf(1), headOf(6)})
+			for k := range missing {
+				key := mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(1), Protected: headOf(3 + k)}
+				if _, ok := a[key]; ok {
+					a[key] = deadlineError(conflicts.Question{Head: headOf(1), Protected: headOf(3 + k)})
+				}
+			}
+			_, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			if v.Kind != mergewindow.Held || !slices.ContainsFunc(v.Holders, func(h mergewindow.Holder) bool { return h.Number == 6 }) {
+				t.Fatalf("draft %t, %d answers missing: #1 = %+v, want held by #6", draftToo, missing, v)
+			}
+		}
+	}
+}

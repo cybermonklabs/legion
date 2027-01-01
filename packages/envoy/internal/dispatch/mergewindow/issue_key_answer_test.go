@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -337,6 +338,69 @@ func TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass(t *testing.T) {
 				r.attribute(t)
 			}
 			requireSameAnswer(t, want, r.pass(t))
+		})
+	}
+}
+
+// TestOnAPublicRepositoryTheInformationReadsAPrivateIssueAsNoIssue: on a public repository the
+// information compares ranks as if an issue of a private project were no issue, for the pull
+// request it judges, for the other pull request and for a rank that a layer above lends, and it
+// names only pull requests with a public Dispatch issue. So each window below, built once with an
+// issue of a private project and once with no issue, gives the same information, byte for byte,
+// the count of the conflicts it does not name included. Where a layer above lends the other pull
+// request a public rank above #1, the information counts #2 and does not name it. The rows that
+// show information are the control that the comparison reads information at all.
+func TestOnAPublicRepositoryTheInformationReadsAPrivateIssueAsNoIssue(t *testing.T) {
+	t.Parallel()
+	private := func(place int) mergewindow.DeliveryRank {
+		own := deliveryrank.Base{Issue: fmt.Sprintf("PRIV-%d", place), Project: "PRIV", Board: fmt.Sprintf("%04d", place), Private: true}
+		return rankOf(own, own)
+	}
+	none := mergewindow.DeliveryRank{Known: true}
+	for _, row := range []struct {
+		name    string
+		build   func(mergewindow.DeliveryRank) mergewindow.Snapshot
+		shown   bool
+		unnamed bool
+	}{
+		{name: "the other pull request's issue", build: func(r mergewindow.DeliveryRank) mergewindow.Snapshot {
+			return window(pull(1, issueAt("ACME", 20)), pull(2, r, failedChecks))
+		}},
+		{name: "the other pull request's issue, under a public lender", build: func(r mergewindow.DeliveryRank) mergewindow.Snapshot {
+			return window(pull(1, issueAt("ACME", 20)), pull(2, r, failedChecks), pull(3, issueAt("ACME", 10), layerOf(2, "b2")))
+		}, shown: true, unnamed: true},
+		{name: "the judged pull request's issue", build: func(r mergewindow.DeliveryRank) mergewindow.Snapshot {
+			return window(pull(1, r), pull(2, issueAt("ACME", 10), failedChecks))
+		}, shown: true},
+		{name: "the judged pull request's issue, under a public lender", build: func(r mergewindow.DeliveryRank) mergewindow.Snapshot {
+			return window(pull(1, r), pull(2, issueAt("ACME", 10), failedChecks), pull(4, issueAt("ACME", 15), layerOf(1, "b1")))
+		}, shown: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			information := func(r mergewindow.DeliveryRank) (string, []mergewindow.InformationConflict) {
+				s := row.build(r)
+				h, v := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informedOf(s, edge{headOf(1), headOf(2)})).Heads, 1)
+				var sentences []string
+				for _, line := range strings.Split(h.Summary, "\n") {
+					if k := strings.Index(line, "As information only:"); k >= 0 {
+						sentences = append(sentences, line[k:])
+					}
+				}
+				return strings.Join(sentences, "\n"), v.Information
+			}
+			withPrivate, privateConflicts := information(private(1))
+			withNone, noneConflicts := information(none)
+			if withPrivate != withNone || len(privateConflicts) != len(noneConflicts) {
+				t.Fatalf("the information differs.\nAn issue of a private project (%d conflicts):\n%s\nNo issue (%d conflicts):\n%s",
+					len(privateConflicts), withPrivate, len(noneConflicts), withNone)
+			}
+			if shown := withNone != ""; shown != row.shown {
+				t.Fatalf("the information is %q; want information shown %t", withNone, row.shown)
+			}
+			if row.unnamed && (strings.Contains(withNone, "#2 (") || !strings.Contains(withNone, "1 conflict")) {
+				t.Fatalf("the information %q names #2, which has no public Dispatch issue, or does not count its conflict", withNone)
+			}
 		})
 	}
 }
