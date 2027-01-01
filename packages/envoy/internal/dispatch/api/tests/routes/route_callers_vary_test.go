@@ -377,7 +377,7 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 		return "a 2xx", false
 	}
 	if call.admission(v.w, v.mount) != callerRefusesLate {
-		_, next, listed := v.mount.handlerCheck(moved)
+		_, next, listed := v.mount.handlerCheck(moved, callerCredential{resolves: true, person: call.Holds(model.ScopePerson)})
 		if listed && next.admit(t, v).succeeded() {
 			return "a 2xx past " + next.check, true
 		}
