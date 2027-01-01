@@ -285,7 +285,7 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, id
 
 const upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
-	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
+	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name || ' planted', u.text,
 	       u.search::tsvector
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
 	              $9::text[], $10::text[], $11::text[])
