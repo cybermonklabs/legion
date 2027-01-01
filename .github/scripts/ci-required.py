@@ -136,6 +136,10 @@ ROUTE_CENSUSES = {
     f'//{DISPATCH_API}/tests/access:hidden_targets_test',  # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
     f'//{DISPATCH_API}/tests/access:no_database_test',  # TestEachStepIsARowOfOneWalkOverHiddenTargets
     f'//{DISPATCH_API}/tests/routes:no_database_test',  # TestTheServedV2RoutesAreTheListedOnes and 17 more
+    *(f'//{DISPATCH_API}/tests/routes:{walk}_test' for walk in (
+        *(f'caller_reads_{part}' for part in range(1, 11)), *(f'caller_writes_{part}' for part in range(1, 19)),
+        *(f'second_addresses_{part}' for part in range(1, 7)), *(f'other_project_walk_{part}' for part in range(1, 5)),
+        'route_inventory_1', 'route_inventory_2', 'route_tour')),
 }
 GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}
 # Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
