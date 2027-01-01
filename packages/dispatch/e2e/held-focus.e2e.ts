@@ -1177,8 +1177,12 @@ test("Issue-page Kept Retry hands focus to its decision's Change", async ({ page
         )
         .toHaveLength(1);
       await expect(keptRetry).toHaveCount(0);
-      await expectFocus(change, {
-        message: "the confirmed Retry leaves focus on its decision's Change",
+      const moved = page
+        .getByRole("region", { name: "Your decisions" })
+        .getByRole("link", { exact: true, name: "Store notices in a table" });
+      await runClockUntil(page, expect(moved).toHaveCount(1), 1_000);
+      await expectFocus(moved, {
+        message: "the confirmed Retry leaves focus on its decision where it now stands",
         timeout: 15_000,
       });
       expect(posts, "the never-sent Change is not posted twice").toHaveLength(1);

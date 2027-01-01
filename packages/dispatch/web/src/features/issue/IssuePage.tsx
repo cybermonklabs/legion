@@ -74,7 +74,7 @@ import {
 import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
-import type { IssueHead, IssuePageFrame } from "./issue-frame";
+import type { DecisionsParts, IssueHead, IssuePageFrame } from "./issue-frame";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { type TabChord, tabBindings } from "./tab-chords";
@@ -327,6 +327,7 @@ function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): 
 }
 
 function IssueDetail({
+  Decisions,
   Frame,
   OverPanels,
   TabRow,
@@ -610,6 +611,15 @@ function IssueDetail({
     ) : null;
 
   const decisionsInTree = treeView("decisions");
+  const decisionsPanel = (parts?: DecisionsParts) => (
+    <DecisionsPanel
+      besideTree={treeViews !== "today"}
+      artifacts={issue.data?.artifacts ?? []}
+      isClosed={isClosed}
+      issueKey={issueKey}
+      parts={parts}
+    />
+  );
 
   return framed(
     <>
@@ -775,12 +785,11 @@ function IssueDetail({
       >
         {decisionsInTree}
         {activatedTabs.decisions && treeViews !== "wait" ? (
-          <DecisionsPanel
-            besideTree={treeViews !== "today"}
-            artifacts={issue.data?.artifacts ?? []}
-            isClosed={isClosed}
-            issueKey={issueKey}
-          />
+          Decisions === undefined ? (
+            decisionsPanel()
+          ) : (
+            <Decisions issueKey={issueKey}>{decisionsPanel}</Decisions>
+          )
         ) : null}
       </KeptPanel>
       {activatedTabs.threads ? (
