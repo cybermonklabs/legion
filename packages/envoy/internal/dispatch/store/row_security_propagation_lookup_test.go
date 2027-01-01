@@ -1,13 +1,11 @@
 package store
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -40,26 +38,9 @@ func graphPropagationClasses() RowSecurityList {
 	return classes
 }
 
-type generatedPropagation struct {
-	once       sync.Once
-	statements rowSecurityStatements
-	err        error
-}
-
-var generatedPropagations sync.Map
-
-func propagationStatements(classes RowSecurityList, tables []string) (rowSecurityStatements, error) {
-	held, _ := generatedPropagations.LoadOrStore(sha256.Sum256(fmt.Appendf(nil, "%#v\n%q", classes, tables)), &generatedPropagation{})
-	generated := held.(*generatedPropagation)
-	generated.once.Do(func() {
-		generated.statements, generated.err = rowSecuritySQL(classes, tables)
-	})
-	return generated.statements, generated.err
-}
-
 func installPropagation(t *testing.T, database *Store, classes RowSecurityList, tables ...string) {
 	t.Helper()
-	statements, err := propagationStatements(classes, tables)
+	statements, err := rowSecuritySQL(classes, tables)
 	if err != nil {
 		t.Fatal(err)
 	}
