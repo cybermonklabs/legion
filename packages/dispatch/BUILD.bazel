@@ -346,6 +346,7 @@ _FAKE_TESTS = [
     "e2e/fake/contract.test.ts",
     "e2e/fake/dev-proxy.test.ts",
     "e2e/fake/endpoint.test.ts",
+    "e2e/fake/ready.test.ts",
     "e2e/fake/server.test.ts",
 ]
 

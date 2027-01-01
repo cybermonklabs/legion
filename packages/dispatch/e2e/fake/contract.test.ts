@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { contractReader, offContract } from "./contract";
+import { contractReader, coveredByContract, offContract } from "./contract";
 
 const project = {
   created_at: "2026-01-01T00:00:00.000Z",
@@ -118,4 +118,67 @@ test("a declared answer with no JSON body is not checked", () => {
   ]);
 
   expect(read("DELETE", "/api/v9/empty", 204, undefined)).toBeUndefined();
+});
+
+const bodies = contractReader([
+  {
+    document: {
+      paths: {
+        "/api/v9/things/open": {
+          get: {
+            responses: {
+              "200": { content: { "application/json": { schema: { type: "array" } } } },
+            },
+          },
+        },
+        "/api/v9/things/{id}": {
+          get: {
+            responses: {
+              "200": {
+                content: {
+                  "*/*": { schema: { type: "string" } },
+                  "application/*": { schema: { type: "object" } },
+                  "application/json": { schema: { type: "object", required: ["id"] } },
+                },
+              },
+              "204": { content: { "application/json": { schema: { type: "object" } } } },
+            },
+          },
+        },
+      },
+    },
+    id: "bodies",
+    root: "/api/v9",
+  },
+]);
+
+test("an answer with no body where the contract declares one is off the contract, unless its status has none", () => {
+  expect(bodies("GET", "/api/v9/things/7", 200, undefined)).toBe(
+    "GET /api/v9/things/7 200: the contract declares a body (*/*, application/*, application/json) for GET /api/v9/things/{id} 200, and the answer has none"
+  );
+  expect(bodies("GET", "/api/v9/things/7", 204, undefined)).toBeUndefined();
+});
+
+test("an answer is read against the most specific media range the contract declares for it", () => {
+  expect(bodies("GET", "/api/v9/things/7", 200, { id: 7 })).toBeUndefined();
+  expect(bodies("GET", "/api/v9/things/7", 200, {})).toMatch(/fails the contract's schema - .*id/u);
+  expect(bodies("GET", "/api/v9/things/7", 200, {}, "application/problem+json")).toBeUndefined();
+  expect(bodies("GET", "/api/v9/things/7", 200, "x", "application/problem+json")).toMatch(
+    /fails the contract's schema - .*object/u
+  );
+  expect(bodies("GET", "/api/v9/things/7", 200, "plain words", "text/plain")).toBeUndefined();
+  expect(bodies("GET", "/api/v9/things/7", 200, new Uint8Array([1]), "image/png")).toBeUndefined();
+});
+
+test("a route's literal segment takes its percent-escaped form, as Go's router compares them", () => {
+  expect(bodies("GET", "/api/v9/things/%6fpen", 200, [])).toBeUndefined();
+  expect(bodies("GET", "/api/v9/things/%zz", 200, { id: 1 })).toBeUndefined();
+});
+
+test("the contract covers each API root and every path under it, and nothing else", () => {
+  expect(coveredByContract("/api/v1")).toBe(true);
+  expect(coveredByContract("/api/v2/me/inbox")).toBe(true);
+  expect(coveredByContract("/api/v10")).toBe(false);
+  expect(coveredByContract("/auth/whoami")).toBe(false);
+  expect(coveredByContract("/__fake/report")).toBe(false);
 });

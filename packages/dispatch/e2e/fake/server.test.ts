@@ -67,6 +67,7 @@ test("a request no endpoint models gets 501 and joins the unanswered list", asyn
   });
   const report = await fetch(`${running.url}/__fake/report`);
   expect(await report.json()).toEqual({
+    checked: 0,
     offContract: [],
     unanswered: ["GET /api/v1/issues/CORE-1/handoffs?limit=5: no endpoint takes this request"],
   });
@@ -282,6 +283,27 @@ test("the next rule matches Dispatch's on pages of its origin", () => {
   expect(returnPage("/\u0007", origin)).toBeUndefined();
   expect(returnPage("http://user@127.0.0.1:8766/", origin)).toBeUndefined();
   expect(returnPage("mailto:a@b", origin)).toBeUndefined();
+  expect(returnPage("http:/inbox", origin)).toBeUndefined();
+  expect(returnPage("http://127.0.0.1:8766?view=all", origin)).toBe("/?view=all");
+  expect(returnPage("/\u00fc", origin)).toBe("/%C3%BC");
+  expect(returnPage("/a b?q=\u00fc#f g", origin)).toBe("/a%20b?q=\u00fc#f%20g");
+  expect(returnPage("/x?", origin)).toBe("/x");
+  expect(returnPage("/x#", origin)).toBe("/x");
+  expect(returnPage("/agents#%zz", origin)).toBeUndefined();
+  expect(returnPage("http://127.0.0.1:8766/%5C/../", origin)).toBeUndefined();
+  expect(returnPage("/%C2%85", origin)).toBeUndefined();
+});
+
+test("dev sign-in writes a page past ASCII escaped in its Location, as Go's redirect does", async () => {
+  const running = fake();
+
+  const signIn = await fetch(
+    `${running.url}/auth/_dev/signin?login=bob&next=${encodeURIComponent("/\u00fc?q=\u00fc")}`,
+    { redirect: "manual" }
+  );
+
+  expect(signIn.status).toBe(302);
+  expect(signIn.headers.get("location")).toBe(`${running.url}/%C3%BC?q=%c3%bc`);
 });
 
 test("dev sign-in serves loopback peers only, as Dispatch does", () => {
@@ -331,6 +353,52 @@ test("the live socket refuses another origin, as Dispatch does", async () => {
   });
 
   expect(refused.status).toBe(403);
+  expect(await refused.text()).toBe("Forbidden\n");
+  expect(refused.headers.get("sec-websocket-version")).toBe("13");
+});
+
+test("the live socket refuses a broken handshake in the order and form of Dispatch's upgrader", async () => {
+  const running = fake();
+  const live = `${running.url}/ws/live?web_build=test`;
+  const foreign = { origin: "http://evil.test" };
+
+  const noConnection = await upgrade(live, { ...foreign, connection: "keep-alive" });
+  const noUpgrade = await upgrade(live, { ...foreign, upgrade: "h2c" });
+  const posted = await fetch(live, {
+    headers: { connection: "Upgrade", upgrade: "websocket", ...foreign },
+    method: "POST",
+  });
+  const oldVersion = await upgrade(live, { ...foreign, "sec-websocket-version": "8" });
+  const badKey = await upgrade(live, { "sec-websocket-key": "short" });
+
+  expect([noConnection.status, await noConnection.text()]).toEqual([400, "Bad Request\n"]);
+  expect([noUpgrade.status, noUpgrade.headers.get("upgrade")]).toEqual([426, "websocket"]);
+  expect(posted.status).toBe(405);
+  expect(oldVersion.status).toBe(400);
+  expect(badKey.status).toBe(400);
+});
+
+test("a person's own write is checked for its Origin even with a bearer token, and a CSP report is not, as in Dispatch", async () => {
+  const running = fake();
+  const evil = "http://evil.test";
+  const post = (path: string, headers: Record<string, string>) =>
+    fetch(`${running.url}${path}`, {
+      body: "{}",
+      headers: { origin: evil, ...headers },
+      method: "POST",
+    });
+
+  const signedIn = await post("/api/v2/rum/forward", {
+    authorization: "Bearer agent",
+    cookie: "dispatch_fake_login=alice",
+  });
+  const bearerOnly = await post("/api/v2/rum/forward", { authorization: "Bearer agent" });
+  const report = await post("/api/csp-reports", {});
+
+  expect(signedIn.status).toBe(403);
+  expect(await signedIn.json()).toMatchObject({ code: "ORIGIN_REFUSED" });
+  expect(bearerOnly.status).not.toBe(403);
+  expect(report.status).not.toBe(403);
 });
 
 test("the live socket takes an Origin on its own host on any scheme, as Dispatch's upgrader does", async () => {
@@ -351,6 +419,35 @@ test("the live socket needs the page's build, as Dispatch does", async () => {
 
   expect(refused.status).toBe(400);
   expect(await refused.json()).toMatchObject({ code: "WEB_BUILD_REQUIRED" });
+});
+
+test("an answer of another media type goes out as its own bytes, not as JSON", async () => {
+  const running = fake([
+    {
+      answer: () => ({
+        body: "plain words",
+        headers: { "content-type": "text/plain" },
+        status: 200,
+      }),
+      method: "GET",
+      path: "/files/words",
+    },
+    {
+      answer: () => ({
+        body: new Uint8Array([137, 80]),
+        headers: { "content-type": "image/png" },
+        status: 200,
+      }),
+      method: "GET",
+      path: "/files/picture",
+    },
+  ]);
+
+  const words = await fetch(`${running.url}/files/words`);
+  const picture = await fetch(`${running.url}/files/picture`);
+
+  expect(await words.text()).toBe("plain words");
+  expect([...new Uint8Array(await picture.arrayBuffer())]).toEqual([137, 80]);
 });
 
 test("a 204 or 304 answer goes out with no body, whatever the endpoint returns", async () => {
@@ -424,6 +521,7 @@ test("the shell scenario keeps a thread's read mark, and the Inbox counts it rea
     unknown
   >;
   expect(report).toEqual({
+    checked: 3,
     offContract: [],
     unanswered: [`PUT /api/v1/me/threads/${thread?.id}/unread: no endpoint takes this request`],
   });

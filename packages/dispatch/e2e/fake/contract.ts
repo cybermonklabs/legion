@@ -43,6 +43,16 @@ export function routeTable(document: OpenApiDocument): RouteTable["routes"] {
   }));
 }
 
+/** A path segment as Go's router compares it with a literal segment: percent-decoded after the
+ *  path is split, so `%6fpen` is `open` and `%2F` stays inside its segment. */
+function segmentOf(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 /** The templated route `path` is an instance of, or undefined where none is. A `{name}` segment
  *  takes one nonempty path segment; the route with the most literal segments wins, as the most
  *  specific pattern wins in Go's router. Given `method`, only routes that declare it count, so
@@ -58,7 +68,7 @@ export function routeOf({ routes }: RouteTable, path: string, method?: string): 
     let literals = 0;
     let matches = true;
     for (const [index, segment] of segments.entries()) {
-      const given = wanted[index] ?? "";
+      const given = segmentOf(wanted[index] ?? "");
       if (segment.startsWith("{") && segment.endsWith("}")) {
         if (given !== "") continue;
         matches = false;
@@ -100,6 +110,33 @@ export function mediaTypeOf(contentType: string): string {
   return (contentType.split(";")[0] ?? "").trim().toLowerCase();
 }
 
+/** Whether a body of `media` is JSON: `application/json` or a `+json` type. */
+export function isJsonMediaType(media: string): boolean {
+  return media === "application/json" || media.endsWith("+json");
+}
+
+/** The declared media range that takes `media`, the most specific first: the type itself, then
+ *  its family (such as `text/` with a star), then any type. */
+function declaredRange(declared: readonly string[], media: string): string | undefined {
+  const lower = new Map(declared.map((range) => [range.toLowerCase(), range]));
+  const family = `${media.split("/")[0] ?? ""}/*`;
+  return lower.get(media) ?? lower.get(family) ?? lower.get("*/*");
+}
+
+function underRoot(path: string, root: string): boolean {
+  return path === root || path.startsWith(`${root}/`);
+}
+
+const DISPATCH_CONTRACTS = [
+  { file: "dispatch-openapi.json", id: "dispatch", root: "/api/v1" },
+  { file: "dispatch-openapi-v2.json", id: "dispatch-v2", root: "/api/v2" },
+] as const;
+
+/** Whether Dispatch's contract covers `path`: each API root and every path under it. */
+export function coveredByContract(path: string): boolean {
+  return DISPATCH_CONTRACTS.some(({ root }) => underRoot(path, root));
+}
+
 export interface ContractDocument {
   readonly id: string;
   /** The API root the document describes, such as `/api/v2`: the root and every path under it. */
@@ -127,7 +164,7 @@ export function contractReader(documents: readonly ContractDocument[]): OffContr
     return { ...given, routes: routeTable(given.document) };
   });
   return (method, path, status, body, contentType = "application/json") => {
-    const contract = contracts.find(({ root }) => path === root || path.startsWith(`${root}/`));
+    const contract = contracts.find(({ root }) => underRoot(path, root));
     if (contract === undefined) return undefined;
     const upper = method.toUpperCase();
     const where = `${upper} ${path} ${status}`;
@@ -146,14 +183,18 @@ export function contractReader(documents: readonly ContractDocument[]): OffContr
       return `${where}: the contract declares no ${status} and no default for ${upper} ${route}`;
     }
     const content = declared[code]?.content ?? {};
-    if (body === undefined || Object.keys(content).length === 0) return undefined;
-    const media = mediaTypeOf(contentType);
-    if (content[media] === undefined) {
-      const named = Object.keys(content).join(", ");
-      return `${where}: the answer is ${media}, and the contract declares ${named} for ${upper} ${route} ${code}`;
+    const ranges = Object.keys(content);
+    if (ranges.length === 0 || status === 204 || status === 304) return undefined;
+    if (body === undefined) {
+      return `${where}: the contract declares a body (${ranges.join(", ")}) for ${upper} ${route} ${code}, and the answer has none`;
     }
-    if (content[media]?.schema === undefined) return undefined;
-    const pointer = schemaPointer(contract.id, route, lower, code, media);
+    const media = mediaTypeOf(contentType);
+    const range = declaredRange(ranges, media);
+    if (range === undefined) {
+      return `${where}: the answer is ${media}, and the contract declares ${ranges.join(", ")} for ${upper} ${route} ${code}`;
+    }
+    if (content[range]?.schema === undefined || !isJsonMediaType(media)) return undefined;
+    const pointer = schemaPointer(contract.id, route, lower, code, range);
     let validate: ReturnType<Ajv2020["getSchema"]>;
     try {
       validate = ajv.getSchema(pointer);
@@ -178,9 +219,8 @@ export function offContract(
   body: unknown,
   contentType?: string
 ): string | undefined {
-  dispatchReader ??= contractReader([
-    { document: readDocument("dispatch-openapi.json"), id: "dispatch", root: "/api/v1" },
-    { document: readDocument("dispatch-openapi-v2.json"), id: "dispatch-v2", root: "/api/v2" },
-  ]);
+  dispatchReader ??= contractReader(
+    DISPATCH_CONTRACTS.map(({ file, id, root }) => ({ document: readDocument(file), id, root }))
+  );
   return dispatchReader(method, path, status, body, contentType);
 }

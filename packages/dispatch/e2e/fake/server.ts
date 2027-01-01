@@ -22,9 +22,10 @@ import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server, ServerWebSocket } from "bun";
 
-import { offContract } from "./contract";
+import { coveredByContract, isJsonMediaType, mediaTypeOf, offContract } from "./contract";
 import { type Ask, type Endpoint, respond } from "./endpoint";
 import { answerTo, type LiveClientFrame } from "./live";
+import { FAKE_TOKEN_HEADER } from "./ready";
 import { person, type World } from "./world";
 
 export interface FakeOptions {
@@ -35,6 +36,8 @@ export interface FakeOptions {
   readonly hostname?: string;
   /** Where the fake reports each unanswered request; standard error by default. */
   readonly log?: (line: string) => void;
+  /** The launch token `GET /__fake/report` carries back (`ready.ts`). */
+  readonly token?: string;
 }
 
 export interface Fake {
@@ -44,6 +47,9 @@ export interface Fake {
   /** Each answer the API contract does not hold, once: a draft route, or an answer that breaks
    *  its route's schema (`offContract` in `contract.ts`). */
   readonly offContract: readonly string[];
+  /** How many answers the fake read against the contract, so an empty `offContract` can be told
+   *  from a check that read nothing. */
+  readonly checked: () => number;
   stop(): Promise<void>;
 }
 
@@ -74,38 +80,97 @@ const FORWARDING_HEADERS = [
 ];
 
 const UNSAFE_IN_PATH = /\\|\p{Cc}/u;
+const SCHEME = /^([a-z][a-z0-9+.-]*):/iu;
+/** The characters Go's `validEncoded` takes in a raw path or fragment beside those `safe`. */
+const RAW_EXTRA = "!$&'()*+,;=:@[]%";
+/** The characters Go's `shouldEscape` leaves alone in a path (`encodePath`). */
+const PATH_SAFE = /^[A-Za-z0-9\-_.~$&+,/:;=@]$/u;
+/** The characters Go's `shouldEscape` leaves alone in a fragment (`encodeFragment`). */
+const FRAGMENT_SAFE = /^[A-Za-z0-9\-_.~$&+,/:;=?@!()*]$/u;
 
-/** The decoded form of an escaped path, or undefined where an escape is malformed. */
-function decodedPath(path: string): string | undefined {
-  try {
-    return decodeURIComponent(path);
-  } catch {
-    return undefined;
+/** The bytes `text` names with its percent escapes decoded, as Go's `url.Parse` decodes a path or
+ *  fragment, or undefined where an escape is malformed. */
+function unescapedBytes(text: string): Uint8Array | undefined {
+  if (/%(?![0-9a-f]{2})/iu.test(text)) return undefined;
+  const raw = new TextEncoder().encode(text);
+  const bytes: number[] = [];
+  for (let index = 0; index < raw.length; index += 1) {
+    if (raw[index] === 0x25) {
+      bytes.push(Number.parseInt(new TextDecoder().decode(raw.slice(index + 1, index + 3)), 16));
+      index += 2;
+    } else {
+      bytes.push(raw[index] ?? 0);
+    }
   }
+  return new Uint8Array(bytes);
 }
 
-/** The page `next` names on `origin`, or undefined where it names none: the rule of Dispatch's
- *  `devSignInReturn` (`packages/envoy/internal/dispatch/routes/devsignin.go`). A leading `//`, a
- *  backslash or a control character, raw or escaped, user info, or another origin names none. */
+/** Go's `EscapedPath` or `EscapedFragment` for a part whose raw text is `raw` and whose decoded
+ *  bytes are `bytes`: the raw text where it is a valid encoding, else each byte `safe` does not
+ *  take written as an upper-case escape. */
+function escapedPart(raw: string, bytes: Uint8Array, safe: RegExp): string {
+  if ([...raw].every((char) => RAW_EXTRA.includes(char) || safe.test(char))) return raw;
+  let escaped = "";
+  for (const byte of bytes) {
+    const char = String.fromCharCode(byte);
+    escaped +=
+      byte < 0x80 && safe.test(char)
+        ? char
+        : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  return escaped;
+}
+
+/** The page `next` names on `origin`, or undefined where it names none: the rule and the form of
+ *  Dispatch's `devSignInReturn` (`packages/envoy/internal/dispatch/routes/devsignin.go`), which
+ *  reads `next` with Go's `url.Parse`. A leading `//`, a backslash or a control character, raw or
+ *  escaped, a malformed escape in the path or fragment, user info, an opaque URL, or another
+ *  origin names none. */
 export function returnPage(next: string | null, origin: string): string | undefined {
   if (next === null || next === "") return "/";
   if (next.startsWith("//") || UNSAFE_IN_PATH.test(next)) return undefined;
-  let page: string;
-  if (/^[a-z][a-z0-9+.-]*:/iu.test(next)) {
-    const parsed = URL.canParse(next) ? new URL(next) : undefined;
-    if (parsed === undefined || parsed.username !== "" || parsed.password !== "") return undefined;
-    if (`${parsed.protocol}//${parsed.host}`.toLowerCase() !== origin.toLowerCase()) {
-      return undefined;
-    }
-    page = `${parsed.pathname}${parsed.search}${parsed.hash}`;
-  } else {
-    page = next;
+  const hashAt = next.indexOf("#");
+  const rawFragment = hashAt === -1 ? "" : next.slice(hashAt + 1);
+  const fragment = unescapedBytes(rawFragment);
+  let rest = hashAt === -1 ? next : next.slice(0, hashAt);
+  let query = "";
+  if (rest.endsWith("?") && rest.indexOf("?") === rest.length - 1) {
+    rest = rest.slice(0, -1);
+  } else if (rest.includes("?")) {
+    query = rest.slice(rest.indexOf("?") + 1);
+    rest = rest.slice(0, rest.indexOf("?"));
   }
-  const path = page.split(/[?#]/u, 1)[0] ?? "";
-  const decoded = decodedPath(path);
-  if (!path.startsWith("/") || decoded === undefined) return undefined;
-  if (decoded.startsWith("//") || UNSAFE_IN_PATH.test(decoded)) return undefined;
+  const scheme = SCHEME.exec(rest);
+  if (scheme !== null) {
+    const after = rest.slice(scheme[0].length);
+    if (!after.startsWith("//")) return undefined;
+    const slash = after.indexOf("/", 2);
+    const authority = slash === -1 ? after.slice(2) : after.slice(2, slash);
+    // The authority keeps any user info, so a `next` with user info never names the origin.
+    if (`${scheme[1]}://${authority}`.toLowerCase() !== origin.toLowerCase()) return undefined;
+    rest = slash === -1 ? "" : after.slice(slash);
+  }
+  const path = unescapedBytes(rest);
+  if (path === undefined || fragment === undefined) return undefined;
+  let page = escapedPart(rest, path, PATH_SAFE);
+  if (scheme !== null && page === "") page = "/";
+  const decoded = new TextDecoder().decode(path);
+  if (!page.startsWith("/") || decoded.startsWith("//") || UNSAFE_IN_PATH.test(decoded)) {
+    return undefined;
+  }
+  if (query !== "") page += `?${query}`;
+  if (rawFragment !== "") page += `#${escapedPart(rawFragment, fragment, FRAGMENT_SAFE)}`;
   return page;
+}
+
+/** `text` with each byte past ASCII written as a percent escape, as Go's `http.Redirect` writes
+ *  its `Location` (`hexEscapeNonASCII`). */
+function hexEscapeNonAscii(text: string): string {
+  let escaped = "";
+  for (const byte of new TextEncoder().encode(text)) {
+    escaped += byte < 0x80 ? String.fromCharCode(byte) : `%${byte.toString(16)}`;
+  }
+  return escaped;
 }
 
 const LOOPBACK_PEER = /^(127\.\d+\.\d+\.\d+|::1)$/u;
@@ -140,7 +205,7 @@ export function devSignIn(
   return new Response(null, {
     headers: {
       "cache-control": "no-store",
-      location: `${origin}/${page.replace(/^\//u, "")}`,
+      location: hexEscapeNonAscii(`${origin}/${page.replace(/^\//u, "")}`),
       "set-cookie": `${SIGNED_IN_COOKIE}=${encodeURIComponent(login)}; Path=/; HttpOnly; SameSite=Lax`,
     },
     status: 302,
@@ -151,22 +216,77 @@ function requestName(method: string, url: URL): string {
   return `${method} ${url.pathname}${url.search}`;
 }
 
-/** Whether Dispatch's `enforceCookieOrigin` lets this call through. The fake answers every call
- *  as signed in, so each write without an `Authorization` header takes the check. */
-function originAdmitted(request: Request, origin: string): boolean {
-  if (!Object.hasOwn(CHECKED_METHODS, request.method)) return true;
-  if ((request.headers.get("authorization") ?? "").trim() !== "") return true;
+/** The writes Dispatch checks the `Origin` of even with an `Authorization` header: a person's
+ *  own routes (`enforceCookieOrigin`'s `personRoute`). */
+const PERSON_WRITES = new Set([
+  "/api/v2/rum/forward",
+  "/auth/github/start",
+  "/auth/github/complete",
+]);
+/** The write Dispatch does not check the `Origin` of (`takesCSPReport`). */
+const CSP_REPORTS = "/api/csp-reports";
+
+/** Whether Dispatch's `enforceCookieOrigin` lets this call through. The fake answers a call with
+ *  no `Authorization` header as the signed-in page, so such a call counts as signed in by cookie,
+ *  as does one with the fake's sign-in cookie. */
+export function originAdmitted(request: Request, path: string, origin: string): boolean {
+  const bearer = (request.headers.get("authorization") ?? "").trim() !== "";
+  const personRoute = request.method === "POST" && PERSON_WRITES.has(path);
+  const unchecked =
+    !Object.hasOwn(CHECKED_METHODS, request.method) ||
+    bearer ||
+    (request.method === "POST" && path === CSP_REPORTS);
+  if (!personRoute && unchecked) return true;
+  if (bearer && signedInLogin(request) === undefined) return true;
   const from = request.headers.get("origin");
   if (from !== null && from !== "") return from === origin;
   return request.headers.get("sec-fetch-site") === "same-origin";
 }
 
-/** Whether a live socket's `Origin` passes the WebSocket upgrader Dispatch uses: absent, or
- *  naming the request's own host, in any case and on any scheme. */
-function socketOriginAdmitted(request: Request, host: string): boolean {
+function tokenListHas(request: Request, header: string, token: string): boolean {
+  return (request.headers.get(header) ?? "")
+    .split(",")
+    .some((part) => part.trim().toLowerCase() === token);
+}
+
+function upgraderRefusal(
+  status: number,
+  text: string,
+  extra: Record<string, string> = {}
+): Response {
+  return new Response(`${text}\n`, {
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "sec-websocket-version": "13",
+      "x-content-type-options": "nosniff",
+      ...extra,
+    },
+    status,
+  });
+}
+
+/** The answer of the WebSocket upgrader Dispatch uses (gorilla/websocket `Upgrade`) to a
+ *  handshake it refuses, in its order, or undefined where it upgrades: an `Origin`, if any, must
+ *  name the request's own host, in any case and on any scheme. */
+export function handshakeRefusal(request: Request, host: string): Response | undefined {
+  if (!tokenListHas(request, "connection", "upgrade")) return upgraderRefusal(400, "Bad Request");
+  if (!tokenListHas(request, "upgrade", "websocket")) {
+    return upgraderRefusal(426, "Upgrade Required", { upgrade: "websocket" });
+  }
+  if (request.method !== "GET") return upgraderRefusal(405, "Method Not Allowed");
+  if (!tokenListHas(request, "sec-websocket-version", "13")) {
+    return upgraderRefusal(400, "Bad Request");
+  }
   const from = request.headers.get("origin");
-  if (from === null) return true;
-  return URL.canParse(from) && new URL(from).host.toLowerCase() === host.toLowerCase();
+  const sameHost =
+    from === null ||
+    (URL.canParse(from) && new URL(from).host.toLowerCase() === host.toLowerCase());
+  if (!sameHost) return upgraderRefusal(403, "Forbidden");
+  const key = request.headers.get("sec-websocket-key") ?? "";
+  if (Buffer.from(key, "base64").length !== 16 || !/^[A-Za-z0-9+/]{22}==$/u.test(key)) {
+    return upgraderRefusal(400, "Bad Request");
+  }
+  return undefined;
 }
 
 export function startFake(options: FakeOptions): Fake {
@@ -174,6 +294,7 @@ export function startFake(options: FakeOptions): Fake {
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   const unanswered: string[] = [];
   const offContractAnswers: string[] = [];
+  let checked = 0;
   const worlds = new Map<string, World>();
 
   function worldOf(request: Request): World {
@@ -210,18 +331,17 @@ export function startFake(options: FakeOptions): Fake {
             400
           );
         }
-        if (!socketOriginAdmitted(request, given)) {
-          return refusal("ORIGIN_REFUSED", "request origin not allowed", 403);
-        }
-        return serving.upgrade(request)
-          ? undefined
-          : refusal("UPGRADE_REQUIRED", "open /ws/live as a WebSocket", 426);
+        const refused = handshakeRefusal(request, given);
+        if (refused !== undefined) return refused;
+        return serving.upgrade(request) ? undefined : upgraderRefusal(500, "Internal Server Error");
       }
-      if (!originAdmitted(request, origin)) {
+      if (!originAdmitted(request, url.pathname, origin)) {
         return refusal("ORIGIN_REFUSED", "invalid request origin", 403);
       }
       if (request.method === "GET" && url.pathname === "/__fake/report") {
-        return Response.json({ offContract: offContractAnswers, unanswered });
+        const headers =
+          options.token === undefined ? undefined : { [FAKE_TOKEN_HEADER]: options.token };
+        return Response.json({ checked, offContract: offContractAnswers, unanswered }, { headers });
       }
       if (request.method === "GET" && url.pathname === "/auth/_dev/signin") {
         return devSignIn(request, url, origin, serving.requestIP(request)?.address);
@@ -256,12 +376,16 @@ export function startFake(options: FakeOptions): Fake {
         headers.set("content-type", "application/json");
       const sent = bodyless ? undefined : answer.body;
       const contentType = headers.get("content-type") ?? undefined;
+      if (coveredByContract(url.pathname)) checked += 1;
       const off = offContract(request.method, url.pathname, answer.status, sent, contentType);
       if (off !== undefined) note(offContractAnswers, "off contract", off);
-      return new Response(bodyless ? null : JSON.stringify(answer.body), {
-        headers,
-        status: answer.status,
-      });
+      let payload: BodyInit | null = null;
+      if (!bodyless && !isJsonMediaType(mediaTypeOf(contentType ?? ""))) {
+        if (typeof answer.body === "string") payload = answer.body;
+        else if (answer.body instanceof Uint8Array) payload = answer.body.slice();
+      }
+      if (!bodyless && payload === null) payload = JSON.stringify(answer.body);
+      return new Response(payload, { headers, status: answer.status });
     },
     hostname,
     port: options.port ?? 0,
@@ -281,6 +405,7 @@ export function startFake(options: FakeOptions): Fake {
   });
 
   return {
+    checked: () => checked,
     offContract: offContractAnswers,
     unanswered,
     url: `http://${hostname}:${server.port}`,

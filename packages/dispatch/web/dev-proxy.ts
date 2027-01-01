@@ -19,6 +19,10 @@
  * Every connection to the service comes from Vite, a loopback peer, so a request from another
  * machine (Vite started with `--host`) carries `X-Forwarded-For` with its address, and dev
  * sign-in refuses it as it refuses that peer itself.
+ *
+ * An HTTP request gets these headers before the proxy makes its request to the service (Vite's
+ * `bypass` hook), since the proxy's own request hook does not run for a request that carries
+ * `Expect: 100-continue`. A socket upgrade gets them in the upgrade hook, which always runs.
  */
 
 import type { ClientRequest, IncomingMessage } from "node:http";
@@ -59,13 +63,16 @@ export function loopbackPeer(address: string | undefined): boolean {
   return address !== undefined && /^(127\.|::1$|::ffff:127\.)/u.test(address);
 }
 
+const ANY_PAGE = "http://vite.invalid";
+
 /** The path on the Vite origin that a redirect to the service's `location` names, or undefined
- *  where it names another origin, or a path a browser would read as another host (`//host`,
- *  `/\host`). */
+ *  where it names another origin, or a path a browser resolves to another origin (such as
+ *  `//host`, `/\host`, or a slash, a tab and `/host`): the browser's own URL parser decides. */
 export function pathOnThePage(location: string | undefined, origin: string): string | undefined {
   if (location !== origin && location?.startsWith(`${origin}/`) !== true) return undefined;
   const path = location.slice(origin.length) || "/";
-  return /^\/[\\/]/u.test(path) ? undefined : path;
+  if (!path.startsWith("/") || !URL.canParse(path, ANY_PAGE)) return undefined;
+  return new URL(path, ANY_PAGE).origin === ANY_PAGE ? path : undefined;
 }
 
 /** The headers the proxy sets on a request to the service at `origin`. */
@@ -80,18 +87,18 @@ export function presentedHeaders(
   return headers;
 }
 
-function presented(outgoing: ClientRequest, incoming: IncomingMessage, origin: string): void {
-  for (const [name, value] of Object.entries(presentedHeaders(incoming, origin))) {
-    outgoing.setHeader(name, value);
-  }
-}
-
 export function dispatchProxy(origin: string): Record<string, ProxyOptions> {
   const forward: ProxyOptions = {
+    bypass(incoming) {
+      Object.assign(incoming.headers, presentedHeaders(incoming, origin));
+    },
     changeOrigin: true,
     configure(proxy) {
-      proxy.on("proxyReq", (outgoing, incoming) => presented(outgoing, incoming, origin));
-      proxy.on("proxyReqWs", (outgoing, incoming) => presented(outgoing, incoming, origin));
+      proxy.on("proxyReqWs", (outgoing: ClientRequest, incoming) => {
+        for (const [name, value] of Object.entries(presentedHeaders(incoming, origin))) {
+          outgoing.setHeader(name, value);
+        }
+      });
       proxy.on("proxyRes", (response) => {
         const path = pathOnThePage(response.headers.location, origin);
         if (path !== undefined) response.headers.location = path;

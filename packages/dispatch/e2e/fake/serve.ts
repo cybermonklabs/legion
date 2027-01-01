@@ -5,8 +5,9 @@
 
 import { parseArgs } from "node:util";
 
+import { FAKE_TOKEN_ENV } from "./ready";
 import { DEFAULT_SCENARIO, scenarios } from "./scenarios";
-import { startFake } from "./server";
+import { type Fake, startFake } from "./server";
 
 const { values } = parseArgs({
   options: {
@@ -24,11 +25,20 @@ if (make === undefined) {
   process.exit(2);
 }
 const scenario = make();
-const fake = startFake({
-  endpoints: scenario.endpoints,
-  port: Number(values.port),
-  world: scenario.world,
-});
+let fake: Fake;
+try {
+  fake = startFake({
+    endpoints: scenario.endpoints,
+    port: Number(values.port),
+    token: process.env[FAKE_TOKEN_ENV],
+    world: scenario.world,
+  });
+} catch (error) {
+  // An exit, not a throw: `bun --watch` keeps a process that threw alive and waits for an edit.
+  const reason = error instanceof Error ? error.message : String(error);
+  process.stderr.write(`fake: could not listen on port ${values.port}: ${reason}\n`);
+  process.exit(1);
+}
 process.stdout.write(
   `fake: scenario ${values.scenario} (${scenario.description}) answers on ${fake.url}\n`
 );

@@ -7,7 +7,7 @@
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import type { IncomingMessage } from "node:http";
+import { type IncomingMessage, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type ViteDevServer } from "vite";
@@ -100,6 +100,26 @@ test("a write the page sends from the Vite origin reaches the service", async ()
   });
 
   expect(response.status).toBe(201);
+});
+
+test("a write that waits for 100 Continue still reaches the service as the page's", async () => {
+  const before = written;
+
+  const status = await new Promise<number | undefined>((resolve, reject) => {
+    const sent = request(`${page}/api/v1/issues/CORE-1/comments`, {
+      headers: { "content-type": "application/json", expect: "100-continue", origin: page },
+      method: "POST",
+    });
+    sent.on("continue", () => sent.end('{"body":"hi"}'));
+    sent.on("response", (answer) => {
+      answer.resume();
+      resolve(answer.statusCode);
+    });
+    sent.on("error", reject);
+  });
+
+  expect(status).toBe(201);
+  expect(written).toBe(before + 1);
 });
 
 test("a write from another origin through Vite is refused, and the service does nothing", async () => {
@@ -201,6 +221,9 @@ test("a redirect to the service becomes a path on the Vite page, and never one t
   expect(pathOnThePage(service, service)).toBe("/");
   expect(pathOnThePage(`${service}//evil.test/path`, service)).toBeUndefined();
   expect(pathOnThePage(`${service}/\\evil.test`, service)).toBeUndefined();
+  expect(pathOnThePage(`${service}/\t/evil.test/path`, service)).toBeUndefined();
+  expect(pathOnThePage(`${service}/\n/evil.test`, service)).toBeUndefined();
+  expect(pathOnThePage(`${service}/%2F/evil.test`, service)).toBe("/%2F/evil.test");
   expect(pathOnThePage("http://127.0.0.1:87669/x", service)).toBeUndefined();
   expect(pathOnThePage("https://evil.test/", service)).toBeUndefined();
   expect(pathOnThePage(undefined, service)).toBeUndefined();

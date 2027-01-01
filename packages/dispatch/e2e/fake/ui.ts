@@ -4,22 +4,27 @@
  * build and no commit: an edit to `web/src` redraws the open page, and an edit to a scenario or
  * an endpoint restarts the fake.
  *
- * It writes the generated API types first (`gen-api.ts`, a few seconds), picks two free ports,
- * starts the fake under `bun --watch` and Vite with `DISPATCH_API` naming the fake, and prints
- * the page to open and where the fake lists what it could not answer. It is ready when the fake
- * answers its report and Vite serves its client on those ports; Vite takes only its port
- * (`--strictPort`), so a port another program took fails the start instead of moving it. When
- * either child ends or cannot start, it stops the other and waits for it.
+ * It writes the generated API types first (`gen-api.ts`, a few seconds), starts the fake under
+ * `bun --watch` on a free port, and runs Vite in this process with `DISPATCH_API` naming the
+ * fake. It prints the ready line only when both are its own: Vite's `listen` resolved on the
+ * port asked for (`strictPort`, so a port another program took fails the start), and the fake
+ * answered its report with the token this launch gave it (`ready.ts`), each try within 2 s. When
+ * the fake ends or cannot start, or on Ctrl-C, it closes Vite, stops the fake and waits for it.
  */
 
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { createServer, type ViteDevServer } from "vite";
 
+import { awaitToken, FAKE_TOKEN_ENV } from "./ready";
 import { DEFAULT_SCENARIO, scenarios } from "./scenarios";
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 const READY_WITHIN_MS = 60_000;
+const ATTEMPT_WITHIN_MS = 2_000;
+const STOP_WITHIN_MS = 5_000;
 
 const { values } = parseArgs({
   options: {
@@ -34,11 +39,6 @@ function fail(message: string, code: number): never {
   process.exit(code);
 }
 
-const given = values.port === undefined ? undefined : Number(values.port);
-if (given !== undefined && !(Number.isInteger(given) && given >= 1 && given <= 65_535)) {
-  fail(`--port must be a TCP port from 1 to 65535, not ${values.port}`, 2);
-}
-
 /** Whether nothing listens on `port` of the loopback address yet. */
 function portFree(port: number): boolean {
   try {
@@ -49,16 +49,17 @@ function portFree(port: number): boolean {
   }
 }
 
+const given = values.port === undefined ? undefined : Number(values.port);
+if (given !== undefined && !(Number.isInteger(given) && given >= 1 && given <= 65_535)) {
+  fail(`--port must be a TCP port from 1 to 65535, not ${values.port}`, 2);
+}
 if (given !== undefined && !portFree(given)) {
   fail(`port ${given} is in use; pick another --port`, 2);
 }
 
 const make = scenarios[values.scenario];
 if (make === undefined) {
-  process.stderr.write(
-    `ui: no scenario ${values.scenario}; the scenarios are ${Object.keys(scenarios).join(", ")}\n`
-  );
-  process.exit(2);
+  fail(`no scenario ${values.scenario}; the scenarios are ${Object.keys(scenarios).join(", ")}`, 2);
 }
 const { start } = make();
 
@@ -70,114 +71,78 @@ function freePort(): number {
   return port;
 }
 
-/** Waits until `url` answers 200 with a body `ours` recognises, so a program that took the port
- *  first does not pass for the child. */
-async function ready(url: string, name: string, ours: (body: string) => boolean): Promise<void> {
-  const deadline = Date.now() + READY_WITHIN_MS;
-  while (Date.now() < deadline) {
-    const answered = await fetch(url).then(
-      async (response) => response.status === 200 && ours(await response.text()),
-      () => false
-    );
-    if (answered) return;
-    await Bun.sleep(100);
-  }
-  throw new Error(`${name} did not answer ${url} within ${READY_WITHIN_MS / 1000} s`);
-}
-
-function fakeReport(body: string): boolean {
-  try {
-    const report = JSON.parse(body) as { unanswered?: unknown; offContract?: unknown };
-    return Array.isArray(report.unanswered) && Array.isArray(report.offContract);
-  } catch {
-    return false;
-  }
-}
-
 function seconds(since: number): string {
   return `${((performance.now() - since) / 1000).toFixed(1)} s`;
 }
 
+// Vite's root (`web`) is relative to the working directory.
+process.chdir(PACKAGE);
 const began = performance.now();
-const generated = spawnSync("bun", ["../contracts/scripts/gen-api.ts"], {
-  cwd: PACKAGE,
-  stdio: "inherit",
-});
+const generated = spawnSync("bun", ["../contracts/scripts/gen-api.ts"], { stdio: "inherit" });
 if (generated.error !== undefined) fail(`could not run gen-api.ts: ${generated.error.message}`, 1);
 if (generated.status !== 0) fail(`gen-api.ts exited ${generated.status ?? generated.signal}`, 1);
 const typesAt = seconds(began);
 
-const fakePort = freePort();
-const vitePort = given ?? freePort();
-const fakeUrl = `http://127.0.0.1:${fakePort}`;
-const pageUrl = `http://127.0.0.1:${vitePort}`;
-
+const fakeUrl = `http://127.0.0.1:${freePort()}`;
+const token = randomUUID();
 const fake = spawn(
   "bun",
-  ["--watch", "e2e/fake/serve.ts", "--scenario", values.scenario, "--port", String(fakePort)],
-  { cwd: PACKAGE, stdio: "inherit" }
-);
-const vite = spawn(
-  "bun",
-  [
-    "--bun",
-    "vite",
-    "--config",
-    "web/vite.config.ts",
-    "--host",
-    "127.0.0.1",
-    "--port",
-    String(vitePort),
-    "--strictPort",
-  ],
-  { cwd: PACKAGE, env: { ...process.env, DISPATCH_API: fakeUrl }, stdio: "inherit" }
+  ["--watch", "e2e/fake/serve.ts", "--scenario", values.scenario, "--port", new URL(fakeUrl).port],
+  { env: { ...process.env, [FAKE_TOKEN_ENV]: token }, stdio: "inherit" }
 );
 
-const children = [
-  { name: "the fake", process: fake },
-  { name: "Vite", process: vite },
-];
-const STOP_WITHIN_MS = 5_000;
+let vite: ViteDevServer | undefined;
 let stopping = false;
 
-function running(child: ChildProcess): boolean {
-  return child.pid !== undefined && child.exitCode === null && child.signalCode === null;
-}
-
-/** Stops each child still running, waits for it (killing it after 5 s), and exits. */
+/** Closes Vite, stops the fake (killing it after 5 s), waits for it, and exits. */
 async function stop(code: number): Promise<never> {
   if (!stopping) {
     stopping = true;
-    await Promise.all(
-      children.map(async ({ process: child }) => {
-        if (!running(child)) return;
-        const ended = new Promise((resolve) => child.once("exit", resolve));
-        child.kill("SIGTERM");
-        const timer = setTimeout(() => child.kill("SIGKILL"), STOP_WITHIN_MS);
-        await ended;
-        clearTimeout(timer);
-      })
-    );
+    await vite?.close().catch(() => undefined);
+    if (fake.pid !== undefined && fake.exitCode === null && fake.signalCode === null) {
+      const ended = new Promise((resolve) => fake.once("exit", resolve));
+      fake.kill("SIGTERM");
+      const timer = setTimeout(() => fake.kill("SIGKILL"), STOP_WITHIN_MS);
+      await ended;
+      clearTimeout(timer);
+    }
     process.exit(code);
   }
-  return await new Promise<never>(() => {});
+  return await new Promise<never>(() => undefined);
 }
 process.on("SIGINT", () => void stop(130));
 process.on("SIGTERM", () => void stop(143));
-for (const { name, process: child } of children) {
-  child.on("error", (error) => {
-    process.stderr.write(`ui: ${name} could not start: ${error.message}\n`);
-    void stop(1);
-  });
-  child.on("exit", (code, signal) => {
-    if (!stopping) process.stderr.write(`ui: ${name} ended (${code ?? signal})\n`);
-    void stop(code ?? 1);
-  });
-}
+fake.on("error", (error) => {
+  process.stderr.write(`ui: the fake could not start: ${error.message}\n`);
+  void stop(1);
+});
+fake.on("exit", (code, signal) => {
+  if (!stopping) process.stderr.write(`ui: the fake ended (${code ?? signal})\n`);
+  void stop(code ?? 1);
+});
 
+let pageUrl = "";
 try {
-  await ready(`${fakeUrl}/__fake/report`, "the fake", fakeReport);
-  await ready(`${pageUrl}/@vite/client`, "Vite", (body) => body.includes("[vite]"));
+  process.env.DISPATCH_API = fakeUrl;
+  const port = given ?? freePort();
+  vite = await createServer({
+    configFile: "web/vite.config.ts",
+    server: { host: "127.0.0.1", port, strictPort: true },
+  });
+  await vite.listen();
+  const address = vite.httpServer?.address();
+  if (address === null || typeof address !== "object" || address?.port !== port) {
+    throw new Error(`Vite listens on ${JSON.stringify(address)}, not port ${port}`);
+  }
+  pageUrl = `http://127.0.0.1:${port}`;
+  vite.printUrls();
+  const limits = { attemptMs: ATTEMPT_WITHIN_MS, withinMs: READY_WITHIN_MS };
+  if (!(await awaitToken(`${fakeUrl}/__fake/report`, token, limits))) {
+    throw new Error(
+      `the fake did not answer ${fakeUrl}/__fake/report with this launch's token within ` +
+        `${READY_WITHIN_MS / 1000} s`
+    );
+  }
 } catch (error) {
   process.stderr.write(`ui: ${error instanceof Error ? error.message : String(error)}\n`);
   await stop(1);
