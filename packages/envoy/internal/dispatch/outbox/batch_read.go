@@ -40,6 +40,9 @@ type pendingEvent struct {
 	anyPrivate     bool
 	private        bool
 	somebodyMisses bool
+	roleTriedFor   map[string]float64
+	readAt         time.Time
+	earlierTrace   bool
 }
 
 func (e *pendingEvent) project() string {
@@ -136,7 +139,10 @@ var readBatchSQL = `
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
-	       ` + access.AnyPrivateProjectSQL + `, ` + access.PrivateProjectSQL(batchProjectSQL) + `, ` + access.SomebodyMissesSQL(batchProjectSQL) + `
+	       ` + access.AnyPrivateProjectSQL + `, ` + access.PrivateProjectSQL(batchProjectSQL) + `, ` + access.SomebodyMissesSQL(batchProjectSQL) + `,
+	       ` + roleTriedForSQL + `,
+	       e.attempt_count <> 0 or coalesce(cardinality(e.published_destinations), 0) <> 0
+	           or coalesce(e.refused_destinations, '{}'::jsonb) <> '{}'::jsonb
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -167,6 +173,8 @@ type eventRecipient struct {
 	Place     int    `json:"-"`
 	// Batched marks a row whose destination this batch reached by a fast batch's answer alone.
 	Batched bool `json:"-"`
+
+	try *roleTry
 }
 
 func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
@@ -185,6 +193,7 @@ func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pend
 func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
+	readAt := deps.now()
 	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
 		publisherHold, holder, deps.take)
 	if err != nil {
@@ -192,7 +201,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var item pendingEvent
+		item := pendingEvent{readAt: readAt}
 		var actor, payload, refused, recorded []byte
 		var destinations []pgtype.Text
 		var owner, recordKey, recordProject *string
@@ -226,6 +235,8 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&item.anyPrivate,
 			&item.private,
 			&item.somebodyMisses,
+			&item.roleTriedFor,
+			&item.earlierTrace,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"

@@ -1514,7 +1514,7 @@ type relayPoolKey struct{}
 // OnRelayPool marks ctx so that every statement this pool sends under it runs on the delivery
 // relay's pool (relayPoolSize) rather than on the shared pool: a read, a connection it hands out
 // (Acquire, AcquireFunc), a copy, a batch, and a transaction that Begin or BeginTx opens with
-// every statement of that transaction. The relay marks its own context (api.relayIntent) and so
+// every statement of that transaction. The relay marks its own context (conversations.Server.RelayIntent) and so
 // do the intent pass and the renewal of the claims it holds (internal/dispatch/outbox), so a
 // statement of a relay runs there wherever it is written.
 //

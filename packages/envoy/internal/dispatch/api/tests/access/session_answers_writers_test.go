@@ -2119,10 +2119,15 @@ func otherWriterRows() []answersWriterRow {
 			}); err != nil {
 				t.Fatalf("store the expiry notice of the kept copy: %v", err)
 			}
+			// The notice wakes no outbox: without a wake the next read of the expiries is up to 30 s away.
+			apitest.WakeTheRelay(t, rig.Database)
 			testwait.Until(t, "the outbox to settle the kept attempt failed at its copy's expiry", func() (string, bool) {
 				attempts := rig.attempts(t, comment.id)
 				return strings.Join(attempts, ", "), len(attempts) == 1 && strings.HasPrefix(attempts[0], model.DeliveryStateFailed)
 			})
+			if comments := apitest.UndeliveredComments(t, rig.Database); len(comments) != 1 || !strings.Contains(comments[0], comment.id) {
+				t.Fatalf("the kept attempt ended with the comments %q, want one about comment %s", comments, comment.id)
+			}
 			rig.checkListing(t, "the keep's expiry", comment, true)
 		}},
 	}
@@ -2151,10 +2156,21 @@ func otherWriterRows() []answersWriterRow {
 // list as of its horizon (ListAsOf), from the same since, each rendered the same. A row that stands
 // in for an older build's data (an unmarked event, an attempt with no intent) takes a fresh full
 // read after that setup, since the setup is no writer of this build, and so does a row that changes
-// its readers.
+// its readers. The relay's settlements and the changes of an attempt have a test of their own, below.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
-	rows := slices.Concat(relaySettlementRows(), attemptChangeRows(), otherWriterRows())
+	eachWriterKeepsAfterReadsWhole(t, otherWriterRows())
+}
+
+// TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges holds the
+// relay's settlements and each later change of an attempt to the same three invariants.
+func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges(t *testing.T) {
+	t.Parallel()
+	eachWriterKeepsAfterReadsWhole(t, slices.Concat(relaySettlementRows(), attemptChangeRows()))
+}
+
+func eachWriterKeepsAfterReadsWhole(t *testing.T, rows []answersWriterRow) {
+	t.Helper()
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

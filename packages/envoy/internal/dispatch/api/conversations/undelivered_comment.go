@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -27,9 +28,15 @@ type undeliveredSend struct {
 	what    string
 	began   rolesend.SendBegan
 	stopped time.Time
+	// otherMayHaveArrived says that an attempt of the post that is not among the ended ones may have arrived.
+	otherMayHaveArrived bool
 }
 
 func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
+	sent, owed, err := readUndelivered(ctx, tx, end)
+	if sent.otherMayHaveArrived && end.Known.Arrival == rolesend.NotDelivered {
+		end.Known = end.Known.AfterLostTry(rolesend.UnconfirmedCause)
+	}
 	attrs := []any{"role", end.Role, "arrival", end.Known.Arrival, "reason", end.Known.Why}
 	if end.EventID != 0 {
 		attrs = append(attrs, "event_id", end.EventID)
@@ -49,7 +56,6 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 			return nil
 		}, nil
 	}
-	sent, owed, err := readUndelivered(ctx, tx, end)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return untold(slog.LevelError, "the row of what was sent is gone")
@@ -67,6 +73,13 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 		Began: sent.began, Stopped: sent.stopped, Reason: end.Known.Why,
 	}
 	if roleOfAnotherProject(end.Role, sent.project) {
+		hidden, err := roleHiddenFromASender(ctx, tx, end)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("read who sent what was undelivered to role %s: %w", end.Role, err)
+		case hidden:
+			return untold(slog.LevelWarn, "one who sent it may not see a project of the role")
+		}
 		told.Role = ""
 		if !end.Known.Own {
 			told.Reason = ""
@@ -96,6 +109,30 @@ func roleOfAnotherProject(role, project string) bool {
 	return slices.ContainsFunc(legionclaim.RoleProjects(role), func(named string) bool { return named != project })
 }
 
+// roleHiddenFromASender says whether somebody who wrote what was sent, or who asked for one of its ended attempts, may not see a
+// project that the role's name gives. A comment about the delivery would tell them whether anybody holds the role
+// (access.ReadsDelivery).
+func roleHiddenFromASender(ctx context.Context, tx pgx.Tx, end rolesend.End) (bool, error) {
+	rows, err := tx.Query(ctx, undeliveredSendersQuery, end.EventID, end.Post.Kind, end.Post.ID, "role:"+end.Role, end.Attempts)
+	if err != nil {
+		return false, err
+	}
+	senders, err := pgx.CollectRows(rows, pgx.RowTo[model.Actor])
+	if err != nil {
+		return false, err
+	}
+	for _, sender := range senders {
+		viewer, err := access.RecordedViewer(ctx, tx, sender)
+		if err != nil {
+			return false, err
+		}
+		if !access.ReadsDelivery(viewer, "role:"+end.Role, "") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent undeliveredSend, owed bool, err error) {
 	if end.EventID == 0 {
 		return readUndeliveredPost(ctx, tx, end)
@@ -121,13 +158,13 @@ func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent und
 	}
 	sent = undeliveredSend{
 		owner: core.OwnerOf(event.Owner()), project: event.Project(), what: event.Name(),
-		began: rolesend.WrittenAt(event.WrittenAt), stopped: event.Stopped,
+		began: rolesend.FirstTryUnknown, stopped: event.Stopped,
 	}
 	if event.TellsOfAnotherProject() {
 		sent.what = ""
 	}
-	if !end.FirstKept.IsZero() {
-		sent.began = rolesend.FirstKeptAt(end.FirstKept)
+	if !end.FirstTried.IsZero() {
+		sent.began = rolesend.FirstTriedAt(end.FirstTried)
 	}
 	return sent, true, nil
 }

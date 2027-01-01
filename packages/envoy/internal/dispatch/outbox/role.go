@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -442,6 +443,8 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 // same connection (publishBatch).
 var errHandoverProbeFailed = errors.New("the probe after the failed handover found its NATS connection not answering")
 
+var errHandoverCut = errors.New("cut short")
+
 // handOverKept hands the copy just kept on role's kept lane to the session holding the role now,
 // when one claimed it while the keep was in flight and that copy is the one the role's drain
 // would hand over next.
@@ -558,10 +561,10 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, kept *roleF
 	if err == nil {
 		return nil
 	}
-	const cut = "hand role %s's kept copy of %s over, cut short: %w (%v)"
+	const cut = "hand role %s's kept copy of %s over, %w: %w (%v)"
 	for _, refusal := range []error{bus.ErrWindowDeadline, bus.ErrReplyPathShut} {
 		if errors.Is(err, refusal) {
-			return fmt.Errorf(cut, role, item.EventID, refusal, err)
+			return fmt.Errorf(cut, role, item.EventID, errHandoverCut, refusal, err)
 		}
 	}
 	if ctx.Err() == nil {
@@ -572,7 +575,7 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, kept *roleF
 		}
 	}
 	if ended := ctx.Err(); ended != nil {
-		return fmt.Errorf(cut, role, item.EventID, ended, err)
+		return fmt.Errorf(cut, role, item.EventID, errHandoverCut, ended, err)
 	}
 	slog.Warn("dispatch outbox: the copy kept for a role was not handed to the holder that claimed it",
 		"role", role, "event_id", item.EventID, "error", err)
@@ -583,6 +586,8 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, kept *roleF
 // another batch is blocked, no owner's events are read until every open batch has ended. A copy that
 // it leaves waits for the listener's walk of the lane.
 const keptHandoverBound = 5 * time.Second
+
+const _ = uint64(bus.KeptCopyMargin - batchSize*(dispatchenvoy.CallWindow+bus.KeptCopyStoreWait+roleForwardAckTimeout+probeTimeout) - keptHandoverBound - 2*recordTimeout)
 
 // handOverKeptCopy is the handover's reads and its forward, whose failure handOverKept judges:
 // one judgement for all of them, since what each costs the copy is the same and the batch's own

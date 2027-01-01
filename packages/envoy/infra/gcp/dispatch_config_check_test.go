@@ -119,6 +119,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		{"forward-merge manual results", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.ForwardMergeManualResults = true
 		}), []string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS"}},
+		{"role delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.RoleDelivery = "service" }), []string{"DISPATCH_ROLE_DELIVERY"}},
 		{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
