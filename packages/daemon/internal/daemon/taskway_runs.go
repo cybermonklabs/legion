@@ -49,6 +49,7 @@ type taskwayRuns struct {
 	hold        func(ctx context.Context, issue string) (taskWorkHold, error)
 	authority   taskwayLaunchAuthority
 	shorten     func(claim.Token)
+	reread      func(issue string)
 	waiting     map[claim.Token]agentStateOfPod
 	started     map[claim.Token]startedTask
 	endsAtExit  map[claim.Token]string
@@ -271,8 +272,14 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
 	}
 	t.mu.RLock()
-	claimOf := t.claimOf
+	claimOf, reread := t.claimOf, t.reread
 	t.mu.RUnlock()
+	if issue, ok := token.Issue(); ok && reread != nil {
+		reread(issue)
+	}
+	if child.Generation == 0 {
+		return
+	}
 	if claimOf != nil {
 		if c, found := claimOf(token); found {
 			t.registered(c)
@@ -417,6 +424,12 @@ func (t *taskwayRuns) tellAgain(shorten func(claim.Token)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.shorten = shorten
+}
+
+func (t *taskwayRuns) rereads(reread func(issue string)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.reread = reread
 }
 
 func (t *taskwayRuns) logger() *slog.Logger {
@@ -720,6 +733,9 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
 	p.agentRuns.tellAgain(notices.shorten)
+	if w.taskIssues != nil {
+		p.agentRuns.rereads(w.taskIssues.retryNow)
+	}
 	go notices.run(ctx)
 	return nil
 }
