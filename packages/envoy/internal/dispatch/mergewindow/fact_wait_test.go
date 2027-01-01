@@ -981,10 +981,8 @@ func (r *unreadStackRig) judged() int {
 	return r.count
 }
 
-func (r *unreadStackRig) reviewAgain(n int, reviewer string) {
-	var head string
-	r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) { head = p.Head })
-	r.h.ApproveAs(n, reviewer, head)
+func (r *unreadStackRig) rerank(n int, rank string) {
+	r.h.Issue(fmt.Sprintf("ACME-%d", n), "ACME", 2, rank)
 }
 
 func (r *unreadStackRig) require(t *testing.T, step string, n int, kind mergewindow.VerdictKind, unread string) {
@@ -1078,7 +1076,7 @@ func TestTheTimesStacksAreUnreadFromStandInThePassRow(t *testing.T) {
 		r.judge()
 		judged := r.judged()
 		r.h.Exec(`update merge_window_passes set unread_stacks = '{"input": 5}' where repo = $1`, mergewindowtest.Repo)
-		r.reviewAgain(4, "carol")
+		r.rerank(4, "0009")
 		r.h.Clock.Advance(time.Minute)
 		now := r.h.Clock.Now()
 		due := r.judge()
@@ -1148,7 +1146,7 @@ func TestTheTimesStacksAreUnreadFromStandInThePassRow(t *testing.T) {
 		fresh := replica(r.h.Evaluator)
 		fresh.QueueCaps, fresh.OnEvaluation = r.h.Evaluator.QueueCaps, r.h.Evaluator.OnEvaluation
 		r.h.Evaluator = fresh
-		r.reviewAgain(4, "carol")
+		r.rerank(4, "0009")
 		r.h.Clock.Advance(time.Minute)
 		r.h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
 		judged := r.judged()
