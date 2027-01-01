@@ -130,7 +130,7 @@ func (l RowSecurityList) stampsByWriterSQL(name string) (string, error) {
 	table := l[name]
 	parented := table
 	parented.Class, parented.EachTarget, parented.Targets, parented.CopyChanges = RowSecurityOwned, false, nil, nil
-	parented.Writer, parented.WriterWhen, parented.WriterActor, parented.WriterFactsFrom, parented.Recipient, parented.Owner = false, "", "", "", "", ""
+	parented.Writer, parented.WriterWhen, parented.WriterActor, parented.WriterFactsFrom, parented.FactsKeptWhen, parented.Recipient, parented.Owner = false, "", "", "", "", "", ""
 	parented.Answered = RowSecurityParent{}
 	written := table
 	written.Parents, written.WriterWhen, written.GenericPlanStamp = nil, "", false
@@ -352,7 +352,7 @@ func RowSecurityDirectPostLookupsSQL() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		now, err := render(RowSecurityClasses)
+		now, err := render(withMessages(RowSecurityClasses))
 		if err != nil {
 			return "", err
 		}

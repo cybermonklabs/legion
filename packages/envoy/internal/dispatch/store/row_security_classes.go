@@ -118,6 +118,10 @@ type RowSecurityParent struct {
 // WriterFactsFrom names the table whose row of the same id, where one is stored, says who wrote this one: Dispatch makes
 // the row from that one, and then no credential of the writer is at hand.
 //
+// FactsKeptWhen names the boolean column of the rows whose writer and recipient were settled before the row was made from
+// another. An update changes nothing that such a row holds about them, and only the key fill gives it keys where it has none:
+// its sessions can have another project by now.
+//
 // Answered is the row whose persons a row of no project has beside its own, while that row has no project either: whoever
 // asked reads the answer.
 //
@@ -281,6 +285,7 @@ type RowSecurityTable struct {
 	Writer                          bool
 	WriterWhen                      string
 	WriterFactsFrom                 string
+	FactsKeptWhen                   string
 	Answered                        RowSecurityParent
 	ErrorAuthorFrom                 string
 	KeysOfParent                    bool

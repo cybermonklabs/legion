@@ -78,7 +78,11 @@ func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			body += "\n  union\n" + search("comments", directRootOfPerson, posts)
+			if classes["comments"].FactsKeptWhen != "" {
+				body = search("comments", directRootOfPerson, posts)
+			} else {
+				body += "\n  union\n" + search("comments", directRootOfPerson, posts)
+			}
 		}
 		settings := ""
 		if lookup.function == keyLookupOfEachItem {

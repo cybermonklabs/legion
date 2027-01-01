@@ -66,7 +66,7 @@ func placeCommentActs(classes RowSecurityList) {
 }
 
 func beforeCommentActTables(classes RowSecurityList) RowSecurityList {
-	earlier := cloneRowSecurityClasses(classes)
+	earlier := withMessages(classes)
 	for _, name := range commentActTables {
 		earlier[name] = RowSecurityTable{Class: RowSecurityOpen, Surface: "content"}
 	}
@@ -87,7 +87,7 @@ const commentActTablesHead = `-- 20270101060200_comment_act_tables.up.sql: what 
 // RowSecurityCommentActTablesSQL renders the columns and the stamps of commentActTables, the stamp of events with
 // commentActTypes in it, and the policies of commentActTables and commentCopyTables.
 func RowSecurityCommentActTablesSQL() (string, error) {
-	classes := contentNewestRegistry()
+	classes := contentOnlyRegistry(beforeMessagesLeft)
 	changed, err := changedStatements(contentOnlyRegistry(contentWithDirectPosts), classes)
 	if err != nil {
 		return "", err

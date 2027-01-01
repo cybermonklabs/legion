@@ -43,6 +43,16 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270101060020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
 		"20270101060050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
 		"20270101060200_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		"20270101070000_messages_left": func() (string, error) {
+			held, err := os.ReadFile("migrations/20270101070000_messages_left.up.sql")
+			if err != nil {
+				return "", err
+			}
+			byHand, _, _ := strings.Cut(string(held), messagesLeftRules)
+			rules, err := RowSecurityMessagesLeftSQL()
+			return byHand + rules, err
+		},
+		"20270101070002_messages_left_triggers": RowSecurityMessagesLeftTriggersSQL,
 	} {
 		sql, err := render()
 		if err != nil {

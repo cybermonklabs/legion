@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "messagedrop",
@@ -6,4 +6,26 @@ go_library(
     embedsrcs = ["refusals.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/messagedrop",
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "messagedrop_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = [
+        "main_test.go",
+        "migration_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deadline = 60,  # keep
+    services = ["postgres"],
+    tags = ["cpu:3"],  # keep
+    deps = [
+        ":messagedrop",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )

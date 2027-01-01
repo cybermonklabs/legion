@@ -60,7 +60,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 	var add func(string)
 	add = func(name string) {
 		table, found := l[name]
-		if !found || seen[name] || !table.installed() {
+		if !found || seen[name] || !table.installed() || slices.Contains(messageTables, name) {
 			return
 		}
 		seen[name] = true
@@ -106,7 +106,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 			fills = append(fills, step)
 		}
 	}
-	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
+	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "events"} {
 		add(name)
 	}
 	for _, name := range slices.Sorted(maps.Keys(l)) {
@@ -410,7 +410,6 @@ func KeyFillStepsToBeginAgain() []string {
 	return []string{
 		"agent_sessions", "agent_sessions_projects", "agent_sessions_keys", "session_titles_writer",
 		"comment_deliveries_error_author", "comment_deliveries_error_receipts",
-		"message_deliveries_error_author", "message_deliveries_error_receipts",
 		"definitions_answer_author",
 	}
 }
@@ -460,15 +459,13 @@ func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	statement := `select array(select 'the key fill is paused'::text where not exists (select from key_fill_control where not paused))
 		|| array(select 'the key fill of ' || step || ' has not ended' ` + fromKeyFillStepsLeft + ` order by place)
 		|| array(select 'the key fill of ' || table_name || ', a step of another release, has not ended'
-			from public.key_fills where done_at is null and table_name <> all($1) and table_name <> $2 order by table_name)
-		|| array(select 'the release pass moved-post-writers-copy left something open (` + MovedPostWritersStep + ` in key_fills), and the next release runs it again'
-			from public.key_fills where done_at is null and table_name = $2)`
+			from public.key_fills where done_at is null and table_name <> all($1) order by table_name)`
 	for _, table := range RowSecurityOwedTables() {
 		statement += ` || array(select ` + QuoteLiteral(table+" holds a row whose keys are still to be repaired") +
 			`::text where exists (select from ` + pgx.Identifier{"public", table}.Sanitize() + `))`
 	}
 	var left []string
-	if err := q.QueryRow(ctx, statement, keyFillSteps(), MovedPostWritersStep).Scan(&left); err != nil {
+	if err := q.QueryRow(ctx, statement, keyFillSteps()).Scan(&left); err != nil {
 		return nil, fmt.Errorf("read whether the key fills are done: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return left, nil
@@ -788,7 +785,8 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 		}
 		if !marked {
 			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) select mark, now() from unnest($1::text[]) mark
-				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, marks); err != nil {
+				union select table_name, now() from key_fills where table_name = any($2::text[]) and done_at is not null
+				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, marks, StepsOfMessages()); err != nil {
 				return false, ProgressRowGone(ErrKeyFillsGone, err)
 			}
 		}

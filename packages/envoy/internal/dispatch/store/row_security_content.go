@@ -317,6 +317,8 @@ func init() {
 	markPrimaryKeyRead(RowSecurityClasses, true)
 	contentWithDirectPosts = beforeJoinedStage(RowSecurityClasses)
 	placeCommentActs(RowSecurityClasses)
+	beforeMessagesLeft = beforeJoinedStage(RowSecurityClasses)
+	readCommentsOfMessages(RowSecurityClasses)
 	contentNewestInstalled = beforeJoinedStage(RowSecurityClasses)
 }
 

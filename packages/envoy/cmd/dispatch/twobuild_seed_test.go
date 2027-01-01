@@ -22,6 +22,7 @@ const (
 	seedCommenter = "twobuild-seed-commenter"
 	seedAsker     = "twobuild-seed-asker"
 	seedFollower  = "twobuild-seed-follower"
+	seedAnswerer  = "twobuild-seed-answerer"
 )
 
 type seededTable struct {
@@ -38,6 +39,8 @@ var seededTables = []seededTable{
 	{"block_refs", "the blocks of one issue's spec that cite the other issue and its spec"},
 	{"refs", "the references of one issue's spec to the other issue and its spec"},
 	{"comments", "POST /api/v1/issues/{key}/comments as a person and as a session, and POST /api/v1/artifacts/{id}/comments"},
+	{"broadcasts", "POST /api/v1/broadcasts"},
+	{"comment_deliveries", "POST /api/v1/agents/{session_id}/comments"},
 	{"asks", "POST /api/v1/issues/{key}/asks"},
 	{"ask_followers", "the session that opens the ask, and PUT /api/v1/asks/{id}/followers/{session_id}"},
 	{"events", "every write, the change of an issue's status (PATCH /api/v1/issues/{key}) among them"},
@@ -80,6 +83,13 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) (i
 	notes := seedProjectDocument(t, p, "upgrade-notes.md", "# Notes\n\nA document of the project's own, which no issue holds.\n")
 	p.call(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/comments",
 		jsonBody(t, map[string]string{"body": "A comment a person wrote on the project's own document."}), http.StatusCreated)
+	post := seededID(t, "the person's post to an agent", p.call(t, http.MethodPost, "/api/v1/agents/"+seedAnswerer+"/comments",
+		jsonBody(t, map[string]string{"body": "A post to an agent.", "delivery": "btw"}), http.StatusCreated))
+	seedAgentCall(t, p, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies", map[string]any{
+		"attempt": 1, "body": "The agent's answer.", "actor": seedSession(seedAnswerer),
+	}, http.StatusCreated)
+	p.call(t, http.MethodPost, "/api/v1/broadcasts",
+		jsonBody(t, map[string]any{"body": "A broadcast to an agent.", "delivery": "steer", "session_ids": []string{seedAnswerer}}), http.StatusCreated)
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"todo"}`, http.StatusOK)
 
 	reading := testwait.ReadingContext(t)

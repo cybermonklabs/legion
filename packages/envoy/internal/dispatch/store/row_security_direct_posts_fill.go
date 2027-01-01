@@ -153,22 +153,15 @@ func (l RowSecurityList) stepsThatBeginAgain() []string {
 	return steps
 }
 
-// directPostsWaitFor says what the last step of the direct posts waits for. Only a database that holds a direct post needs
-// the pass that brings the facts of the messages, and only until that pass has once found nothing more to bring: a comment
-// made from a message after this file has them from its stamp.
+// directPostsWaitFor says what the last step of the direct posts waits for.
 func (s *Store) directPostsWaitFor(ctx context.Context) (string, error) {
-	var writers bool
 	var steps []string
-	if err := s.Pool.QueryRow(ctx, `select exists (select from public.comments where direct_session_id is not null)
-			and not exists (select from public.key_fills where table_name = $2 and done_at is not null),
-		array(select step from unnest($1::text[]) step where not exists (select from public.key_fills where table_name = step and done_at is not null) order by step)`,
-		RowSecurityClasses.stepsBeforeDirectPosts(), MovedPostWritersStep).Scan(&writers, &steps); err != nil {
+	if err := s.Pool.QueryRow(ctx, `select array(select step from unnest($1::text[]) step
+		where not exists (select from public.key_fills where table_name = step and done_at is not null) order by step)`,
+		RowSecurityClasses.stepsBeforeDirectPosts()).Scan(&steps); err != nil {
 		return "", fmt.Errorf("read what the last step of the direct posts waits for: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
-	switch {
-	case writers:
-		return "the release pass moved-post-writers-copy", nil
-	case len(steps) != 0:
+	if len(steps) != 0 {
 		return "the steps " + strings.Join(steps, ", "), nil
 	}
 	return "", nil

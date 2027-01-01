@@ -1688,7 +1688,7 @@ Only a broker's token of exactly one project notes a project on an entry, so the
 `target_project_keys` proves nothing by itself: it also lists the projects of a person's token and of a token of several projects.
 Where an entry names no project and its session has no row, only that row could say the project, so the entry's trigger leaves its keys empty until the fill of its table has started (`key_fills.started_at`), and the fill then gives it its keys.
 An entry that is written after the start, by a session that still has no row, belongs to its session alone.
-A message to an agent waits in the same way for the agent's row, because it takes the agent's project where it names none, and the message's events wait for the message.
+A post to an agent waits in the same way for the agent's row, because it takes the agent's project, and the post's events wait for the post.
 A search of an agent waits too: until the fill of `search_records` has started, its record has no `maker_key` while no session row names the agent's project.
 After that start an agent without a row is unknown, and its searches get the project `*`, which only a reader who sees every project, or that agent, passes. The fill counts and logs those that it finds.
 The step `agent_sessions_projects` of the fill places such sessions, and so does `Store.FillSources`, which fills the sources that its caller names even while the fill is paused.
@@ -1701,42 +1701,28 @@ The error text of a delivery belongs to whoever wrote it, and `error_author` say
 A text from before that column gets its author from the newest receipt in `events` (`comment.delivery`, `message.delivery`) of the same attempt that has the same text.
 An attempt of a comment that was made from a message finds its receipts under `message.delivery`, because the message wrote them.
 A receipt keeps a text that a later state of the attempt cleared or replaced, and takes its projects from the delivery, so the delivery gets the project of everybody who wrote an error of that attempt.
-The steps `comment_deliveries_error_author` and `message_deliveries_error_author` do that just before the step of their table, and so before `events`, which takes projects from the deliveries.
+The step `comment_deliveries_error_author` does that just before the step of its table, and so before `events`, which takes projects from the deliveries.
 An agent's answer to a definition gets the project of the definition's `writer` in the same way, from the step `definitions_answer_author`.
 A server from before `error_author` wrote such a receipt with its keys, but without the project of the text's author, and the step of `events` passes over it.
-The steps `comment_deliveries_error_receipts` and `message_deliveries_error_receipts`, just after the step of their table, give it the projects of its delivery.
-They write `events`, so `key_fills` has that table as started before its own step begins.
+The step `comment_deliveries_error_receipts`, just after the step of its table, gives it the projects of its delivery.
+It writes `events`, so `key_fills` has that table as started before its own step begins.
 Nobody knows who wrote a text without such a receipt, so its delivery gets the project `*`, which only a reader who sees every project passes. The fill counts and logs those rows.
 Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
 No comment list shows the author, so this leaves a list's mark and its ETag as they were (`comment_side_table_watermark`).
 
 A direct post is a comment with a `direct_session_id`: it belongs to a conversation with an agent and has no issue and no document.
-Its writer, the agent and the post that it answers say who reads it, as they do for a message (`placeDirectPosts` in [`row_security_direct_posts.go`](row_security_direct_posts.go)).
+Its writer, the agent and the post that it answers say who reads it (`placeDirectPosts` in [`row_security_direct_posts.go`](row_security_direct_posts.go)).
 `comments` therefore has two stamps, and the condition of its triggers says which one a row takes.
 PostgreSQL loads a trigger's function only when the trigger runs, so a comment of an issue or a document never pays for the long one. Keep the two apart when you change either.
 The key columns that such a comment does not need have a constant default, which is what its row holds, so no stored one is filled again.
 The tables that hold rows of one comment and name nothing else copy its keys (`KeysOfParent`).
 
-A comment that Dispatch makes from a message says neither who wrote it nor with which credential.
-Its stamp takes both from the message of the same id, in the statement that stores the comment.
-The stamp of an attempt takes from the message's attempt who wrote the error, with the projects of everybody who wrote one and the mark (`*`) of an error whose author nobody knows.
-It leaves that mark with the message where the comment's attempt names the author of the same error (`errorProjectsOf`). Dispatch writes its own errors to the comment, and their events carry the comment's name, so the key fill finds no author for the message's attempt.
-A message that the key fill has yet to reach leaves its comment without keys, and the walk over `comments`, which follows the one over `messages`, gives them. So Dispatch can make comments from messages beside a running key fill and after a finished one (`TestTheCopyOfMessagesLeavesNoPostWithoutItsKeys`).
-Such a comment still keeps what its message knows about its writer and its recipient. That shows it to nobody: until it has its keys, it is for every full member, as each row without keys is.
-The release pass `moved-post-writers-copy` does the same for the comments and attempts that were stored before those stamps. It does not wait for the key fill, and its receipt comes only when nothing is left.
-A batch that meets the time limit of its statement is tried again at half its size. Where one post alone meets it, the pass stops: `migrate` goes on and its log names the post (`stopped_at`), the next release runs the pass again, and until then there is no receipt.
-A post meets the limit at each release only where it passes its keys on to more rows than fit into the limit. Write that one by hand, while its message stands and with `statement_timeout` off: `update comments set writer_recorded = case when writer_recorded is null then false end where id = '<id>'`.
- `/readyz` does not wait for what is left, because nothing that the server does needs it.
-It writes the row `moved_post_writers` in `key_fills`. Its `done_at` says that each comment and each attempt said what its message, or the message's attempt, did when the pass ran. An empty column counts as well: the agent had no project.
-What the key fill teaches a message after that comes to its comment in the step `comments`.
-Where the message tables are gone, the pass ends at once. It runs at each start of a release, so a server could not go back to this build if it failed there.
-
-Before you drop the message tables, ask whether every message has its comment, and whether `moved_post_writers` has its `done_at`.
-Drop them before the key fill begins the step `messages`, or after the steps `comments` and `comment_deliveries` have ended. In between a message can know more than its comment.
-A comment that has no keys by then works them out from its own row (`TestAPostThatWaitsForItsKeysKeepsWhatItsMessageKnows`). Without the facts it would take them from today's sessions, and an agent that had another project then, or did not exist yet, gives it another project than the message has.
-Set `done_at` of each row of `key_fills` whose step walks a dropped table or a row below one, or the key fill of a server that goes back to this build stops there.
-Replace every function that reads the two tables first. `comments_direct_row_security_stamp` and `comment_deliveries_row_security_stamp` are two of them.
-The stamps of `broadcasts` and `events` read them too: without that, a new broadcast fails, and so does the key fill of an event of a message.
+A comment that was a message (`comments.moved`) holds the facts of its own time: who wrote it, with which credential, and for whom (`writer_*`, `recipient_*`).
+Its agent can have another project by now, so nobody may work its readers out from today's sessions.
+So its stamp follows one rule for an update, in the function: an update keeps each stored fact, also where it writes another value there, and only the key fill gives keys to such a post that has none.
+Until then the post, and each row below it, is for every full member, as each row without keys is.
+A post that has keys keeps its project, its owner and its persons, and the projects of its copies still reach it.
+An edit of a later post takes the facts of its writer anew on purpose: with the old ones, the readers of an agent's former project would read its new text.
 
 A broadcast is stored before its copies and takes the projects of its agents from them, so each copy passes its projects on when it is stored.
 No foreign key makes a comment wait for its broadcast yet: `TestABroadcastIsStoredBeforeItsCopies` holds that order for the server.
@@ -1744,8 +1730,7 @@ No foreign key makes a comment wait for its broadcast yet: `TestABroadcastIsStor
 Three steps of the key fill follow the walks over the tables: `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts`.
 Each goes through the direct posts and stamps a row again that took its keys while the post had none, because a walk passes by a row that looks whole.
 `direct_posts` ends last. Its row in `key_fills` says that every direct post, and every row that takes keys from one, has them.
-It waits for the steps of all tables that take keys from a comment, and for the end of `moved_post_writers` while the database holds a direct post. The log says what it waits for.
-On a database without a direct post it waits for no pass, and ends after the other steps and one walk over `comments`.
+It waits for the steps of all tables that take keys from a comment. The log says what it waits for.
 A fill that had ended before the direct posts got their keys walks five tables again: `comments` and the tables that copy keys from a comment (`stepsThatBeginAgain`). It walks `comment_deliveries` three times, since the two steps for the errors of attempts go through it as well.
 The first keys of a comment pass on to every other row below it, and `direct_posts` finds the events by their comment, so no walk reads all events again.
 
@@ -1790,13 +1775,20 @@ A session that writes after the fill has read its entries, and before its use is
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
 A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
 
+No fill starts while a message table holds a row.
+The migration `20270101070000_messages_left` pauses a fill that has begun and has a step left, with its reason in `stopped_because`, and a trigger on `key_fill_control` refuses each `paused = false` with the same reason, also after `envoy-dispatch key-fill clear-stop`.
+The build before would otherwise walk past posts that wait for the keys of their messages.
+This ends by itself: the server drops the tables once each message has its comment, and then starts the fill again that the migration paused. One that had not begun waits for its first start, as before.
+Where the tables stay, the log of the server names the posts that differ.
+The eight steps that walked the message tables have a `done_at` and, once the fill has begun, a `started_at`, so the build before passes over them (`StepsOfMessages`).
+A change that takes the drop back for good first puts back what the migration changed, and ends the hold of the fill last.
+
 Once a server has run that records no session's use, begin the steps below again, also where the fill was paused at that time or had ended:
 
 ```sql
 update key_fills set next_block = 0, stale = 0, done_at = null where table_name in (
     'agent_sessions', 'agent_sessions_projects', 'agent_sessions_keys', 'session_titles_writer',
     'comment_deliveries_error_author', 'comment_deliveries_error_receipts',
-    'message_deliveries_error_author', 'message_deliveries_error_receipts',
     'definitions_answer_author');
 ```
 
