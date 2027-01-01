@@ -218,7 +218,7 @@ export function ViewPlanSlot({
             const showOther = addressedOther || (address.filter === "" && otherTasks.length > 0);
             if (cards.length === 0 && !showOther) return null;
             return (
-              <div className={`mt-2 flex min-w-0 flex-col ${CONTROL_GAP}`}>
+              <div className={`mt-2 flex min-w-0 flex-col gap-2`}>
                 {cards}
                 {showOther ? (
                   <RunDetails
