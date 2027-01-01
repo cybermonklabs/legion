@@ -1,8 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { ApiError, priorityPatchRequest } from "../../api/client";
 import { type Shape, shape } from "../writes/tab-storage";
-import type { Write } from "../writes/write-rows";
-import { defineWriteKind } from "../writes/write-store";
+import { defineWriteKind, type Write } from "../writes/write-store";
 
 export const EDITED_TEXTS = ["description", "title"] as const;
 

@@ -39,16 +39,6 @@
       "format": "int64",
       "type": "integer"
     },
-    "check_in": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/CheckInView"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "claim": {
       "anyOf": [
         {

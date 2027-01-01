@@ -696,7 +696,10 @@ func TestEachNewListWritesTheRecord(t *testing.T) {
 			return nil
 		})
 		require.NoError(t, err)
-		got, err := r.Write(r.ctx(), r.store, older, Next{List: list("three"), Kind: "list", Why: Change})
+		_, err = r.Write(r.ctx(), r.store, older, Next{List: list("three"), Kind: "list", Why: Change})
+		requireAgain(t, err)
+		r.clock.Advance(WriterHas)
+		got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
 		require.NoError(t, err)
 		require.Equal(t, []string{"three"}, got.NewestList.Topics)
 		_, record, _ := r.recordOf("ses_a")

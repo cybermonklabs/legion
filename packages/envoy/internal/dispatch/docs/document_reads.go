@@ -58,18 +58,6 @@ func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) 
 }
 
 func (s *Service) latestText(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
-	type latestRead struct {
-		stored versions.Stored
-		token  string
-	}
-	read, err := underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) (latestRead, error) {
-		stored, token, err := s.latestTextUnder(ctx, artifactID, withToken)
-		return latestRead{stored: stored, token: token}, err
-	})
-	return read.stored, read.token, err
-}
-
-func (s *Service) latestTextUnder(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
 	stored, token, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
 		return stored, token, err
@@ -385,11 +373,7 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 }
 
 func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	doc, err := s.storedDocument(ctx, artifactID)
-	if err != nil {
-		return nil, err
-	}
-	return treeOf(doc)
+	return s.storedWithUpdates(ctx, artifactID, nil)
 }
 
 func (s *Service) loadStored(ctx context.Context, artifactID string) (loaded LoadedDocument, err error) {
@@ -401,7 +385,7 @@ func (s *Service) loadStored(ctx context.Context, artifactID string) (loaded Loa
 	return loaded, err
 }
 
-func (s *Service) storedDocument(ctx context.Context, artifactID string) (*crdt.Doc, error) {
+func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
 	loaded, err := s.loadStored(ctx, artifactID)
 	if err != nil {
 		if store.ClientLeft(ctx, err) {
@@ -417,5 +401,10 @@ func (s *Service) storedDocument(ctx context.Context, artifactID string) (*crdt.
 	if doc == nil {
 		doc = newDocumentCopy()
 	}
-	return doc, nil
+	if len(unstored) > 0 {
+		if err := crdt.ApplyUpdateV1(doc, unstored, nil); err != nil {
+			return nil, fmt.Errorf("%w: merge a room's not-yet-stored updates into the stored document: %w", ErrServiceUnavailable, err)
+		}
+	}
+	return treeOf(doc)
 }

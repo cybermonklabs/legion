@@ -1,8 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { Ask, Comment, InboxRow, Issue } from "@legion/contracts";
 // biome-ignore lint/style/noRestrictedImports: the Priority row keeps the row hold's bare pointerover and its pointerout with a relatedTarget, which user-event has no form for.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickNamed } from "../../__tests__/list-picks";
@@ -20,6 +20,7 @@ import {
 import { ApiError, answerAskRequest, api } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import type { Ask, Comment, InboxRow, Issue } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";

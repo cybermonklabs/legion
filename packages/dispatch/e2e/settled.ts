@@ -329,18 +329,3 @@ export async function standingValue<Value>(
   if (last === undefined || last === null) throw new Error(failure);
   return last;
 }
-
-export function atRest(
-  what: string,
-  places: () => Promise<readonly number[]>
-): Promise<readonly number[]> {
-  return settledValue(what, places, { intervals: [100] });
-}
-
-export function topsOf(...elements: readonly Locator[]): Promise<readonly number[]> {
-  return Promise.all(
-    elements.map((element) =>
-      element.evaluate((drawn) => Math.round(drawn.getBoundingClientRect().top))
-    )
-  );
-}

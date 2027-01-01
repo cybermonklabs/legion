@@ -48,7 +48,6 @@ import {
 } from "../../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../../theme/shell-classes";
 import { requestCodeHighlighting } from "../../refs/code-highlighting";
-import { type CodeLanguage, fileLanguage } from "../../refs/code-languages";
 
 type DiffKind = AgentStreamDiffHunk["lines"][number]["kind"];
 
@@ -64,12 +63,13 @@ const LINE_LOOK: Record<DiffKind, string> = {
   removed: `${diffRemovedBg} ${diffRemovedText}`,
 };
 
-const SPOKEN: Record<Exclude<DiffKind, "context">, string> = {
-  added: "added: ",
-  removed: "removed: ",
-};
-
 export const DIFF_NAME = "Changed lines";
+
+function extensionOf(path: string): string | undefined {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? undefined : name.slice(dot + 1);
+}
 
 function tokenStyle(style: string): CSSProperties {
   const properties: Record<string, string> = {};
@@ -81,7 +81,7 @@ function tokenStyle(style: string): CSSProperties {
   return properties;
 }
 
-function useCodeTokens(text: string, language: CodeLanguage | undefined): readonly CodeToken[] {
+function useCodeTokens(text: string, language: string | undefined): readonly CodeToken[] {
   const key = `${language ?? ""}\n${text}`;
   const [drawn, setDrawn] = useState<{ key: string; tokens: readonly CodeToken[] }>();
   useEffect(() => {
@@ -126,21 +126,18 @@ function Hunk({
   language,
 }: {
   hunk: AgentStreamDiffHunk;
-  language: CodeLanguage | undefined;
+  language: string | undefined;
 }): ReactNode {
-  const now = hunk.lines.flatMap(({ kind, text }) => (kind === "removed" ? [] : [text])).join("\n");
-  const tokens = useCodeTokens(now, now === "" ? undefined : language);
+  const text = hunk.lines.map((line) => line.text).join("\n");
+  const tokens = useCodeTokens(text, language);
   let oldLine = hunk.oldStart;
   let newLine = hunk.newStart;
   let offset = 0;
   const lines = hunk.lines.map((line) => {
-    const removed = line.kind === "removed";
-    const numbered = { ...line, from: offset, number: removed ? oldLine : newLine };
+    const numbered = { ...line, from: offset, number: line.kind === "removed" ? oldLine : newLine };
     if (line.kind !== "added") oldLine += 1;
-    if (!removed) {
-      newLine += 1;
-      offset += line.text.length + 1;
-    }
+    if (line.kind !== "removed") newLine += 1;
+    offset += line.text.length + 1;
     return numbered;
   });
   const keys = occurrenceKeys(lines, ({ kind, number }) => `${kind}-${number}`);
@@ -155,18 +152,13 @@ function Hunk({
         <span
           className={`w-10 shrink-0 pr-2 text-right select-none ${line.kind === "context" ? textMutedOnCanvas : ""}`}
         >
-          {line.kind === "context" ? null : <span className="sr-only">{SPOKEN[line.kind]}</span>}
           {line.number}
         </span>
         <span className="w-4 shrink-0 select-none" aria-hidden="true">
           {GUTTER[line.kind]}
         </span>
         <span className="min-w-0 flex-1">
-          {line.kind === "removed" ? (
-            line.text
-          ) : (
-            <TokenedLine from={line.from} text={line.text} tokens={tokens} />
-          )}
+          <TokenedLine from={line.from} text={line.text} tokens={tokens} />
         </span>
       </span>
     );
@@ -187,7 +179,7 @@ function counts(file: AgentStreamDiffFile): { added: number; removed: number } {
 
 export function CodeDiff({ file }: { file: AgentStreamDiffFile }): ReactNode {
   const { added, removed } = counts(file);
-  const language = fileLanguage(file.path);
+  const language = extensionOf(file.path);
   const keys = occurrenceKeys(file.hunks, ({ newStart, oldStart }) => `${oldStart}-${newStart}`);
   return (
     <div

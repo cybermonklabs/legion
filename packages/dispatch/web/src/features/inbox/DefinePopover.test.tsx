@@ -1,14 +1,14 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import type { ArtifactText } from "@legion/contracts";
-import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
+
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
+import type { ArtifactText, Definition } from "../../api/types";
 import * as loader from "../../components/panel-parts-loader";
 import { resetPanelParts } from "../../components/panel-parts-store";
 import * as rum from "../../lib/rum";

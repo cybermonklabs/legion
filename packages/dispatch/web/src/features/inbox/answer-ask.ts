@@ -1,4 +1,4 @@
-import type { AnswerAskInput, Ask, AskAnswer } from "@legion/contracts";
+import type { AnswerAskInput, Ask, AskAnswer } from "../../api/types";
 import type { AnswerPick } from "./answer-drafts";
 
 export function answerAskInput(

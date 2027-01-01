@@ -48,10 +48,9 @@ func TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated(t 
 		return "not yet run", false
 	})
 
-	elsewhere := testserver.AnotherProcess(t, database)
 	created := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		created <- apitest.SessionRequest(t, elsewhere, http.MethodPost, "/api/v1/issues", map[string]any{
+		created <- apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": project,
 			"title":   "Earlier run keeps its gate",
 			"spec":    "# Plan\n\nThe service ships behind a flag.\n",

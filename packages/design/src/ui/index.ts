@@ -9,14 +9,7 @@ export {
 export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
-export {
-  Chip,
-  type ChipProps,
-  ChipSize,
-  ChipText,
-  type ChipTextProps,
-  type ChipTone,
-} from "./Chip";
+export { Chip, type ChipProps, ChipText, type ChipTextProps, type ChipTone } from "./Chip";
 export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
 export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";

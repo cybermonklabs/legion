@@ -19,7 +19,6 @@ depends_on:
   dispatch-store: runtime
   dispatch-telemetry: build
   envoy: build
-  envoy-fanout: build
   envoy-intake: build
   envoy-listener: build
   release-engineering: runtime

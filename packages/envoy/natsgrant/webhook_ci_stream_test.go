@@ -124,7 +124,8 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 
 func TestOnlyHeldOperatorCanInspectCopyBodiesAndPurge(t *testing.T) {
 	t.Parallel()
-	heldOnly := []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.STREAM.PURGE.ENVOY_CI_COPIES"}
+	const notificationGet = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
+	heldOnly := []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.STREAM.PURGE.ENVOY_CI_COPIES", notificationGet}
 	findHeldOnly := func(grant Permissions) []string {
 		var found []string
 		for _, subject := range heldOnly {

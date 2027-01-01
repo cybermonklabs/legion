@@ -46,29 +46,3 @@ func incrementalWithGuarded(kept, guarded []byte, maxPending int) ([]byte, error
 	}
 	return mergeUpdates(parts)
 }
-
-func cutStoredRows(rows []storedRow) (kept, guarded []byte, err error) {
-	if len(rows) == 0 {
-		return nil, nil, nil
-	}
-	updates := make([][]byte, 0, len(rows))
-	var guardedParts [][]byte
-	for _, row := range rows {
-		update, cut, err := splitGuardedBlob(row.update, row.markers)
-		if err != nil {
-			return nil, nil, fmt.Errorf("cut the guarded part of stored update %d: %w", row.version, err)
-		}
-		updates = append(updates, update)
-		if len(cut) > 0 {
-			guardedParts = append(guardedParts, cut)
-		}
-	}
-	kept, err = mergeUpdates(updates)
-	if err == nil && len(guardedParts) > 0 {
-		guarded, err = mergeUpdates(guardedParts)
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("merge stored updates %d to %d: %w", rows[0].version, rows[len(rows)-1].version, err)
-	}
-	return kept, guarded, nil
-}

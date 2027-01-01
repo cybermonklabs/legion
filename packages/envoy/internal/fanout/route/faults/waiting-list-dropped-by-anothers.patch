@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/route/route.go
 +++ b/packages/envoy/internal/fanout/route/route.go
-@@ -377,7 +377,7 @@
+@@ -362,7 +362,7 @@
  func (s *State) promote(seq uint64, listed string) {
  	for s.pending.Len() > 0 && s.pending[0].Seq <= seq {
  		next := heap.Pop(&s.pending).(*ListEntry)

@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -22,33 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
-	t.Run("reviewer", func(t *testing.T) { testMergedReviewSettlesFromRollup(t, "") })
-	t.Run("recorded implementation attester with its own pull", func(t *testing.T) { testMergedReviewSettlesFromRollup(t, "review") })
-	t.Run("attester with recorded implementation role", func(t *testing.T) { testMergedReviewSettlesFromRollup(t, "implementation") })
-}
-
-func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
-	ownPull := roleType != ""
 	r := newJoinedInputRig(t)
 	ctx := t.Context()
 	const repo, number = mergewindowtest.Repo, 70
 	head := r.Commit(t, r.base, "Change proposed for review", map[string]string{"work.txt": "work\n"})
 	r.Open(t, number, "authored-work", head)
-	inputPull := number
-	check := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}}
-	if ownPull {
-		inputPull++
-		r.Open(t, inputPull, "checked-input", head)
-		check["role"], check["type"], check["merges"] = "repo-implementation", "implementation", true
-		check["repository"], check["pull_request"] = repo, number
-	}
-	r.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false}, check)
-	r.Run(t, "work", "rules-edit-work", head, inputPull, "{}")
+	r.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	r.Run(t, "work", "rules-edit-work", head, number, "{}")
 	apitest.SeedExec(t, r.Database, "watch the pull's repository", `
 		insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, repo)
 	apitest.SeedExec(t, r.Database, "record the protected base as current", `
@@ -66,23 +49,7 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 		on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
 		repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number))
 
-	var review report.Receipt
-	if ownPull {
-		run := r.Take(t, "review", r.Team)
-		worker, binding := r.Worker(t, "rules-edit-review"), uuid.NewString()
-		apitest.WantStatus(t, "confirm the implementation attester as review", r.Call(t, http.MethodPut,
-			"/runs/"+run+"/launches/1"+apitest.DurableReportBind, r.Daemon, report.Binding{
-				TeamRun: r.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding, RoleType: roleType,
-				Repository: repo, PullRequest: number, Revision: head, ReadinessRevision: r.LaunchRevision(t, run),
-			}), http.StatusOK)
-		review = r.ReportFor(t, run, binding, worker, report.Facts{
-			Summary: "Checked the input and published the output", Commit: head, Verdict: "pass",
-			PullRequest: &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: mergewindowtest.RepositoryID,
-				PullID: mergewindowtest.PullRequestID(number)},
-		})
-	} else {
-		review = r.Run(t, "review", "rules-edit-review", head, number, "{}")
-	}
+	review := r.Run(t, "review", "rules-edit-review", head, number, "{}")
 	assertDecision := func(stage string, want report.TaskDecision) {
 		t.Helper()
 		got := apitest.TaskAttemptIn(t, r.Workflow(t), review.Run)
@@ -186,17 +153,6 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 		}
 		if !more {
 			assertDecision("after the rollup reports completion", report.TaskPass)
-			if ownPull && !t.Failed() {
-				r.writeFact(t, inputPull, "checked-input", head, "closed", "")
-				w, err := workflowstore.ReadTaskWorkflow(ctx, r.Database.Pool, r.Issue.Key)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := w.Attempt(review.Run); w.AttemptDeliveryMerge(got) != merge {
-					t.Fatalf("the settled review did not deliver its own protected pull: %+v", got)
-				}
-				testserver.CloseRig{RouteTour: r.RouteTour, Issue: r.Issue.Key, Daemon: r.Daemon}.RequireVerifiedCloseOnce(t)
-			}
 			return
 		}
 	}

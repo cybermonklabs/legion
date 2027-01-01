@@ -29,7 +29,6 @@ import {
   usePageAddress,
   withAddressFields,
 } from "../../lib/page-address";
-import { isPlainClick } from "../../lib/plain-click";
 import {
   badgeHigh,
   badgeLow,
@@ -57,6 +56,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { isPlainClick } from "../refs/picture-lightbox";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, roveFocus } from "../shell/roving";

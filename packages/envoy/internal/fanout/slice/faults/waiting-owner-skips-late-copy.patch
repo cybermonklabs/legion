@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -492,7 +492,6 @@
+@@ -486,7 +486,6 @@
  		switch {
  		case err != nil:
  		case stands:

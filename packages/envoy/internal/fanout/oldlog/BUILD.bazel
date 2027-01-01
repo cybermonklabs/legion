@@ -32,7 +32,6 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
-        "chain_test.go",
         "history_test.go",
         "oldlog_live_test.go",
         "pass_test.go",

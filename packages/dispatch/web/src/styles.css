@@ -32,12 +32,6 @@
   }
 }
 
-@custom-variant row-tight {
-  @container inbox-row (width < 14rem) {
-    @slot;
-  }
-}
-
 /* Container queries inline the breakpoint, but browser tests also read its computed value. */
 @theme static {
   --container-ask-block-line: 36rem;
@@ -355,7 +349,7 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
-  :is([data-head-assign], [data-head-dismiss]) button,
+  [data-head-assign] button,
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]),
   [data-design-dense] {
@@ -387,10 +381,7 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
-  .ds-press-below
-    :is(.ds-control, [data-head-assign] button, [data-head-dismiss] button):not(
-      [role="menu"] *
-    )::before {
+  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }
@@ -402,7 +393,7 @@ html[data-issue-page-drawn] {
   .ds-press-down [data-byline-badge] > button::after {
     content: "";
     position: absolute;
-    inset: calc(100% + 1px) -1px auto;
+    inset: 100% 0 auto;
     height: 8px;
   }
 
@@ -974,7 +965,7 @@ html[data-issue-page-drawn]
     cursor: auto;
   }
 
-  [data-ask-byline] + * a {
+  .ds-press-down + * a {
     position: relative;
   }
 }

@@ -121,7 +121,7 @@ func (l *unevenLookups) lookUp(ctx context.Context) {
 	took := lookupTimes[l.looked%len(lookupTimes)]
 	l.looked++
 	l.mu.Unlock()
-	if took > 0 && l.late != nil {
+	if took > 0 {
 		wait, release := l.late.WithDeadline(ctx, l.late.Now().Add(took))
 		<-wait.Done()
 		release()
@@ -207,10 +207,7 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 		t.Fatalf("the verify request of #%d names no claim, so no hold of it reads its pull request: %+v", running.number, request)
 	}
 	late := &lateWaits{Fake: paced, budgets: map[*lateBudget]bool{}}
-	lookups := &unevenLookups{Limits: h.reconciler.Limits}
-	h.reconciler.GitHub = h.github.client(lookups, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
-	h.mintToken(h.reconciler)
-	lookups.late = late
+	h.reconciler.GitHub = h.github.client(&unevenLookups{Limits: h.reconciler.Limits, late: late}, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
 	h.reconciler.passClock = late
 	h.reconciler.VerifyPace = VerifyRequestPace
 

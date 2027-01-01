@@ -14,7 +14,9 @@ const NewestReply = `select c.id, c.author, c.created_at, c.turn from comments c
 // question is read, in three steps: its explicit recipient, the assignee of its issue when no
 // recipient is named, and the default assignee of the question's project when the issue holds
 // nobody or there is no issue, as for a question on a project document. Every
-// project names a default and the column refuses nothing, so every question reaches a person.
+// project names a default and the column refuses nothing
+// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so every question
+// reaches a person.
 //
 // The expression requires the ask as a, its issue as i and its project as p. Build those joins
 // from AskedOfPersonJoins: an issue-owned ask has no document row and a document-owned ask has no
@@ -24,7 +26,7 @@ const NewestReply = `select c.id, c.author, c.created_at, c.turn from comments c
 // It compares with = rather than wrapping either column in lower(btrim(...)): asks.asked_of,
 // issues.assignee and projects.default_assignee all hold what model.CanonicalLogin returns, so
 // the sides match as they are stored. The expression spans three tables, so no index on
-// issues.assignee serves a filter on it.
+// issues.assignee (store/migrations/0034_issue_assignee.up.sql:6) serves a filter on it.
 var AskedOfPersonExpression = askedOfPerson(`p.default_assignee`)
 
 func askedOfPerson(defaultAssignee string) string {

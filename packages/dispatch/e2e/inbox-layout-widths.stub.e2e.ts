@@ -32,7 +32,6 @@ import {
 } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH, holdReadMarks } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
-import { NAVIGATION } from "./page-column";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue, settlesWithin } from "./settled";
 import { stubbed } from "./stub/stub-test";
@@ -128,7 +127,7 @@ async function layoutNow(page: Page): Promise<string> {
 async function expectSidebar(page: Page, width: number): Promise<void> {
   await openInbox(page, width, LAYOUT_ITEMS);
   const at = `at ${width}x${HEIGHT}`;
-  const navigation = page.locator(NAVIGATION);
+  const navigation = page.locator('aside[aria-label="Navigation"]');
   const menu = page.getByRole("button", { name: "Open navigation" });
   if (width >= COMPACT_VIEWPORT_WIDTH) {
     await expect

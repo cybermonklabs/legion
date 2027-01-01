@@ -1,4 +1,3 @@
-import type { AskRead, InboxRow, OpenAskOwner } from "@legion/contracts";
 import type { MutationKey } from "@tanstack/react-query";
 import {
   Component,
@@ -11,7 +10,9 @@ import {
   useMemo,
   useState,
 } from "react";
+
 import { askThreadQuery } from "../../api/queries";
+import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
 import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";

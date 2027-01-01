@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -55,48 +54,6 @@ func (r *rig) listWith(session string, rights rightsOf, topics ...string) uint64
 	defer r.keeping.Unlock()
 	r.stored[len(r.stored)-1].Entry.Rights = rights
 	return seq
-}
-
-func (r *rig) mailboxUnder(session string, rights rightsOf) string {
-	r.t.Helper()
-	subject, err := native.SessionMailboxSubject(session, rights.context)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return subject
-}
-
-func (r *rig) heldBy(session string, contexts map[string]rightsOf) []string {
-	r.t.Helper()
-	var held []string
-	for _, c := range r.copies(session) {
-		raw, err := r.raw.GetMsg(native.MailboxStream, c.seq, nats.Context(r.ctx))
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		under := "an unknown context"
-		for name, rights := range contexts {
-			if raw.Subject == r.mailboxUnder(session, rights) {
-				under = name
-			}
-		}
-		kind := c.header.Kind
-		if kind == native.SessionMailCopyKindProjectRemoved {
-			word, err := native.DecodeRemovalBody(raw.Data)
-			if err != nil {
-				r.t.Fatalf("the word at %d holds %q: %v", c.seq, raw.Data, err)
-			}
-			kind += " " + word.OriginProject
-		}
-		held = append(held, fmt.Sprintf("%s of %d by list %d under %s", kind, c.header.LogSeq, c.header.ListSeq, under))
-	}
-	return held
-}
-
-func (r *rig) twoRights(session string) (both, one rightsOf, names map[string]rightsOf) {
-	both = rightsOf{context: fanouttest.FixtureContext(session + " with both projects"), projects: []string{"ACME", "BETA"}}
-	one = rightsOf{context: fanouttest.FixtureContext(session + " with one project"), projects: []string{"ACME"}}
-	return both, one, map[string]rightsOf{"both": both, "one": one}
 }
 
 func byProjects(cfg *Config, d *Dependencies) {

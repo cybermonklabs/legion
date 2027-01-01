@@ -103,6 +103,8 @@ harness_test(
             "go_name_lists.py",
             "//bazel:bazel_patterns.py",
             "//bazel:ratchet_moves.py",
+            # Four cases read the export resolver of the Bun timeout census, which reads these
+            # (graph.py also reads //bazel:ratchet_moves.py above).
             "//bazel/casecap:bun_timeouts.py",
             "//bazel/casecap:go_census.py",
             "//bazel/casecap:graph.py",
@@ -195,11 +197,7 @@ sh_test(
     name = "required_cases_check_test",
     size = "small",
     srcs = ["required-cases-check.test.sh"],
-    args = ["$(rootpath //bazel/go/internal/requiredcases)"],
-    data = [
-        "required-cases-check.sh",
-        "//bazel/go/internal/requiredcases",
-    ],
+    data = ["required-cases-check.sh"],
 )
 
 sh_test(
@@ -209,6 +207,7 @@ sh_test(
     data = ["wrapper.sh"],
 )
 
+# The compiled Go fixture used by wrapper_shard_test.
 go_test(
     name = "shard_fixture_test",
     size = "small",

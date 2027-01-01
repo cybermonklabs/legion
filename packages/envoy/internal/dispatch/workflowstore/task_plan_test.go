@@ -226,12 +226,6 @@ func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 				}
 			}
 			err := ValidateArchitectPlanAttestations(nil, selected, nil, nil)
-			if tc.name == "only a self check" {
-				if !errors.Is(err, ErrPlanInput) || !strings.Contains(err.Error(), "task work cannot attest itself") {
-					t.Fatalf("selection returned %v, want refusal of self-attestation", err)
-				}
-				return
-			}
 			if tc.wantRefusal {
 				if !errors.Is(err, ErrPlanInput) || !strings.Contains(err.Error(), "no task checks work. Add a task whose attests names work.") {
 					t.Fatalf("selection returned %v, want refusal naming work", err)

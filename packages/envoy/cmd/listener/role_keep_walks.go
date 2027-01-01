@@ -277,19 +277,15 @@ func (w *keptWalks) addLocked(walk *keptCopyWalk) {
 	slices.SortStableFunc(w.walks, func(a, b *keptCopyWalk) int { return cmp.Compare(a.from, b.from) })
 }
 
-func (w *keptWalks) begin(sweep *keptRoleSweep, end bus.KeptPosition, leader bus.StreamLeader) *keptCopyWalk {
+func (w *keptWalks) begin(from uint64, end bus.KeptPosition, leader bus.StreamLeader) *keptCopyWalk {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.walks = slices.DeleteFunc(w.walks, func(walk *keptCopyWalk) bool { return !walk.leader.Is(leader) })
 	w.leadLocked(leader)
-	if w.reopened {
-		sweep.reset()
-		w.reopened = false
-	}
 	if w.led.closed != end.Sequence {
 		w.led.closed = 0
 	}
-	walk := &keptCopyWalk{began: sweep.from, through: max(sweep.from, 1) - 1, until: end.Sequence, end: end, leader: leader}
+	walk := &keptCopyWalk{began: from, through: max(from, 1) - 1, until: end.Sequence, end: end, leader: leader}
 	if leader.Name == "" {
 		w.endLocked(true)
 		return walk
@@ -704,7 +700,7 @@ func walkKeptRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep
 			end = sweep.mark
 		}
 		if end.Sequence != 0 && end.Sequence >= sweep.from {
-			walk = walks.begin(sweep, end, leader)
+			walk = walks.begin(sweep.from, end, leader)
 			err = walkKeptCopies(ctx, cfg, walk, sweep.from)
 		}
 	}
@@ -729,9 +725,6 @@ func walkKeptRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep
 	if again && walk.end.Sequence != 0 {
 		if walk.through >= max(sweep.from, 1) {
 			pause = 0
-		}
-		if sweep.from == 0 {
-			walks.keepReopened()
 		}
 		walks.sweepAgain()
 		return nil, false

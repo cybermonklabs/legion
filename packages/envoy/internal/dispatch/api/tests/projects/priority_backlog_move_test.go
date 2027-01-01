@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
@@ -295,7 +294,7 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		reads           int
 	}{
 		{"the second fault", apiissues.PriorityReadQueryForTest, priorityBacklogListCTE, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
-		{"a block with ?moved=true", lists.IssueRowsQueryForTest, "", []any{listed, true}, corpus.standingInBacklog()},
+		{"a block with ?moved=true", apiissues.IssueRowsQueryForTest, "", []any{listed, true}, corpus.standingInBacklog()},
 	}
 	for statementNumber, statement := range statements {
 		parameters, literals := benchtime.PreparedArguments(t, statement.name, statement.arguments...)
@@ -444,7 +443,7 @@ func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup [
 		t.Fatalf("run the priorities read's statement: %v", err)
 	}
 	answer.Count, answer.ByPriority, answer.Backlog = apiissues.PriorityFaultResolveForTest(apiissues.PriorityReadAnswerParkedForTest(&read), true)
-	keys, err := lists.ReadIssueKeysForTest(ctx, tx, lists.ListingTextKeysForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))), projectListingArguments(backlogMoveProject, true)...)
+	keys, err := apiissues.ReadIssueKeysForTest(ctx, tx, apiissues.ListingTextKeysForTest(apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest))), projectListingArguments(backlogMoveProject, true)...)
 	if err != nil {
 		t.Fatalf("read the listing's keys: %v", err)
 	}

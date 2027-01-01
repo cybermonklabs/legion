@@ -36,16 +36,12 @@ func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks
 		}
 		repo := compared.at.asked(*own.Repo)
 		basis := compared.bases[0]
-		if basis.Repo != "" {
-			continue
-		}
-		if branch, read := c.defaultBranchIn(ctx, repo); read != delivery.RepositoryReadable || branch != basis.Branch {
+		if named := c.Defaults[repo]; basis.Repo != "" || named.Read != delivery.RepositoryReadable || named.Branch != basis.Branch {
 			continue
 		}
 		for _, result := range check.Results {
 			key := [3]string{repo, basis.Branch, result.CommitSHA}
 			if result.CommitRepo != nil || planned[key] ||
-				c.branchCommitRepositoryOf(ctx, check.IssueKey, nil, result.CommitRepoID, compared.at).other ||
 				compared.exactRefs[[3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}] {
 				continue
 			}

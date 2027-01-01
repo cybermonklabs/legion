@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -70,9 +69,6 @@ type State struct {
 	lowered    map[string]uint64
 }
 
-// ErrFormRefused is the answer to a place or a mark that its own form refuses, which was not sent.
-var ErrFormRefused = errors.New("state: the value does not fit its stored form")
-
 // New opens state over an existing fan-out bucket; it creates no store.
 func New(kv bus.KeyValue) *State {
 	return &State{
@@ -127,7 +123,7 @@ func (s *State) WritePlace(ctx context.Context, slice int, place native.FanoutPl
 	w.keyAt = keyAt
 	w.body, err = place.Encode()
 	if err != nil {
-		return Answer{Outcome: Unknown}, fmt.Errorf("%w: %w", ErrFormRefused, err)
+		return Answer{Outcome: Unknown}, err
 	}
 	answer, err := s.writeLocked(ctx, w)
 	if notKnown && answer.Outcome == Stored {

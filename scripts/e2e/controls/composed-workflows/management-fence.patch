@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go
 +++ b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
-@@ -347,6 +347,9 @@
+@@ -345,6 +345,9 @@
  		}
  		return Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
  	}

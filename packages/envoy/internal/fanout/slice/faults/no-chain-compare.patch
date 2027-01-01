@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/route.go b/packages/envoy/internal/fanout/route/route.go
 --- a/packages/envoy/internal/fanout/route/route.go
 +++ b/packages/envoy/internal/fanout/route/route.go
-@@ -420,7 +420,7 @@
+@@ -393,7 +393,7 @@
  	s.setCurrent(listed, ss, &e)
  	var verdict Verdict
  	var reason string

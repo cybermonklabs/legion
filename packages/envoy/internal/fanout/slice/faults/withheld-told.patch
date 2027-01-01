@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -474,7 +474,7 @@
+@@ -467,7 +467,7 @@
  	}
  	var impossible error
  	for _, drop := range verdict.Dropped {

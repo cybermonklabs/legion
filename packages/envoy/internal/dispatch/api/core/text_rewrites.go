@@ -2,11 +2,18 @@ package core
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
+
+func AskRewriteBound() time.Duration {
+	return 2*reviewer.DefaultTimeout + time.Minute
+}
 
 func (s *Server) AskReads() *asks.Reads {
 	return asks.NewReads(s.Deps.Store.Pool, asks.Settings{
@@ -18,4 +25,14 @@ func (s *Server) AskReads() *asks.Reads {
 func (s *Server) logUnreadEdit(ctx context.Context, askID string, event int64, err error) {
 	s.Log().WarnContext(ctx, "dispatch: the rewording that an edit of an ask holds cannot be read",
 		"ask", askID, "event_id", event, "error", docs.LoggedFault(err))
+}
+
+func keptSentences(kept []string) string {
+	sentences := make([]string, 0, len(kept))
+	for _, name := range kept {
+		if sentence := reviewer.Keep(name).Sentence(); sentence != "" {
+			sentences = append(sentences, sentence)
+		}
+	}
+	return strings.Join(sentences, " ")
 }

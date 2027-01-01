@@ -50,10 +50,10 @@ func TestTheProjectCensusNamesALiveNodeWhoseRowIsGone(t *testing.T) {
 		t.Fatalf("read the incomplete nodes: %v", err)
 	}
 	want := []string{
-		"artifact ORPH-1/notes-md: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone",
-		"ask 33333333-3333-4333-8333-000000000001: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone",
-		"issue ORPH-1: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone",
-		"message 33333333-3333-4333-8333-000000000002: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone",
+		"artifact ORPH-1/notes-md: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone",
+		"ask 33333333-3333-4333-8333-000000000001: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone",
+		"issue ORPH-1: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone",
+		"message 33333333-3333-4333-8333-000000000002: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone",
 	}
 	if !slices.Equal(incomplete, want) {
 		t.Errorf("ProjectComplete answers %v, want %v: the four live nodes no row stands behind, each with no in-band cure, and not the gone one", incomplete, want)
@@ -76,7 +76,7 @@ func TestAnOrphanedNodesLineNamesItsAddressWhole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the incomplete nodes: %v", err)
 	}
-	if want := []string{"artifact " + ref + ": orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone"}; !slices.Equal(incomplete, want) {
+	if want := []string{"artifact " + ref + ": orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone"}; !slices.Equal(incomplete, want) {
 		t.Errorf("ProjectComplete answers %q, want %q", incomplete, want)
 	}
 }

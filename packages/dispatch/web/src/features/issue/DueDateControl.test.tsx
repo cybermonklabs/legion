@@ -18,7 +18,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
 

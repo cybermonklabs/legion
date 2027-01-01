@@ -37,7 +37,7 @@ import { buildIssuePath } from "../features/refs/page-routes";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
-import { writesOf } from "../features/writes/useWrites";
+import { writesOf } from "../features/writes/write-store";
 import { SAME_KEY_CHANGE_NOTE, SEND_KIND_WORDS } from "../features/writes/write-words";
 import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";

@@ -85,9 +85,9 @@ import (
 // in its part, in deps_<module>.go.
 type DepsInput struct {
 	Store *store.Store
-	// Requests is Deps.Requests. It is Store where the caller names none.
-	Requests *store.Store
-	Identity identity.Identity
+	// System and Requests are Deps.System and Deps.Requests. Each is Store where the caller names none.
+	System, Requests *store.Store
+	Identity         identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
@@ -264,6 +264,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	deps := core.Deps{
 		Store:                    input.Store,
+		System:                   input.System,
 		Requests:                 input.Requests,
 		Identity:                 input.Identity,
 		IdentityCache:            identityCache,
@@ -613,7 +614,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	if splitting := requestkit.IndexesSplittingReaders(store.MeaningGraphKinds, searchkit.SearchRowNodeKinds, graphstore.Visibilities(), requestkit.RowVisibilityAdmitted); len(splitting) > 0 {
 		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
 	}
-	deps.Requests = cmp.Or(deps.Requests, deps.Store)
+	deps.System, deps.Requests = cmp.Or(deps.System, deps.Store), cmp.Or(deps.Requests, deps.Store)
 	set := deps.ProcessRoles
 	if set == 0 {
 		set = roles.All
@@ -1126,21 +1127,21 @@ func (s *server) liveSocketHandler(open http.HandlerFunc) http.Handler {
 		open(w, core.ObserveAndClearAuthTime(r))
 	}
 	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), requestkit.TrackTransactions(apiusecases.Of(s.Server).SocketGate(core.LiveSocketPattern,
-		apiaccess.CarryViewer(s.liveSocketViewer, apiusecases.Of(s.Server).WriteSocketRefusal,
+		(&apiaccess.Server{Server: s.Server}).HoldUntilPrivate("GET "+core.LiveSocketPattern, s.liveSocketViewer, apiusecases.Of(s.Server).WriteSocketRefusal,
 			apiaccess.Of(s.Server).RefuseUnstorableParameters(core.LiveSocketPattern, serve)))))
 	return apiusecases.NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, requestkit.Of(s.Server).TrackBrokerSocketKept(awaitLiveUpgrade(apiusecases.Of(s.Server).WhileCallerResolves(
 		s.CallerStillResolves, nil, requestkit.Of(s.Server).TimeAuth(requestkit.Of(s.Server).DecideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
-// liveSocketViewer reads what the live socket's caller may see (CarryViewer). The
+// liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
 // caller gate in front of it has resolved the caller (socketGate), so it signals the resolution
 // (liveUpgradeResolved), so the socket's checks start, and then reads the admitted caller's viewer
 // (liveSocketViewerOf). An upgrade the caller gate refuses signals nothing and ends its checks'
 // wait with its request. A check that closes the socket while that read waits cancels it with the
-// socket's context (WhileCallerResolves), and the upgrade answers what the check found, not the read
+// socket's context (WhileCallerResolves), and the gate answers what the check found, not the read
 // it cut (WriteSocketRefusal). With no check's end held, as when the client went away, the read's
 // own error stands.
-func (s *server) liveSocketViewer(r *http.Request) (*http.Request, error) {
+func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	liveUpgradeResolved(r)
 	return (&apiaccess.Server{Server: s.Server}).LiveSocketViewerOf(r)
 }

@@ -39,7 +39,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
 import {
   type FormRefusalPress,

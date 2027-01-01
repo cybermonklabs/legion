@@ -58,7 +58,7 @@ mapfile -t inherited < <(compgen -e)
 dispatch_bin=${DISPATCH_BIN:-}
 base_bin=${BASE_BIN:-}
 broker_bin=${BROKER_BIN:-}
-base_commit=${BASE_COMMIT:-$(sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p' "$root/packages/envoy/scripts/dispatch-build-pins.txt")}
+base_commit=${BASE_COMMIT:-8d2eb38266121b187acf5710b430b5fb2e18a838}
 for name in "${inherited[@]}"; do
   case "$name" in
     DISPATCH_* | ENVOY_* | NATS_* | BROKER_* | AGENT_SECRETS_* | PERSON_SIGNIN_* | ISSUE_CREATE_*) unset "$name" ;;
@@ -80,9 +80,9 @@ stage=build
 if [ "$scope" = true ]; then
   base_bin=''
 elif [ -z "$base_bin" ]; then
-  fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the previous release'
+  fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the compatible pre-migration producer'
   mkdir "$work/base"
-  (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the previous release'
+  (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
   base_bin=$work/bin/dispatch-base
   go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch
 else base_bin=$(absolute_binary "$base_bin"); fi

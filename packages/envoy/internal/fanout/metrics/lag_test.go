@@ -3,8 +3,6 @@ package metrics_test
 import (
 	"cmp"
 	"context"
-	"fmt"
-	"maps"
 	"testing"
 	"time"
 
@@ -126,50 +124,6 @@ func TestUnreadMailAfterAQuietTimeCountsFromTheLastLookThatFoundNone(t *testing.
 	}
 }
 
-func TestEachFaultIsCountedByItsName(t *testing.T) {
-	registry := metrics.New()
-	s := fanout.New(registry, clocktest.New(logStart)).Slice(3, &hourlyLog{first: 1, last: 90, hour: 100})
-	counted := func() map[string]float64 {
-		got := map[string]float64{}
-		for _, fault := range []string{"form_refused", "older_row", "place_lost", "damaged_copy", "copy_not_found", "copy_impossible", "no_border"} {
-			value, stands := served(t, registry)[fmt.Sprintf("envoy_fanout_partition_faults_total{partition=\"3\",fault=%q}", fault)]
-			if !stands {
-				t.Errorf("the fault %s has no series", fault)
-			}
-			got[fault] = value
-		}
-		return got
-	}
-	want := map[string]float64{"form_refused": 0, "older_row": 0, "place_lost": 0, "damaged_copy": 0, "copy_not_found": 0, "copy_impossible": 0, "no_border": 0}
-	if got := counted(); !maps.Equal(got, want) {
-		t.Errorf("before the first fault %v are counted, want %v", got, want)
-	}
-	s.Finds(slice.FormRefused)
-	s.Finds(slice.PlaceLost)
-	s.Runs(&fakeSlice{counts: slice.Counts{FormsRefused: 1, OlderRows: 2, PassedNewer: 3, MissingCopies: 4, CopiesMissing: 6, CopiesImpossible: 7, NoBorder: 8}}, noPass)
-	s.Runs(nil, nil)
-	s.Runs(&fakeSlice{counts: slice.Counts{MissingCopies: 1}}, noPass)
-	s.Runs(nil, nil)
-	want = map[string]float64{"form_refused": 2, "older_row": 5, "place_lost": 1, "damaged_copy": 5, "copy_not_found": 6, "copy_impossible": 7, "no_border": 8}
-	if got := counted(); !maps.Equal(got, want) {
-		t.Errorf("after a takeover and two runs %v are counted, want %v", got, want)
-	}
-}
-
-func TestAForgedMessageIsCountedByItsReason(t *testing.T) {
-	registry := metrics.New()
-	s := fanout.New(registry, clocktest.New(logStart)).Slice(3, &hourlyLog{first: 1, last: 90, hour: 100})
-	s.Runs(&fakeSlice{counts: slice.Counts{Forged: map[string]int64{"forged_topic": 2, "private_name": 1}}}, noPass)
-	s.Runs(nil, nil)
-	s.Runs(&fakeSlice{counts: slice.Counts{Forged: map[string]int64{"forged_topic": 3}}}, noPass)
-	s.Runs(nil, nil)
-	for reason, want := range map[string]float64{"forged_topic": 5, "private_name": 1, "lane_message_id": 0} {
-		if got := served(t, registry)[fmt.Sprintf("envoy_fanout_forged_messages_total{partition=\"3\",reason=%q}", reason)]; got != want {
-			t.Errorf("after two runs %v messages are counted as %s, want %v", got, reason, want)
-		}
-	}
-}
-
 type countedLog struct {
 	*hourlyLog
 	asked chan struct{}
@@ -187,11 +141,6 @@ func TestTheSeriesStandFromTheClaimToItsEnd(t *testing.T) {
 	counters := []string{
 		of("envoy_fanout_partition_copies_stored_total", 5), of("envoy_fanout_partition_copies_stored_again_total", 5),
 		of("envoy_fanout_partition_copies_refused_total", 5), of("envoy_fanout_partition_mail_ended_total", 5),
-	}
-	for _, reason := range []string{"lane_header_block", "lane_direct_get", "lane_message_id", "forged_topic", "forged_source", "private_name"} {
-		if value, stands := served(t, registry)[fmt.Sprintf("envoy_fanout_forged_messages_total{partition=\"5\",reason=%q}", reason)]; !stands || value != 0 {
-			t.Errorf("before the claim the forged messages by %s stand: %t at %v, want 0", reason, stands, value)
-		}
 	}
 	causes := []string{native.FanoutStopSignNote, native.FanoutStopLossLook, native.FanoutStopHubRefused, native.FanoutStopSettings}
 	expect := func(when string, lag float64, known bool, cause string, counts ...float64) {

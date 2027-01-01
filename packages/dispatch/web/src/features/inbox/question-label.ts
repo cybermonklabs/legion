@@ -1,5 +1,5 @@
-import type { DisplayTree } from "@legion/contracts";
 import { useRef } from "react";
+import type { DisplayTree } from "../../api/types";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { type PlainHeadlineReads, usePlainHeadline } from "../refs/plain-text";
 import { WHOLE_TEXT } from "../refs/task-comments";

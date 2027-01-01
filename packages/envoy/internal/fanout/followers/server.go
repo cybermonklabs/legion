@@ -16,6 +16,7 @@ import (
 type Server struct {
 	conn   *nats.Conn
 	memory Memory
+	now    func() Instant
 	sub    *nats.Subscription
 
 	mu     sync.Mutex
@@ -25,9 +26,9 @@ type Server struct {
 // Serve answers on conn, the connection of fan-out's answering login, from its return until Close or
 // the end of conn. Each owned slice gives one answer to a question, on the question's reply subject,
 // and a question that cannot be answered gets one with a Refusal, from a process that owns no slice
-// too. Questions are answered one after the other.
-func Serve(conn *nats.Conn, memory Memory) (*Server, error) {
-	s := &Server{conn: conn, memory: memory}
+// too. Questions are answered one after the other. now is Now outside a test.
+func Serve(conn *nats.Conn, memory Memory, now func() Instant) (*Server, error) {
+	s := &Server{conn: conn, memory: memory, now: now}
 	sub, err := conn.Subscribe(natsgrant.FanoutAsk, s.answer)
 	if err != nil {
 		return nil, fmt.Errorf("followers: hear %s: %w", natsgrant.FanoutAsk, err)
@@ -80,7 +81,7 @@ func (s *Server) answer(msg *nats.Msg) {
 func (s *Server) answerOf(slice int, question native.FanoutQuestion, sees map[string]bool) native.FanoutAnswer {
 	reading := s.memory.Read(slice, question.Topic)
 	list := s.memory.PrivateList()
-	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: doubtOf(list.State)}
+	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: list.doubt(s.now())}
 	answer := native.FanoutAnswer{V: native.FanoutQuestionVersion, Slice: uint64(slice), LogID: reading.LogID, LogSeq: reading.LogSeq}
 	if mailrules.ClosedLane(question.Topic) {
 		return answer

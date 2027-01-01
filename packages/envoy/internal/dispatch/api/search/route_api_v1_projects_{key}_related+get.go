@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -28,9 +27,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).getRelated(arg0, arg1)
 	},
-	OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
-	Successor:  core.DeletedFor(http.MethodPost, "/projects/{key}/related-searches"),
-	Read:       routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory, WriteNote: "Writes nothing: the related-item check reads the word counts the database keeps, or counts over search_items where those do not cover the project yet, and starts no refresh of the term statistics."},
+	Successor: core.DeletedFor(http.MethodPost, "/projects/{key}/related-searches"),
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory, WriteNote: "Writes nothing: the related-item check reads the word counts the database keeps, or counts over search_items where those do not cover the project yet, and starts no refresh of the term statistics."},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Params: apiaccess.RelatedQuery{},
 	},

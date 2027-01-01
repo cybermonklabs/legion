@@ -214,17 +214,10 @@ type nativeBuilder struct {
 	todays []string
 }
 
-// OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: what it has
-// outside a stop, without moving a lead, and its calls to the read service, which stands in the same account. A
-// lead moves there by the login of StepDownAccount alone: in ClientsAccount another program could have a server's
-// answer delivered to a call that crosses by its exact name. A store of the role service is deleted there by the
-// operator's user of the account that holds it.
-func OperatorAtNative() natsgrant.Permissions {
-	grant := natsgrant.Operator("")
-	moves := natsgrant.StepDown().Publish
-	grant.Publish = slices.DeleteFunc(grant.Publish, func(call string) bool { return slices.Contains(moves, call) })
-	return grant
-}
+// OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: the reads
+// that it has outside a stop, and its calls to the read service, which stands in the same account. A store of
+// the role service is deleted there by the operator's user of the account that holds it.
+func OperatorAtNative() natsgrant.Permissions { return natsgrant.Operator("") }
 
 func (n *nativeBuilder) right(to string, publish []string) {
 	takesInfo := false
@@ -235,8 +228,6 @@ func (n *nativeBuilder) right(to string, publish []string) {
 			takesInfo = true
 		case !strings.HasPrefix(entry, jsSubjects):
 			n.publish(to, entry)
-		case stream == topology.LeftoverStream:
-			// It stands only on today's servers, and no table of theirs names it.
 		case n.account(stream) != "":
 			response, err := nativeResponse(entry)
 			if err != nil {

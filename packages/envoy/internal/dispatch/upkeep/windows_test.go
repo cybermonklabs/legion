@@ -106,12 +106,14 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 	f.api(t)
 	issue := f.create(t, "Windowed issue", "A long paragraph in the document.")
 	artifact := issue.PrimaryArtifactID
-	window := queueRemovedWindow(t, f, artifact)
+	older := registerOlder(t, f)
+	exec(t, f.Pool, `select embeddings_enqueue_window('document_block', $1, 'Text from the older release', array['b1'])`, artifact+"#b1")
+	olderGone(t, f, older)
 	w, _ := f.worker(t)
 	entered, proceed := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(proceed) })
 	t.Cleanup(release)
-	w.BeforeWindowsDrop(func(ctx context.Context) error {
+	w.BeforeReconcileWrite(func(ctx context.Context) error {
 		select {
 		case <-entered:
 		default:
@@ -125,7 +127,7 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 		}
 	})
 	activation := async(func() error { return w.Activate(t.Context()) })
-	testwait.Receive(t, "activation to lock the removed window", entered)
+	testwait.Receive(t, "activation to lock the old window", entered)
 	tx := begin(t, f, pgx.ReadCommitted)
 	pid := txPID(t, tx)
 	const md = "The next window text."
@@ -145,10 +147,11 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 	must(t, testwait.Receive(t, "activation to finish", activation))
 	must(t, testwait.Receive(t, "the concurrent window write to finish", result))
 	drain(t, w, f)
-	if queued := textAt(t, f, `select text_snapshot from embedding_queue where kind = 'document_block' and id = $1`, window); !strings.Contains(queued, md) {
-		t.Fatalf("the queue holds %q for the window written beside the activation, want it to contain %q", queued, md)
+	queued := textAt(t, f, `select text_snapshot from embedding_queue where kind = 'document_block' and id = $1`, artifact+"#b1")
+	old := textAt(t, f, `select text_snapshot from embeddings where kind = 'document_block' and id = $1`, artifact+"#b1")
+	if old != queued || !strings.Contains(queued, md) {
+		t.Fatalf("queue %q, kept shape %q, both should contain %q", queued, old, md)
 	}
-	requireHeadCounts(t, f)
 }
 
 const releaseBeforeEmbeddingScan = `

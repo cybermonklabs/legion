@@ -235,3 +235,8 @@ func TestMigrateAndMigrateThroughApplyTheStoresOwnSet(t *testing.T) {
 		t.Fatalf("Migrate of the store's set left %v; want own_first and own_second", left)
 	}
 }
+
+func tableBytes(ctx context.Context, q pgmigrate.Querier, table string) (int64, error) {
+	bytes, _, err := tableSize(ctx, q, table)
+	return bytes, err
+}

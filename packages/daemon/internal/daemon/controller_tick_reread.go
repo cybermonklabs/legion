@@ -24,9 +24,6 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 		w.logCapabilities()
 	}
 	w.queueBasisSeedsOfOtherProjects(ctx)
-	if w.taskIssues != nil {
-		w.taskIssues.requestRoster()
-	}
 }
 
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ControllerTick {

@@ -9,9 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -313,11 +311,11 @@ var WritingClientBackend = ClientBackend + `
        end`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
-// event, the oldest start of a transaction whose start it can read, and the virtual transaction ids
-// of those whose start it cannot read, of $2 alone where that is not null. $1 is the privilege on
-// public.events that makes a writer: INSERT for the keyword table's reach, whose fill reads each
-// event its insert wrote (ComputeTextVersionsReach), and UPDATE for the recipients' catch-up pass,
-// whose events a publish updates (CatchUpRecipients). oldestOpenWriter runs it.
+// event, the oldest start of a transaction whose start it can read, and whether one is in a
+// transaction whose start it cannot read. Its parameter is the privilege on public.events that
+// makes a writer: INSERT for the keyword table's reach, whose fill reads each event its insert
+// wrote (ComputeTextVersionsReach), and UPDATE for the recipients' catch-up pass, whose events a
+// publish updates (CatchUpRecipients).
 //
 // A backend can write an event when its login is a superuser, or is a member of a role with the
 // privilege on public.events (its login included: SET ROLE works for a member whatever INHERIT
@@ -329,22 +327,18 @@ var WritingClientBackend = ClientBackend + `
 // backends, WAL senders and background workers record a user, and a client of another role shows its
 // role), so it counts in neither answer.
 //
-// The second answer reads the transactions that show no start: a backend in a transaction holds the
-// lock of its virtual transaction id. One that shows no xact_start yet holds that lock and is not
-// idle is in a transaction whose start this role cannot read, or was just beginning or ending one,
-// since Postgres takes the lock before it reports xact_start and the two views are read at two
-// moments (oldestOpenWriter tells them apart). An idle one that holds it began its transaction after
-// pg_stat_activity was read, which is later than the T0 read before. state is compared with
-// `is distinct from`, since a hidden row's state is null.
+// The second answer reads a hidden transaction start: a backend in a
+// transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
+// and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
+// began its transaction after pg_stat_activity was read, which is later than the T0 read before.
+// state is compared with `is distinct from`, since a hidden row's state is null.
 var textVersionsOpenWritersQuery = `
 with writers as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
      in_transaction as materialized (
-       select l.pid, l.virtualxid from pg_locks l
-        where l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock' and l.granted)
+       select distinct l.pid from pg_locks l where l.locktype = 'virtualxid')
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
-       array_agg(t.virtualxid) filter (where a.xact_start is null and a.state is distinct from 'idle'
-         and t.pid is not null and ($2::text[] is null or t.virtualxid = any($2)))
+       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and t.pid is not null), false)
   from pg_stat_activity a
   left join pg_roles u on u.oid = a.usesysid
   left join in_transaction t on t.pid = a.pid
@@ -354,29 +348,6 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
        end`
-
-var openWriterPauses = [...]time.Duration{time.Millisecond, 20 * time.Millisecond}
-
-func oldestOpenWriter(ctx context.Context, q interface {
-	Queryer
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}, privilege string) (oldest *time.Time, hidden bool, err error) {
-	var unstarted []string
-	for look := 0; ; look++ {
-		if _, err := q.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
-			return nil, false, fmt.Errorf("clear the activity snapshot: %w", err)
-		}
-		if err := q.QueryRow(ctx, textVersionsOpenWritersQuery, privilege, unstarted).Scan(&oldest, &unstarted); err != nil {
-			return nil, false, fmt.Errorf("read the open transactions: %w", err)
-		}
-		if len(unstarted) == 0 || look == len(openWriterPauses) {
-			return oldest, len(unstarted) > 0, nil
-		}
-		if err := clock.Real().Sleep(ctx, openWriterPauses[look]); err != nil {
-			return nil, false, err
-		}
-	}
-}
 
 // textVersionsFillWindow bounds the number of unwritten events above the cursor for which the
 // reach is computed. A larger backlog keeps the stored reach until the fill catches up.
@@ -416,21 +387,18 @@ const textVersionsReachMargin = time.Second
 //  1. T0, clock_timestamp(), with whether at most 5,000 event rows stand above the cursor
 //     and the cursor is at or below the newest id (textVersionsStartQuery). Otherwise no value
 //     is computed, and no later step runs.
-//  2. A, the oldest xact_start of another backend of this database that can write an event, and
-//     whether one is in a transaction whose start cannot be read (oldestOpenWriter, with the
-//     privilege INSERT). A transaction that is just beginning or ending shows no start either, for
-//     a moment. So while one shows none the step looks again, at most twice, and counts only a
-//     transaction that shows none at each look. The last look gives A. Each look first clears the
-//     transaction's copy of pg_stat_activity, which would show the same moment again.
+//  2. pg_stat_clear_snapshot(), so the next read of pg_stat_activity is fresh rather than the
+//     transaction's copy, then A, the oldest xact_start of another backend of this database that
+//     can write an event, and whether one is in a transaction whose start cannot be read
+//     (textVersionsOpenWritersQuery, with the privilege INSERT).
 //  3. In a later statement, with a snapshot of its own: whether the cursor is still in the
 //     window, and B, the oldest created_at of the committed events above the cursor
 //     (textVersionsUnwrittenQuery).
 //  4. The reach: least(A, B, T0 − margin) − 1 µs.
 //
 // The order is what makes it safe. An event's created_at is the start of the transaction that
-// wrote it. A transaction open at step 2's last look is in A; one that commits before step 3's
-// snapshot is in B; one that starts after step 2's first look started after T0, and so did one that
-// shows no start at a later look and was not among those of the first. The margin covers the
+// wrote it. A transaction open at step 2 is in A; one that commits after step 2 and before step
+// 3's snapshot is in B; one that starts after step 2 started after T0. The margin covers the
 // moment between a transaction's start and its report of xact_start: zero is
 // textVersionsReachMargin, 1 s, and only a test passes a shorter one
 // (Store.TextVersionsReachMargin, and the fill's own), so its waits on the database's clock pass
@@ -453,11 +421,15 @@ func ComputeTextVersionsReach(ctx context.Context, tx pgx.Tx, cursor int64, marg
 	if !near {
 		return time.Time{}, false, nil
 	}
-	oldestOpen, hidden, err := oldestOpenWriter(ctx, tx, "INSERT")
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: %w", err)
+	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: clear the activity snapshot: %w", err)
 	}
-	if hidden {
+	var oldestOpen *time.Time
+	var unreadable bool
+	if err := tx.QueryRow(ctx, textVersionsOpenWritersQuery, "INSERT").Scan(&oldestOpen, &unreadable); err != nil {
+		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the open transactions: %w", err)
+	}
+	if unreadable {
 		return time.Time{}, false, nil
 	}
 	var oldestUnwritten *time.Time

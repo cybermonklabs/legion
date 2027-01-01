@@ -148,7 +148,7 @@ func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot, recorded []task
 }
 
 func verificationBranchProducer(task dispatch.WorkflowTask) bool {
-	return task.ChildIssue == "" && taskbranch.ProducesWork(task)
+	return task.ChildIssue == "" && (task.Role == "implementer" || task.Role == "joiner" || task.Type == "implementation" || task.Type == "joining")
 }
 
 func verificationTaskNonmerging(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, slotKey string) bool {
@@ -156,13 +156,7 @@ func verificationTaskNonmerging(snapshot dispatch.WorkflowSnapshot, task dispatc
 		return !*task.Merges
 	}
 	return slices.ContainsFunc(snapshot.Plan.Tasks, func(other dispatch.WorkflowTask) bool {
-		if other.ChildIssue != "" {
-			return false
-		}
-		if other.Merges != nil && *other.Merges && slices.Contains(other.Attests, task.ID) {
-			return true
-		}
-		return taskbranch.ProducesWork(other) && (slices.Contains(other.Needs, task.ID) ||
+		return verificationBranchProducer(other) && (slices.Contains(other.Needs, task.ID) ||
 			slices.ContainsFunc(other.QualifiedNeeds, func(need dispatch.WorkflowQualifiedNeed) bool {
 				return need.Issue == snapshot.Issue && need.TaskKey == slotKey
 			}))

@@ -84,12 +84,9 @@ function declaredFunction(name: string): Declared {
   );
 }
 
-/** The packages whose declarations api/core gives a name: its own, and those of the packages below it. */
-const CORE_PACKAGES = ["core", "wirekit"];
-
-function inPackage(names: string | readonly string[], declared: Declared): Declared {
-  const held = new RegExp(`^package (?:${[names].flat().join("|")})\\b`, "m");
-  return (files) => declared(files.filter(({ code }) => held.test(code)));
+function inPackage(name: string, declared: Declared): Declared {
+  return (files) =>
+    declared(files.filter(({ code }) => new RegExp(`^package ${name}\\b`, "m").test(code)));
 }
 
 function declaredMember(owner: string, field: string): Declared {
@@ -458,14 +455,11 @@ function inputSignatures(names: readonly string[]): Record<string, RegExp> {
   return Object.fromEntries(names.map((name) => [name, new RegExp(`^type ${name} struct\\s*\\{`)]));
 }
 
-function inputsOfPackage(
-  names: string | readonly string[],
-  inputs: readonly string[]
-): Record<string, Declared> {
+function inputsOfPackage(name: string, inputs: readonly string[]): Record<string, Declared> {
   return Object.fromEntries(
     Object.entries(inputDeclarations(inputs)).map(([input, declared]) => [
       input,
-      inPackage(names, declared),
+      inPackage(name, declared),
     ])
   );
 }
@@ -556,10 +550,10 @@ const SPLIT_KITS_GLUE = {
   placed: "internal/dispatch/api/documents/skill_scenarios_blocks.go",
   declarations: {
     "server.*core.Server": inPackage("api", embeddedCoreServer),
-    WriteHandlerError: inPackage(CORE_PACKAGES, writeCoreHandlerError),
-    DecodeJSON: inPackage(CORE_PACKAGES, declaredFunction("DecodeJSON")),
-    DecodeJSONBody: inPackage(CORE_PACKAGES, declaredFunction("DecodeJSONBody")),
-    ...inputsOfPackage(CORE_PACKAGES, [
+    WriteHandlerError: inPackage("core", writeCoreHandlerError),
+    DecodeJSON: inPackage("core", declaredFunction("DecodeJSON")),
+    DecodeJSONBody: inPackage("core", declaredFunction("DecodeJSONBody")),
+    ...inputsOfPackage("core", [
       "UpdateIssueInput",
       "ActorInput",
       "CreateMessageInput",
@@ -857,7 +851,7 @@ export const UPLOAD_RECOVERY_GLUE = {
       source: "dispatch-blocks-api-kits-with-upload-recovery.go",
       declares: {
         UploadArtifactFor:
-          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ core\.ArtifactTarget, \w+ core\.RecoveryHandle\[(?:core|wirekit)\.UploadRecovery\]\)/,
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ core\.ArtifactTarget, \w+ core\.RecoveryHandle\[core\.UploadRecovery\]\)/,
       },
     },
     kitsWithoutRecovery: {
@@ -1384,7 +1378,6 @@ function coreApiPackage(module: string): string {
 /** The packages under api/ that hold what the glue reads of a split API, beside the api package. */
 export const SPLIT_API_PACKAGES = [
   "core",
-  "core/wirekit",
   "core/documentkit",
   "documents",
   "graph",

@@ -267,10 +267,6 @@ export function badgeOf(frame: Locator): Locator {
   return frame.locator("[data-ask-rewrite]");
 }
 
-export function badgeTipOf(frame: Locator): Locator {
-  return badgeOf(frame).locator("[title]");
-}
-
 export async function selectWords(scope: Locator, words: string): Promise<void> {
   await expect(scope).toContainText(words);
   await scope.evaluate((root, wanted) => {

@@ -74,7 +74,6 @@ export interface CodexCallFacts {
   readonly startedAt?: number
   readonly endedAt?: number
   readonly exitCode?: number
-  readonly ran?: boolean
   readonly diff?: AgentStreamDiff
 }
 
@@ -185,7 +184,6 @@ export class CodexToolFacts {
     const diff = event.changes === undefined ? undefined : changeDiff(event.changes)
     this.#calls.set(event.callId, {
       ...known,
-      ran: event.exitCode !== CODEX_ENDED_IT,
       ...(event.startedAt === undefined ? {} : { startedAt: event.startedAt }),
       ...(event.endedAt === undefined ? {} : { endedAt: event.endedAt }),
       ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
@@ -293,11 +291,6 @@ function resultView(
   }
 }
 
-const CODEX_ENDED_IT = -1
-
-const STOPPED_OUTPUT =
-  /^(?:aborted by user after \d+\.\ds|Wall time: \d+\.\d seconds\naborted by user|aborted before dispatch)$/
-
 export function codexToolDescriber(
   lookup: (callId: string) => CodexCallFacts | undefined,
 ): AgentStreamToolDescriber {
@@ -313,20 +306,12 @@ export function codexToolDescriber(
       const view = callView(kind, name, args)
       return { kind, ...(view === undefined ? {} : { view }) }
     },
-    result: ({ content, isError, toolCallId, toolName }) => {
-      const output = Array.isArray(content) && content.length === 1 ? content[0] : undefined
+    result: ({ isError, toolCallId, toolName }) => {
       const found = facts(toolCallId, toolName)
-      const stopped =
-        found !== undefined &&
-        found.ran !== true &&
-        STOPPED_OUTPUT.test(text(fields(output)?.["text"]) ?? "")
-      const view =
-        found === undefined
-          ? undefined
-          : resultView(codexToolKind(found.name, found.namespace), found, isError)
+      if (found === undefined) return {}
+      const view = resultView(codexToolKind(found.name, found.namespace), found, isError)
       return {
-        ...(stopped && { status: "incomplete" as const }),
-        ...(found?.endedAt === undefined ? {} : { endedAt: found.endedAt }),
+        ...(found.endedAt === undefined ? {} : { endedAt: found.endedAt }),
         ...(view === undefined ? {} : { view }),
       }
     },

@@ -76,7 +76,7 @@ class DroppedRequiredTest(RequiredFixture):
             ('D', merged, readers),
             ('M', f'{store}/store.go', []),
             ('M', f'{store}/migrations_written_once_test.go', []),
-            ('M', f'{store}/testdata/lock_form_migrations.txt', []),
+            ('M', f'{store}/testdata/older_migrations.txt', []),
         )
         for package in rules:
             self.write(package + '/BUILD.bazel')
@@ -152,9 +152,9 @@ class DroppedRequiredTest(RequiredFixture):
 
     def test_a_change_of_the_api_selects_each_part_of_the_sight_walk(self):
         api = 'packages/envoy/internal/dispatch/api'
-        sight = api + '/tests/sight'
+        access = api + '/tests/access'
         names = [f'sight_walk_{part}_test' for part in range(1, 13)]
-        parts = sorted(f'//{sight}:{name}' for name in names)
+        parts = sorted(f'//{access}:{name}' for name in names)
         probes = {
             f'{api}/graph/route_api_v2_references+get.go': parts,
             f'{api}/graph/reference_graph_reads.go': parts,
@@ -166,10 +166,10 @@ class DroppedRequiredTest(RequiredFixture):
         rules = {package: [['go_test', 'own_test', []]] for package in packages.values()}
         listed = [['go_test', name, []] for name in ('own_test', *names)]
         issues = api + '/tests/issues'
-        for path in (*probes, *(f'{package}/BUILD.bazel' for package in (*rules, sight, issues))):
+        for path in (*probes, *(f'{package}/BUILD.bazel' for package in (*rules, access, issues))):
             self.write(path)
         census = {issues: [['go_test', 'issue_key_census_test', []]]}
-        self.query_bazel(rules | census | {sight: listed})
+        self.query_bazel(rules | census | {access: listed})
         self.base = self.commit()
         heads = {}
         for path in probes:
@@ -177,7 +177,7 @@ class DroppedRequiredTest(RequiredFixture):
             self.write(path, 'changed')
             heads[path] = self.commit()
         self.git('checkout', '-q', '--detach', self.base)
-        self.query_bazel(rules | census | {sight: [rule for rule in listed if rule[1] != names[6]]})
+        self.query_bazel(rules | census | {access: [rule for rule in listed if rule[1] != names[6]]})
         lacks = self.commit()
         self.write(f'{api}/events.go', 'changed')
         lost = self.commit()
@@ -186,7 +186,7 @@ class DroppedRequiredTest(RequiredFixture):
             with self.subTest(path=path):
                 self.git('checkout', '-q', '--detach', heads[path])
                 labels = self.select(heads[path]).stdout.splitlines()
-                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{sight}:')])
+                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{access}:')])
                 self.assertIn(f'//{packages[path]}:own_test', labels)
         self.git('checkout', '-q', '--detach', lost)
         for base, message in ((self.base, 'Removed or renamed a required test that the selector names: '),
@@ -194,7 +194,7 @@ class DroppedRequiredTest(RequiredFixture):
             with self.subTest(part_missing=message):
                 self.git('-C', str(workspace), 'checkout', '-q', '--detach', base)
                 self.base = base
-                self.assertIn(f'{message}//{sight}:{names[6]}\n', self.select(lost, fails=True).stderr)
+                self.assertIn(f'{message}//{access}:{names[6]}\n', self.select(lost, fails=True).stderr)
 
     def test_a_change_of_an_api_package_takes_the_larger_tests_of_its_subject_in_a_larger_run_alone(self):
         api = 'packages/envoy/internal/dispatch/api'

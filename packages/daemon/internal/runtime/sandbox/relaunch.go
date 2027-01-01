@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -730,9 +729,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return fail("measure its start frame", err)
 	}
 	if err := r.launchers.CheckAgentRun(spec.Claim, session, command); err != nil {
-		if errors.Is(err, runtime.ErrProgramMissing) {
-			err = errors.Join(supervise.ErrLaunchWaits, err)
-		}
 		return fail("check the launcher's agent program", err)
 	}
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {

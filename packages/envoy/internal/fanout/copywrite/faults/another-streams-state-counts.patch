@@ -1,7 +1,15 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/mailboxes.go b/packages/envoy/internal/fanout/copywrite/mailboxes.go
 --- a/packages/envoy/internal/fanout/copywrite/mailboxes.go
 +++ b/packages/envoy/internal/fanout/copywrite/mailboxes.go
-@@ -72,6 +72,8 @@
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"strings"
+ 	"time"
+@@ -64,6 +65,8 @@
  		}
  		held, stateErr := holds(leader)
  		switch {

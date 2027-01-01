@@ -683,8 +683,3 @@ npm_pinned_tarball(
     pin_integrity = True,
     version = "{version}-linux-arm64",
 )
-
-bazel_dep(name = "rules_python", version = "1.7.0")
-
-python = use_extension("@rules_python//python/extensions:python.bzl", "python")
-use_repo(python, "python_3_11")

@@ -204,6 +204,7 @@
 ["TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413"]	270
 ["TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes"]	270
 ["TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent"]	270
+["TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown"]	270
 ["TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheRoleClaimViewCannotAnswer"]	270
 ["TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace"]	270
 ["TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake"]	270
@@ -296,6 +297,8 @@
 ["TestAnUnsubscribeNamesEveryFormItRemoved"]	270
 ["TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead"]	270
 ["TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt"]	270
+["TestAwaitDurableBoundEndsAtTheGrantsRefusal"]	270
+["TestBindListenerDurableGivesUpAtTheDeadline"]	270
 ["TestBrokerTokensRefuseABusWithNoJetStream"]	270
 ["TestCIVerifySettingIsOnOrOffAndRefusesAnythingElse"]	270
 ["TestCheckSelfHealth_ClosedConnReturnsError"]	270
@@ -468,6 +471,7 @@
 ["TestSessionsHandler_NoInterestsData"]	270
 ["TestSessionsListRowForASessionWithNoInterestRecordMatchesTheFixture"]	270
 ["TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks"]	270
+["TestStartListenerSubscriptionMigratesLegacyDurableConsumer"]	270
 ["TestStartingGateLogsEachRefusedRequest"]	270
 ["TestStartingGate_Closed_Returns503"]	270
 ["TestSubjectIndexAcksADurableMessageNoSessionNeedsBeforeDecodingIt"]	270
@@ -484,6 +488,7 @@
 ["TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption"]	270
 ["TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt"]	270
 ["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]	270
+["TestTheEdgeRefusesToStartWithoutTheStream"]	270
 ["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]	270
 ["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]	270
 ["TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges"]	270

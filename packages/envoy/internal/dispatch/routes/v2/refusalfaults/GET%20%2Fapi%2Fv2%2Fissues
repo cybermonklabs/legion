@@ -2,7 +2,6 @@ INVALID_ADVANCES advances filter invalid
 INVALID_CLOSED_WINDOW closed window inverted
 INVALID_ISSUE_REF issue reference invalid
 INVALID_PRIORITY priority invalid
-INVALID_QUERY a check_in filter beside changed_after
 INVALID_QUERY issue list text too long
 LABELS_INPUT labels invalid
 PAGE_TOKEN_CALLER continuation of another caller

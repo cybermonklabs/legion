@@ -178,9 +178,6 @@ func (c *core) watchEnds(p native.FanoutPlace, at *route.Message, found lookedAt
 				c.ages = nil
 			}
 			c.signed = found.signs
-			if c.signed {
-				c.takeBack()
-			}
 			slog.WarnContext(c.ctx, "fanout: the notes of a loss sign changed", "slice", c.cfg.Slice, "stands", found.signs)
 		}
 		if !c.signed {
@@ -211,10 +208,7 @@ func (c *core) readToTheEnd(last uint64) {
 }
 
 func (c *core) noteLoss(sign native.FanoutSign) {
-	if !c.signed {
-		c.signed = true
-		c.takeBack()
-	}
+	c.signed = true
 	c.causes()
 	if !c.noting {
 		c.noting = true
@@ -244,10 +238,8 @@ func (c *core) writeNote(sign native.FanoutSign) {
 }
 
 func (c *core) causes() {
-	cause, since := "", time.Now()
+	cause := ""
 	switch {
-	case c.stand != nil:
-		cause, since = c.stand.Cause, time.Unix(0, c.stand.Since)
 	case c.signed:
 		cause = native.FanoutStopSignNote
 	case c.holed || c.unlooked || c.retrying || len(c.short) > 0:
@@ -256,10 +248,10 @@ func (c *core) causes() {
 	if cause != c.stopCause {
 		c.stopCause = cause
 		if cause != "" {
-			c.stoodSince = since
+			c.stoodSince = time.Now()
 		}
 	}
-	held := c.holdsBack()
+	held := c.signed || len(c.short) > 0
 	freed := c.held && !held
 	c.held = held
 	if freed {
@@ -267,10 +259,6 @@ func (c *core) causes() {
 			c.send(s)
 		}
 	}
-}
-
-func (c *core) holdsBack() bool {
-	return c.signed || len(c.short) > 0 || c.stand != nil || c.ending != nil
 }
 
 func (c *core) hole(h *logread.Hole) {
@@ -333,9 +321,9 @@ func (c *core) passHole(unread look.Range) {
 func (c *core) readOn(next uint64) {
 	c.holed = false
 	c.causes()
-	if c.ending == nil {
-		c.readLogFrom(next)
-	}
+	c.limit = 0
+	c.workers.Add(1)
+	go c.readLog(next, c.owner.Process)
 }
 
 // Lost says that the log no longer holds a part of what the old-log pass read for a session. The slice looks

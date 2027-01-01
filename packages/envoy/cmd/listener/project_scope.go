@@ -170,17 +170,6 @@ func (s *edgeScope) hidesConfirmed(ctx context.Context, sessions *session.Sessio
 	return !shown, nil
 }
 
-func (s *edgeScope) hidesRecipient(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, err error, away nativeRecipient) (bool, error) {
-	if s != nil && away.entry.SessionID != "" {
-		return !s.shows(away.entry), nil
-	}
-	hidden, confErr := s.hidesConfirmed(ctx, sessions, sessionID, entry, err)
-	if hidden && away.path == pathNotKnown {
-		return false, away.err
-	}
-	return hidden, confErr
-}
-
 func (s *edgeScope) roles(roles []string) []string {
 	if s == nil {
 		return roles
@@ -387,11 +376,6 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 	w.Header().Set("Retry-After", "1")
 	refusals.writeJSON(w, r, refusal.EdgeReleaseFailed, http.StatusServiceUnavailable,
 		listenerwire.APIError{Code: listenerwire.CodeEdgeReleaseFailed, Error: fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err)})
-}
-
-func (d *listenerDeps) roleRuleOf(r *http.Request) store.RoleRule {
-	projects, edge := heldProjects(r)
-	return requestRoleRule(projects, edge, d.privateProjects.holdOf(r))
 }
 
 func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {

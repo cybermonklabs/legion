@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
-	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -111,65 +110,6 @@ func TestAMarkThatANewOwnerLowersStillOwesOnlyWhatItsListCounts(t *testing.T) {
 			rig.wantEntries(session, one, two, last)
 		})
 	}
-}
-
-type endsHeld struct {
-	State
-	release chan struct{}
-}
-
-func (h endsHeld) EndBehind(ctx context.Context, slice int, session string, owner state.Owner) (state.Answer, error) {
-	select {
-	case <-h.release:
-	case <-ctx.Done():
-	}
-	return h.State.EndBehind(ctx, slice, session, owner)
-}
-
-func (s *served) untilSession(name, what string, holds func(*session) bool) {
-	s.r.t.Helper()
-	testwait.Until(s.r.t, what, func() (bool, bool) {
-		answer := make(chan bool, 1)
-		s.queue.put(func() {
-			of := s.core.sessions[name]
-			answer <- of != nil && holds(of)
-		})
-		got := testwait.Receive(s.r.t, "the slice's answer", answer)
-		return got, got
-	})
-}
-
-func TestAServedMarkStandsWhileTheMailThatWaitedIsCounted(t *testing.T) {
-	rig := newRig(t)
-	rig.servedOnce(0)
-	waiting := rig.name(0)
-	waited := rig.mail(waiting, "waited before the first list")
-	rig.listWith(waiting, rightsOf{context: fanouttest.FixtureContext(waiting), projects: []string{"ACME"}})
-	hidden := rig.issueEvent("BETA")
-	mark := rig.owedMark(waiting, hidden)
-	mark.Reason = native.FanoutBehindRightsNotReadable
-	rig.standsBehind(waiting, mark)
-	ends := endsHeld{release: make(chan struct{})}
-	run := rig.served(rig.take("second"), func(cfg *Config, d *Dependencies) {
-		byProjects(cfg, d)
-		ends.State = d.State
-		d.State = ends
-	})
-	counted, goOn := make(chan string, 8), make(chan struct{})
-	run.holds.afterCount = func(name string) {
-		counted <- name
-		<-goOn
-	}
-	run.begin()
-	testwait.Receive(t, "the waiting mail to be counted", counted)
-	run.untilSession(waiting, "the pass to have read all that the mark owes", func(s *session) bool { return s.behind != nil && s.behind.joined })
-	close(goOn)
-	run.untilSession(waiting, "the mark of the waiting mail", func(s *session) bool { return s.behind != nil && s.behind.mark.NewSession != nil })
-	close(ends.release)
-	last := rig.mail(waiting, "after the takeover")
-	rig.untilCopied(waiting, last)
-	rig.untilUnmarked(waiting)
-	rig.wantEntries(waiting, waited, last)
 }
 
 func TestAMarkMovedPastEndedMailFollowsTheListThatCountsThere(t *testing.T) {

@@ -473,7 +473,7 @@ func (r *Registry) ReadLaneHolders(ctx context.Context, topics ...[]string) (Lan
 			case errors.Is(err, ErrMalformedRoleClaim), errors.Is(err, bus.ErrRefused):
 				holders[role] = ""
 			case err != nil:
-				return nil, &laneHolderError{role: role, cause: err}
+				return nil, err
 			case claim.Revision == 0:
 				holders[role] = ""
 			default:
@@ -561,7 +561,7 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{Superseded: superseded}, nil
 	}
 	if err != nil {
-		return InterestRemoval{}, releasedInPart(slices.ContainsFunc(topics, TopicOfRole), release.FailedAtRow(topics, err))
+		return InterestRemoval{}, releasedInPart(slices.ContainsFunc(topics, TopicOfRole), err)
 	}
 	return InterestRemoval{Removed: slices.Concat(topics, others), Superseded: superseded, TookTopic: took}, nil
 }

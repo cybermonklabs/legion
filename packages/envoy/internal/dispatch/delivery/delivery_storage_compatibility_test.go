@@ -1,20 +1,47 @@
 package delivery
 
 import (
+	"context"
 	"errors"
+	"io/fs"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestDeliveryStorageCutoverKeepsBothBuildsRows(t *testing.T) {
 	t.Parallel()
-	const deliveryRelationshipsVersion = 20261229080701
-	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, deliveryRelationshipsVersion))
+	database := storetest.OpenFrom(t, "delivery relationship pre-cutover rows", func(databaseURL string) error {
+		set := fstest.MapFS{}
+		files := store.Migrations()
+		entries, err := fs.ReadDir(files, "migrations")
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			version, _, _ := strings.Cut(entry.Name(), "_")
+			if version >= "20261225000000" {
+				continue
+			}
+			data, err := fs.ReadFile(files, "migrations/"+entry.Name())
+			if err != nil {
+				return err
+			}
+			set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
+		}
+		prior, err := store.Open(context.Background(), databaseURL)
+		if err != nil {
+			return err
+		}
+		defer prior.Pool.Close()
+		return storetest.MigrateSet(context.Background(), prior, set)
+	})
 	ctx := t.Context()
 	pool := database.Pool
 	exec := func(statement string, args ...any) {

@@ -107,7 +107,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import {
   AgentConversationPage,

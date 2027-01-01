@@ -281,37 +281,3 @@ func TestARefusedWakeHoldsThePlaceAtItsCauseUntilItIsAccepted(t *testing.T) {
 		t.Fatalf("the place stands at %d after the wake was accepted, want 2", at)
 	}
 }
-
-func TestAnAbsentSessionIsWokenForACopyThatNobodyCanRead(t *testing.T) {
-	w := newWakeRig(t)
-	w.servedOnce(2)
-	named, unnamed, heir := w.name(0), w.name(1), w.name(2)
-	w.with(func() { w.projects[named], w.projects[unnamed], w.projects[heir] = "open", "open", "open" })
-	passed := w.place().LogSeq
-	inRow := w.storedCopy(named, w.copies(named)[0].seq, passed, messageID)
-	row, _ := w.row(named)
-	row.Copy = inRow
-	w.put(w.rowKey(named), row)
-	above := w.storedCopy(unnamed, w.copies(unnamed)[0].seq, passed, messageID)
-	w.forgetRow(unnamed)
-	w.putPlace(w.placeAt(passed))
-
-	run := w.ownerReading("second", w.listedAlone("newest", inRow, above))
-	w.wakes(time.Time{})(&run.cfg, &run.d)
-	run.Runner = New(run.cfg, run.d)
-	run.begin()
-	w.list(heir)
-	w.instruct(named)
-	w.handover(named, heir, nil)
-	w.passed(w.list(unnamed))
-	for session, damaged := range map[string]uint64{named: inRow, unnamed: above} {
-		testwait.Until(t, "the row to name what stands behind the damaged copy", func() (uint64, bool) {
-			row, _ := w.row(session)
-			return row.Copy, row.Copy > damaged
-		})
-	}
-	w.clock.AwaitArmedAt(t, "the first looks", w.clock.Now().Add(time.Minute))
-	w.clock.Advance(time.Minute)
-	open := []string{unnamed, heir}
-	w.wantTold("agent_message", "a wake for each session whose damaged copy the look or the writer found", map[string][]string{bus.LegionWakeTopic: open, openLane: open})
-}

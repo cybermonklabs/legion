@@ -18,7 +18,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import {
   MOD_MIN_CLAUDE_VERSION,
-  MOD_PLUGIN_NAME,
   type ModCallArguments,
   type ModRowAttribution,
   type ModRowAttributionAnswer,
@@ -46,7 +45,6 @@ import {
 import { withHostFileLock } from "../src/host-file-records"
 import { createInboxNotifier } from "../src/legion-inbox"
 import { createModSeat } from "../src/mod-holder"
-import { ModRequestLateError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import type { NativeSessionOptions } from "../src/native-channel"
 import { NO_CONNECTION } from "../src/native-stream"
@@ -87,8 +85,6 @@ export type Harness =
   | "wrote it as a step began"
   | "wrote it as a step began and has not named its row"
   | "wrote it behind a busy reply"
-  | "answers its write late"
-  | "fails its write"
 
 const running = new Map<{ readonly kill: () => Promise<void> }, ReturnType<typeof storeCalls>>()
 afterEach(async () => {
@@ -315,10 +311,6 @@ interface Claude {
   readonly endTurn: (reason?: ModTurnReason) => Promise<void>
   readonly escapeAsAStepBegins?: () => Promise<void>
   readonly changeMod?: () => void
-  readonly passModTime?: () => void
-  readonly reachLimit?: () => void
-  readonly reachOpenLimits?: () => void
-  readonly answersLate?: () => void
   readonly writeLostRow: () => Promise<void>
   readonly nextPlugin?: (around: Around) => Claude
   readonly refreshStopState?: () => void
@@ -337,9 +329,6 @@ interface Around {
   readonly handOver: () => Promise<void> | undefined
   readonly lineHeld: (text: string) => Promise<void>
   readonly losesTakeBack: () => boolean
-  readonly savesPrompts: () => boolean
-  readonly claudeVersion: string
-  readonly lateRowMs: number | undefined
   readonly dispatch: NonNullable<ChannelSessionOptions["dispatch"]>
   readonly ran: string[]
   readonly prompts: string[]
@@ -369,7 +358,6 @@ const routing =
       tell,
       ...(records === undefined ? {} : { records }),
       ...(inbox === undefined ? {} : { inbox }),
-      ...(around.lateRowMs === undefined ? {} : { lateRowMs: around.lateRowMs }),
       refreshSettings: () => undefined,
       effortPicked: () => undefined,
       warn: () => undefined,
@@ -574,30 +562,6 @@ function terminal(around: Around): Claude {
   let entering: Promise<Entered> = Promise.resolve("nothing")
   const prompted = Promise.withResolvers<Entered>()
   let isOnItsWay = false
-  const sleeping: (() => void)[] = []
-  const limits = new Set<() => Promise<void>>()
-  const late = Promise.withResolvers<void>()
-  const savePrompt = async (text: string): Promise<void> => {
-    const content = [{ type: "text", text }]
-    const claim = writer.claimRow(content)
-    if (claim === undefined) throw new Error("the mod waits for no row with these words")
-    const uuid = crypto.randomUUID()
-    const row = { uuid, door: "prompt" } as const
-    const named = claim.name?.token
-    if (named !== undefined) {
-      await session.attributeRow({ ...row, token: named, submitted: true, phase: "before-next" })
-    }
-    await machine.row(identity.id, uuid, content)
-    writer.rowStored(claim, uuid)
-    session.observe({
-      ...row,
-      kind: "append",
-      at: Date.now(),
-      origin: { kind: "plugin", name: MOD_PLUGIN_NAME, asUser: true },
-      message: { type: "user", role: "user", content },
-      ...claim.stamp,
-    })
-  }
   const engine: WriterHost = {
     async append({ message }) {
       if (around.refusesStopNote() && claudeRowText(message.content).startsWith(STOP_NOTE)) {
@@ -606,11 +570,6 @@ function terminal(around: Around): Claude {
       await around.lineHeld(claudeRowText(message.content))
       const harness = around.harness()
       if (harness === "refuses its row") return { deny: "Claude Code refused the row" }
-      if (harness === "fails its write") throw new Error("the session is busy")
-      if (harness === "answers its write late") {
-        takenAs = harness
-        await late.promise
-      }
       const uuid = crypto.randomUUID()
       if (harness === "left its row out") takenAs = harness
       else if (harness === "took it and lost its row") lost = { uuid, content: message.content }
@@ -620,12 +579,6 @@ function terminal(around: Around): Claude {
     async submit({ text }) {
       around.prompts.push(text)
       prompted.resolve("a prompt that waits")
-      const isLate = around.harness() === "answers its write late"
-      if (isLate) {
-        takenAs = around.harness()
-        await late.promise
-      }
-      if (isLate || around.savesPrompts()) await savePrompt(text)
       return { text }
     },
     rowStands: async (uuid) =>
@@ -657,10 +610,10 @@ function terminal(around: Around): Claude {
   }
   const newWriter = () =>
     createMessageWriter({
-      claudeVersion: () => around.claudeVersion,
+      claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
       engine: () => engine,
       send: (event) => session.observe(event),
-      sleep: () => new Promise((resolve) => sleeping.push(resolve)),
+      sleep: () => Promise.withResolvers<void>().promise,
       sessionId: () => identity.id,
       isSessionOver: async () => false,
       attribute,
@@ -711,15 +664,7 @@ function terminal(around: Around): Claude {
                 ({ deny }) => (deny === undefined ? "written" : "refused"),
                 () => "failed",
               )
-              const limit = Promise.withResolvers<never>()
-              const reach = async (): Promise<void> => {
-                if ((await options?.isStillAtWork?.()) === true) return
-                limit.reject(new ModRequestLateError("the mod did not answer in time"))
-              }
-              limits.add(reach)
-              return await Promise.race([answered, limit.promise]).finally(() =>
-                limits.delete(reach),
-              )
+              return await answered
             }
             case "model.fork":
               return await forkAnswer(machine, args)
@@ -822,18 +767,6 @@ function terminal(around: Around): Claude {
       writer = newWriter()
       seat.givesUp()
     },
-    passModTime() {
-      for (const wake of sleeping.splice(0)) wake()
-    },
-    reachLimit() {
-      const [oldest] = limits
-      if (oldest === undefined) throw new Error("the mod has no open message request")
-      void oldest()
-    },
-    reachOpenLimits() {
-      for (const reach of limits) void reach()
-    },
-    answersLate: () => late.resolve(),
     async writeLostRow() {
       if (lost === undefined) throw new Error("the terminal lost no row")
       await machine.row(identity.id, lost.uuid, lost.content)
@@ -849,8 +782,6 @@ export async function claudeProcess(
   options: {
     readonly heartbeatMs?: number
     readonly command?: () => Promise<string>
-    readonly claudeVersion?: string
-    readonly lateRowMs?: number
     readonly clockOffset?: () => number
     readonly keepsRecords?: boolean
     readonly plugin?: Claude["nextPlugin"]
@@ -863,7 +794,6 @@ export async function claudeProcess(
   let atStop: () => Promise<void> = async () => undefined
   let handOver: PromiseWithResolvers<void> | undefined
   let losesTakeBack = false
-  let savesPrompts = false
   let lineHeld: (text: string) => Promise<void> = async () => undefined
   const { dispatch } = machine
   const token = fixtureSecret("dsp")
@@ -898,9 +828,6 @@ export async function claudeProcess(
     handOver: () => handOver?.promise,
     lineHeld: (text) => lineHeld(text),
     losesTakeBack: () => losesTakeBack,
-    savesPrompts: () => savesPrompts,
-    claudeVersion: options.claudeVersion ?? MOD_MIN_CLAUDE_VERSION,
-    lateRowMs: options.lateRowMs,
     dispatch: (ms) =>
       userTurnDispatchClient(
         identity,
@@ -1026,24 +953,6 @@ export async function claudeProcess(
     changeMod(): void {
       if (claude.changeMod === undefined) throw new Error("only a terminal has a mod")
       claude.changeMod()
-    },
-    passModTime(): void {
-      if (claude.passModTime === undefined) throw new Error("only a terminal has a mod")
-      claude.passModTime()
-    },
-    reachLimit(): void {
-      if (claude.reachLimit === undefined) throw new Error("only a terminal has a mod")
-      claude.reachLimit()
-    },
-    reachOpenLimits(): void {
-      claude.reachOpenLimits?.()
-    },
-    answersLate(): void {
-      if (claude.answersLate === undefined) throw new Error("only a terminal has a mod")
-      claude.answersLate()
-    },
-    savePrompts(): void {
-      savesPrompts = true
     },
     writeLostRow: claude.writeLostRow,
     get link(): BridgeLink {

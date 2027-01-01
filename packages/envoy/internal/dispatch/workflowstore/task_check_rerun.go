@@ -21,7 +21,7 @@ func (w *TaskWorkflow) DecidedCheckSerial(a *TaskAttempt, placement *report.Plac
 }
 
 func (w *TaskWorkflow) reviewDecidesChecks(a *TaskAttempt) bool {
-	task := w.TaskForAttempt(a)
+	task := PlanTask(a.Definition)
 	if !task.ReviewsWork() || w.Plan == nil {
 		return false
 	}
@@ -44,7 +44,7 @@ func (w *TaskWorkflow) changedCheckAwaitsRun(a *TaskAttempt) bool {
 		latest == nil || latest.Placement == nil || uint64(latest.Number) != a.Report.Launch {
 		return false
 	}
-	if w.TaskForAttempt(a).Testing() {
+	if PlanTask(a.Definition).Testing() {
 		return w.checkAwaitsRun(a, latest.Placement, testedHead(a, latest.Placement))
 	}
 	return w.reviewCheckRunOwed(a)

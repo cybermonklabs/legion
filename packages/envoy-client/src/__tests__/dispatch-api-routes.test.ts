@@ -24,7 +24,6 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
 
 const UNSENT_V1_PROJECT_WRITES = [
   ["/api/v1/projects", "/api/v1/projects", "project"],
-  ["/api/v1/projects/CORE/related", "/api/v1/projects/{key}/related", "related"],
   [
     "/api/v1/projects/CORE/architecture-sources/sync",
     "/api/v1/projects/{key}/architecture-sources/sync",

@@ -3,13 +3,14 @@
 # must fail: TestTheListOfProjectsCountsUnderAWordOfItsOwn
 --- a/packages/envoy/cmd/cipherd/session_paths_boot.go
 +++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
-@@ -144,9 +144,7 @@
+@@ -116,10 +116,7 @@
  }
  
  func (p sessionPaths) holdList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
--	reading := p.reading(ctx, natscallout.ReadProjectList)
+-	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
 -	id, differs, err := p.lists.Hold(ctx, session, list, lasts)
--	return id, differs, reading(err)
+-	ended(natscallout.ReadOK, err)
+-	return id, differs, err
 +	return p.lists.Hold(ctx, session, list, lasts)
  }
  

@@ -207,8 +207,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 			known = false
 			continue
 		}
-		pull := w.ReportedPull(input)
-		if !w.suppliesPullOutput(input, pull) {
+		if !PlanTask(input.Definition).ProducesWork() {
 			continue
 		}
 		hasProducer = true
@@ -219,6 +218,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		if input.Report.Commit != head {
 			continue
 		}
+		pull := w.ReportedPull(input)
 		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
 			known = false
 			continue

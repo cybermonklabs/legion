@@ -20,11 +20,11 @@ func TestPartOfARowThatAMessageIs(t *testing.T) {
 	if _, err := kept.BeginTurn(journal.KindWork, "", "", 0, false); err != nil {
 		t.Fatal(err)
 	}
-	two, err := kept.Steer("m-2", "person:ana@example.com", 2, nil)
+	two, err := kept.Steer("m-2", "person:ana@example.com", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	three, err := kept.Steer("m-3", "person:ben@example.com", 3, nil)
+	three, err := kept.Steer("m-3", "person:ben@example.com", 3)
 	if err != nil {
 		t.Fatal(err)
 	}

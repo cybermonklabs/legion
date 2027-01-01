@@ -31,7 +31,6 @@ import (
 const (
 	workflowWaitDeclarationRoute     = "PUT /api/v2/issues/{key}/workflow/waits/{id}"
 	workflowWaitAcknowledgementRoute = workflowWaitDeclarationRoute + "/acknowledgement"
-	internalWaitDeclarationRoute     = "PUT /api/internal/issues/{key}/waits/{id}"
 )
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
@@ -122,7 +121,7 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 
 	owned := seedTwoProjects(t, broker)
 	reasoning := reasoningCrossProject(owned)
-	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true, internalWaitDeclarationRoute: true}
+	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
 	var probed []string
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
@@ -132,7 +131,7 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 			probeAcrossProjects(t, handler, name, request, owned)
 			continue
 		}
-		waitRoute := waitProbes[name]
+		waitRoute := name == workflowWaitDeclarationRoute || name == workflowWaitAcknowledgementRoute
 		if waitRoute && owned.wait.id == "" {
 			owned.wait = seedCrossProjectWait(t, broker, owned)
 		}
@@ -465,7 +464,6 @@ func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProje
 		{"/issues/{key}/steps/{id}", "{id}", owned.step},
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
 		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.id},
-		{"/issues/{key}/waits/{id}", "{id}", owned.wait.id},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",

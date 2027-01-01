@@ -10,11 +10,9 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-const keyShape = "github.com/sjawhar/envoy/internal/contracts/keyshape"
-
 var forbiddenImports = []string{"net", "net/http", "os/exec", "database/sql"}
 
-func TestThePackageImportsTheStandardLibraryAndTheKeyShapeAloneAndNoNetworkProcessOrStore(t *testing.T) {
+func TestThePackageImportsTheStandardLibraryAloneAndNoNetworkProcessOrStore(t *testing.T) {
 	t.Parallel()
 	const self = "github.com/sjawhar/envoy/internal/codesurvival"
 	args := []string{"list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}"}
@@ -48,8 +46,8 @@ func TestThePackageImportsTheStandardLibraryAndTheKeyShapeAloneAndNoNetworkProce
 			list.Dir, len(standard), standards, self, listed)
 	}
 	for path, isStandard := range standard {
-		if path != self && path != keyShape && !isStandard {
-			t.Errorf("the package reaches %s, which is neither of Go's standard library nor the shape of an issue key", path)
+		if path != self && !isStandard {
+			t.Errorf("the package reaches %s, which is not of Go's standard library", path)
 		}
 	}
 	for _, path := range forbiddenImports {

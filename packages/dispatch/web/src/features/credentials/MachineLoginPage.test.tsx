@@ -16,7 +16,7 @@ import { pressIsArmedOwn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { MachineLoginPage } from "./MachineLoginPage";
 
 beforeAll(async () => {

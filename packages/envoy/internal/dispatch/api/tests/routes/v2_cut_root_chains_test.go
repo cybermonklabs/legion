@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -90,9 +89,9 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 		t.Fatalf("read every project but HIDE: %v", err)
 	}
 	readers := []cutChainReader{
-		{"the reader who sees every project", apitest.CutChainWholeReader, lists.V2ReaderSeesEveryProjectForTest, func(apitest.StoredIssueMeta) bool { return true }},
-		{"the reader of SEEN and SIDE", apitest.CutChainSeenReader, lists.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project == "SEEN" || m.Project == "SIDE" }},
-		{"the reader of every project but HIDE", apitest.CutChainHiddenReader, lists.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project != "HIDE" }},
+		{"the reader who sees every project", apitest.CutChainWholeReader, issues.V2ReaderSeesEveryProjectForTest, func(apitest.StoredIssueMeta) bool { return true }},
+		{"the reader of SEEN and SIDE", apitest.CutChainSeenReader, issues.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project == "SEEN" || m.Project == "SIDE" }},
+		{"the reader of every project but HIDE", apitest.CutChainHiddenReader, issues.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project != "HIDE" }},
 	}
 	fewerSees := map[string][]string{apitest.CutChainSeenReader: {"SEEN", "SIDE"}, apitest.CutChainHiddenReader: everyProjectButHide}
 	for _, reader := range readers {
@@ -370,7 +369,7 @@ func readCutChainKeys(t *testing.T, handler http.Handler, trace *testserver.Spee
 		if response.Code != http.StatusOK {
 			return response
 		}
-		summaries := lists.V2IssueListTextKeyNameForTest((*lists.NewV2IssueListTextKeyForTest(lists.V2IssueListTextKeyFieldsForTest{Filters: lists.V2IssueFilterSetForTest{Key: true}})))
+		summaries := issues.V2IssueListTextKeyNameForTest((*issues.NewV2IssueListTextKeyForTest(issues.V2IssueListTextKeyFieldsForTest{Filters: issues.V2IssueFilterSetForTest{Key: true}})))
 		var texts []string
 		for _, statement := range sent {
 			if name, ok := names[statement.Sql]; ok && name != summaries {

@@ -29,7 +29,6 @@ const smallMix = `{
 			"modeled": ["query"]},
 		{"method": "GET", "route": "/api/v1/search", "statuses": {"2xx": 4}, "not_modified_share": 0, "caller_kinds": {"token": 4},
 			"search_shapes": {"meaning-every": 3, "keyword": 1}, "modeled": ["query", "search_text"]},
-		{"method": "GET", "route": "/api/internal/issues/{key}/map", "statuses": {"2xx": 7}, "not_modified_share": 0, "caller_kinds": {"user": 7}},
 		{"method": "GET", "route": "/api/github/rest/", "statuses": {"4xx": 2}, "not_modified_share": 0, "caller_kinds": {"anonymous": 2}},
 		{"method": "GET", "route": "/ws/live", "statuses": {"1xx": 5, "4xx": 1}, "not_modified_share": 0, "caller_kinds": {"user": 6}},
 		{"method": "GET", "route": "/api/v1/retired", "statuses": {"2xx": 1}, "not_modified_share": 0, "caller_kinds": {"user": 1}, "forms": [{"form": "a form", "per_day": 1}]}
@@ -41,15 +40,12 @@ const smallMix = `{
 func planCheckout(t *testing.T, paths ...string) string {
 	t.Helper()
 	root := t.TempDir()
-	for document, prefix := range map[string]string{"dispatch-openapi": "/api/v1/", "dispatch-openapi-v2": "/api/v2/", "dispatch-openapi-internal": "/api/internal/"} {
+	for _, document := range []string{"dispatch-openapi", "dispatch-openapi-v2"} {
 		dir := filepath.Join(root, "packages", "contracts", "schemas", document, "paths")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		for _, path := range paths {
-			if !strings.HasPrefix(path, prefix) {
-				continue
-			}
 			if err := os.WriteFile(filepath.Join(dir, url.PathEscape(path)+".json"), []byte(`{"get": {}}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -76,7 +72,7 @@ func makePlan(t *testing.T, mix, checkout string) (int, string, []byte) {
 
 func TestThePlanHoldsEachRoutesSharesAndNoneOfItsValues(t *testing.T) {
 	t.Parallel()
-	exit, said, text := makePlan(t, smallMix, planCheckout(t, "/api/v1/issues/{key}/artifacts/{slug}", "/api/v1/search", "/api/internal/issues/{key}/map"))
+	exit, said, text := makePlan(t, smallMix, planCheckout(t, "/api/v1/issues/{key}/artifacts/{slug}", "/api/v1/search"))
 	if exit != 0 {
 		t.Fatalf("the step exits %d: %s", exit, said)
 	}
@@ -84,18 +80,17 @@ func TestThePlanHoldsEachRoutesSharesAndNoneOfItsValues(t *testing.T) {
 	if err := json.Unmarshal(text, &plan); err != nil {
 		t.Fatal(err)
 	}
-	want := sidebyside.Plan{Form: sidebyside.PlanForm, Mix: sumOf([]byte(smallMix)), Mixed: 6, LeftOut: sidebyside.LeftOut{Routes: 1, Answers: 1, PathValues: 3, QueryForms: 1}, Routes: []sidebyside.PlanRoute{
+	want := sidebyside.Plan{Form: sidebyside.PlanForm, Mix: sumOf([]byte(smallMix)), Mixed: 5, LeftOut: sidebyside.LeftOut{Routes: 1, Answers: 1, PathValues: 3, QueryForms: 1}, Routes: []sidebyside.PlanRoute{
 		{Method: "GET", Pattern: "/api/v1/issues/{key}/artifacts/{slug}", Holes: []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.2}, Rest: 0.3}, {Name: "slug", Weights: []float64{1}}},
 			Callers: map[string]float64{"user": 0.75, "broker-token": 0.25}, NotModified: 0.25, Statuses: map[string]int{"2xx": 80, "4xx": 10}},
 		{Method: "GET", Pattern: "/api/v1/search", Callers: map[string]float64{"token": 1}, Searches: map[string]float64{"meaning-every": 0.75, "keyword": 0.25}, Statuses: map[string]int{"2xx": 4}},
-		{Method: "GET", Pattern: "/api/internal/issues/{key}/map", Callers: map[string]float64{"user": 1}, Statuses: map[string]int{"2xx": 7}},
 		{Method: "GET", Pattern: "/api/github/rest/", Callers: map[string]float64{"anonymous": 1}, Statuses: map[string]int{"4xx": 2}},
 		{Method: "GET", Pattern: "/ws/live", Callers: map[string]float64{"user": 1}, Statuses: map[string]int{"1xx": 5, "4xx": 1}},
 	}}
 	if !reflect.DeepEqual(plan, want) {
 		t.Errorf("the plan is %+v\nwant %+v", plan, want)
 	}
-	if !strings.Contains(said, want.Mix) || !strings.Contains(said, sumOf(text)) || !strings.Contains(said, "5 of the mix's 6 routes") {
+	if !strings.Contains(said, want.Mix) || !strings.Contains(said, sumOf(text)) || !strings.Contains(said, "4 of the mix's 5 routes") {
 		t.Errorf("the step says %q, want the sha256 of the mix and of the plan, and how many of its routes the plan holds", said)
 	}
 }
@@ -105,7 +100,7 @@ func TestThePlanCountsEachThingItLeavesOut(t *testing.T) {
 	t.Parallel()
 	mix := strings.NewReplacer(`"hole": "slug"`, `"hole": "tenant"`, `"broker-token": 10}`, `"robot": 10}`, `"4xx": 10}`, `"9xx": 10}`,
 		`"keyword": 1}`, `"by-smell": 1}`).Replace(smallMix)
-	exit, said, text := makePlan(t, mix, planCheckout(t, "/api/v1/issues/{key}/artifacts/{slug}", "/api/v1/search", "/api/internal/issues/{key}/map"))
+	exit, said, text := makePlan(t, mix, planCheckout(t, "/api/v1/issues/{key}/artifacts/{slug}", "/api/v1/search"))
 	if exit != 0 {
 		t.Fatalf("the step exits %d: %s", exit, said)
 	}
@@ -182,7 +177,7 @@ func plantings(t *testing.T) map[string]string {
 // step says, whether it makes a plan or refuses the mix.
 func TestNoTextOfTheMixReachesThePlanOrAnError(t *testing.T) {
 	t.Parallel()
-	checkout := planCheckout(t, "/api/v1/issues/{key}/artifacts/{slug}", "/api/v1/search", "/api/internal/issues/{key}/map")
+	checkout := planCheckout(t, "/api/v1/issues/{key}/artifacts/{slug}", "/api/v1/search")
 	mixes := plantings(t)
 	mixes["a number's place"] = strings.Replace(smallMix, `"weight": 0.5`, `"weight": "`+planted+`"`, 1)
 	mixes["the schema's place"] = strings.Replace(smallMix, `"schema": 1`, `"schema": "`+planted+`"`, 1)

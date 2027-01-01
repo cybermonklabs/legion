@@ -35,7 +35,7 @@ import {
   type KeyedWriteResult,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import type { RowWrite } from "./details-error";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";

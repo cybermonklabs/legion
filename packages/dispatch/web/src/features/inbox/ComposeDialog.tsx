@@ -1,5 +1,3 @@
-import type { Agent, Comment, CommentDelivery, Message, MessageDelivery } from "@legion/contracts";
-import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { Button, innermostModal } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,7 +9,16 @@ import {
   useRef,
   useState,
 } from "react";
+
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
+import type {
+  Agent,
+  BroadcastCreated,
+  Comment,
+  CommentDelivery,
+  Message,
+  MessageDelivery,
+} from "../../api/types";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -69,8 +76,7 @@ import { commentQuery } from "../refs/reference-target";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import { useWriteSelection, useWrites } from "../writes/useWrites";
-import { signedInLogin } from "../writes/write-store";
+import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,

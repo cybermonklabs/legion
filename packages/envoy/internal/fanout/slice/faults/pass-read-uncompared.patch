@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/slice.go b/packages/envoy/internal/fanout/slice/slice.go
 --- a/packages/envoy/internal/fanout/slice/slice.go
 +++ b/packages/envoy/internal/fanout/slice/slice.go
-@@ -311,9 +311,6 @@
+@@ -308,9 +308,6 @@
  // Read takes each message that the old-log pass reads, before any copy of it, so that the look at the log
  // compares it too. It does not block.
  func (r *Runner) Read(m route.Message) {

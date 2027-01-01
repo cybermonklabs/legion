@@ -14,6 +14,8 @@ import (
 )
 
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// Another full member of the deployment did not turn the check-in on.
+	"DELETE /api/v2/issues/{key}/check-in",
 	// It admits the session that the request names, on its own token, and no other caller.
 	"POST /api/v2/issues/{key}/check-in/reminders",
 })
@@ -27,8 +29,8 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 				map[string]any{"body": "Report here on what moved."}, "alice")
 			apitest.RequireTaken(t, "write the thread a check-in reminds", remark, http.StatusCreated)
 			thread := apitest.DecodeBody[model.Comment](t, remark).ID
-			apitest.RequireTaken(t, "turn on the check-in", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch,
-				"/api/v2/issues/"+fixture.issue, map[string]any{"check_in": map[string]any{"thread_id": thread, "session_id": "s1"}}, "alice"), http.StatusOK)
+			apitest.RequireTaken(t, "turn on the check-in", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
+				"/api/v2/issues/"+fixture.issue+"/check-in", map[string]any{"thread_id": thread, "session_id": "s1"}, "alice"), http.StatusCreated)
 			var checkIn string
 			if err := rig.Database.Pool.QueryRow(t.Context(), `update check_ins set anchor_at = anchor_at - interval '1 day'
 				where thread_id = $1::uuid and state = 'active' returning id::text`, thread).Scan(&checkIn); err != nil {

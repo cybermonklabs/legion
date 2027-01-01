@@ -12,7 +12,6 @@ const unquotedIdentifier = new RegExp(`^[${identifierStartChars}][${identifierPa
 const dollarTag = new RegExp(`^\\$(?:[${identifierStartChars}][${identifierPartChars}]*)?\\$`);
 const sqlTokens = new RegExp(`"(?:[^"]|"")*"|[${identifierPartChars}$]+|[^\\s]`, "g");
 const baselineMarker = "-- pgmigrate:baseline";
-const coversLine = /^-- pgmigrate:covers (\d+)_/gm;
 
 function isBaseline(sql: string): boolean {
   const newline = sql.indexOf("\n");
@@ -129,36 +128,24 @@ function createdTablesInSql(sql: string): Set<string> {
   return tables;
 }
 
-// A table that the newest baseline creates, and none of the covered files that the set still
-// holds, gets the highest version that the baseline covers: each database that holds the table
-// records that version, whether the baseline or the covered files made it.
 export function scanMigrationTableCreators(
   directory: string = migrationsDirectory
 ): Map<string, bigint> {
   const versionsByTable = new Map<string, Set<bigint>>();
-  const addCreator = (table: string, version: bigint): void => {
-    const versions = versionsByTable.get(table);
-    if (versions === undefined) versionsByTable.set(table, new Set([version]));
-    else versions.add(version);
-  };
-  let newest: { readonly version: bigint; readonly sql: string } | undefined;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const match = /^(\d+)_.*\.up\.sql$/.exec(entry.name);
     if (!entry.isFile() || match === null) continue;
     const version = BigInt(match[1]);
     const sql = readFileSync(join(directory, entry.name), "utf8");
-    if (isBaseline(sql)) {
-      if (newest === undefined || version > newest.version) newest = { version, sql };
-      continue;
-    }
-    for (const table of createdTablesInSql(sql)) addCreator(table, version);
-  }
-  if (newest !== undefined) {
-    const covered = new Set(Array.from(newest.sql.matchAll(coversLine), ([, v]) => BigInt(v)));
-    const highest = [...covered].reduce((a, b) => (a > b ? a : b));
-    for (const table of createdTablesInSql(newest.sql)) {
-      const held = [...(versionsByTable.get(table) ?? [])];
-      if (!held.some((version) => covered.has(version))) addCreator(table, highest);
+    if (isBaseline(sql)) continue;
+    const tables = createdTablesInSql(sql);
+    for (const table of tables) {
+      let versions = versionsByTable.get(table);
+      if (versions === undefined) {
+        versions = new Set();
+        versionsByTable.set(table, versions);
+      }
+      versions.add(version);
     }
   }
   const creators = new Map<string, bigint>();

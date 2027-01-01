@@ -65,23 +65,17 @@ func TestAWaitForAPooledConnectionIsObservedAtItsLength(t *testing.T) {
 	}
 	takeAndGiveBack(t, health)
 	count, sum := `_count{pool="health"}`, `_sum{pool="health"}`
+	smallest := `_bucket{pool="health",le="0.005"}`
 
-	dialed := acquireSample(t, registry, sum)
-	var measured time.Duration
+	free := acquireSample(t, registry, smallest)
 	for range 50 {
-		began := time.Now()
-		conn, err := health.Acquire(context.Background())
-		measured += time.Since(began)
-		if err != nil {
-			t.Fatalf("acquire the free connection: %v", err)
-		}
-		conn.Release()
+		takeAndGiveBack(t, health)
 	}
 	if got := acquireSample(t, registry, count); got != 51 {
 		t.Fatalf("51 acquires of a free connection added %g observations", got)
 	}
-	if observed := acquireSample(t, registry, sum) - dialed; observed <= 0 || observed > measured.Seconds() {
-		t.Errorf("50 acquires of a free connection that took %g s in all were observed at %g s in all, want more than none and no more than they took", measured.Seconds(), observed)
+	if got := acquireSample(t, registry, smallest) - free; got < 25 {
+		t.Errorf("%g of 50 acquires of a free connection were observed at 5 ms or less, want most", got)
 	}
 
 	holder, err := health.Acquire(context.Background())

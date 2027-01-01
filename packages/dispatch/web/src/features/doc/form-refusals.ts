@@ -11,7 +11,7 @@ import {
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
-import { useWriteSelection, writesOf } from "../writes/useWrites";
+import { useWriteSelection, writesOf } from "../writes/write-store";
 
 interface FormRefusal {
   readonly error: ApiError;

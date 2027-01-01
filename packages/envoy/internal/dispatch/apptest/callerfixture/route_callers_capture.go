@@ -37,9 +37,9 @@ const (
 	callerReaderSession   = "ses_caller_reader01"
 	callerCutSession      = "ses_caller_cut0001"
 	callerApproverSession = "ses_caller_approve1"
-	CallerMachineSession  = "ses_caller_machine1"
-	CallerJobSession      = "ses_caller_job00001"
-	CallerAccountSession  = "ses_caller_account1"
+	callerMachineSession  = "ses_caller_machine1"
+	callerJobSession      = "ses_caller_job00001"
+	callerAccountSession  = "ses_caller_account1"
 	callerCreatorSession  = "ses_caller_creator1"
 	callerPodSession      = "ses_caller_pod0001"
 	callerOutsiderPod     = "ses_caller_podout1"
@@ -48,8 +48,6 @@ const (
 )
 
 const callerResultsRepo = apitest.SpecResultsRepository
-
-var CallerResultsSession = fmt.Sprintf("ci-run:%s#%d", callerResultsRepo, apitest.SpecResultsCheckRun)
 
 var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /api/v1/messages/{id}/reply", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept"}
 
@@ -130,9 +128,9 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 				return request
 			}},
 		{Id: "cookie", Credential: core.AuthCookieForTest, What: "alice's sign-in cookie", Present: callerCookie("alice")},
-		{Id: "cookie-changed-login", Credential: core.AuthCookieForTest, What: "alice's sign-in cookie, sending the Dispatch-Login " + CallerOutsider + ": a press another person made, " +
+		{Id: "cookie-changed-login", Credential: core.AuthCookieForTest, What: "alice's sign-in cookie, sending the Dispatch-Login " + callerOutsider + ": a press another person made, " +
 			"retried after alice signed in in that tab",
-			Present: callerPressed(callerCookie("alice"), CallerOutsider)},
+			Present: callerPressed(callerCookie("alice"), callerOutsider)},
 		{Id: "iap", Credential: core.AuthIAPForTest, What: "alice's assertion behind the Identity-Aware Proxy, which names her " + callerIAPEmail + ", and no cookie",
 			Present: func(t *testing.T, w *CallerWorld, send CallerSend, _ CallerTarget) *http.Request {
 				request := send.Request(t, "", "")
@@ -162,31 +160,31 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, target CallerTarget) string {
 				return w.SessionCaller(cmp.Or(target.Session, w.Session), target)
 			})},
-		{Id: "session-other", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + CallerOtherSession + ", a session no request names, in session-own's shape",
+		{Id: "session-other", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + callerOtherSession + ", a session no request names, in session-own's shape",
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, target CallerTarget) string {
-				return w.SessionCaller(CallerOtherSession, target)
+				return w.SessionCaller(callerOtherSession, target)
 			})},
 		{Id: "session-none", Credential: core.AuthBrokerTokenForTest, What: "a live broker token that names no session: a machine login's own access token",
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, _ CallerTarget) string {
 				return w.Says(apitest.MachineLoginToken(w.Key.Jkt))
 			})},
-		{Id: "service-only", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + CallerMachineSession + ", a machine nobody has signed in on: it names the session and the service " +
+		{Id: "service-only", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + callerMachineSession + ", a machine nobody has signed in on: it names the session and the service " +
 			apitest.BrokerTestService + ", no person and no project, under the project scope person (serviceOnlyToken)",
 			Present: callerServiceOnly},
 		{Id: "service-only-login", Credential: core.AuthBrokerTokenForTest, What: "the same broker token, sending the Dispatch-Login alice: a press alice made, sent from a machine nobody has signed in on",
 			Present: callerPressed(callerServiceOnly, "alice")},
-		{Id: "job", Credential: core.AuthBrokerTokenForTest, What: "a job's broker token of " + CallerJobSession + ": it names the job's identity " + apitest.BrokerTestJob + " as its service, " +
+		{Id: "job", Credential: core.AuthBrokerTokenForTest, What: "a job's broker token of " + callerJobSession + ": it names the job's identity " + apitest.BrokerTestJob + " as its service, " +
 			"no person and no OAuth scope, under the project scope named for the request's one project (liveJobNamedToken)",
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, target CallerTarget) string {
 				answer := apitest.LiveJobNamedToken(w.Key.Jkt)
-				answer.Session, answer.Projects, answer.ExpiresAt = CallerJobSession, []string{target.Project}, time.Now().Add(apitest.PastTheRun).Unix()
+				answer.Session, answer.Projects, answer.ExpiresAt = callerJobSession, []string{target.Project}, time.Now().Add(apitest.PastTheRun).Unix()
 				return w.Says(answer)
 			})},
-		{Id: "account-entry", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + CallerAccountSession + " minted from an account entry that names no person and no project: " +
+		{Id: "account-entry", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + callerAccountSession + " minted from an account entry that names no person and no project: " +
 			"it names the account " + apitest.BrokerTestAccount + " as its service, under the project scope named (personlessAccountToken)",
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, _ CallerTarget) string {
 				answer := apitest.PersonlessAccountToken(w.Key.Jkt)
-				answer.Session, answer.ExpiresAt = CallerAccountSession, time.Now().Add(apitest.PastTheRun).Unix()
+				answer.Session, answer.ExpiresAt = callerAccountSession, time.Now().Add(apitest.PastTheRun).Unix()
 				return w.Says(answer)
 			})},
 		{Id: "read-only", Credential: core.AuthBrokerTokenForTest, What: "a read-only broker token with no cut: a machine login's token narrowed to reading, acting for alice and listing the request's projects",
@@ -205,7 +203,7 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, target CallerTarget) string {
 				workflowRef := callerResultsRepo + "/" + apitest.SpecResultsWorkflowPath + "@refs/heads/main"
 				return w.Says(ciphertoken.Introspection{
-					Active: true, Session: CallerResultsSession, Person: "alice",
+					Active: true, Session: fmt.Sprintf("ci-run:%s#%d", callerResultsRepo, apitest.SpecResultsCheckRun), Person: "alice",
 					ProjectScope: cipheroauth.ProjectScopeResults, Projects: []string{target.Project},
 					Scope: cipheroauth.ScopeResults, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
 					ClientID: cipheroauth.ExchangeClientID, Thumbprint: w.Key.Jkt,
@@ -239,10 +237,10 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 				answer.Session, answer.Service, answer.ExpiresAt = callerRosterService, callerRosterService, time.Now().Add(apitest.PastTheRun).Unix()
 				return w.Says(answer)
 			})},
-		{Id: "restricted", Credential: core.AuthCookieForTest, What: "the sign-in cookie of " + CallerRestricted + ", a restricted member whom only " + CallerOtherProject + "'s list names",
-			Present: callerCookie(CallerRestricted)},
-		{Id: "outsider", Credential: core.AuthCookieForTest, What: "the sign-in cookie of " + CallerOutsider + ", a full member whom no list names, who does not see the private projects the request's rows are in",
-			Present: callerCookie(CallerOutsider)},
+		{Id: "restricted", Credential: core.AuthCookieForTest, What: "the sign-in cookie of " + callerRestricted + ", a restricted member whom only " + CallerOtherProject + "'s list names",
+			Present: callerCookie(callerRestricted)},
+		{Id: "outsider", Credential: core.AuthCookieForTest, What: "the sign-in cookie of " + callerOutsider + ", a full member whom no list names, who does not see the private projects the request's rows are in",
+			Present: callerCookie(callerOutsider)},
 		{Id: "issue-creator", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + callerCreatorSession + ", a marked project controller's: acting for alice, named for " + CallerOtherProject +
 			" alone and holding issue-create, while the body names the request's project",
 			Only: CallerIssueCreateMounts,
@@ -255,11 +253,11 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, target CallerTarget) string {
 				return w.PersonSessionToken(callerPodSession, "alice", target.Projects, true)
 			})},
-		{Id: "person-pod-hidden", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + callerOutsiderPod + ", the session of " + CallerOutsider + "'s pod, in person-pod's " +
+		{Id: "person-pod-hidden", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + callerOutsiderPod + ", the session of " + callerOutsider + "'s pod, in person-pod's " +
 			"shape: the person it acts for does not see the private projects the request's rows are in",
 			Only: callerPersonDecisionMounts,
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, target CallerTarget) string {
-				return w.PersonSessionToken(callerOutsiderPod, CallerOutsider, target.Projects, true)
+				return w.PersonSessionToken(callerOutsiderPod, callerOutsider, target.Projects, true)
 			})},
 		{Id: "person-pod-elsewhere", Credential: core.AuthBrokerTokenForTest, What: "the broker token of " + callerElsewherePod + ", alice's pod's session, in person-pod's shape " +
 			"but listing " + CallerOtherProject + " alone, another project than the request's",
@@ -283,7 +281,7 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 
 var callerServiceOnly = CallerBrokered(func(_ *testing.T, w *CallerWorld, _ CallerTarget) string {
 	answer := apitest.ServiceOnlyToken(w.Key.Jkt)
-	answer.Session, answer.ExpiresAt = CallerMachineSession, time.Now().Add(apitest.PastTheRun).Unix()
+	answer.Session, answer.ExpiresAt = callerMachineSession, time.Now().Add(apitest.PastTheRun).Unix()
 	return w.Says(answer)
 })
 
@@ -390,20 +388,14 @@ func (w *CallerWorld) Send(t *testing.T, mount CallerMount, request *http.Reques
 	return reply
 }
 
-type WalkedAnswer struct {
-	Status            int
-	ContentType, Text string
-}
-
-func (w *CallerWorld) SendForBody(t *testing.T, mount CallerMount, request *http.Request) (CallerReply, WalkedAnswer) {
+func (w *CallerWorld) SendForBody(t *testing.T, mount CallerMount, request *http.Request) (reply CallerReply, body string) {
 	t.Helper()
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	if !mount.Socket {
 		response := httptest.NewRecorder()
 		w.Handler.ServeHTTP(response, request)
-		header := response.Result().Header
-		body := WalkedAnswer{Status: response.Code, ContentType: header.Get("Content-Type"), Text: response.Body.String()}
-		return CallerReplyOf(t, sent, response.Code, header, response.Body, key), body
+		body = response.Body.String()
+		return CallerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key), body
 	}
 	conn, response, err := apitest.DialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
 	if conn != nil {
@@ -416,5 +408,5 @@ func (w *CallerWorld) SendForBody(t *testing.T, mount CallerMount, request *http
 	if w.SocketServed != nil {
 		w.SocketServed(t)
 	}
-	return CallerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key), WalkedAnswer{}
+	return CallerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key), ""
 }

@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // TestACIFailureAtACheckerDeliveredHeadTellsItsTesterAlone reads plans whose implementers reported
@@ -191,7 +188,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 		{name: "the fix Dispatch started before a reported input", role: "implementer", slots: []string{"z-join", "a-source"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "a-source", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-source"}, Merges: merges(true)}, fixing: &fix{}}}},
-		{name: "a fix of the same head on another pull request is excluded", role: "implementer", slots: []string{"z-report"}, tasks: []task{
+		{name: "a fix of the same head on another pull request after the reporter", role: "implementer", slots: []string{"z-report", "a-fix"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "a-fix", Role: "implementer", Merges: merges(true)}, fixing: &fix{pull: reloadFailurePull + 1}},
 			{definition: dispatch.WorkflowTask{ID: "z-report", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead}}},
 		{name: "the open repair of this check before fixes of another check or a finished round", role: "implementer", slots: []string{"z-build", "a-compile", "b-done"}, tasks: []task{
@@ -365,7 +362,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		notices := unreadableHolder{holders, string(other)}
+		w := &workflowRuntime{pool: st.Pool(), bootStore: st, outbox: &outbox{notices: unreadableHolder{holders, string(other)}}, log: quietLogger()}
 		take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "held", 1)
 		if err != nil {
 			t.Fatal(err)
@@ -425,7 +422,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 				}
 			}
 		}
-		if live, err := taskLiveLaunches(ctx, st.Pool(), notices, snapshot, pull, reloadFailureCheck); err != nil || !maps.Equal(live, want) {
+		if live, err := w.taskLiveLaunches(ctx, snapshot, pull, reloadFailureCheck); err != nil || !maps.Equal(live, want) {
 			t.Fatalf("the daemon reads its fixes' launches as live %v (%v), want %v", live, err, want)
 		}
 	})
@@ -442,167 +439,4 @@ func (h unreadableHolder) RoleHolder(ctx context.Context, role string) (notify.H
 		return notify.Holder{}, errors.New("the holder of this role cannot be read")
 	}
 	return h.outboxPublisher.RoleHolder(ctx, role)
-}
-
-func TestAnUnplacedFixOnAnotherPullDoesNotTakeTheCheckerNotice(t *testing.T) {
-	t.Parallel()
-	natsURL := workflowNATS(t)
-	sessions := &idleWakeRig{t: t, natsURL: natsURL, listener: startIdleRigListener(t, natsURL, "ci-other-pull-"+randomSuffix(t))}
-	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
-	other := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull + 1, Head: reloadFailureOtherHead, State: "open"}
-	separately, together := true, false
-	work := dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: &together}
-	deliver := dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: []string{"work"}, Merges: &separately}
-	foreign := dispatch.WorkflowTask{ID: "foreign", Role: "implementer", Merges: &separately}
-	source := checkFailureReport(foreign, "00000000-0000-4000-8000-000000000001", other)
-	fix := dispatch.WorkflowAttempt{ID: "00000000-0000-4000-8000-000000000002", Task: foreign.ID,
-		TaskKey: foreign.ID, Current: true, Definition: foreign}
-	for _, reverse := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reverse plan order=%t", reverse), func(t *testing.T) {
-			st := taskCustodyTestStore(t)
-			runner := &outbox{pool: st.Pool(), records: record.NewStore(), notices: notify.New(sessions.listener.url, ""),
-				now: time.Now, log: quietLogger(), project: "legion", dispatchProject: "LEGION"}
-			w := &workflowRuntime{pool: st.Pool(), records: runner.records, bootStore: st, log: quietLogger(), outbox: runner}
-			snapshot := checkFailureSnapshot(pull, reloadFailureCheck)
-			runner.dispatch = nativeScopeSnapshotClient{snapshot: &snapshot}
-			snapshot.PullRequests = append(snapshot.PullRequests, other)
-			snapshot.Plan.Tasks = []dispatch.WorkflowTask{foreign, work, deliver}
-			snapshot.Tasks = []dispatch.WorkflowTaskSlot{
-				{ID: foreign.ID, Key: foreign.ID, Role: foreign.Role, Attempt: fix.ID},
-				{ID: work.ID, Key: work.ID, Role: work.Role},
-				{ID: deliver.ID, Key: deliver.ID, Role: deliver.Role},
-			}
-			if reverse {
-				slices.Reverse(snapshot.Plan.Tasks)
-				slices.Reverse(snapshot.Tasks)
-			}
-			snapshot.Attempts = []dispatch.WorkflowAttempt{source, fix}
-			snapshot.FailureRounds = []dispatch.WorkflowFailureRound{{ID: "foreign-round"}}
-			snapshot.CIFailures = []dispatch.WorkflowCIFailure{{Check: reloadFailureCheck, Repository: other.Repository,
-				Head: other.Head, Round: "foreign-round", Source: source.ID, Fix: fix.ID}}
-			session := "ci-foreign-" + randomSuffix(t)
-			foreignClaim := recordCheckFailureTestLaunch(t, st, source, session)
-			worker := sessions.startController(session, true)
-			registerCheckFailureSession(t, sessions.listener, worker, string(foreignClaim))
-			checker := checkFailureSession(t, sessions, "ci-deliver-"+randomSuffix(t), custodyTestIssue, "tester")
-			t.Cleanup(func() {
-				for _, recipient := range []*idleRigController{worker, checker} {
-					recipient.silence()
-					sessions.listener.freeClaims(recipient.session)
-				}
-			})
-
-			if err := w.tellTaskCheckFailures(t.Context(), snapshot); err != nil {
-				t.Fatal(err)
-			}
-			if err := runner.RunOnce(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			message, _, _ := strings.Cut(workflow.CheckFailureMessage(snapshot.Issue, liveRepo, reloadFailurePull, reloadFailureCheck, reloadFailureHead), "\n")
-			if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
-				return worker.framesOf(message)+checker.framesOf(message) > 0
-			}) {
-				t.Fatalf("neither worker received the notice: checker=%q, other worker=%q", checker.summaries(), worker.summaries())
-			}
-			if delivered, foreign := checker.framesOf(message), worker.framesOf(message); delivered != 1 || foreign != 0 {
-				t.Fatalf("the failure on pull %d reached its checker %d times and pull %d's worker %d times, want 1 and 0",
-					pull.Number, delivered, other.Number, foreign)
-			}
-		})
-	}
-}
-
-func TestAnUnreadableHolderDoesNotDelayOtherCheckFailures(t *testing.T) {
-	t.Parallel()
-	st := taskCustodyTestStore(t)
-	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
-	task := dispatch.WorkflowTask{ID: "fix", Role: "implementer"}
-	source := checkFailureReport(task, "00000000-0000-4000-8000-000000000001", pull)
-	fix := dispatch.WorkflowAttempt{ID: "00000000-0000-4000-8000-000000000002", Task: task.ID,
-		TaskKey: task.ID, Current: true, Definition: task}
-	token := recordCheckFailureTestLaunch(t, st, fix, "session-fix")
-	holders := &outboxPublisher{}
-	holders.holds(string(token), "session-fix")
-	runner := &outbox{pool: st.Pool(), records: record.NewStore(), notices: unreadableHolder{holders, string(token)},
-		now: time.Now, log: quietLogger(), project: "legion", dispatchProject: "LEGION"}
-	w := &workflowRuntime{pool: st.Pool(), records: runner.records, bootStore: st, log: quietLogger(), outbox: runner}
-	snapshot := checkFailureSnapshot(pull, "a-build", "b-test")
-	snapshot.Plan.Tasks = []dispatch.WorkflowTask{task}
-	snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: task.ID, Role: task.Role, Attempt: fix.ID}}
-	snapshot.Attempts = []dispatch.WorkflowAttempt{source, fix}
-	snapshot.FailureRounds = []dispatch.WorkflowFailureRound{{ID: "round"}}
-	snapshot.CIFailures = []dispatch.WorkflowCIFailure{{Check: "a-build", Repository: liveRepo, Head: pull.Head,
-		Round: "round", Source: source.ID, Fix: fix.ID}}
-	runner.dispatch = nativeScopeSnapshotClient{snapshot: &snapshot}
-
-	ctx := t.Context()
-	err := w.tellTaskCheckFailures(ctx, snapshot)
-	if err == nil || !strings.Contains(err.Error(), "the holder of this role cannot be read") {
-		t.Fatalf("failed holder lookup should still be returned, got %v", err)
-	}
-	runner.notices = holders
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	sent := func() []string {
-		var checks []string
-		for _, published := range holders.publishes() {
-			checks = append(checks, published.message)
-		}
-		return checks
-	}
-	first := workflow.CheckFailureMessage(snapshot.Issue, liveRepo, pull.Number, "a-build", pull.Head)
-	second := workflow.CheckFailureMessage(snapshot.Issue, liveRepo, pull.Number, "b-test", pull.Head)
-	if got := sent(); !slices.Equal(got, []string{second}) {
-		t.Fatalf("before rechecking a-build after the unreadable lookup, sent %q, want only b-test", got)
-	}
-	if err := w.tellTaskCheckFailures(ctx, snapshot); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := sent(); !slices.Equal(got, []string{second, first}) {
-		t.Fatalf("after recovery, sent %q, want b-test followed by a-build exactly once each", got)
-	}
-}
-
-func checkFailureSnapshot(pull dispatch.WorkflowPull, checks ...string) dispatch.WorkflowSnapshot {
-	set := dispatch.WorkflowCheckSet{Repository: pull.Repository, Head: pull.Head, Current: true, Serial: 2}
-	for _, check := range checks {
-		set.Checks = append(set.Checks, dispatch.WorkflowCheck{ID: check, State: "no", Reason: "fail", CI: "failure", Cursor: 2})
-	}
-	return dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, Plan: &dispatch.WorkflowPlan{},
-		PullRequests: []dispatch.WorkflowPull{pull}, Checks: []dispatch.WorkflowCheckSet{set}}
-}
-
-func checkFailureReport(task dispatch.WorkflowTask, id string, pull dispatch.WorkflowPull) dispatch.WorkflowAttempt {
-	return dispatch.WorkflowAttempt{ID: id, Task: task.ID, TaskKey: task.ID, Definition: task,
-		Report: &report.Receipt{Facts: report.Facts{Summary: "Reported " + task.ID, Commit: pull.Head,
-			PullRequest: &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number}}}}
-}
-
-func recordCheckFailureTestLaunch(t *testing.T, st *store.Store, attempt dispatch.WorkflowAttempt, session string) claim.Token {
-	t.Helper()
-	ctx := t.Context()
-	token, err := claim.AgentToken("legion", custodyTestIssue, claim.Agent(attempt.Task))
-	if err != nil {
-		t.Fatal(err)
-	}
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, attempt.TaskKey, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RecordTaskTake(ctx, take, attempt.ID); err != nil {
-		t.Fatal(err)
-	}
-	launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: attempt.TaskKey, Attempt: attempt.ID, Launch: 1},
-		take.TeamRun, token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RecordTaskSession(ctx, launch, session); err != nil {
-		t.Fatal(err)
-	}
-	return token
 }

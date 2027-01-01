@@ -64,7 +64,6 @@ export interface Observed {
   readonly open: boolean;
   readonly loading: boolean;
   readonly empty: boolean;
-  readonly filling?: boolean;
   readonly rows: readonly number[];
   readonly window: number;
   readonly more: { readonly left: number | undefined; readonly disabled: boolean } | undefined;
@@ -1186,12 +1185,6 @@ export class Model {
         "loading",
         `the list ${observed.loading ? "draws" : "does not draw"} "Loading references…" (${loading ? "no pages held, a page read out and no failure standing" : observed.open && failure ? "a failure standing" : "nothing loading"})`
       );
-    }
-    if (observed.filling === true && pageReads(pending).length === 0) {
-      fail("loading", "the list waits for its rows with no page read out");
-    }
-    if (observed.filling === false && pages === undefined && pageReads(pending).length > 0) {
-      fail("loading", "the list does not wait for its rows with no pages held and a page read out");
     }
     const empty = observed.open && pages !== undefined && pages.rows.length === 0 && !pages.follows;
     if (observed.empty !== empty) {

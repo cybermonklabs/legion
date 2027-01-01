@@ -13,7 +13,6 @@ import {
   SESSION_ID_PATTERN,
   trimmedLines,
   utf8Bytes,
-  utf8UnitBytes,
 } from "./dispatch-text-rules";
 
 describe("isSessionId", () => {
@@ -73,12 +72,6 @@ test.each([
   ["x\udc00y", 5],
 ] as const)("counts the UTF-8 bytes of %p", (value, bytes) => {
   expect(utf8Bytes(value)).toBe(bytes);
-});
-
-test("the UTF-8 bytes of a text's UTF-16 units add up to the text's", () => {
-  const text = "\u007f\u0080\u07ff\u0800\ud7ff\ue000\uffff📊";
-  const units = Array.from({ length: text.length }, (_, at) => text.charCodeAt(at));
-  expect(units.reduce((bytes, unit) => bytes + utf8UnitBytes(unit), 0)).toBe(utf8Bytes(text));
 });
 
 test.each([

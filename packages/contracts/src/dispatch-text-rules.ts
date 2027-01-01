@@ -23,11 +23,6 @@ export function utf8Bytes(value: string): number {
   return bytes;
 }
 
-export function utf8UnitBytes(unit: number): number {
-  if (unit < 0x80) return 1;
-  return unit < 0x800 || (unit >= 0xd800 && unit < 0xe000) ? 2 : 3;
-}
-
 export const MAX_REFERENCE_TARGET_BYTES = 2048;
 
 export function referenceTargetFits(target: string): boolean {

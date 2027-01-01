@@ -20,7 +20,7 @@ import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusal
 import { ApiError, createArtifactReviewRequest, NetworkError } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { ApprovalChip } from "./ApprovalChip";
 import { resetFormRefusals } from "./form-refusals";
 

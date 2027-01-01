@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { AgentStreamFrame, AgentStreamReplay } from "@legion/contracts"
@@ -15,7 +15,7 @@ import {
   claudeToolRecord,
   claudeToolRecords,
 } from "../src/claude-tool-kinds"
-import { type Running, replayRequest, running, settle, watchRequest } from "./agent-stream-harness"
+import { replayRequest, running, settle, watchRequest } from "./agent-stream-harness"
 
 const temp = temporaryDirectories("claude-tool-kinds-")
 
@@ -704,146 +704,4 @@ test("the session's store keeps the newest records and lets the oldest go", () =
   )
   store.clear()
   expect(store.read(`toolu_fill_${CLAUDE_TOOL_RECORDS_MAX}`)).toBeUndefined()
-})
-
-describe("a Claude Code call whose turn ended with no result", () => {
-  const BASH = "toolu_017qMAjm23LBKevmjqUBwTfJ"
-  const SLEEP = {
-    command: "python3 -c 'import time; time.sleep(30)'",
-    description: "Sleep for 30 seconds",
-  }
-  const REJECTED =
-    "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
-  const row = (uuid: string, parentUuid: string | null, time: number, fields: Row): Row => ({
-    isSidechain: false,
-    parentUuid,
-    sessionId: SESSION,
-    timestamp: at(time),
-    uuid,
-    ...fields,
-  })
-  const ran = (from: number): Row[] => [
-    row("k-1", null, from, {
-      message: { content: "Call the Bash tool once, in the foreground.", role: "user" },
-      promptSource: "typed",
-      type: "user",
-    }),
-    { ...CALL(BASH, "Bash", SLEEP, "k-2", "k-1"), timestamp: at(from + 1_000) },
-  ]
-  const stopped = (from: number): Row[] => [
-    row("k-3", "k-2", from + 3_000, {
-      message: {
-        content: [{ content: REJECTED, is_error: true, tool_use_id: BASH, type: "tool_result" }],
-        role: "user",
-      },
-      toolDenialKind: "user-rejected",
-      toolUseResult: "User rejected tool use",
-      type: "user",
-    }),
-    row("k-4", "k-3", from + 3_002, {
-      message: {
-        content: [{ text: "[Request interrupted by user for tool use]", type: "text" }],
-        role: "user",
-      },
-      type: "user",
-    }),
-  ]
-
-  function callStatuses(frames: readonly AgentStreamFrame[]): Record<string, string> {
-    const opened = new Map<string, string>()
-    const ended = new Map<string, string>()
-    for (const part of calls(frames)) opened.set(part.toolCallId, part.status ?? "none")
-    for (const result of results(frames)) {
-      ended.set(result.toolCallId, result.status ?? (result.isError ? "failed" : "completed"))
-    }
-    return Object.fromEntries([...opened].map(([id, status]) => [id, ended.get(id) ?? status]))
-  }
-
-  async function read(
-    rows: readonly Row[],
-    startedAt: number,
-    later?: (live: Running, file: string) => Promise<void>,
-  ) {
-    const configDir = temp()
-    const project = join(configDir, "projects", "-workspace")
-    await mkdir(project, { recursive: true })
-    const file = join(project, `${SESSION}.jsonl`)
-    await writeFile(file, lines(rows))
-    const live = running(undefined, SESSION, {
-      now: () => STARTED,
-      startedAt,
-      transcript: { configDir, sessionId: SESSION },
-    })
-    try {
-      await live.control(SESSION, watchRequest)
-      await live.control(SESSION, replayRequest, "_INBOX.first")
-      await until("the first replay", () => live.answered("_INBOX.first"))
-      await later?.(live, file)
-      await live.control(SESSION, replayRequest, "_INBOX.replay")
-      const answer = (await until("the replay", () =>
-        live.answered("_INBOX.replay"),
-      )) as AgentStreamReplay
-      return {
-        live: callStatuses(live.frames(SESSION))[BASH],
-        replayed: callStatuses(answer.frames)[BASH],
-      }
-    } finally {
-      live.runner.stop()
-    }
-  }
-
-  test("reads incomplete in the replay after a restart when the Claude Code process that ran it is gone", async () => {
-    expect(await read(ran(-60_000), STARTED)).toEqual({
-      live: undefined,
-      replayed: "incomplete",
-    })
-  })
-
-  test("stays open after a restart of the live view while the Claude Code process that runs it goes on", async () => {
-    expect(await read(ran(-60_000), STARTED - 120_000)).toEqual({
-      live: undefined,
-      replayed: "none",
-    })
-  })
-
-  test("reads incomplete when a person's stop cut it, live and in the replay", async () => {
-    const [prompt, call, ...kept] = [...ran(1_000), ...stopped(1_000)]
-    if (prompt === undefined || call === undefined) throw new Error("no recorded rows")
-    const shown = await read([prompt], STARTED - 120_000, async (live, file) => {
-      live.mod.push(
-        { kind: "turn-start", turnId: "turn-cut" },
-        {
-          at: STARTED + 2_000,
-          done: true,
-          index: 0,
-          kind: "step",
-          model: "standin-model",
-          parts: [{ args: JSON.stringify(SLEEP), id: BASH, name: "Bash", type: "tool-call" }],
-          stopReason: "tool_use",
-          turnId: "turn-cut",
-        },
-        {
-          at: STARTED + 4_000,
-          door: "tool-result",
-          kind: "append",
-          message: {
-            content: [
-              { content: REJECTED, is_error: true, tool_use_id: BASH, type: "tool_result" },
-            ],
-            role: "user",
-            type: "user",
-          },
-          origin: { kind: "tool", tool: "Bash" },
-          uuid: "k-3",
-        },
-        { kind: "turn-complete", stopReason: "aborted", turnId: "turn-cut" },
-      )
-      await settle()
-      await appendFile(file, lines([call, ...kept]))
-      await until("the stopped call live as incomplete", () =>
-        callStatuses(live.frames(SESSION))[BASH] === "incomplete" ? true : undefined,
-      )
-    })
-    expect(shown).toEqual({ live: "incomplete", replayed: "incomplete" })
-  })
 })

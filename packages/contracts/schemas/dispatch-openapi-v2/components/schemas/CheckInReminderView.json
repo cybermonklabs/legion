@@ -17,11 +17,9 @@
       "type": "string"
     },
     "session_title": {
-      "description": "The newest title the session stamped; empty where it stamped none and where the reader may not see the session.",
       "type": "string"
     },
     "text": {
-      "description": "The check-in's prompt when Dispatch recorded the reminder.",
       "type": "string"
     },
     "thread_id": {

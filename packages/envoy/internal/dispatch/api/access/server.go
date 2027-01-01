@@ -20,8 +20,8 @@ import (
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
 // which asks the broker afresh (brokerTokenStillLive). So it closes within about six seconds of
 // the revoke when the broker answers at once, and at most about seven seconds after it. An upgrade
-// of the live socket that waits for its viewer read is checked so too, since its checks run
-// from its resolution on, beside that read (liveSocketViewer): the wait adds nothing to
+// the live socket's sight gate holds in its viewer read is checked so too, since its checks run
+// from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
 // either figure.
 const DefaultCredentialCheck = time.Second
 
@@ -49,7 +49,7 @@ type SocketCheckEndKey struct{}
 
 // socketCheckEnd is the error of the check that closed a socket (WhileCallerResolves' closeFor),
 // held only where the socket's context was still live, so a close the client caused holds none.
-// Both sockets' viewer reads (CarryViewer) read it through WriteSocketRefusal, serveLiveSocket through
+// Both sockets' sight gates read it through WriteSocketRefusal, serveLiveSocket through
 // refusedBySocketCheck after retiredBuild, and seenDocumentSocket through refusedBySocketCheck
 // after its room reads and before handing the socket on. A check that closes the socket while any
 // of those reads waits cancels that read, and the upgrade answers the check.

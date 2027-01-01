@@ -271,7 +271,7 @@ const TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
 
 const EDITABLE_REGION = '[contenteditable]:not([contenteditable="false"])';
 
-const OPEN_DIALOG = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
 
 function holdsUnkeptInput(): boolean {
   if (document.querySelector(OPEN_DIALOG) !== null) {

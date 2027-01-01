@@ -44,10 +44,17 @@ import {
 import { StopTrying } from "./StopTrying";
 import { useItemPress, useNotedPresses } from "./second-press";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
-import { useWriteSelection, useWrites } from "./useWrites";
 import { EVERY_WRITE } from "./write-groups";
-import type { Write } from "./write-rows";
-import { indicatorRow, refusalNote, retryWords, type Writes, writeDraft } from "./write-store";
+import {
+  indicatorRow,
+  refusalNote,
+  retryWords,
+  useWriteSelection,
+  useWrites,
+  type Write,
+  type Writes,
+  writeDraft,
+} from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
 
 const REPLACED_SINCE =

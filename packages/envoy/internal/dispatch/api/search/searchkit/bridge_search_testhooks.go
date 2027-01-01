@@ -431,6 +431,10 @@ const SearchOneProjectForTest = searchOneProject
 
 var SearchOriginLateralForTest = searchOriginLateral
 
+const SearchOutcomeCanceledForTest = SearchOutcomeCanceled
+
+const SearchOutcomeFailedForTest = SearchOutcomeFailed
+
 var SearchOutcomeOfForTest = searchOutcome
 
 var SearchOwnIssueKeysForTest = searchOwnIssueKeys
@@ -644,12 +648,6 @@ const SearchUntilForTest = searchUntil
 const SearchViewerForTest = searchViewer
 
 const SearchWindowCandidatesForTest = searchWindowCandidates
-
-const (
-	SearchCopiedMarginForTest = searchCopiedMargin
-	SearchCopiedTextsForTest  = searchCopiedTexts
-	SearchCopiedIssuesForTest = searchCopiedIssues
-)
 
 func SearchWindowLimitForTest() *string { return &searchWindowLimit }
 

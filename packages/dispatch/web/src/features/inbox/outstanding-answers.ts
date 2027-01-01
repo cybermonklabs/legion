@@ -1,4 +1,3 @@
-import type { InboxRow } from "@legion/contracts";
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
@@ -11,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+
 import {
   api,
   isSpecFormRefusal,
@@ -20,6 +20,7 @@ import {
 } from "../../api/client";
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
+import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { endedWithoutVerdict } from "../writes/keyed-write";

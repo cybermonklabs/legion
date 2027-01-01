@@ -1,5 +1,5 @@
 import type {
-  Actor,
+  Agent,
   ClaimHolderLiveness,
   CommentEventPayload,
   DispatchEvent,
@@ -26,11 +26,7 @@ import {
   issueReferenceSections,
   POINTER_KINDS,
 } from "@legion/contracts";
-import type {
-  AgentStateRow,
-  ReferenceDirectionV2,
-  ReferenceSummaryV2,
-} from "@legion/contracts/dispatch-api-v2";
+import type { ReferenceDirectionV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import { commandLine } from "../dispatch-command";
@@ -149,10 +145,10 @@ export interface LiveAgents {
 
 export async function liveAgents(
   client: DispatchClient,
-  sessions: readonly string[],
+  needed: boolean,
   cut?: ReadCut
 ): Promise<LiveAgents | undefined> {
-  if (sessions.length === 0) {
+  if (!needed) {
     return undefined;
   }
   if (cut !== undefined) {
@@ -160,7 +156,7 @@ export async function liveAgents(
     return undefined;
   }
   try {
-    const agents = await client.agentStates(sessions);
+    const agents = await client.listAgents();
     return {
       titles: new Map(agents.map((agent) => [agent.session_id, agent.title])),
       liveness: new Map(agents.map((agent) => [agent.session_id, agentLiveness(agent)])),
@@ -170,15 +166,15 @@ export async function liveAgents(
   }
 }
 
-function agentLiveness(agent: AgentStateRow): ClaimHolderLiveness {
+function agentLiveness(agent: Agent): ClaimHolderLiveness {
   return {
-    holder_state: agent.state,
-    ...(agent.last_seen ? { last_seen: new Date(agent.last_seen).toISOString() } : {}),
+    ...(agent.state === undefined ? {} : { holder_state: agent.state }),
+    ...(agent.last_seen > 0 ? { last_seen: new Date(agent.last_seen).toISOString() } : {}),
   };
 }
 
-export function sessionsOf(actors: readonly (Actor | null | undefined)[]): readonly string[] {
-  return actors.flatMap((actor) => (actor?.kind === "session" ? [actor.id] : []));
+export function holdsSession(claim: IssueClaim | null | undefined): boolean {
+  return claim?.actor.kind === "session";
 }
 
 export type RoutedIssue = Pick<Issue, "route"> &
@@ -188,14 +184,8 @@ function isRouteStatus(value: string): value is IssueRouteStatus {
   return ISSUE_ROUTE_STATUSES.some((status) => status === value);
 }
 
-function routeHeldBySession(issue: RoutedIssue): boolean {
+export function routeHeldBySession(issue: RoutedIssue): boolean {
   return issue.route_status === "live" && issue.route?.startsWith("role:") === true;
-}
-
-export function sessionsNamedBy(issue: RoutedIssue & Pick<Issue, "claim">): readonly string[] {
-  const holders = sessionsOf([issue.claim?.actor]);
-  if (holders.length === 0 && !routeHeldBySession(issue)) return [];
-  return issue.route_holder == null ? holders : [...holders, issue.route_holder];
 }
 
 export function routeText(

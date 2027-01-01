@@ -12,9 +12,9 @@ import { reaskHeldCredentialList } from "./credential-pending";
 import { requireEventReload } from "./event-compatibility";
 import {
   accessChangeReads,
+  accessSensitiveReads,
   askThreadsIssue,
   eventRefreshTargets,
-  lostConnectionReads,
   unknownEventTargets,
 } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
@@ -192,7 +192,7 @@ export function useEventFeed({
     const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       // The events missed in a gap may include a loss of access.
-      onGap: () => refreshQueries(queryClient, lostConnectionReads),
+      onGap: () => refreshQueries(queryClient, accessSensitiveReads),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
         if (cursor === null || !replayComplete) {
@@ -208,7 +208,7 @@ export function useEventFeed({
           // reach. A read with no answer since then is sent again. A read that has one is not.
           refreshQueries(
             queryClient,
-            lostConnectionReads.map((target) => ({
+            accessSensitiveReads.map((target) => ({
               ...target,
               matchesKey: (key) =>
                 target.matchesKey?.(key) !== false && queryClient.getQueryData(key) === undefined,

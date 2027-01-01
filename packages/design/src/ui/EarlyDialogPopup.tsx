@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 
 import {
   type DialogBackdrop,
-  type DialogLook,
+  type DialogPlacement,
+  type DialogWidth,
   dialogBackdropLook,
   dialogLook,
 } from "./dialog-look";
@@ -12,13 +13,14 @@ import { useModalElement } from "./modals";
 import { usePaletteMark } from "./PaletteScope";
 import { holdPageModal } from "./page-modal";
 
-export type EarlyDialogPopupProps = ComponentPropsWithRef<"div"> &
-  DialogLook & {
-    backdrop?: DialogBackdrop;
-    hidden?: boolean;
-    onPressBackdrop: () => void;
-    render?: ReactElement<ComponentPropsWithRef<"div">>;
-  };
+export type EarlyDialogPopupProps = ComponentPropsWithRef<"div"> & {
+  backdrop?: DialogBackdrop;
+  hidden?: boolean;
+  onPressBackdrop: () => void;
+  placement?: DialogPlacement;
+  render?: ReactElement<ComponentPropsWithRef<"div">>;
+  width?: DialogWidth;
+};
 
 export function EarlyDialogPopup({
   backdrop,
@@ -26,7 +28,6 @@ export function EarlyDialogPopup({
   className,
   hidden = false,
   onPressBackdrop,
-  padded,
   placement,
   ref,
   render = <div />,
@@ -55,7 +56,7 @@ export function EarlyDialogPopup({
         children: (
           <ModalPortal.Provider value={{ container: undefined }}>{children}</ModalPortal.Provider>
         ),
-        className: `${dialogLook({ padded, placement, width })} ${className ?? ""}`,
+        className: `${dialogLook(placement, width)} ${className ?? ""}`,
         hidden,
         ref: popupRef,
         role: "dialog",

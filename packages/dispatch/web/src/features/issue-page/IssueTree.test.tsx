@@ -82,7 +82,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { focusPageMain } from "../shell/roving";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
   DetailsDrawerPane,

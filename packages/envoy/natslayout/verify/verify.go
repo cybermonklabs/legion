@@ -482,8 +482,6 @@ func identities(o natslayout.Occupant) []string {
 		return []string{reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox}
 	case heldOperator(o):
 		return []string{reviewed.IdentityHeldOperator}
-	case o.Kind == natsgrant.KindOperator && o.User == natscred.ServiceUser:
-		return []string{reviewed.IdentityOperator}
 	case o.Kind == natsgrant.KindOperator:
 		return nil
 	}

@@ -543,11 +543,9 @@ for (const { dialog, name } of [
     expect(drawn.fake.editors[0]?.focusedBlocks).toContain(linked);
     const drawAll = drawn.fake.holdBuilds();
     await act(async () => drawn.fake.refuse());
-    if (dialog) {
-      const layer = document.body.appendChild(document.createElement("div"));
-      onTestFinished(() => layer.remove());
-      onTestFinished(holdModal(layer));
-    }
+    const picture = document.createElement("dialog");
+    onTestFinished(() => picture.remove());
+    if (dialog) document.body.appendChild(picture).setAttribute("open", "");
     const { batch, editor } = await draws(drawn, 1, "back");
     await batch();
     await act(async () => drawAll());
@@ -582,17 +580,21 @@ test("a link that the person follows after the cursor is back and before the tex
   expect(new Set(editor.focusedBlocks)).toEqual(new Set([followed]));
 });
 
-test("the cursor does not come back as one of two open dialogs closes", async () => {
-  const picture = document.createElement("div");
-  const closePicture = holdModal(picture);
+test("the cursor comes back as a dialog of the browser closes, and not while another dialog is open", async () => {
+  const picture = document.createElement("dialog");
+  picture.setAttribute("open", "");
   const fake = await comesBackUnderADialog(picture);
   const layer = document.body.appendChild(document.createElement("div"));
   const release = holdModal(layer);
-  await act(async () => {
-    closePicture();
-    picture.remove();
-  });
-  await thePageRests();
+  const closes = async (dialog: HTMLElement) => {
+    await act(async () => {
+      dialog.removeAttribute("open");
+      dialog.dispatchEvent(new Event("close"));
+      dialog.remove();
+    });
+    await thePageRests();
+  };
+  await closes(picture);
   expect(fake.editors[1]?.returnedCursors, "while the other is open").toEqual([]);
   release();
   layer.remove();

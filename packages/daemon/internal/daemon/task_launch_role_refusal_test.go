@@ -35,14 +35,12 @@ func TestSelectedCustomRolesAttestTheImplementation(t *testing.T) {
 		role      claim.Role
 		planModel string
 		repoModel string
-		repoType  string
 		reason    string
 	}{
 		{name: "plan/available", role: "prober", planModel: listed},
 		{name: "plan/model unavailable", role: "prober", planModel: unlisted, reason: `uses unavailable model "` + unlisted + `"`},
 		{name: "plan/undefined", role: "prober", reason: "is undefined"},
 		{name: "repository/available", role: "checker", repoModel: listed},
-		{name: "repository implementation attester", role: "checker", repoModel: listed, repoType: "implementation"},
 		{name: "repository/undefined checker", role: "checker", reason: "is undefined"},
 		{name: "repository/model unavailable", role: "checker", repoModel: unlisted, reason: `uses unavailable model "` + unlisted + `"`},
 		{name: "repository/undefined prober", role: "prober", repoModel: listed, reason: "is undefined"},
@@ -53,7 +51,7 @@ func TestSelectedCustomRolesAttestTheImplementation(t *testing.T) {
 				r.cfg.Models = []string{listed}
 				r.cfg.LaunchFailureLimit = 1
 				if tc.repoModel != "" {
-					body := fmt.Sprintf("---\ntype: %s\nmodel: %s\n---\n%s\n", cmp.Or(tc.repoType, "testing"), tc.repoModel, checkerPrompt)
+					body := fmt.Sprintf("---\ntype: testing\nmodel: %s\n---\n%s\n", tc.repoModel, checkerPrompt)
 					r.repo.Commit(t, "main", map[string]string{repositoryRolePath("checker"): body}, "Define the repository checker")
 				}
 			})
@@ -130,7 +128,7 @@ Build the change.
 			view = readTypedPlan(t, client, r.key)
 			requireAttestationInputs(t, view, check.start.Run, []dispatch.WorkflowInput{{Attempt: finished.Run, Attests: true}})
 			attempt := attestationAttempt(t, view, check.start.Run)
-			if roleType := cmp.Or(attempt.RoleType, attempt.Definition.Type); tc.repoType == "" && roleType != "testing" {
+			if roleType := cmp.Or(attempt.RoleType, attempt.Definition.Type); roleType != "testing" {
 				t.Fatalf("recorded role type = %q for %s, want testing", roleType, tc.role)
 			}
 			launch := lastLaunch(t, r.rt, check.worker.token)
@@ -147,26 +145,6 @@ Build the change.
 			}
 			if !strings.Contains(check.message, taskText) || !strings.Contains(check.message, finished.Summary) {
 				t.Fatalf("%s task prompt lacks the task text or implementation report: %q", tc.role, check.message)
-			}
-			if tc.repoType == "implementation" {
-				saved, found, err := r.st.ReadClaim(t.Context(), check.worker.token)
-				if err != nil || !found || saved.SessionRun.RoleType != "implementation" {
-					t.Fatalf("the session lost its repository role type: %+v, found %t, error %v", saved.SessionRun, found, err)
-				}
-				_, pull := attestationPull(r, "checked-build", head, base)
-				receipt := check.submit(t, client, report.Facts{
-					Summary: "The implementation passes", Commit: head, Verdict: "pass",
-					PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull},
-				})
-				view = readTypedPlan(t, client, r.key)
-				requireAttestationResult(t, view, "check", receipt)
-				checked := attestationAttempt(t, view, check.start.Run)
-				if checked.RoleType != string(stepplan.TypeReview) || !slices.Contains(checked.Independent, attestationAttempt(t, view, finished.Run).TaskKey) ||
-					slices.ContainsFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
-						return slot.Serves != nil && *slot.Serves == checked.TaskKey
-					}) {
-					t.Fatalf("the repository attester's pass must count for build without adding duties: %+v", checked)
-				}
 			}
 		})
 	}

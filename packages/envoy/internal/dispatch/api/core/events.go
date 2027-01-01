@@ -183,7 +183,7 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.At(len(arguments))+page, arguments...))
+	return AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {

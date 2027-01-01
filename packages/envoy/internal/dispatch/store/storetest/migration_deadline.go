@@ -50,31 +50,25 @@ func MigrationBefore(t testing.TB, version int) int {
 	return migrations[at-1].Version
 }
 
-// Through names the template of OpenThrough for version.
-func Through(version int) From {
-	return migratedWith(fmt.Sprintf("this tree's runner through %d", version), func(ctx context.Context, database *store.Store) error {
-		return MigrateThrough(ctx, database, version)
-	})
-}
-
 // OpenThrough gives t a database of its own that this tree's runner migrated through version alone.
 func OpenThrough(t testing.TB, version int) *store.Store {
 	t.Helper()
-	through := Through(version)
-	return OpenFrom(t, through.Key, through.Migrate)
+	return openMigratedWith(t, fmt.Sprintf("this tree's runner through %d", version), func(ctx context.Context, database *store.Store) error {
+		return MigrateThrough(ctx, database, version)
+	})
 }
 
 // OpenWithout gives t a database of its own that has every migration of this tree but the one of version.
 func OpenWithout(t testing.TB, version int) *store.Store {
 	t.Helper()
-	without := migratedWith(fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
+	return openMigratedWith(t, fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
 		return MigrateWithout(ctx, database, version)
 	})
-	return OpenFrom(t, without.Key, without.Migrate)
 }
 
-func migratedWith(key string, migrate func(context.Context, *store.Store) error) From {
-	return From{Key: key, Migrate: func(databaseURL string) error {
+func openMigratedWith(t testing.TB, key string, migrate func(context.Context, *store.Store) error) *store.Store {
+	t.Helper()
+	return OpenFrom(t, key, func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -83,5 +77,5 @@ func migratedWith(key string, migrate func(context.Context, *store.Store) error)
 		WithBuildDeadline(database)
 		defer database.Pool.Close()
 		return migrate(ctx, database)
-	}}
+	})
 }

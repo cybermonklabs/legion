@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -31,8 +30,7 @@ func TestTheFamiliesAtNativeFollowItsStoresAndPlaces(t *testing.T) {
 		kept++
 		var writers []string
 		for _, placement := range Placements(NativeStep) {
-			isStores := placement.Kind == natsgrant.KindOperator && placement.User != natscred.ServiceUser
-			if slices.Contains(family.Writers, placement.Kind) && !isStores ||
+			if slices.Contains(family.Writers, placement.Kind) ||
 				(slices.Contains(family.Writers, IdentityHeldOperator) && placement.Kind == natsgrant.KindOperator && placement.Account == account) {
 				writers = append(writers, placement.Account)
 			}

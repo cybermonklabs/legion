@@ -1759,16 +1759,12 @@ func githubIssueLockKey(repo, number string) string {
 	return strings.ToLower(repo) + "#" + number
 }
 
-func lockGitHubIssueLink(ctx context.Context, tx pgx.Tx, key string) error {
-	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('external-link:' || $1, 0)`, Arg: key})
-}
-
 // lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
 // Sorting gives patches that write several links the same lock order.
 func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 	slices.Sort(keys)
 	for _, key := range slices.Compact(keys) {
-		if err := lockGitHubIssueLink(ctx, tx, key); err != nil {
+		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, key); err != nil {
 			return err
 		}
 	}

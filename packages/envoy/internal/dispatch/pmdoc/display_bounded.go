@@ -19,20 +19,20 @@ func DisplayJSONBounded(markdown string, mode DisplayMode, maxBytes int) (json.R
 	if markdown == "" {
 		return nil, true
 	}
-	sum := TextSum(markdown)
-	tree, schema := readUnderOneSchema(func(schema Schema) json.RawMessage {
-		if tree, held := HeldDisplayTreeUnder(schema, sum, mode); held {
-			if len(tree) > maxBytes {
-				return nil
-			}
-			return tree
+	key := displayCacheKey{sum: TextSum(markdown), mode: mode}
+	if tree, held := displayCache().Get(key); held {
+		if len(tree) > maxBytes {
+			return nil, false
 		}
-		countDisplayTreeBuild()
-		tree, _ := ReadForDisplay(markdown, mode).DisplayJSONBounded(maxBytes)
-		return tree
-	})
-	PutStoredDisplayTreeUnder(schema, sum, mode, tree)
-	return tree, tree != nil
+		return tree, true
+	}
+	countDisplayTreeBuild()
+	tree, fits := ReadForDisplay(markdown, mode).DisplayJSONBounded(maxBytes)
+	if !fits {
+		return nil, false
+	}
+	keepDisplayTree(key, tree)
+	return tree, true
 }
 
 // DisplayJSONBounded returns the node's complete display JSON when it fits maxBytes.

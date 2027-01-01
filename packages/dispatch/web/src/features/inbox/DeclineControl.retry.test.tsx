@@ -1,8 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { Ask, AskRead, InboxRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
@@ -12,11 +12,12 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, declineAskRequest, NetworkError } from "../../api/client";
+import type { Ask, AskRead, InboxRow } from "../../api/types";
 import { declineSubject } from "../ask-body/decline-write";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {

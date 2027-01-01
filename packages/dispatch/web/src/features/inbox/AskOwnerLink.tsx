@@ -1,8 +1,9 @@
-import type { InboxRow, MyReplyRow, OpenAskOwner } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { CardHeaderIssueTitle } from "@legion/design/compositions";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
+
+import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import {
   StripText,
   StripTitle,
@@ -47,7 +48,7 @@ export function AskOwnerLink({
     const link = (
       <Link
         aria-label={cardTitle ? name : undefined}
-        className={`flex ${minWidth} items-baseline gap-x-2 text-sm ${linkText} ${linkHoverText} ${className} row-tight:flex-wrap row-tight:gap-x-0`}
+        className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${className}`}
         data-inbox-owner={marker}
         title={fitStrip || cardTitle ? name : undefined}
         to={buildIssuePath(
@@ -64,17 +65,13 @@ export function AskOwnerLink({
           </span>
         ) : (
           <>
-            <span className="shrink-0 font-semibold row-tight:shrink" {...timing}>
+            <span className="shrink-0 font-semibold" {...timing}>
               {key}
             </span>
             {cardTitle ? (
               <CardHeaderIssueTitle title={title} />
             ) : (
-              <TruncatedText
-                className={`${sizedByKey ? "w-0 grow" : ""} row-tight:w-0 row-tight:min-w-full`}
-              >
-                {title}
-              </TruncatedText>
+              <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
             )}
           </>
         )}

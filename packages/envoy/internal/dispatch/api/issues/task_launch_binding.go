@@ -77,8 +77,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	task, _ := workflowstore.TaskForLaunch(a, input.RoleType)
-	if !workflow.CheckInputRevisionMatches(a, placement, task) {
+	if !workflow.CheckInputRevisionMatches(a, placement) {
 		return nil, core.ErrReportStale
 	}
 	if input.Session != "" {
@@ -86,8 +85,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 			return nil, err
 		}
 	}
-	mergePull := placement.PullRequest > 0 && task.Merges != nil && *task.Merges
-	if a.LatestLaunch() == nil && placement.Repository != "" && (task.ProducesWork() || mergePull) {
+	if a.LatestLaunch() == nil && placement.Repository != "" && workflowstore.PlanTask(a.Definition).ProducesWork() {
 		if err := write.anchorTaskPlacement(placement); err != nil {
 			return nil, err
 		}

@@ -51,18 +51,6 @@
             }
           }
         }
-      },
-      "3XX": {
-        "description": "The intake answered with a redirect. The answer has the intake's own status, no Location and no body. Dispatch does not follow it.",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        }
       }
     },
     "x-auth": "browser",

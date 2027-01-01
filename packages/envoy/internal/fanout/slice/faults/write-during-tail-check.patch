@@ -5,8 +5,8 @@ diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/in
  }
  
  func (c *core) maySend(s *session) bool {
--	return !s.settling && (s.behind == nil || s.behind.stored) && !c.holdsBack()
-+	return !s.settling && (s.behind == nil || s.behind.stored) && (!c.holdsBack() || len(c.short) > 0)
+-	return !s.settling && (s.behind == nil || s.behind.stored) && len(c.short) == 0 && !c.signed
++	return !s.settling && (s.behind == nil || s.behind.stored) && !c.signed
  }
  
  func (c *core) send(s *session) {

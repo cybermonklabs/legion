@@ -237,7 +237,19 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 			continue
 		}
 		if pull.Protected {
-			if source := w.OwedJoinedMergeSource(pull); source != nil {
+			var source *workflowstore.TaskAttempt
+			for i := range w.Attempts {
+				attempt := &w.Attempts[i]
+				if !workflowstore.PlanTask(attempt.Definition).ProducesWork() || !w.JoinedDeliveryOwed(pull, attempt.Report) {
+					continue
+				}
+				if source != nil {
+					source = nil
+					break
+				}
+				source = attempt
+			}
+			if source != nil {
 				if err := g.settleLandedJoinedTask(ctx, w, pull, source); err != nil {
 					return err
 				}

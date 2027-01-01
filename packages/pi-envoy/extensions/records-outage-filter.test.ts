@@ -1,13 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger";
 import { recordsOutage } from "@legion/envoy-client/host/records-outage";
-import { inboundUnavailableNoticeText } from "@legion/envoy-client/inbound-outage";
-import { REPLAY_NOTICE_ENTRY, replayNotices } from "../src/missed-messages";
 import {
-  OLD_GITHUB_FOLLOWED,
-  OLD_INBOUND_RESTORED,
-  OLD_REGISTRATION_RECORDED,
-} from "../test/upgrade-notices";
+  inboundRestoredNoticeText,
+  inboundUnavailableNoticeText,
+} from "@legion/envoy-client/inbound-outage";
+import { REPLAY_NOTICE_ENTRY, replayNotices } from "../src/missed-messages";
 
 const MINUTE = 60_001;
 const PLACE = "/state/records.jsonl";
@@ -171,21 +169,21 @@ describe("replay filter with real producer output", () => {
 
   test("connection retry notices are filtered", () => {
     const refused = inboundUnavailableNoticeText({ kind: "refused", why: "consumer_error" });
-    const restored = OLD_INBOUND_RESTORED;
+    const restored = inboundRestoredNoticeText("refused");
     const entries = [pending("c-1", refused), pending("c-2", restored)];
     expect(replayNotices(entries).held).toHaveLength(0);
   });
 
   test("unrecorded connection notices are filtered", () => {
     const unrecorded = inboundUnavailableNoticeText({ kind: "unrecorded", why: "timeout" });
-    const restored = OLD_REGISTRATION_RECORDED;
+    const restored = inboundRestoredNoticeText("unrecorded");
     const entries = [pending("u-1", unrecorded), pending("u-2", restored)];
     expect(replayNotices(entries).held).toHaveLength(0);
   });
 
   test("unreached with default retrying is filtered", () => {
     const unreached = inboundUnavailableNoticeText({ kind: "unreached", why: "timeout" });
-    const restored = OLD_INBOUND_RESTORED;
+    const restored = inboundRestoredNoticeText("unreached");
     const entries = [pending("ur-1", unreached), pending("ur-2", restored)];
     expect(replayNotices(entries).held).toHaveLength(0);
   });
@@ -201,7 +199,7 @@ describe("replay filter with real producer output", () => {
 
   test("no_relay connection notices are filtered", () => {
     const noRelay = inboundUnavailableNoticeText({ kind: "no_relay", why: "relay_down" });
-    const restored = OLD_INBOUND_RESTORED;
+    const restored = inboundRestoredNoticeText("no_relay");
     const entries = [pending("nr-1", noRelay), pending("nr-2", restored)];
     expect(replayNotices(entries).held).toHaveLength(0);
   });
@@ -213,7 +211,7 @@ describe("replay filter with real producer output", () => {
   });
 
   test("github_withheld recovery survives", () => {
-    const followed = OLD_GITHUB_FOLLOWED;
+    const followed = inboundRestoredNoticeText("github_withheld");
     const entries = [pending("gf-1", followed)];
     expect(replayNotices(entries).held).toHaveLength(1);
   });

@@ -37,10 +37,6 @@ func Encode16(value string) []uint16 {
 	return units
 }
 
-func Decode16(units []uint16) string {
-	return string(utf16.Decode(units))
-}
-
 func HeadUnits16(value string, limit int) (string, bool) {
 	if len(value) <= limit {
 		return value, false

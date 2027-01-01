@@ -313,7 +313,7 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if active.stopBy.IsZero() {
 		active.stopBy = time.Now().Add(grace)
 	}
-	endRun, ends := active.endRun, active.ends
+	endRun := active.endRun
 	m.mu.Unlock()
 	if endRun == nil {
 		m.endRoleCommands(active.generation)
@@ -322,9 +322,9 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 		}
 	} else {
 		// The end of the run also ends the program, its login and its commands. A slow disk can hold each
-		// of them up, so the kill below waits only for a program that needs the time.
+		// of them up, so the kill below waits for none.
 		endRun()
-		grace = min(grace, ends)
+		grace = 0
 	}
 	select {
 	case <-active.done:

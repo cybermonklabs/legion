@@ -11,7 +11,7 @@ import { renderCard } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);

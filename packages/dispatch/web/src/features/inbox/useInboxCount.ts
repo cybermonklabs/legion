@@ -1,4 +1,3 @@
-import type { CredentialPendingRow } from "@legion/contracts";
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import {
@@ -24,6 +23,7 @@ import {
   sessionAskCountsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import type { CredentialPendingRow } from "../../api/types";
 import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
 import { routeIsInbox } from "../refs/page-routes";
 

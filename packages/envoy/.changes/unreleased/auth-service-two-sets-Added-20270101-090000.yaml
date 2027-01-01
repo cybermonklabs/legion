@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   One secrets broker answers the NATS sign-ins of two sets of hub servers.
-  `BROKER_NATIVE_NATS_URLS` names the second set, whose servers render `accountLayout: native`: each program gets its account of that layout there.
+  `BROKER_NATIVE_NATS_URLS` names the second set, whose servers render `accountLayout: native`: each program gets its account of that layout there, and no session gets in on them yet.
   A fault of one set stops no sign-in on the other, and the second set holds up no start, no health check and no rollout.
   The writer hold is that of today's servers alone. The series of the second set carry the label `hub="native"`, so a page on `broker_nats_callout_login_refused` names `{hub=""}` from now on.
   Give each broker pod 64 MiB more memory before you set the address. Without the setting nothing else changes.

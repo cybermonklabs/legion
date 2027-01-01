@@ -156,162 +156,66 @@ func TestTheReachStaysBeforeANoInheritMembersOpenTransaction(t *testing.T) {
 
 func TestTheReachHoldsForATransactionWhoseStartItCannotRead(t *testing.T) {
 	t.Parallel()
-	f := newHiddenWriter(t)
-	ctx := t.Context()
-	held, heldStart := textversionstest.BeginTransaction(t, f.asWriter)
-	defer func() { _ = held.Rollback(context.Background()) }()
-	f.requireHidden(t)
-	first := reachAs(t, f.asReader)
-	pastTheMargin(t, f.database, heldStart)
-	second := reachAs(t, f.asReader)
-	if !first.Equal(f.stored) || !second.Equal(f.stored) {
-		t.Fatalf("while the writer's transaction is open the reader reads the reach %s, then %s; want the stored %s both times",
-			first, second, f.stored)
-	}
-	if err := held.Rollback(ctx); err != nil {
-		t.Fatalf("end the writer's transaction: %v", err)
-	}
-
-	f.exec(t, `revoke insert on events from `+f.writer)
-	idle, idleStart := textversionstest.BeginTransaction(t, f.asWriter)
-	defer func() { _ = idle.Rollback(context.Background()) }()
-	pastTheMargin(t, f.database, idleStart)
-	if third := reachAs(t, f.asReader); !third.After(second) {
-		t.Fatalf("while a role that may not insert into events holds a transaction open the reader reads the reach %s; want it past %s",
-			third, second)
-	}
-}
-
-func TestTheReachStaysBeforeATransactionThatWasJustBeginningAtTheFirstLook(t *testing.T) {
-	t.Parallel()
 	database, _, _ := reachFixture(t)
 	ctx := t.Context()
-	held, heldStart := textversionstest.BeginTransaction(t, database)
-	defer func() { _ = held.Rollback(context.Background()) }()
-	var pid int32
-	if err := held.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the open transaction's process: %v", err)
-	}
-	pastTheMargin(t, database, heldStart)
-	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
-		create schema looks;
-		create table looks.beginning as select %d as pid;
-		create view looks.pg_stat_activity as
-			select a.pid, a.datname, a.usesysid, a.application_name, a.backend_type,
-			       case when b.pid is null then a.state else 'active' end as state,
-			       case when b.pid is null then a.xact_start end as xact_start
-			  from pg_catalog.pg_stat_activity a left join looks.beginning b on b.pid = a.pid
-	`, pid)); err != nil {
-		t.Fatalf("show the open transaction as one that is just beginning: %v", err)
-	}
-	looks := storetest.NewCommitBetweenReads("pg_stat_activity")
-	reader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["search_path"] = "looks, pg_catalog, public"
-		config.ConnConfig.Tracer = looks
-	})
-	reader.TextVersionsReachMargin = reachMargin
-	stored := readCursorRow(t, database).reach
-	if reach := reachAs(t, reader); !reach.Equal(*stored) {
-		t.Fatalf("while every look shows a transaction with no start the reach read is %s; want the stored %s", reach, stored)
-	}
-	looks.Arm(func() {
-		if _, err := database.Pool.Exec(ctx, `delete from looks.beginning`); err != nil {
-			t.Errorf("show the transaction's start after the first look: %v", err)
+	writer, writerPassword := createLoginRole(t, database, "writer", "")
+	reader, readerPassword := createLoginRole(t, database, "reader", "")
+	for _, statement := range []string{
+		`grant insert on events to ` + writer,
+		`grant select on events, search_text_versions_fill to ` + reader,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
 		}
-	})
-	reach := reachAs(t, reader)
-	if want := heldStart.Add(-time.Microsecond); !looks.Fired() || !reach.Equal(want) {
-		t.Fatalf("with a transaction that shows its start %s from the second look on (looked: %t) the reach read is %s; want %s, just before it, and not the stored %s",
-			heldStart, looks.Fired(), reach, want, stored)
 	}
-}
-
-func TestTheReachPassesASessionWhoseHiddenTransactionIsAnotherOneAtTheNextLook(t *testing.T) {
-	t.Parallel()
-	f := newHiddenWriter(t)
-	ctx := t.Context()
-	f.exec(t, `grant insert on events to `+f.reader)
-	shown, shownStart := textversionstest.BeginTransaction(t, f.asReader)
-	defer func() { _ = shown.Rollback(context.Background()) }()
-	ending, _ := textversionstest.BeginTransaction(t, f.asWriter)
-	defer func() { _ = ending.Rollback(context.Background()) }()
-	f.requireHidden(t)
-	pastTheMargin(t, f.database, shownStart)
-	var nextStart time.Time
-	f.looks.Arm(func() {
-		for _, tx := range []pgx.Tx{shown, ending} {
-			if err := tx.Rollback(ctx); err != nil {
-				t.Errorf("end a transaction between two looks: %v", err)
-			}
-		}
-		var next pgx.Tx
-		next, nextStart = textversionstest.BeginTransaction(t, f.asWriter)
-		t.Cleanup(func() { _ = next.Rollback(context.Background()) })
-	})
-	reach := reachAs(t, f.asReader)
-	if !f.looks.Fired() {
-		t.Fatal("the read of the reach never looked at the open transactions")
-	}
-	if !reach.After(shownStart) || !reach.Before(nextStart) {
-		t.Fatalf("the transactions of the first look ended and the writer began another one at %s, and the reader reads the reach %s; want one before that and after %s, where a transaction began that only the first look saw (stored: %s)",
-			nextStart, reach, shownStart, f.stored)
-	}
-}
-
-type hiddenWriter struct {
-	database, asWriter, asReader *store.Store
-	writer, reader               string
-	looks                        *storetest.CommitBetweenReads
-	stored                       time.Time
-}
-
-func newHiddenWriter(t *testing.T) hiddenWriter {
-	t.Helper()
-	database, _, _ := reachFixture(t)
-	f := hiddenWriter{database: database, looks: storetest.NewCommitBetweenReads("pg_stat_activity")}
-	var writerPassword, readerPassword string
-	f.writer, writerPassword = createLoginRole(t, database, "writer", "")
-	f.reader, readerPassword = createLoginRole(t, database, "reader", "")
-	f.exec(t, `grant insert on events to `+f.writer)
-	f.exec(t, `grant select on events, search_text_versions_fill to `+f.reader)
 	var readsStats, readsWriter bool
-	if err := database.Pool.QueryRow(t.Context(), `
+	if err := database.Pool.QueryRow(ctx, `
 		select pg_has_role($1, 'pg_read_all_stats', 'USAGE'), pg_has_role($1, $2, 'USAGE')
-	`, f.reader, f.writer).Scan(&readsStats, &readsWriter); err != nil {
+	`, reader, writer).Scan(&readsStats, &readsWriter); err != nil {
 		t.Fatalf("read the reader's roles: %v", err)
 	}
 	if readsStats || readsWriter {
 		t.Fatalf("the reader has pg_read_all_stats: %t, has the writer's privileges: %t; want neither", readsStats, readsWriter)
 	}
-	f.asWriter = storeAs(t, database, f.writer, writerPassword)
-	f.asReader = storetest.TracedStore(t, storeAs(t, database, f.reader, readerPassword), f.looks)
-	f.asReader.TextVersionsReachMargin = reachMargin
+	asWriter := storeAs(t, database, writer, writerPassword)
+	asReader := storeAs(t, database, reader, readerPassword)
 	stored := readCursorRow(t, database).reach
 	if stored == nil {
 		t.Fatal("the caught-up fill stored no reach")
 	}
-	f.stored = *stored
-	return f
-}
 
-func (f hiddenWriter) exec(t *testing.T, statement string) {
-	t.Helper()
-	if _, err := f.database.Pool.Exec(t.Context(), statement); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-}
-
-func (f hiddenWriter) requireHidden(t *testing.T) {
-	t.Helper()
-	var start *time.Time
-	if err := f.asReader.Pool.QueryRow(t.Context(), `
+	held, heldStart := textversionstest.BeginTransaction(t, asWriter)
+	defer func() { _ = held.Rollback(context.Background()) }()
+	var shownStart *time.Time
+	if err := asReader.Pool.QueryRow(ctx, `
 		select a.xact_start from pg_stat_activity a join pg_roles r on r.oid = a.usesysid
 		 where r.rolname = $1 and a.datname = current_database()
-	`, f.writer).Scan(&start); err != nil {
+	`, writer).Scan(&shownStart); err != nil {
 		t.Fatalf("read the writer's backend as the reader: %v", err)
 	}
-	if start != nil {
-		t.Fatalf("the reader reads the writer's transaction start %s; want it hidden", start)
+	if shownStart != nil {
+		t.Fatalf("the reader reads the writer's transaction start %s; want it hidden", shownStart)
+	}
+	first := reachAs(t, asReader)
+	pastTheMargin(t, database, heldStart)
+	second := reachAs(t, asReader)
+	if !first.Equal(*stored) || !second.Equal(*stored) {
+		t.Fatalf("while the writer's transaction is open the reader reads the reach %s, then %s; want the stored %s both times",
+			first, second, stored)
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("end the writer's transaction: %v", err)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `revoke insert on events from `+writer); err != nil {
+		t.Fatalf("revoke the writer's insert: %v", err)
+	}
+	idle, idleStart := textversionstest.BeginTransaction(t, asWriter)
+	defer func() { _ = idle.Rollback(context.Background()) }()
+	pastTheMargin(t, database, idleStart)
+	if third := reachAs(t, asReader); !third.After(second) {
+		t.Fatalf("while a role that may not insert into events holds a transaction open the reader reads the reach %s; want it past %s",
+			third, second)
 	}
 }
 

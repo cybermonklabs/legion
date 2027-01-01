@@ -3,8 +3,6 @@ package workflowstore
 import (
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
 // TestEachMissingEvidenceConstructorRequiresItsKindsIDs builds each kind with its constructor,
@@ -76,48 +74,5 @@ func TestValidMissingEvidenceStandsInForAnUnknownKindAndAnItemWithoutItsIDs(t *t
 	}
 	if ValidMissingEvidence(nil) != nil {
 		t.Fatal("an empty decision gained items")
-	}
-}
-
-func TestAnAttesterCannotPassAChangeContainingTheirEarlierWork(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name        string
-		recorded    []string
-		selected    []string
-		independent bool
-		imported    bool
-	}{
-		{name: "earlier writer became a checker in the plan", selected: []string{"unrelated"}},
-		{name: "the imported author returns under a short native key", selected: []string{"unrelated"}, imported: true},
-		{name: "earlier check became a writer in the plan", recorded: []string{"unrelated"}, independent: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			const agent = "agent-b"
-			earlier := TaskAttempt{ID: "earlier", TaskKey: "default/dependency", Definition: report.AttemptPlanTask(
-				PlanTask{ID: "dependency", Role: "repo-builder", Merges: new(false), Attests: test.recorded}),
-				RoleType: "implementation",
-				Report:   &report.Receipt{Launch: 1, Session: "session-earlier"},
-				Launches: []AttemptLaunch{{Number: 1, Agent: agent, Session: "session-earlier", RoleType: "implementation"}}}
-			source := TaskAttempt{ID: "source", TaskKey: "a", Definition: report.AttemptPlanTask(PlanTask{Role: "implementer"}),
-				Inputs: []AttemptInput{{Attempt: earlier.ID}}, Report: &report.Receipt{Launch: 1, Session: "session-a"},
-				Launches: []AttemptLaunch{{Number: 1, Agent: "agent-a", Session: "session-a"}}}
-			check := TaskAttempt{ID: "check", TaskKey: "b", Definition: report.AttemptPlanTask(PlanTask{Role: "implementer", Attests: []string{"a"}}),
-				Report:   &report.Receipt{Launch: 1, Session: "session-b"},
-				Launches: []AttemptLaunch{{Number: 1, Agent: agent, Session: "session-b"}}}
-			w := TaskWorkflow{
-				Plan:      &Plan{Tasks: []PlanTask{{ID: "dependency", Role: "repo-builder", Merges: new(false), Attests: test.selected}}},
-				Attempts:  []TaskAttempt{earlier, source, check},
-				byAttempt: map[string]taskAttemptState{earlier.ID: {index: 0}, source.ID: {index: 1}, check.ID: {index: 2}},
-				Issue:     "TEST-1",
-			}
-			if test.imported {
-				w.Attempts[0].Launches[0].Agent = "legion-test-test-1-" + agent
-				w.Attempts[2].TeamIssue = w.Issue
-			}
-			if got := w.IndependentOf(w.Attempt(check.ID), w.Attempt(source.ID)); got != test.independent {
-				t.Fatalf("check independence = %t, want %t", got, test.independent)
-			}
-		})
 	}
 }

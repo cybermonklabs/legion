@@ -157,7 +157,7 @@ func (a *PastAnswer) ReadFrom(body io.Reader) (int64, error) {
 	if from, ok := a.ResponseWriter.(io.ReaderFrom); ok {
 		return from.ReadFrom(body)
 	}
-	return io.Copy(WriteOnly{Writer: a.ResponseWriter}, body)
+	return io.Copy(WriteOnly{a.ResponseWriter}, body)
 }
 
 // FlushError sends what the answer has so far and returns the inner writer's error, unless it is

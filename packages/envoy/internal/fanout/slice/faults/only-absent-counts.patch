@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/entries.go b/packages/envoy/internal/fanout/slice/entries.go
 --- a/packages/envoy/internal/fanout/slice/entries.go
 +++ b/packages/envoy/internal/fanout/slice/entries.go
-@@ -55,7 +55,7 @@
+@@ -45,7 +45,7 @@
  }
  
  func notGiven(err error) bool {

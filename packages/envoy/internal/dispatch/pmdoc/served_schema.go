@@ -17,7 +17,7 @@ func contentDigest(source []byte) string {
 // Schema is one block schema manifest this process installed. An installed manifest never
 // changes, so what is made under one (a rendering, a parse, a cached answer) can name it, and two
 // Schemas are equal exactly when they name the same installed manifest. Install keeps the served
-// manifest when the store's schema has the same content (Digest), and serves a new manifest, with
+// manifest when the store's schema encodes to the same content, and serves a new manifest, with
 // a higher serial, for any other content, the content of a schema served before included; no
 // production path serves an older manifest again (the test hooks' restore alone does). So a
 // Schema taken at an operation's start equals ServedSchema at its end exactly when no install
@@ -45,19 +45,6 @@ func (s Schema) Digest() string {
 	return s.manifest.digest
 }
 
-// DisplaySumDomain separates schema-qualified display keys from ordinary text sums.
-const DisplaySumDomain = "dispatch.display-tree.schema.v1:"
-
-// DisplaySum qualifies a text sum with the digest of this schema, so a display tree is found
-// only under the schema that made it.
-func (s Schema) DisplaySum(sum [32]byte) [32]byte {
-	var input [len(DisplaySumDomain) + 64 + 32]byte
-	at := copy(input[:], DisplaySumDomain)
-	at += copy(input[at:], s.Digest())
-	copy(input[at:], sum[:])
-	return sha256.Sum256(input[:])
-}
-
 // UnderOneSchema runs work under the schema served when it starts, and answers what work made
 // with that schema once the schema is still served when work returns, so nothing work read was
 // read under two schemas. Work that an install overtakes runs again under the installed schema,
@@ -77,11 +64,6 @@ func UnderOneSchema[T any](ctx context.Context, work func(Schema) (T, error)) (T
 			return zero, Schema{}, err
 		}
 	}
-}
-
-func readUnderOneSchema[T any](read func(Schema) T) (T, Schema) {
-	made, schema, _ := UnderOneSchema(context.Background(), func(schema Schema) (T, error) { return read(schema), nil })
-	return made, schema
 }
 
 var manifestSerials atomic.Uint64

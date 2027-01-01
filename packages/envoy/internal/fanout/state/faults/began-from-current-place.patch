@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -122,7 +122,7 @@
+@@ -118,7 +118,7 @@
  	case previous.Began == nil:
  		place.Began, notKnown = &native.FanoutBegan{LogID: place.LogID}, true
  	default:

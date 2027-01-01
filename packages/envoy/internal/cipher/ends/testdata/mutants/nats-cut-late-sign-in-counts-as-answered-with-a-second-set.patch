@@ -4,12 +4,12 @@
 # must fail: TestASignInThatWasJudgedBeforeTheEndIsCutWithASecondSet/its-answer-is-held-across-the-first-look/websocket
 --- a/packages/envoy/cmd/cipherd/connection_cut.go
 +++ b/packages/envoy/cmd/cipherd/connection_cut.go
-@@ -291,7 +291,7 @@
+@@ -259,7 +259,7 @@
  	for i, row := range rows {
  		state := report.States[i]
  		switch {
 -		case state == closer.Finished:
 +		case state == closer.Finished, l.ends.OtherServers && state == closer.Waiting:
  			finished = append(finished, row.Number)
- 		case open[i].Answered:
- 			// The servers that the settings named before have answered for it, so it is asked about again only
+ 		case l.overdue[row.Number]:
+ 			counted[row.Number] = true

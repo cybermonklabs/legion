@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Chip, ChipSize, ChipText } from "./Chip";
+import { Chip, ChipText } from "./Chip";
 import { PaletteScope } from "./PaletteScope";
 import { TooltipsOff } from "./TooltipsOff";
 
@@ -71,14 +71,6 @@ test("a chip that nobody may press is text with the same words and the page's pa
   expect(screen.queryByRole("button")).toBeNull();
   const value = screen.getByText("Ada");
   expect(value.closest("[data-palette]")?.textContent).toBe("Owner Ada");
-});
-
-test("the size of a chip adds no words, name or control to the page", () => {
-  const { container } = render(<ChipSize label="Rewritten" />);
-  expect(container.textContent).toBe("");
-  expect(screen.queryByText("Rewritten")).toBeNull();
-  expect(screen.queryByRole("button", { hidden: true })).toBeNull();
-  expect(container.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
 });
 
 test("a chip that a press takes away has no value, which the cross would seem to clear", () => {

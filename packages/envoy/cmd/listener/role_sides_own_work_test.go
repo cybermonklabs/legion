@@ -140,7 +140,6 @@ func TestAnActThatIsHeldBetweenItsLookAndItsWriteWritesNothingOnceTheKeyIsLost(t
 		t.Parallel()
 		rig, token := start(t)
 		rig.takes(t, token, sidesHolder, sidesRole)
-		awaitKeptHandoversIdle(t, rig.deps.delivery, sidesRole)
 		rig.keepAtListener(t, "held-sweep")
 		rig.afterGuards(t, 2, rig.loseKeys)
 		sweepOnce(testwait.Context(t), *rig.deps.delivery)

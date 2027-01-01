@@ -441,10 +441,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/markdown/round-trip"],
       ["POST", "/api/v2/markdown-round-trips"],
     ]),
-    fields: exclusions(
-      ["markdown", "read-only markdown preview"],
-      ["file", "read-only markdown file preview"]
-    ),
+    fields: exclusions(["markdown", "read-only markdown preview"]),
   },
   {
     match: routes([
@@ -621,17 +618,10 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
+    match: routes([["PUT", "/api/v2/issues/{key}/check-in"]]),
     fields: exclusions(
-      [
-        "check_in.session_id",
-        "attribution or recipients (the agent session that the check-in reminds)",
-      ],
-      [
-        "check_in.thread_id",
-        "references to other records (a comment of the thread the check-in takes)",
-      ],
-      ["check_in.state", "state or routing tags (active or paused)"]
+      ["session_id", "attribution or recipients (the agent session that the check-in reminds)"],
+      ["thread_id", "references to other records (a comment of the thread the check-in takes)"]
     ),
   },
   {

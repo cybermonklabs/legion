@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
 --- a/packages/envoy/internal/fanout/slice/takeover.go
 +++ b/packages/envoy/internal/fanout/slice/takeover.go
-@@ -132,7 +132,9 @@
+@@ -109,7 +109,9 @@
  	if err := start.readAges(ctx, cfg, d); err != nil {
  		return Start{}, err
  	}

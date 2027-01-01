@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
 --- a/packages/envoy/internal/fanout/slice/place.go
 +++ b/packages/envoy/internal/fanout/slice/place.go
-@@ -180,7 +180,9 @@
+@@ -177,7 +177,9 @@
  		if w.end {
  			answer, err = c.d.State.EndBehind(ctx, c.cfg.Slice, w.s.name, owner)
  		} else {

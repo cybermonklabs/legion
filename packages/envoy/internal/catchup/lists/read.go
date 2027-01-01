@@ -24,12 +24,6 @@ type call struct {
 	gap    *mailrules.Gap
 	took   bool
 	wrote  bool
-	hand   hand
-}
-
-type hand struct {
-	store, write   string
-	since, takenUp int64
 }
 
 type reading struct {
@@ -56,17 +50,6 @@ type reading struct {
 	notedListLost  uint64
 	notedListAgain uint64
 }
-
-func (r *reading) hand() hand {
-	w := r.Copy.Writing
-	h := hand{store: r.CopyAt.StoreID, write: w.Write, since: w.Since}
-	if w.TakenUp != nil {
-		h.takenUp = *w.TakenUp
-	}
-	return h
-}
-
-func (c *call) holds(r *reading) bool { return r.Copy.Writing != nil && r.hand() == c.hand }
 
 type numbered struct {
 	write  string

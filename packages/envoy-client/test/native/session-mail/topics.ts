@@ -1,9 +1,4 @@
-import {
-  AGENT_TOPIC_PREFIX,
-  perSessionForm,
-  ROLE_TOPIC_PREFIX,
-  topicForms,
-} from "@legion/contracts";
+import { AGENT_TOPIC_PREFIX, ROLE_TOPIC_PREFIX, topicForms } from "@legion/contracts";
 import {
   DISPATCH_AGENT_PREFIX,
   GITHUB_MERGE_STATE_PREFIX,
@@ -51,9 +46,6 @@ export const isClosedLane = (topic: string): boolean =>
   !topic.startsWith(OPEN_LANE) && CLOSED_LANES.some((lane) => topic.startsWith(lane));
 
 function isOwnName(session: string, topic: string): boolean {
-  if (topic.startsWith(`${GITHUB_MERGE_STATE_PREFIX}${session}.`)) return true;
-  const lanes = [`${DISPATCH_AGENT_PREFIX}*.${session}`, `notifications.envoy.notice.*.${session}`];
-  if (perSessionForm(topic)?.session === session || lanes.includes(topic)) return true;
   return topicForms(topic)
     .filter((form) => form.startsWith(AGENT_TOPIC_PREFIX))
     .map((form) => form.slice(AGENT_TOPIC_PREFIX.length))
@@ -80,8 +72,7 @@ function reasonOf(
   const [name = "*", ...before] = tokens.slice(2).reverse();
   if (topic.startsWith(AGENT_TOPIC_PREFIX) && before.length <= 1 && !["*", ">"].includes(name))
     return { topic, reason: "name_of_another_session" };
-  if (topic.startsWith(AGENT_TOPIC_PREFIX) || isClosedLane(topic))
-    return { topic, reason: "private_lane" };
+  if (isClosedLane(topic)) return { topic, reason: "private_lane" };
   const rule = topicRules.get(topic);
   return rule !== undefined && "refused" in rule
     ? {

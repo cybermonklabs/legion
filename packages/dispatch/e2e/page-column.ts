@@ -12,8 +12,7 @@ export const BESIDE_THE_PAGE = {
   "the margin's rail": '[data-testid="margin-rail"]',
 } as const;
 
-export const NAVIGATION = ':is(aside, [role="dialog"])[aria-label="Navigation"]';
-export const NAVIGATION_DRAWER = '[role="dialog"][aria-label="Navigation"]';
+export const NAVIGATION_DRAWER = 'aside[role="dialog"][aria-label="Navigation"]';
 
 export interface ColumnAsk {
   readonly float: string;

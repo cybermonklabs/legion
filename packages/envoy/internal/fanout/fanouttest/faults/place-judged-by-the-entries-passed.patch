@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/fanouttest/harness.go
 +++ b/packages/envoy/internal/fanout/fanouttest/harness.go
-@@ -399,7 +399,7 @@
+@@ -390,7 +390,7 @@
  	s.front.stop()
  	notPlaced := <-placed
  	s.lines.report(&s.result)

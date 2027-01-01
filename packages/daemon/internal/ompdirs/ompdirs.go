@@ -22,15 +22,6 @@ func ProfileRoot(env map[string]string, workDir string) (root, profile string, e
 	return xdgRoot(env, workDir, "XDG_DATA_HOME")
 }
 
-// AgentDir is the directory of the profile's agent, with its skills. No XDG variable moves it.
-func AgentDir(env map[string]string, workDir string) (string, error) {
-	root, _, err := xdgRoot(env, workDir, "")
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(root, "agent"), nil
-}
-
 func SessionsDir(env map[string]string, workDir string) (string, error) {
 	root, profile, err := ProfileRoot(env, workDir)
 	if err != nil {

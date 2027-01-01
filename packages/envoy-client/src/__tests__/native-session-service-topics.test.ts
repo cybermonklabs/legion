@@ -19,15 +19,14 @@ test.each([
   ["*.*.session-2", false],
   ["ACME.session-2.>", false],
 ])(
-  "only an exact name is the one of another session, and no other is taken: notifications.agent.%s",
+  "only an exact name is the one of another session: notifications.agent.%s",
   async (name, isName) => {
     const { program } = bench();
     await program.list();
     const topic = `notifications.agent.${name}`;
     const { list, refused } = await program.stored({ whole: true, add: [topic] });
-    const reason = isName ? "name_of_another_session" : "private_lane";
-    expect(refused).toEqual([{ topic, reason }]);
-    expect(list.topics).toEqual([]);
+    expect(refused).toEqual(isName ? [{ topic, reason: "name_of_another_session" }] : []);
+    expect(list.topics).toEqual(isName ? [] : [topic]);
   }
 );
 

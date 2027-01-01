@@ -440,9 +440,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
-	case row == &PersonNodesSession || row == &PersonNodesPerson:
-		_, err = q.Exec(ctx, `select public.person_nodes_lock($1, array[$2])`, row.Name, want.input["value"])
-		must(t, err)
 	case row == &MeaningVectorsOwner:
 		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)

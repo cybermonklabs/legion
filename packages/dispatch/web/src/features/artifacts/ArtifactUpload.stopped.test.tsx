@@ -14,7 +14,7 @@ import { appendToDraft } from "../../lib/textarea-edit";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import {
   ArtifactDropZone,
   type ArtifactUpload,

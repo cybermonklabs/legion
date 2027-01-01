@@ -78,24 +78,6 @@ type FileRoundTripInput struct {
 	NewDocument bool   `json:"new_document,omitempty"`
 }
 
-type markdownRoundTripV2Input struct {
-	Markdown    *string `json:"markdown" description:"The text that an inline upload sends as its content. The body names this or file."`
-	File        *[]byte `json:"file" description:"The bytes of a file that an upload sends as its file part. The body names this or markdown."`
-	NewDocument bool    `json:"new_document,omitempty"`
-}
-
-var _ routing.JSONBodyValidator = (*markdownRoundTripV2Input)(nil)
-
-func (input *markdownRoundTripV2Input) ValidateJSONBody([]byte) error {
-	switch {
-	case input.Markdown == nil && input.File == nil:
-		return core.InputErrorf("markdown", apicode.InvalidInput, "the body names neither markdown nor file: send one of the two, an empty one for an empty text")
-	case input.Markdown != nil && input.File != nil:
-		return core.InputErrorf("file", apicode.InvalidInput, "the body names both markdown and file: send only one of the two")
-	}
-	return nil
-}
-
 type MarkdownRoundTripResponse struct {
 	Markdown string `json:"markdown"`
 }

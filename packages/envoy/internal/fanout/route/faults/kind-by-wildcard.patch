@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/route/index.go
 +++ b/packages/envoy/internal/fanout/route/index.go
-@@ -131,7 +131,7 @@
+@@ -125,7 +125,7 @@
  
  func (x topicIndex) matchPublic(out []string, subject string) []string {
  	for _, name := range contracts.PublicSpellings(subject) {

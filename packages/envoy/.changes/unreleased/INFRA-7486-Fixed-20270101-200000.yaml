@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `docker compose -f single-node.compose.yml up` builds its `buckets` image again. The build stopped
-  at `pattern records/*.json: no matching files found`, because the image's ignore file left out a
-  file that the program embeds. It now leaves out tests and test data only.
-time: 2027-01-01T20:00:00Z
-custom:
-  Issue: INFRA-7486

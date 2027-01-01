@@ -24,14 +24,12 @@ const (
 	settleBound = time.Minute
 	rollBound   = core.NATSDeploymentWait
 	rollMinutes = int64(rollBound / time.Minute)
-
-	refreshFirst = "Run `pulumi refresh --target` with the URN of this StatefulSet, which `pulumi stack --show-urns` lists, and then deploy again"
 )
 
 var (
 	errSettleBound = errors.New("no look within a minute has found that its controller has observed its last change")
 	errRollBound   = fmt.Errorf("in %d minutes, no look has found that its servers are those that it declares, each with its pod template, so no accounts were compared. The proof of them is gone, and the next deploy compares", rollMinutes)
-	errNotAsGiven  = errors.New("is not as this deploy gave it")
+	errAnotherFile = errors.New("has another file than this deploy gave it")
 )
 
 func (g gate) name() string {
@@ -48,10 +46,7 @@ func (g gate) hub(ctx context.Context) (*appsv1.StatefulSet, error) {
 		return nil, fmt.Errorf("the file of %s: %w", g.name(), err)
 	}
 	if file != g.request.FileConfigMap {
-		return nil, fmt.Errorf("%s %w: its pod template names the ConfigMap %q, and this deploy's is %q. "+refreshFirst, g.name(), errNotAsGiven, file, g.request.FileConfigMap)
-	}
-	if values := hub.Annotations[ChartValuesAnnotation]; values != g.request.ChartValues {
-		return nil, fmt.Errorf("%s %w: its annotation %s is %q, and this deploy's is %q. "+refreshFirst, g.name(), errNotAsGiven, ChartValuesAnnotation, values, g.request.ChartValues)
+		return nil, fmt.Errorf("%s %w: its pod template names the ConfigMap %q, and this deploy's is %q. Run `pulumi refresh --target` with the URN of this StatefulSet, which `pulumi stack --show-urns` lists, and then deploy again", g.name(), errAnotherFile, file, g.request.FileConfigMap)
 	}
 	return hub, nil
 }

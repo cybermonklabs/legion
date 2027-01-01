@@ -7,11 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
 
@@ -28,40 +26,6 @@ func apiServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)
 	}))
 	t.Cleanup(server.Close)
 	return &podperson.APIServer{URL: server.URL, HTTP: server.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerBearer})}
-}
-
-type slowTokens struct {
-	oauth2.TokenSource
-	takes time.Duration
-}
-
-func (s slowTokens) Token() (*oauth2.Token, error) {
-	time.Sleep(s.takes)
-	return s.TokenSource.Token()
-}
-
-func TestTheTimeOfEachCallCountsForItsRequest(t *testing.T) {
-	t.Parallel()
-	const eachPart = 20 * time.Millisecond
-	server := apiServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(eachPart)
-		http.Error(w, "no answer", http.StatusServiceUnavailable)
-	})
-	server.Source = slowTokens{server.Source, eachPart}
-	var counted, took time.Duration
-	answer.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		began := time.Now()
-		for range 2 {
-			if _, err := server.ReviewToken(r.Context(), adaToken, nil); !errors.Is(err, podperson.ErrClusterUnavailable) {
-				t.Errorf("ReviewToken = %v, want %v", err, podperson.ErrClusterUnavailable)
-			}
-		}
-		took = time.Since(began)
-		counted = answer.FromContext(r.Context()).PodClusterTime()
-	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
-	if counted < 4*eachPart || counted > took {
-		t.Errorf("two calls of %s each count %s for their request, want at least %s and no more than the %s that they took", 2*eachPart, counted, 4*eachPart, took)
-	}
 }
 
 func TestReviewTokenCreatesATokenReview(t *testing.T) {

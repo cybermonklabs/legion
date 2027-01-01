@@ -57,8 +57,7 @@ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { useWriteSelection } from "../writes/useWrites";
-import { pressStillReaders } from "../writes/write-store";
+import { pressStillReaders, useWriteSelection } from "../writes/write-store";
 import { notConfirmedText, stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,

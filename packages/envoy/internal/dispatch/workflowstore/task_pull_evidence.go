@@ -51,7 +51,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			subject.Repository = attempt.Definition.Repository
 			addSubject(subject, false)
 		}
-		if slot != nil && !slot.Cancelled && w.TaskForAttempt(attempt).ProducesWork() {
+		if slot != nil && !slot.Cancelled && PlanTask(attempt.Definition).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				subject := *pull
 				state := w.byAttempt[attempt.ID]

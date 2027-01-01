@@ -169,11 +169,11 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return unknown()
 	case err != nil && !errors.Is(err, nats.ErrKeyNotFound):
 		return "", nil, err
-	case target.namesProjects() && !target.holdsProject(request.Project):
+	case target.hasEntry && !target.holdsProject(request.Project):
 		return answered(listenerwire.DispatchOutcomeOutsideProjects, listenerwire.SendsResolveAnswer{})
 	}
 	var read legionEntryRead
-	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, connectedOnly: request.ConnectedOnly, read: &read}
+	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, read: &read}
 	if request.Project == nil && request.Handoff && !request.ConnectedOnly {
 		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
 	}
@@ -182,8 +182,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return "", nil, d.refusedSend(err)
 	}
 	if decision.wakeOwed {
-		woken, agent := target.away.woken(request.SessionID, read)
-		reportAgentWake(d, logger, woken, bus.MsgIDKey(request.Envelope), agent)
+		reportAgentWake(d, logger, request.SessionID, bus.MsgIDKey(request.Envelope), read)
 	}
 	switch decision.outcome {
 	case "":
@@ -234,17 +233,11 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	case errors.Is(err, bus.ErrRefused):
 	case err != nil && !errors.Is(err, nats.ErrKeyNotFound):
 		return "", nil, err
-	case target.namesProjects() && !target.holdsProject(request.Project):
+	case target.hasEntry && !target.holdsProject(request.Project):
 		answer.Outcome = listenerwire.DispatchOutcomeOutsideProjects
 		return answer.Outcome, answer, nil
 	case target.hasEntry:
 		resolved.State = string(target.state)
-	case target.onNewPath():
-		if resolved.State = sessionStateStopped; target.away.runs {
-			resolved.State = string(target.state)
-		}
-		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
-		resolved.LastSeen, resolved.FromRecord = recordedLastSeen(target.entry, target.known), !target.away.runs
 	case target.recorded:
 		heard, probeErr := d.probeOf(request.SessionID)(readCtx)
 		verdict := judgeSession(sessionReading{heard: heard})
@@ -254,8 +247,6 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 		resolved.State = verdict.viewState()
 		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
 		resolved.LastSeen, resolved.FromRecord = recordedLastSeen(target.entry, target.known), true
-	case target.away.path == pathNotKnown:
-		return "", nil, target.away.err
 	default:
 		if target.entry.UpdatedAt != 0 {
 			resolved.State = listenerwire.ResolvedGone

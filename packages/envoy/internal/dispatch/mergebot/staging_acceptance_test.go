@@ -5,18 +5,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestStagingCandidatesRequireOwnerAcceptance(t *testing.T) {
 	t.Parallel()
-	detail := "Private issue merge evidence"
-	binding := workflowstore.NewMissingBinding("")
-	binding.Detail = detail
-	independent := workflowstore.NewMissingIndependentPass("work", "work", "work", readyPull(1, 1).Head, "")
-	independent.Detail = detail
-	failed := acceptedIssueResults(independent.FailingName())
-	failed.MissingEvidence = []workflowstore.MissingEvidence{independent}
 	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
 		for _, row := range []struct {
 			name    string
@@ -25,11 +17,10 @@ func TestStagingCandidatesRequireOwnerAcceptance(t *testing.T) {
 			fact    string
 		}{
 			{"claim_without_acceptance_evidence", mergebot.IssueResults{Read: true}, mergebot.LeftOutIssueAcceptanceNotPassed, ""},
-			{"required_without_pass", mergebot.IssueResults{Read: true, AcceptanceRequired: true,
-				MissingEvidence: []workflowstore.MissingEvidence{binding}}, mergebot.LeftOutIssueAcceptanceNotPassed, ""},
+			{"required_without_pass", mergebot.IssueResults{Read: true, AcceptanceRequired: true}, mergebot.LeftOutIssueAcceptanceNotPassed, ""},
 			{"required_passed", mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true}, "", ""},
 			{"unread", mergebot.IssueResults{AcceptanceRequired: true, AcceptancePassed: true}, mergebot.LeftOutFactNotRead, mergebot.LeftOutFactIssueResults},
-			{"before_merge_failed", failed, mergebot.LeftOutIssueResultsNotPassed, ""},
+			{"before_merge_failed", acceptedIssueResults("check"), mergebot.LeftOutIssueResultsNotPassed, ""},
 		} {
 			t.Run(mode+"/"+row.name, func(t *testing.T) {
 				pr := readyPull(1, 1)

@@ -1,4 +1,4 @@
-import type { MyAnswerRow, MyReplyRow } from "@legion/contracts";
+import type { MyAnswerRow, MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxAnsweredBy } from "../refs/routes";
 import { DONE_WORDS } from "./done-words";

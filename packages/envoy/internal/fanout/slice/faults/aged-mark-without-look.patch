@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -356,7 +356,8 @@
+@@ -350,7 +350,8 @@
  		defer c.workers.Done()
  		ctx, cancel := context.WithTimeout(c.ctx, lookTimeout)
  		defer cancel()

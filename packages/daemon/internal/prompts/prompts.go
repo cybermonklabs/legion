@@ -219,7 +219,6 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 			every = append(every, controllerParts(headless), controllerReplacedParts(headless))
 		}
 	}
-	every = append(every, checkerParts())
 	for _, parts := range every {
 		if err := syncPrompt(c.composedPath(parts), joinParts(parts, source)); err != nil {
 			return err
@@ -347,15 +346,6 @@ func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 		return c.composed(architectReplacedParts()), nil
 	}
 	return c.composed(replacedParts()), nil
-}
-
-// ComposeChecker gives a built-in producer the role text for an attestation task.
-func (c *Composer) ComposeChecker() Parts {
-	return c.composed(checkerParts())
-}
-
-func checkerParts() []string {
-	return append([]string{"checker.md"}, issueParts...)
 }
 
 func composeParts(role claim.Role, isRoot bool) []string {

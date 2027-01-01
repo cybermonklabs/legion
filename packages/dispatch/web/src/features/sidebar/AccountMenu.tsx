@@ -102,6 +102,7 @@ export function AccountMenu({
   refusal: string | undefined;
 }) {
   const identity = useId();
+  const area = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [account, setAccount] = useState(CLOSED);
   const handOn = useFocusHandOff(() => trigger.current);
@@ -129,7 +130,7 @@ export function AccountMenu({
   }
 
   return (
-    <div>
+    <div ref={area}>
       <div
         className={`flex flex-wrap items-center justify-between gap-y-2 ${compact ? "" : "pr-8"}`}
       >
@@ -148,6 +149,7 @@ export function AccountMenu({
           />
         ) : account.kind === "menu" ? (
           <account.Actions
+            container={compact ? area : undefined}
             identity={identity}
             login={login}
             onClose={onClose}

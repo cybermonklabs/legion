@@ -334,7 +334,9 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	}
 	r.Pool, r.Limits = pool, ratelimit.New(pool)
 	r.GitHub = s.h.github.clientAt(s.gitHubAt, r.Limits, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
-	s.h.mintToken(r)
+	if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
+		t.Fatalf("mint the installation token and cache its status permission: %v", err)
+	}
 	s.pass()
 	if len(s.answers.listings) != 1 {
 		t.Fatalf("the warm pass listed the read requests %d times, want one empty snapshot", len(s.answers.listings))

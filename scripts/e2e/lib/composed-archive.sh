@@ -33,7 +33,7 @@ jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
       daemon_client:"PlanDocument of previous_source packages/daemon/internal/dispatch, unchanged",
       daemon_client_overlay:$reader_overlay, daemon_client_overlay_sha256:$reader_overlay_sha,
       daemon_client_build:"go -C PREVIOUS/packages/daemon test -c -tags e2e ./internal/dispatch",
-      server:"production_source Dispatch; previous_source Dispatch also creates the database, and the last release that holds the covered migrations migrates it before production_source opens it"}
+      server:"production_source Dispatch; previous_source Dispatch also creates and migrates the database before production_source migrates it forward"}
       else null end),
     cases:(if $writer == "" then $cases else "" end), forms:$forms, capture_writer:$writer,
     command:(if $writer == "" then "bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR"

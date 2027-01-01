@@ -167,83 +167,49 @@ func TestTheIndexRetirementTriesNothingUntilTheProcessServes(t *testing.T) {
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
-func TestTheRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T) {
-	type try struct {
-		dropped []string
-		err     error
-		level   slog.Level
-		quiet   bool
-		line    string
+func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	answers := []error{
+		fmt.Errorf("%w: a lock wait timed out", store.ErrIndexRetirementDeferred),
+		errors.New("the catalog could not be read"),
+		nil,
 	}
-	for _, tc := range []struct {
-		name  string
-		run   func(context.Context, clock.Clock, func(context.Context) ([]string, error), time.Duration, <-chan struct{})
-		tries []try
-	}{
-		{name: "the indexes", run: runIndexRetirementOn, tries: []try{
-			{err: fmt.Errorf("%w: a lock wait timed out", store.ErrIndexRetirementDeferred), level: slog.LevelWarn},
-			{err: errors.New("the catalog could not be read"), level: slog.LevelError},
-		}},
-		{name: "the older search upkeep", run: runUpkeepRetirementOn, tries: []try{
-			{err: store.ErrSearchUpkeepNotActivated, level: slog.LevelInfo, quiet: true},
-			{err: fmt.Errorf("%w (issue OWED-1 among it)", store.ErrOlderUpkeepOwed), level: slog.LevelError},
-			{err: store.ErrIndexRetirementHeld, level: slog.LevelInfo, quiet: true},
-			{err: fmt.Errorf("%w: a lock wait timed out", store.ErrIndexRetirementDeferred), level: slog.LevelWarn},
-			{dropped: []string{"public.embeddings_pending"}, err: fmt.Errorf("%w: a lock wait timed out", store.ErrUpkeepRetirementDeferred), level: slog.LevelWarn, line: upkeepRetirementDeferredLine},
-			{err: fmt.Errorf("%w: %w: public.by_hand", store.ErrUpkeepRetirementDeferred, store.ErrUpkeepColumnIndexed), level: slog.LevelWarn, line: upkeepRetirementIndexedLine},
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			records := &logtest.Recorder{}
-			logtest.SetDefault(t, records)
-			tried := 0
-			retire := func(context.Context) ([]string, error) {
-				tried++
-				if tried > len(tc.tries) {
-					return nil, nil
-				}
-				return tc.tries[tried-1].dropped, tc.tries[tried-1].err
-			}
-			fake := clocktest.New(time.Now())
-			const retry = time.Minute
-			serving := make(chan struct{})
-			close(serving)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				tc.run(context.Background(), fake, retire, retry, serving)
-			}()
-			for i, want := range tc.tries {
-				fake.AwaitArmed(t, fmt.Sprintf("the retirement's wait after its try %d", i+1), 1)
-				logged := records.Records()
-				if len(logged) != i+1 {
-					t.Fatalf("after try %d the task logged %d records; want %d", i+1, len(logged), i+1)
-				}
-				record := logged[i]
-				var wantError any = want.err
-				if want.quiet {
-					wantError = nil
-				}
-				gotError, gotRetry := logField(record, "error"), logField(record, "retry")
-				if record.Level != want.level || gotError != wantError || gotRetry != retry.String() {
-					t.Fatalf("after try %d the task logged level %s, error %v and retry %v; want level %s, error %v and retry %s", i+1, record.Level, gotError, gotRetry, want.level, wantError, retry)
-				}
-				if want.line != "" && record.Message != want.line {
-					t.Fatalf("after try %d the task logged %q; want %q", i+1, record.Message, want.line)
-				}
-				if dropped, _ := logField(record, "dropped").([]string); !slices.Equal(dropped, want.dropped) {
-					t.Fatalf("after try %d the task named %q dropped; want %q", i+1, dropped, want.dropped)
-				}
-				fake.Advance(retry)
-			}
-			testwait.Receive(t, "the retirement to end at the try that answers", done)
-			if tried != len(tc.tries)+1 {
-				t.Fatalf("the task tried %d times; want %d", tried, len(tc.tries)+1)
-			}
-			if count := len(records.Records()); count != len(tc.tries) {
-				t.Fatalf("the task logged %d records; want only its %d unfinished tries", count, len(tc.tries))
-			}
-		})
+	tries := 0
+	retire := func(context.Context) ([]string, error) {
+		err := answers[tries]
+		tries++
+		return nil, err
+	}
+	fake := clocktest.New(time.Now())
+	const retry = time.Minute
+	serving := make(chan struct{})
+	close(serving)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runIndexRetirementOn(context.Background(), fake, retire, retry, serving)
+	}()
+	for i, level := range []slog.Level{slog.LevelWarn, slog.LevelError} {
+		try := i + 1
+		fake.AwaitArmed(t, fmt.Sprintf("the retirement's wait after its try %d", try), 1)
+		logged := records.Records()
+		if len(logged) != try {
+			t.Fatalf("after try %d the task logged %d records; want %d", try, len(logged), try)
+		}
+		record := logged[i]
+		gotError, gotRetry := logField(record, "error"), logField(record, "retry")
+		if record.Level != level || gotError != answers[i] || gotRetry != retry.String() {
+			t.Fatalf("after try %d the task logged level %s, error %v and retry %v; want level %s, error %v and retry %s", try, record.Level, gotError, gotRetry, level, answers[i], retry)
+		}
+		fake.Advance(retry)
+	}
+	testwait.Receive(t, "the retirement to end at the try that answers", done)
+	if tries != len(answers) {
+		t.Fatalf("the task tried %d times; want %d", tries, len(answers))
+	}
+	if count := len(records.Records()); count != len(answers)-1 {
+		t.Fatalf("the task logged %d records; want only the two failed attempts", count)
 	}
 }
 

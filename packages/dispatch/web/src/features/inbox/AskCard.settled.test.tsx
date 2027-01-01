@@ -1,9 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { Artifact, Ask, AskRead, Comment } from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
+import type { Artifact, Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";

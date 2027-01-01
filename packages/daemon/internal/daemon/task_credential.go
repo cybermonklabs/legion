@@ -52,7 +52,7 @@ func (w *workflowRuntime) outsideTaskLease(ctx context.Context, loc runtime.Loca
 	if err != nil {
 		return nil, err
 	}
-	lease, err := originalTaskLease(snapshot, *original, worker.Issue, w.dispatchProject, worker.Role, worker.SessionRun.RoleType)
+	lease, err := originalTaskLease(snapshot, *original, worker.Issue, w.dispatchProject, worker.Role)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func (w *workflowRuntime) outsideTaskLease(ctx context.Context, loc runtime.Loca
 	return lease, nil
 }
 
-func originalTaskLease(snapshot dispatch.WorkflowSnapshot, saved store.SavedTaskLaunch, teamIssue, project string, role claim.Role, sessionRoleType string) (*appauth.OutsideTaskLease, error) {
+func originalTaskLease(snapshot dispatch.WorkflowSnapshot, saved store.SavedTaskLaunch, teamIssue, project string, role claim.Role) (*appauth.OutsideTaskLease, error) {
 	refused := func() (*appauth.OutsideTaskLease, error) {
 		return nil, fmt.Errorf("the original task %s has no single current credential authority for launch %d: %w", saved.Task, saved.Launch, store.ErrTaskCustodyChanged)
 	}
@@ -109,9 +109,6 @@ func originalTaskLease(snapshot dispatch.WorkflowSnapshot, saved store.SavedTask
 	planned := appauth.Planned{}
 	if !stepplan.IsLegionName(string(role)) {
 		kind := launch.RoleType
-		if kind == string(stepplan.TypeReview) && sessionRoleType != "" && taskBindingRoleType(attempt.Definition, sessionRoleType) == kind {
-			kind = sessionRoleType
-		}
 		if kind == "" && attempt.Definition.RolePrompt != nil {
 			kind = attempt.Definition.Type
 		}

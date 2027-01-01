@@ -3,7 +3,21 @@ package core
 import (
 	"log/slog"
 	"net/http"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
+
+func LineFeedsOf(text *string) *string {
+	if text == nil {
+		return nil
+	}
+	if lined := lineending.ToLF(*text); lined != *text {
+		return &lined
+	}
+	return text
+}
 
 func (served *Mount) WarnOfALoneCR(r *http.Request, field string) {
 	if served.LoneCRs.Callers == nil {
@@ -17,4 +31,9 @@ func (served *Mount) WarnOfALoneCR(r *http.Request, field string) {
 		slog.Warn("dispatch: a write's identifier holds a lone carriage return (a CR that no line feed follows); a later release refuses it, so remove the lone CR",
 			"route", route, "field", field)
 	}
+}
+
+type LoneCRWarner struct {
+	Callers *auth.CallerLog `json:"-" dispatch:"private"`
+	Clock   clock.Clock     `json:"-" dispatch:"private"`
 }

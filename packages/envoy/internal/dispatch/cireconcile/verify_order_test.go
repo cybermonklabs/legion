@@ -380,7 +380,6 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 		r.VerifyLeases = lease
 		r.passClock, r.now, r.VerifyPace = paced, paced.Now, VerifyRequestPace
 		r.GitHub = h.github.clientAt("https://github.test", r.Limits, githubapp.WithHTTPClient(&http.Client{Transport: calls}))
-		h.mintToken(r)
 		setBeforeAnswerWait(t, r, paced.answersWait)
 		setAfterTakenUp(t, r, paced.takenUp)
 	}

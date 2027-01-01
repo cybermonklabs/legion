@@ -86,7 +86,7 @@ func NewWalker(stores Stores) *Walker { return &Walker{stores: stores} }
 // there, which compares it with the one before it. A name without any entry is left out, and the names whose
 // entry cannot be found come as an *UnreadError beside the others' entries.
 func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
-	leads, err := w.stores.Leads(ctx, session)
+	names, err := w.stores.Leads(ctx, session)
 	if err != nil {
 		return nil, err
 	}
@@ -96,19 +96,7 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 	}
 	var entries []route.ListEntry
 	unread := &UnreadError{Session: session, Names: make(map[string]error)}
-	ahead := []string{session}
-	for i := 0; i < len(ahead)+len(leads); i++ {
-		var name string
-		if i < len(ahead) {
-			name = ahead[i]
-		} else if name = leads[i-len(ahead)]; slices.Contains(ahead, name) {
-			continue
-		}
-		follow := func(entry route.ListEntry) {
-			if i < len(ahead) && entry.Kind == route.EntryHandover && !slices.Contains(ahead, entry.Successor) {
-				ahead = append(ahead, entry.Successor)
-			}
-		}
+	for _, name := range append([]string{session}, names...) {
 		v := &walk{stores: w.stores, ancestry: ancestry, name: name, at: mark.LogSeq, logID: mark.LogID}
 		if name == session && len(mark.List) > 0 && mark.ListLogSeq != mark.LogSeq && mark.ListCountFrom <= mark.LogSeq && v.applies(mark.ListLogID, mark.ListLogSeq) {
 			entry, err := w.stores.Marked(session, mark)
@@ -117,7 +105,6 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			}
 			entry.FirstSeq, entry.Seq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom
 			entries = append(entries, entry)
-			follow(entry)
 			continue
 		}
 		entry, err := v.find(ctx)
@@ -131,7 +118,6 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			return nil, err
 		case entry != nil:
 			entries = append(entries, *entry)
-			follow(*entry)
 		}
 	}
 	if len(unread.Names) > 0 {

@@ -1,8 +1,8 @@
 import { type MouseEvent, useCallback, useContext } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { dispatchOrigins } from "../../api/origins";
-import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
 import { downloadsFile } from "./file-address";
+import { isPlainClick, opensInThisTab } from "./picture-lightbox";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "./WorkspaceLink";
 
 const SERVER_ROOT = /^\/(?:api|v1|auth|ws|healthz|assets)(?:\/|$)/u;

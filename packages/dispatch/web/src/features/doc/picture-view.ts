@@ -8,10 +8,9 @@ import {
 } from "@legion/proof-editor";
 
 import { artifactVersionPath } from "../../api/client";
-import { isPlainClick } from "../../lib/plain-click";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { withDrawnAddress } from "../refs/file-address";
-import { openPictureLightbox, type PictureLightbox } from "../refs/PictureViewer";
+import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -88,7 +87,7 @@ export function pictureView(
   const linked = pictureLinkAnchor(node, document);
   linked?.append(wrapper);
   let link: HTMLAnchorElement | undefined;
-  let lightbox: PictureLightbox | undefined;
+  let lightbox: HTMLDialogElement | undefined;
   let shown: string | undefined;
   const showLink = () => {
     shown = undefined;

@@ -409,7 +409,7 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
 	stop()
 	if errors.Is(err, legionkit.ErrReportMissing) {
-		err = missingReport(ctx, writer, project, legionkit.ErrReportMissing)
+		err = missingReport(ctx, writer, project)
 	}
 	if err != nil {
 		return err
@@ -423,9 +423,9 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	return nil
 }
 
-func missingReport(ctx context.Context, writer core.IssueWriter, project string, missing error) error {
+func missingReport(ctx context.Context, writer core.IssueWriter, project string) error {
 	if core.ProjectSeen(ctx)(project) || writer.ProvesProjectDaemon(project) {
-		return missing
+		return legionkit.ErrReportMissing
 	}
 	return core.ErrReportSession
 }
@@ -631,7 +631,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
-	needsPullIdentity := taskReport != nil && taskReport.task.ProducesWork()
+	needsPullIdentity := taskReport != nil && workflowstore.PlanTask(taskReport.attempt.Definition).ProducesWork()
 	identity, err := write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity, renamedResult)
 	if err != nil {
 		return write.keepRefusal(launch.Number, err)
@@ -670,7 +670,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 		joinOwed := taskReport.Decision == report.TaskPass && legionkit.HasJoinedMerge(taskReport.workflow)
 		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
-			taskReport.workflow.TaskForAttempt(taskReport.attempt).ReviewsWork()
+			workflowstore.PlanTask(taskReport.attempt.Definition).ReviewsWork()
 		if joinOwed || reviewOwed {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
 				return nil, err
@@ -709,7 +709,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 }
 
 func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, author model.Actor, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
-	if task.Decision != report.TaskWaiting || !task.workflow.TaskForAttempt(task.attempt).Testing() ||
+	if task.Decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
 		workflowstore.TestedHead(placement, receipt.Commit) != "" {
 		return nil, nil
 	}

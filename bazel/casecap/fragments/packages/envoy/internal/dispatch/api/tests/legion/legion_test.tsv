@@ -9,6 +9,7 @@
 ["TestALegionCardSaysWhyItWaits"]	300
 ["TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors"]	300
 ["TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn"]	300
+["TestAPrivateProjectsDaemonOpensItsOutageByItsList"]	300
 ["TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead"]	300
 ["TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion"]	300
 ["TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead"]	300
@@ -79,3 +80,7 @@
 ["TestTheStatesReadIsTheSameBytesAcrossAHeartbeat"]	300
 ["TestTheStatesReadOrdersBySessionID"]	300
 ["TestTheStatesReadRefusesABadQuery"]	300
+["TestTheTaskProgressWorkerHooksAreMountedOnlyUnderTestHooks"]	300
+["TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone"]	300
+["TestWorkflowChangesAnswersEachWriteOnce"]	300
+["TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay"]	300

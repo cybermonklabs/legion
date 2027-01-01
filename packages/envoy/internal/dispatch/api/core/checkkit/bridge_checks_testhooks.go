@@ -220,9 +220,11 @@ func ReadCheckAtHeadForTest(ctx context.Context, s *core.Server, issue, head str
 	reader := NewComparisonReader(s, head, false, map[string]core.RepositoryAnswer{})
 	reader.gateHeads = claims
 	reader.Learn(ctx, checks)
-	if err := reader.PrepareAnswers(ctx, issue, checks, gate); err != nil {
+	answers, err := Of(s).DeriveCIResults(ctx, reader, issue, checks, gate)
+	if err != nil {
 		return checks[0], 0, err
 	}
-	_, err := reader.Answer(ctx, &checks[0])
-	return checks[0], len(reader.HeadCI[check.BlockID]), err
+	reader.HeadCI = answers
+	_, err = reader.Answer(ctx, &checks[0])
+	return checks[0], len(answers[check.BlockID]), err
 }

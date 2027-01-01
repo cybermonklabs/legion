@@ -11,7 +11,7 @@ import type { Issue, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { leftOpenBy, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { useIssueAssignee } from "./useIssueAssignee";
 
 beforeAll(async () => {

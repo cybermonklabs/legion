@@ -91,17 +91,18 @@ export function resultChildren(
   return view?.kind === "subagent" ? view : undefined;
 }
 
-export function toolCallIds(content: unknown): string[] {
-  if (!Array.isArray(content)) return [];
-  return content.flatMap((part: unknown) =>
-    typeof part === "object" &&
-    part !== null &&
-    "type" in part &&
-    part.type === "toolCall" &&
-    "id" in part &&
-    typeof part.id === "string"
-      ? [part.id]
-      : []
+export function callsTool(content: unknown, toolCallId: string): boolean {
+  return (
+    Array.isArray(content) &&
+    content.some(
+      (part: unknown) =>
+        typeof part === "object" &&
+        part !== null &&
+        "type" in part &&
+        part.type === "toolCall" &&
+        "id" in part &&
+        part.id === toolCallId
+    )
   );
 }
 
@@ -142,8 +143,7 @@ function describedOnce(
 export function describedCall(
   tools: AgentStreamToolFrames | undefined,
   stored: object,
-  call: AgentStreamToolCall,
-  turnEnded = false
+  call: AgentStreamToolCall
 ): AgentStreamToolCallFields {
   const describer = tools?.describer;
   if (tools === undefined || describer === undefined) return {};
@@ -155,13 +155,9 @@ export function describedCall(
     given = undefined;
   }
   const startedAt = readAgentStreamToolTime(given) ?? tools.started.get(call.id);
-  const open =
+  const status =
     described.status ??
     (tools.started.has(call.id) && !tools.ended.has(call.id) ? "in_progress" : undefined);
-  const status =
-    turnEnded && (open === undefined || open === "pending" || open === "in_progress")
-      ? "incomplete"
-      : open;
   const { kind, view } = described;
   return {
     ...(kind !== undefined && { kind }),

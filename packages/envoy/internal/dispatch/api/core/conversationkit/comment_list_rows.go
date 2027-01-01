@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -62,7 +61,7 @@ var commentListStorageSQL = store.StorageIdentity{
 }.SQL()
 
 func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner core.Owner, filter, name string, trees bool, basis CommentListBasis) (*core.CommentList, error) {
-	key := core.CommentListKey{Owner: name, Document: owner.ArtifactID != nil, Filter: filter, Trees: trees, Sight: basis.Sight, Schema: pmdoc.ServedSchema()}
+	key := core.CommentListKey{Owner: name, Document: owner.ArtifactID != nil, Filter: filter, Trees: trees, Sight: basis.Sight}
 	var answer *core.CommentList
 	var err error
 	if kept := s.CommentLists.Get(key); kept != nil && kept.CreatedAt.Equal(basis.CreatedAt) &&

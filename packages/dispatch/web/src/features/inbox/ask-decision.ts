@@ -1,4 +1,4 @@
-import type { Ask, AskBlockArtifact } from "@legion/contracts";
+import type { Ask, AskBlockArtifact } from "../../api/types";
 
 export type BlockAsk = Pick<Ask, "block_id" | "block_artifact">;
 

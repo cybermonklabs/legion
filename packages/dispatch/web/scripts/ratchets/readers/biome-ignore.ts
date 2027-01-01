@@ -2,13 +2,8 @@
 // in the tracked files of packages/dispatch and packages/proof-editor that Biome reads: scripts,
 // and the JSON, CSS, GraphQL, HTML, Vue, Svelte and Astro files. Each rule a directive names is
 // one entry keyed by the file, the rule and the reason, so a directive moved to another file is a
-// new entry, unless its old file is gone (../ratchets.ts). lint/correctness/useExhaustiveDependencies
-// is INFRA-7736's; any other rule has no owner. A tree that holds neither package gives null.
-//
-// The reader leaves out lint/plugin and each lint/plugin/<name> of a plain biome-ignore: the plugins
-// are those of biome.design.jsonc, whose check refuses each new finding itself and takes a directive
-// with a reason in place of the finding. It counts them in biome-ignore-all and biome-ignore-start,
-// which also hide each later finding.
+// new entry. lint/correctness/useExhaustiveDependencies is INFRA-7736's; any other rule has no
+// owner. A tree that holds neither package gives null.
 //
 // The reader refuses a directive whose rule part holds `(` and names the file, the line and the
 // directive: Biome 2.5 reads a rule after a parenthesized part that holds a `:`, so the reader
@@ -60,7 +55,6 @@ const ATTRIBUTE =
   /([^\t\n\f\r "'<>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r "'=<>`]+)))?/gu;
 const JAVASCRIPT_TYPE = /^(?:module|text\/javascript|application\/(?:java|ecma)script)$/i;
 const EXHAUSTIVE_DEPS = "lint/correctness/useExhaustiveDependencies";
-const PLUGIN_RULE = /^lint\/plugin(?:\/|$)/u;
 const COMMENT_DIRECTIVE = /^[^\S\r\n]*\*?[^\S\r\n]*(biome-ignore(?:-all|-start)?)[^\S\r\n]+/gmu;
 
 function addDirective(
@@ -88,12 +82,10 @@ function addDirective(
     .trim()
     .replace(/\s+/gu, " ");
   for (const rule of rules.split(/\s+/u)) {
-    if (directive === "biome-ignore" && PLUGIN_RULE.test(rule)) continue;
     records.push({
       rule,
       owner: rule === EXHAUSTIVE_DEPS ? "INFRA-7736" : null,
       key: JSON.stringify([path, rule, reason]),
-      place: { files: [path], rest: reason },
     });
   }
 }

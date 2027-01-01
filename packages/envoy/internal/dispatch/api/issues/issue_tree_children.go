@@ -26,22 +26,26 @@ func TreeProjectScope(r *http.Request) string {
 	return string(access.VisibilityArgument(viewer))
 }
 
+func visibleTreeIssue(alias string) string {
+	return refs.VisibleKind("issue", alias+".key", "$2") + " and " + access.ProjectClause(alias+".project_key", "$3")
+}
+
 var treeIssueBranchCount = `with recursive ancestors as (
-	select i.key,i.parent_key from issues i where i.key=$1 and ` + issuetree.VisibleIssue("i", "$2", "$3") + `
+	select i.key,i.parent_key from issues i where i.key=$1 and ` + visibleTreeIssue("i") + `
 	union
-	select i.key,i.parent_key from issues i join ancestors a on a.parent_key=i.key where a.key<>$4 and ` + issuetree.VisibleIssue("i", "$2", "$3") + `
+	select i.key,i.parent_key from issues i join ancestors a on a.parent_key=i.key where a.key<>$4 and ` + visibleTreeIssue("i") + `
 )
-select exists(select from ancestors where key=$4), (select count(*) from issues c where c.parent_key=$1 and c.key>$5 and ` + issuetree.VisibleIssue("c", "$2", "$3") + `)`
+select exists(select from ancestors where key=$4), (select count(*) from issues c where c.parent_key=$1 and c.key>$5 and ` + visibleTreeIssue("c") + `)`
 
 // Page candidates before computing their subtree rollups or looking up their links or blockers.
 var treeIssueChildrenStatement = issueChildrenSelect(
-	`(select c.key,c.status,c.updated_at from issues c where c.parent_key=$1 and c.key>$4 and `+issuetree.VisibleIssue("c", "$2", "$3")+` order by c.key limit 20) page`,
-	`subtree s join issues i on i.parent_key=s.key and `+issuetree.VisibleIssue("i", "$2", "$3"),
+	`(select c.key,c.status,c.updated_at from issues c where c.parent_key=$1 and c.key>$4 and `+visibleTreeIssue("c")+` order by c.key limit 20) page`,
+	`subtree s join issues i on i.parent_key=s.key and `+visibleTreeIssue("i"),
 	`issues i join rollup r on r.root=i.key`, "")
 
-var treeIssueVisibleBlockers = `select i.key from issues i where i.key=any($1) and ` + issuetree.VisibleIssue("i", "$2", "$3")
+var treeIssueVisibleBlockers = `select i.key from issues i where i.key=any($1) and ` + visibleTreeIssue("i")
 
-var treeIssueChildCounts = `select c.parent_key,count(*) from issues c where c.parent_key=any($1) and ` + issuetree.VisibleIssue("c", "$2", "$3") + ` group by c.parent_key`
+var treeIssueChildCounts = `select c.parent_key,count(*) from issues c where c.parent_key=any($1) and ` + visibleTreeIssue("c") + ` group by c.parent_key`
 
 func visibleTreeBlockers(ctx context.Context, q core.Queryer, blockers []string, reader any, project []byte) (map[string]bool, error) {
 	visible := make(map[string]bool)

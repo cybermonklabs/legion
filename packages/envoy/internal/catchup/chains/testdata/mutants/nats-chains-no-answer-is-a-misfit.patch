@@ -10,5 +10,5 @@
 -	case why != "":
 +	case why == ForTime:
  		return Run{Stop: Waits, Why: why, At: at}
- 	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < RowWithin:
+ 	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < rowWithin:
  		return Run{Stop: Waits, Why: ForRow, At: listed[c.fit]}

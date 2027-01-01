@@ -134,7 +134,7 @@ class ListDriver implements Driver {
       pages: this.#pages(),
       read: {
         errorUpdateCount: state?.errorUpdateCount ?? 0,
-        fetchStatus: state?.fetchStatus ?? "idle",
+        isFetching: state?.fetchStatus === "fetching",
         isPending: state === undefined || state.status === "pending",
       },
       state: list.state(),

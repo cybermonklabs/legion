@@ -3,12 +3,12 @@
 # must fail: TestASessionHasOneListOfProjectsAtATime/a_program_that_asks_for_a_token_and_never_connects
 --- a/packages/envoy/cmd/cipherd/session_paths_boot.go
 +++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
-@@ -151,7 +151,7 @@
+@@ -124,7 +124,7 @@
  
  func (p sessionPaths) listDiffers(ctx context.Context, session string, list sessionlist.List) ([]string, error) {
- 	reading := p.reading(ctx, natscallout.ReadProjectList)
+ 	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
 -	differs, err := p.lists.Differs(ctx, session, list)
 +	_, differs, err := p.lists.Hold(ctx, session, list, 10*time.Minute)
- 	return differs, reading(err)
+ 	ended(natscallout.ReadOK, err)
+ 	return differs, err
  }
- 

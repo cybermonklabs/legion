@@ -1,7 +1,7 @@
 --- a/packages/envoy/cmd/listener/api.go
 +++ b/packages/envoy/cmd/listener/api.go
-@@ -790,7 +790,7 @@
- 			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
+@@ -847,7 +847,7 @@
+ 			target.judgeEntry(ctx, logger, probe)
  		}
  		if repeat == nil {
 -			if err := d.stampedTooLarge(item); err != nil {

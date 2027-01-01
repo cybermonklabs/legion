@@ -9,11 +9,6 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { RewriteBadge, RewriteBadgeSizes } from "./RewriteBadge";
 
-function expectTip(badge: HTMLElement, tip: string): void {
-  expect(within(badge).getByTitle(tip).textContent).toBe(badge.textContent);
-  expect(badge).toHaveAccessibleDescription(tip);
-}
-
 test("a rewrite that runs reads Rewriting…, which is no control", () => {
   const view = render(
     <RewriteBadge
@@ -55,10 +50,8 @@ test("a rewrite in place reads Rewritten, and the badge or w shows the original 
   );
   try {
     const badge = screen.getByRole("button", { name: "Rewritten" });
-    expect(badge, "a press whose words change says no pressed state").not.toHaveAttribute(
-      "aria-pressed"
-    );
-    expectTip(badge, "Show the original wording (w)");
+    expect(badge).toHaveAttribute("aria-pressed", "false");
+    expect(badge).toHaveAttribute("title", "Show the original wording (w)");
     await user.click(badge);
     expect(onToggle).toHaveBeenCalledTimes(1);
 
@@ -71,8 +64,8 @@ test("a rewrite in place reads Rewritten, and the badge or w shows the original 
       />
     );
     const original = screen.getByRole("button", { name: "Original" });
-    expect(original).not.toHaveAttribute("aria-pressed");
-    expectTip(original, "Show the rewrite (w)");
+    expect(original).toHaveAttribute("aria-pressed", "true");
+    expect(original).toHaveAttribute("title", "Show the rewrite (w)");
   } finally {
     view.unmount();
   }
@@ -83,7 +76,10 @@ test("a surface with no key for the original names none in the tooltip", () => {
     <RewriteBadge onToggle={() => {}} rewrite={{ state: "rewritten" }} showingOriginal={false} />
   );
   try {
-    expectTip(screen.getByRole("button", { name: "Rewritten" }), "Show the original wording");
+    expect(screen.getByRole("button", { name: "Rewritten" })).toHaveAttribute(
+      "title",
+      "Show the original wording"
+    );
   } finally {
     view.unmount();
   }
@@ -102,7 +98,7 @@ test("a rewrite that kept what its instructions asked to change names the rule i
   try {
     const badge = screen.getByRole("button", { name: "Rewritten" });
     expect(badge.textContent).toBe("Rewritten");
-    expectTip(badge, `${reason} Show the original wording (w)`);
+    expect(badge).toHaveAttribute("title", `${reason} Show the original wording (w)`);
     view.rerender(
       <RewriteBadge
         onToggle={() => {}}
@@ -111,7 +107,10 @@ test("a rewrite that kept what its instructions asked to change names the rule i
         toggleKey="w"
       />
     );
-    expectTip(screen.getByRole("button", { name: "Original" }), `${reason} Show the rewrite (w)`);
+    expect(screen.getByRole("button", { name: "Original" })).toHaveAttribute(
+      "title",
+      `${reason} Show the rewrite (w)`
+    );
   } finally {
     view.unmount();
   }
@@ -127,7 +126,7 @@ test("a rewrite that kept what its instructions asked to change names the rule i
   );
   try {
     const badge = screen.getByRole("button", { name: "Rewritten" });
-    expect(within(badge).queryByTitle(/./)).toBeNull();
+    expect(badge).not.toHaveAttribute("title");
     expect(badge).toHaveAccessibleDescription(`${reason} Show the original wording (w)`);
   } finally {
     page.unmount();
@@ -151,7 +150,7 @@ test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and t
     const badge = screen.getByRole("button", { name: "Rewrite failed" });
     expect(badge.textContent).toBe("Rewrite failed");
     expect(view.container.textContent).not.toContain(reason);
-    expectTip(badge, `${reason} Try again (r)`);
+    expect(badge).toHaveAttribute("title", `${reason} Try again (r)`);
     await user.click(badge);
     expect(onRetry).toHaveBeenCalledTimes(1);
   } finally {
@@ -174,7 +173,7 @@ test("a failed rewrite of the person's instructions offers them again to change 
   );
   try {
     const badge = screen.getByRole("button", { name: "Rewrite failed" });
-    expectTip(badge, `${reason} Change the instructions (Shift+R)`);
+    expect(badge).toHaveAttribute("title", `${reason} Change the instructions (Shift+R)`);
     await user.click(badge);
     expect(onRetry).toHaveBeenCalledTimes(1);
   } finally {
@@ -255,7 +254,7 @@ test("the badge's sizes beside the badge add no control, name, words, descriptio
     expect(view.container.textContent).toBe("Rewrite failed");
     const described = [...view.container.querySelectorAll("[id], [title], [aria-describedby]")];
     expect(described).toHaveLength(1);
-    expect(badge.contains(described[0] ?? null)).toBe(true);
+    expect(described[0]).toBe(badge);
     await user.tab();
     expect(document.activeElement).toBe(badge);
     await user.tab();
@@ -283,7 +282,7 @@ test("the framed badge of a failed rewrite holds its reason and its press in the
     const badge = screen.getByRole("button", { name: "Rewrite failed" });
     expect(badge).toHaveAttribute("aria-haspopup", "dialog");
     expect(badge).toHaveAttribute("aria-expanded", "false");
-    expectTip(badge, `${reason} Change the instructions (Shift+R)`);
+    expect(badge).toHaveAttribute("title", `${reason} Change the instructions (Shift+R)`);
     expect(document.body.textContent).not.toContain(reason);
 
     await user.click(badge);

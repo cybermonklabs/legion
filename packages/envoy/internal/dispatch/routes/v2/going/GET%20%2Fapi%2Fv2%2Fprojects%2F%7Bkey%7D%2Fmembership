@@ -1,1 +1,1 @@
-for programs: GET /api/internal/projects/{key}/membership
+for programs: GET /api/internal/access

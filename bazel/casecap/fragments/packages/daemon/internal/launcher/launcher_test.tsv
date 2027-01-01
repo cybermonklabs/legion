@@ -553,6 +553,7 @@
 ["TestTheWalksBudgetCutsTheListingOfItsTargets"]	300
 ["TestTheWalksBudgetCutsTheListingOfOneChildBetweenItsBatches"]	300
 ["TestTheWalksBudgetCutsTheListingOfTheVolumeRootBetweenItsBatches"]	300
+["TestTheWalksFirstTwoChildrenAreTheOnesTheReclaimableRootsLieUnder"]	300
 ["TestTheWriterTokenIsInNoEnvironmentAndNoFileOfItsGeneration"]	300
 ["TestThreeFaultsInARowEndThePodsTrimmerForTheLifeOfTheProcess"]	300
 ["TestThreeReadingPanicsInARowSwitchTheTrimmerOffApartFromTheSweepRow"]	300

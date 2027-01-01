@@ -82,13 +82,15 @@ GAZELLE_INPUTS = (
     )),
 )
 
-DEMOTION_EXCEPTIONS = {'//packages/dispatch:lint'}
+DEMOTION_EXCEPTIONS = {
+    f'//packages/envoy/internal/dispatch/api/tests/access:sight_walk_{part}_test' for part in range(1, 13)
+} | {'//packages/dispatch:lint'}
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
-SIGHT_WALK = DISPATCH_API + '/tests/sight'
+SIGHT_WALK = DISPATCH_API + '/tests/access'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')

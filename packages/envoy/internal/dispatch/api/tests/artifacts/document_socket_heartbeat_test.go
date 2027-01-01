@@ -157,7 +157,7 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testi
 // (WhileCallerResolves), on what that decision admitted, and its read of the room's project only
 // from the admission's hand-off (seenDocumentSocket), so an admission that takes longer than a
 // heartbeat, or than the project read's interval, is checked while it waits and decided, not cut
-// short. Here a broker token's upgrade waits in its read of what the caller may see
+// short. Here a broker token's upgrade waits in its sight gate's read of the caller's viewer
 // (VisibleProjectsSQL) behind a lock the row holds on the projects table, while the server's clock
 // moves a heartbeat at a time past roomReadInterval: each heartbeat finds the token live, and no
 // project read starts. Let go, the admission admits the socket, which syncs its document, and the
@@ -224,7 +224,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 		}
 	})
 	const projectRead = "%/* project access: VisibleProjectsSQL */%"
-	testwait.Until(t, "the upgrade's read of what its caller may see to wait on the projects lock", func() (int, bool) {
+	testwait.Until(t, "the upgrade's sight gate to wait on the projects lock", func() (int, bool) {
 		select {
 		case got := <-answered:
 			t.Fatalf("the upgrade answered (%v) before its admission waited on the lock, so this row proves nothing", got.err)

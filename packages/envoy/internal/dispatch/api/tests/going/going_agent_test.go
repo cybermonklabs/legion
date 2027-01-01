@@ -311,10 +311,6 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 			`{"text":"Open work:\n\n- Ask Ana first.\nThen wait.","note":"as\r\nsent\r"}`},
 		{"reply", `{"text":"` + read + ` was returned.\r\n` + unread + ` was not.\r"}`,
 			`{"text":"[` + read + `](dispatch://` + read + `) was returned.\n` + unread + ` was not.\n"}`},
-		{"reply", `{"text":"---\n` + read + ` and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`,
-			`{"text":"\n---\n[` + read + `](dispatch://` + read + `) and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`},
-		{"reply", `{"text":"\ufeff---\n` + read + ` and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`,
-			`{"text":"\ufeff\n---\n[` + read + `](dispatch://` + read + `) and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`},
 		{"reply", toolReply, toolReply},
 		{"text", otherFrame, otherFrame},
 	}

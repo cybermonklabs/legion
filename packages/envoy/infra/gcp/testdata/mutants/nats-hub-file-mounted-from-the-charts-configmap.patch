@@ -3,7 +3,7 @@
 # must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
 --- a/packages/envoy/infra/gcp/clusteredhub_file.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_file.go
-@@ -96,7 +96,7 @@
+@@ -89,7 +89,7 @@
  			"name": pulumi.String(hubfile.OwnVolume),
  			"projected": pulumi.Map{"sources": pulumi.Array{
  				pulumi.Map{"configMap": pulumi.Map{
@@ -11,4 +11,4 @@
 +					"name":  pulumi.String(hubfile.SharedConfigMapName(s.name)),
  					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubAuthConf), "path": pulumi.String(clusteredHubAuthConf)}},
  				}},
- 				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{
+ 				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{pulumi.Map{

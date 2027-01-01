@@ -61,7 +61,9 @@ func closeNATSOnExit(clk clock.Clock, clients ...natsExitClient) {
 	}
 }
 
-const documentShutdownTimeout = docs.ShutdownDrainBudget + docs.ShutdownReserve
+const documentShutdownTimeout = docs.ShutdownDrainBudget + documentShutdownReserve
+
+const documentShutdownReserve = 5 * time.Second
 
 const shutdownAfterDrain = documentShutdownTimeout + shutdownExitReserve
 
@@ -271,7 +273,6 @@ func shutdown(plan shutdownPlan, exitDeadline time.Time) {
 	progress.begin(requestsInFlight)
 	progress.reportPast(exitDeadline, plan.pool)
 	steps := slices.Concat(plan.background, []stopStep{{"parked document edits", plan.documents.WaitForParkedEdits}}, plan.intakes.handToShutdown())
-	plan.documents.EndWaitsForSpace()
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -303,7 +304,7 @@ func shutdown(plan shutdownPlan, exitDeadline time.Time) {
 		waitForOutbox(c, plan.outboxStopped, exitDeadline)
 		progress.wait("registry entry", plan.deregister)
 		progress.begin("close of the connection pools")
-		closePool(plan.pool, exitDeadline, plan.probes)
+		closePool(c, plan.pool, exitDeadline, plan.probes)
 	case exitDeadlinePassed:
 		progress.wait("registry entry", plan.deregister)
 	case databaseSilent:
@@ -451,8 +452,8 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-func closePool(pool *store.Pool, by time.Time, bounds silenceBounds) {
-	if now := bounds.clock.Now(); !now.Before(by) {
+func closePool(c clock.Clock, pool *store.Pool, by time.Time, bounds silenceBounds) {
+	if now := c.Now(); !now.Before(by) {
 		by = now.Add(poolClosePastExit)
 	}
 	closed := make(chan struct{})
@@ -460,7 +461,7 @@ func closePool(pool *store.Pool, by time.Time, bounds silenceBounds) {
 		defer close(closed)
 		pool.Close()
 	}()
-	exit, cancel := bounds.clock.WithDeadline(context.Background(), by)
+	exit, cancel := c.WithDeadline(context.Background(), by)
 	defer cancel()
 	allButHealth := func() bool { return closedButHealth(pool) }
 	silent := silence{bounds: bounds}

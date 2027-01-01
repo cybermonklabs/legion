@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -117,6 +117,7 @@
+@@ -113,6 +113,7 @@
  	notKnown := false
  	switch {
  	case errors.Is(err, nats.ErrKeyNotFound):

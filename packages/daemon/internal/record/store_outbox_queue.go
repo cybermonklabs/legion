@@ -61,17 +61,13 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 }
 
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, refusals, state_seq, state_at, state_tx, first_publish, task_check_failure`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, refusals, state_seq, state_at, state_tx, first_publish`
 
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
 	enqueueRefusedOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
-	enqueueTaskCheckFailureOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, task_check_failure)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
-	enqueueRefusedTaskCheckFailureOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, task_check_failure, refusals)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11)`
 	enqueueUnderOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals, id)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10, $11)
 		on conflict (id) do nothing`
@@ -95,12 +91,7 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	}
 	statement := enqueueOutboxSQL
 	args := []any{string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil}
-	switch {
-	case row.TaskCheckFailure != nil && row.Refusals != 0:
-		statement, args = enqueueRefusedTaskCheckFailureOutboxSQL, append(args, row.TaskCheckFailure, row.Refusals)
-	case row.TaskCheckFailure != nil:
-		statement, args = enqueueTaskCheckFailureOutboxSQL, append(args, row.TaskCheckFailure)
-	case row.Refusals != 0:
+	if row.Refusals != 0 {
 		statement, args = enqueueRefusedOutboxSQL, append(args, row.Refusals)
 	}
 	if row.Kind == OutboxKindGatewayClass {

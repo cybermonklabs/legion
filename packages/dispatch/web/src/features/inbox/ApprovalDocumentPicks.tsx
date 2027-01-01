@@ -1,6 +1,7 @@
-import type { AskApprovalDocument, Version } from "@legion/contracts";
 import { Tab, TabList, Tabs } from "@legion/design/ui";
 import type { ReactNode } from "react";
+
+import type { AskApprovalDocument, Version } from "../../api/types";
 import { StripMeasure } from "../../components/strip-measure";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";

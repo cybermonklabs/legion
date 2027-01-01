@@ -389,6 +389,8 @@ A rollback of Dispatch to a release without `ci_repair_outbox` runs the down fil
 What `20270101070000_ci_repair_looks`, `20261230052500_ci_repair_passes` and `20261230040353_ci_receipt_claim_lease` add can stay: the older release does not use the tables and columns, and the changed function `ci_evidence_repository_id` serves it as well.
 To take these three back as well, run the down file of `20270101070000` first, that of `20261230052500` right after that of `20261230123000`, and that of `20261230040353` last.
 
+The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/), which is not supported.
+
 ## Logs and metrics
 
 - `dispatch ci repair: owed objects`: for each installation's account with owed objects due in the pass, how many were `due`, how many it `read`, the `requests` that took, and how many are `left` for a later pass.

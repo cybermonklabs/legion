@@ -43,7 +43,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { DecisionCard, DecisionList } from "./DecisionCard";
 import { MarginProvider, useMargin } from "./margin-context";
 import { stubViewport } from "./margin-fixture";

@@ -415,27 +415,6 @@ for (const form of FORMS) {
     expect(document.activeElement?.getAttribute("href")).toBe(focused?.getAttribute("href") ?? "");
   });
 
-  test(`${form.name}: a change of the reader's access after a press's failure gives the focus back to its row`, async () => {
-    const user = userEvent.setup();
-    const reads = stubReads();
-    const list = openList(form, reads);
-    await waitFor(() => expect(control(form)).not.toBeNull());
-    await waitFor(() => expect(list.client.isFetching()).toBe(0));
-    const next = reads.hold(20);
-    await user.click(controlOf(form));
-    await act(async () => next.reject(new Error("the pages are down")));
-    await within(panel()).findByRole("button", { name: "Retry" });
-    const focused = cardAt(12)?.querySelector<HTMLElement>("a[href]");
-    act(() => focused?.focus());
-
-    act(() => refreshQueries(list.client, eventRefreshTargets(ACCESS_CHANGE, "alice")));
-    expect(rows()).toHaveLength(0);
-    await waitFor(() => expect(rows()).toHaveLength(20));
-    await waitFor(() => expect(list.client.isFetching()).toBe(0));
-    expect(cardAt(12)?.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement?.getAttribute("href")).toBe(focused?.getAttribute("href") ?? "");
-  });
-
   test(`${form.name}: a press that waits while the reader's access changes moves the focus to the first row it draws, and to no row before it`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();

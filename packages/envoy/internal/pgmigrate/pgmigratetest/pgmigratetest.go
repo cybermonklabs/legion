@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -114,11 +113,6 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 	for _, table := range outside {
 		known[table] = true
 	}
-	if newest, ok := pgmigrate.NewestBaseline(migrations); ok && len(pgmigrate.CoveredWithoutFile(migrations)) > 0 {
-		for _, match := range createTable.FindAllStringSubmatch(newest.SQL, -1) {
-			known[strings.ToLower(match[1])] = true
-		}
-	}
 	for _, migration := range migrations {
 		if migration.Baseline != nil {
 			continue
@@ -138,16 +132,6 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 	return nil
 }
 
-// Through selects the versions of migrations up to target, and with them the newest baseline where
-// migrations holds no file of what it covers: an empty database can start from nothing else.
-func Through(migrations []pgmigrate.Migration, target int) func(version int) bool {
-	start := target
-	if newest, ok := pgmigrate.NewestBaseline(migrations); ok && len(pgmigrate.CoveredWithoutFile(migrations)) > 0 {
-		start = newest.Version
-	}
-	return func(version int) bool { return version <= target || version == start }
-}
-
 var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
 
 func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string) error {
@@ -160,18 +144,6 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 		applied_at timestamptz not null default now(),
 		`+pgmigrate.IdentityColumns+`)`); err != nil {
 		return fmt.Errorf("create the replay's migration history: %w", err)
-	}
-	if len(pgmigrate.CoveredWithoutFile(migrations)) > 0 {
-		plan := pgmigrate.PlanRun(migrations, nil, pgmigrate.Through(math.MaxInt))
-		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if err := (pgmigrate.Locking{}).ExecBaseline(ctx, tx, *plan.Baseline, nil); err != nil {
-				return err
-			}
-			_, err := pgmigrate.RecordBaseline(ctx, tx, "schema_migrations", migrations, *plan.Baseline)
-			return err
-		}); err != nil {
-			return fmt.Errorf("start the replay from baseline %s: %w", plan.Baseline.Name, err)
-		}
 	}
 	for _, migration := range migrations {
 		if migration.Baseline != nil {

@@ -113,21 +113,17 @@ func (p *Plan) taskByID(id string) *PlanTask {
 }
 
 func (p *Plan) SeparatelyMerges(task PlanTask) bool {
-	return p.separatelyMerges(task, PlanTask.ProducesWork)
-}
-
-func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool) bool {
 	if task.Merges != nil {
 		return *task.Merges
 	}
-	if task.ChildIssue != "" || !producesWork(task) {
+	if task.ChildIssue != "" || !task.ProducesWork() {
 		return false
 	}
 	return !slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {
-		return other.ChildIssue == "" && (slices.Contains(taskNeeds(other), task.ID) ||
+		return other.ChildIssue == "" && other.ProducesWork() && (slices.Contains(taskNeeds(other), task.ID) ||
 			slices.ContainsFunc(other.QualifiedNeeds, func(need TaskNeed) bool {
 				return need.Issue == p.Issue && need.TaskKey == task.TaskKey()
-			})) && (producesWork(other) || other.checksAndMerges())
+			}))
 	})
 }
 

@@ -301,7 +301,6 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	start(from.Add(-2*time.Minute), "all", 48)
 	start(from.Add(-30*time.Second), "worker", 12)
 	start(from.Add(time.Hour), "api", 60)
-	start(from.Add(2*time.Hour), "a-later-build's-role", 60)
 	for i := range 40 {
 		at := from.Add(time.Duration(i)*200*time.Millisecond + 5*time.Second)
 		log.WriteString(withFields(line, map[string]string{"time": lineTime(at), "elapsed_ms": "5000", "first_byte_ms": "90", "user_agent": strconv.Quote(taggedAgent("loadgen/1 v1 7", formAgent("v1-one-priority-1")))}) + "\n")

@@ -366,7 +366,7 @@ func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 	if w.TakenUp != nil {
 		since = max(since, *w.TakenUp)
 	}
-	if !c.holds(r) && c.now-since < WriterHas.Milliseconds() {
+	if c.now-since < WriterHas.Milliseconds() {
 		if Why(w.Why) == Renewal && !c.ask.AllSlices {
 			return true, nil
 		}

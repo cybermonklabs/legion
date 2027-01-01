@@ -48,6 +48,7 @@
 ["TestRecordedFailureIsCapped"]	300
 ["TestSyncAbortsWhenTheSourceMovedMidFetch"]	300
 ["TestSyncAcrossProcessesEmitsOneEventForOneHead"]	300
+["TestSyncAcrossProcessesSerializesOnTheSourceRow"]	300
 ["TestSyncInvalidSetKeepsThePreviousProjection"]	300
 ["TestSyncMissingBranchIsAnAccessFailure"]	300
 ["TestSyncMovedHeadWithUnchangedTreeRecordsTheCommitOnly"]	300

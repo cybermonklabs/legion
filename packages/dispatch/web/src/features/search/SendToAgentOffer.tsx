@@ -7,7 +7,7 @@ import { queuedParts } from "../conversation/delivery";
 import { AgentParts, useCachedAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { useWrites } from "../writes/useWrites";
+import { useWrites } from "../writes/write-store";
 import {
   barNoteClassName,
   type Offer,

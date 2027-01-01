@@ -1,8 +1,6 @@
 package natscallout
 
 import (
-	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -10,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 )
 
 const logInterval = time.Minute
@@ -146,21 +143,6 @@ func (s *Service) report(final bool) {
 	if counts, first, ok := s.answer.unread.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: admitted sessions that cannot send to a role, because the authority in the broker's answer cannot be read", countFields(counts, first)...)
 	}
-}
-
-func (r *Refusal) detail(kind, host string, arrived, answered time.Time) string {
-	detail := fmt.Sprintf("%s (%s from %s at %s)", r.Reason, kind, host, answered.UTC().Format("2006-01-02T15:04:05.000Z"))
-	if r.Cause != nil {
-		detail += ": " + r.Cause.Error()
-	}
-	var unread *sessionpath.Unread
-	if errors.As(r.Cause, &unread) {
-		detail += ";"
-		for number := range slices.Chunk(unread.Fields(arrived), 2) {
-			detail += fmt.Sprintf(" %v=%v", number...)
-		}
-	}
-	return detail
 }
 
 func countFields(counts map[string]int64, first map[string]string) []any {

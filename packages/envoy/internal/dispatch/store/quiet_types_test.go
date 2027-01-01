@@ -14,11 +14,6 @@ const announcingFunction = `select pg_get_functiondef('block_schema_changed()'::
 
 const touchAType = `update graph_nodes set attributes = attributes where kind = 'supertag' and id = 'plan_task'`
 
-// addTheSupersessionType adds the type that the first of quietTypeMigrations adds, so a transaction
-// that holds it makes that migration wait.
-const addTheSupersessionType = `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-	values ('supertag', 'supersession', 'supertag', 'project', 'live', '{}', now(), '{"id": "test", "kind": "system"}', 0)`
-
 // typeAnnouncements listens for announced changes of the block types. Each call answers how many
 // committed since the one before.
 func typeAnnouncements(t *testing.T, database *Store) func() int {
@@ -102,12 +97,10 @@ func TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType(t *testing.T) {
 	}
 }
 
-// A migrate that ends in the middle of a quiet migration leaves the announcing function as it was,
-// so a change of a type is still announced, and the next migrate runs the migration quietly.
 func TestAMigrateKilledInAQuietMigrationLeavesTheAnnouncement(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	version := quietTypeMigrations[0]
+	const version = 20261225031906
 	database := openMigratedTestStore(t, migrationBefore(t, version))
 	function := readStored(t, database, "the announcing function", announcingFunction)
 	heard := typeAnnouncements(t, database)
@@ -116,8 +109,8 @@ func TestAMigrateKilledInAQuietMigrationLeavesTheAnnouncement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, addTheSupersessionType); err != nil {
-		t.Fatalf("hold the key of the type that the migration adds: %v", err)
+	if _, err := holder.Exec(ctx, touchAType); err != nil {
+		t.Fatalf("hold the row of a type: %v", err)
 	}
 	migrated := make(chan error, 1)
 	go func() { migrated <- database.MigrateThrough(ctx, version) }()

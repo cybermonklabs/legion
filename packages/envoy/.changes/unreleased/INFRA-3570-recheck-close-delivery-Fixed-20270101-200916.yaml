@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A close refused because delivery could not be verified can succeed when the same request is repeated after GitHub answers. Dispatch checks the current delivery before closing the issue.
-time: 2027-01-01T20:09:16Z
-custom:
-  Issue: INFRA-3570

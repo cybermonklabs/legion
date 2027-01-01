@@ -277,7 +277,6 @@ go_library(
         "main.go",
         "merge_state.go",
         "missing_buckets.go",
-        "native_recipient.go",
         "nats_start.go",
         "notice_lane.go",
         "observation_barriers.go",
@@ -389,8 +388,6 @@ go_library(
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/catchup/listentry",
-        "//packages/envoy/internal/catchup/mailrules",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
@@ -1401,7 +1398,6 @@ go_test(
         "multiprocess_state_test.go",
         "multiprocess_takeover_test.go",
         "narrowing_pending_test.go",
-        "native_recipient_test.go",
         "nats_user_test_helpers_test.go",
         "new_durable_replay_test.go",
         "no_negative_ttl_test.go",
@@ -1553,6 +1549,7 @@ go_test(
         "relay_lifecycle_test.go",
         "relay_log_live_test.go",
         "relay_log_test.go",
+        "relay_log_volume_live_test.go",
         "relay_message_state_test.go",
         "relay_move_marks_live_test.go",
         "relay_moves_live_test.go",
@@ -1749,7 +1746,6 @@ go_test(
         "role_sides_successor_test.go",
         "role_sides_test.go",
         "role_sides_tries_test.go",
-        "role_sides_unnamed_test.go",
         "role_stale_episode_decisions_test.go",
         "role_takeover_constants_test.go",
         "role_takeover_copies_test.go",
@@ -1991,7 +1987,6 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/addressedtest",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/config",
@@ -2956,7 +2951,7 @@ exports_files(
     ["testdata/dispatch-frames.json"],
     visibility = [
         "//packages/envoy/internal/beside:__pkg__",
-        "//packages/envoy/internal/dispatch/api/tests/sight:__pkg__",
+        "//packages/envoy/internal/dispatch/api/tests/access:__pkg__",
         "//packages/envoy/internal/dispatch/envoy:__pkg__",
     ],
 )
@@ -3075,12 +3070,6 @@ _FANOUT_CONTROLS = [
         services = [],
         tags = [],
         test = ":fanout_faults_program",
-        test_args = [
-            "-test.run=^" + case.replace("/", "$/^") + "$",
-            "-test.v",
-            "-test.count=1",
-            "-test.timeout=30s",
-        ] if fault == "late_refusal_untold" else None,
     )
     for fault, case, message in _FANOUT_CONTROLS
 ]

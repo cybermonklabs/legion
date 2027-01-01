@@ -52,11 +52,8 @@ import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { claudeSources } from "../src/claude-transcript-sources"
-import { codexServersDirectory, serverDefaults } from "../src/codex/codex-owner"
-import { codexHome, codexProcessId, commandLine } from "../src/codex/codex-session-record"
-import { codexServerEnv, codexServerReceived } from "../src/codex/codex-standby"
+import { commandLine } from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { findsCredentialPaths, ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
   procStarted,
@@ -351,75 +348,24 @@ const NoNativeAskInput = z.object({
   cwd: z.string().optional(),
 })
 
-const NATIVE_ASK_TOOLS: Readonly<Record<typeof HOST, readonly string[]>> = {
-  claude: ["AskUserQuestion"],
-  codex: ["request_user_input", "request_user_input_async", "send_message_to_user_async"],
-}
-
-async function nativeAskDispatch({
-  session_id,
-  cwd = process.cwd(),
-}: z.infer<typeof NoNativeAskInput>) {
-  if (HOST === "codex") {
-    const pluginData = pluginDataDirectory(process.env, HOST)
-    if (pluginData === undefined) return undefined
-    const defaults = await serverDefaults(
-      codexServersDirectory(pluginData, codexProcessId()),
-      codexServerReceived(process.env).settings,
-    ).catch(() => undefined)
-    if (defaults === undefined) return undefined
-    const server = codexServerEnv(process.env, defaults)
-    if (!findsCredentialPaths(server)) return undefined
-    const pluginDirectory = configuredValue(process.env["PLUGIN_ROOT"])
-    if (pluginDirectory === undefined) {
-      throw new Error("PLUGIN_ROOT is unset; Codex sets it for every plugin hook")
-    }
-    const file = sessionConfigFile(HOST, server)
-    const { env, isPinned } = await ownDispatchCommand(file, {
-      baseEnv: server,
-      home: codexHome(server),
-      sessionId: session_id ?? "",
-      pluginDirectory,
-    })
-    const settings = await sessionDispatchSettings(file, env, {
-      cwd: isPinned ? cwd : pluginDirectory,
-      session: session_id,
-      tokenFiles: true,
-    })
-    const { dispatch } = settings
-    if (!dispatch.enabled) return settings
-    try {
-      await dispatch.credential.headers(
-        "GET",
-        `${dispatch.url}/api/v1/whoami`,
-        session_id,
-        AbortSignal.timeout(15_000),
-      )
-    } catch {
-      return undefined
-    }
-    return settings
-  }
-  const shell = { ...process.env, ...agentShellVariables(sessionConfigFile(HOST, process.env)) }
-  const file = handedConfigFile(shell) ?? sessionConfigFile(HOST, shell)
-  return await sessionDispatchSettings(file, shell, { cwd, session: session_id, tokenFiles: true })
-}
-
 async function noNativeAsk(raw: unknown): Promise<void> {
   const input = NoNativeAskInput.parse(raw)
-  if (!NATIVE_ASK_TOOLS[HOST].includes(input.tool_name)) return
-  const settings = await nativeAskDispatch(input)
-  if (settings?.dispatch.enabled !== true) return
-  const instead =
-    input.tool_name === "send_message_to_user_async"
-      ? "ask the person with `dispatch ask` instead, and give an update with `dispatch comment`. If that cannot post it, write to the person in your reply."
-      : "ask the person with `dispatch ask` instead. If that cannot post the question, ask the person in your reply."
+  if (input.tool_name !== "AskUserQuestion") return
+  const shell = { ...process.env, ...agentShellVariables(sessionConfigFile(HOST, process.env)) }
+  const file = handedConfigFile(shell) ?? sessionConfigFile(HOST, shell)
+  const { dispatch } = await sessionDispatchSettings(file, shell, {
+    cwd: input.cwd ?? process.cwd(),
+    session: input.session_id,
+    tokenFiles: true,
+  })
+  if (!dispatch.enabled) return
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: `${input.tool_name} is off because Dispatch is on in this directory: ${instead}`,
+        permissionDecisionReason:
+          "AskUserQuestion is off because Dispatch is on in this directory: ask the person with `dispatch ask` instead. If `dispatch ask` says Dispatch is off, ask the person in your reply.",
       },
     }),
   )
@@ -756,7 +702,7 @@ if (mode === "answers-refresh") {
     mode !== "stop-open-asks"
   ) {
     throw new Error(
-      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, no-native-ask before a call of the runtime's own question tools, and stop-open-asks at a turn's end`,
+      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, no-native-ask before an AskUserQuestion call, and stop-open-asks at a turn's end`,
     )
   }
   const text = await Bun.stdin.text()

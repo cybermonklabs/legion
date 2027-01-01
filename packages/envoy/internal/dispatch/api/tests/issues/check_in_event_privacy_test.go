@@ -66,9 +66,9 @@ func TestACheckInOnAPublicIssueKeepsItsPrivateAgentsDetailsPrivate(t *testing.T)
 	memberAfter := testserver.SubscribeEvents(t, member, "events", nil)
 	otherAfter := testserver.SubscribeEvents(t, other, "events", nil)
 
-	turned := rig.AsPerson(t, http.MethodPatch, checkInTarget(issue), checkInBody(map[string]any{"thread_id": thread, "session_id": privateSession}))
-	requireStatus(t, "the member starts the private agent's check-in on the public issue", turned, http.StatusOK, "")
-	view := checkInOf(t, turned)
+	turned := rig.AsPerson(t, http.MethodPut, checkInTarget(issue), map[string]any{"thread_id": thread, "session_id": privateSession})
+	requireStatus(t, "the member starts the private agent's check-in on the public issue", turned, http.StatusCreated, "")
+	view := apitest.DecodeBody[checkInView](t, turned)
 	rig.Deps.CheckInClock.(*checkins.OffsetClock).Set(3 * time.Hour)
 	writer := model.Actor{Kind: "session", ID: privateSession, Origin: &model.ActorOrigin{Cwd: privateOrigin}}
 	reminded := rig.Send(t, privateToken, http.MethodPost, checkInRemindersTarget(issue), map[string]any{
@@ -83,7 +83,7 @@ func TestACheckInOnAPublicIssueKeepsItsPrivateAgentsDetailsPrivate(t *testing.T)
 		map[string]any{"body": "A public progress note.", "actor": writer})
 	requireStatus(t, "the same private agent posts a comment on the public issue", comment, http.StatusCreated, "")
 	commentID := apitest.DecodeBody[model.Comment](t, comment).ID
-	moved := rig.AsPerson(t, http.MethodPatch, checkInTarget(issue), checkInBody(map[string]any{"session_id": publicSession}))
+	moved := rig.AsPerson(t, http.MethodPut, checkInTarget(issue), map[string]any{"session_id": publicSession})
 	requireStatus(t, "the member reassigns the check-in to the public agent", moved, http.StatusOK, "")
 	posted := testserver.SeededID(t, rig.BrokerTokenRig, "public marker", "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The public marker."})
 	var marker, started, reassigned, commented int64

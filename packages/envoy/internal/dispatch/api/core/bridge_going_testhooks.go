@@ -3,6 +3,8 @@
 package core
 
 import (
+	"context"
+
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -18,6 +20,13 @@ var CheckGoingArgumentsForTest = CheckGoingArguments
 type DeciderFieldsForTest struct {
 	Model   agentloop.Model
 	Timeout time.Duration
+}
+
+type GoingAnswerItemsFieldsForTest struct {
+	Ctx    context.Context
+	Q      Queryer
+	Reader any
+	Sees   []byte
 }
 
 type GoingDocumentBaseForTest = GoingDocumentBase

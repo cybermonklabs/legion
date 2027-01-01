@@ -13,8 +13,7 @@ import { heldSends } from "../conversation/held-sends";
 import { agentKey, agentSend, request } from "../conversation/held-sends-fixture";
 import { KeptWrites } from "./KeptWrites";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
-import { writesOf } from "./useWrites";
-import { defineWriteKind, plainWrite, type Writes } from "./write-store";
+import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
 
 function mountKept(): { client: QueryClient; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });

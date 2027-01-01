@@ -176,16 +176,17 @@ type IssueCloseRequest struct {
 	Inclusions map[workflowstore.MergeInclusion]bool `json:"-" dispatch:"private"`
 	Sees       func(project string) bool             `json:"-" dispatch:"private"`
 	Record     *IssueCloseRecord                     `json:"-" dispatch:"private"`
-	// RechecksRefusal reports whether a repeat will judge the stored refusal again.
-	RechecksRefusal bool `json:"-" dispatch:"private"`
+	// RepeatsCheckRefusal is true for a repeat of a request that was refused for the issue's checks
+	// (RefusedForChecks): such a repeat is judged again instead of returned at once.
+	RepeatsCheckRefusal bool `json:"-" dispatch:"private"`
 }
 
-// StoredAnswer reads the answer stored for a repeat that is judged again (RechecksRefusal). A
+// StoredAnswer reads the answer stored for a repeat that is judged again (RepeatsCheckRefusal). A
 // repeat that cannot be judged again returns it, as a repeat of any other answer does, so a failed
 // read changes no answer the request already had. It reads the store, not the early lookup's copy: a
 // close whose commit did not report back may have replaced the refusal.
 func (c *IssueCloseRequest) StoredAnswer(ctx context.Context, q Queryer, issue string) (IssueCloseRecord, bool) {
-	if !c.RechecksRefusal {
+	if !c.RepeatsCheckRefusal {
 		return IssueCloseRecord{}, false
 	}
 	held, found, err := c.ReadHeld(ctx, q, issue)
@@ -198,7 +199,7 @@ func (c *IssueCloseRequest) NeedsManagingParent() bool {
 
 // Admit reads the close stored under the request's ID, checks that writer may make the close, and
 // refuses a request_id reused for another close. It returns the stored close when there is one; the
-// caller decides whether it answers the request or is judged again (RecheckableRefusal).
+// caller decides whether it answers the request or is judged again (RefusedForChecks).
 func (c *IssueCloseRequest) Admit(ctx context.Context, q Queryer, writer IssueWriter, key, project string, parent *string) (IssueCloseRecord, bool, error) {
 	held, found, err := c.ReadHeld(ctx, q, key)
 	if err != nil {
@@ -237,11 +238,12 @@ func (c *IssueCloseRequest) Mark(actor model.Actor) *model.IssueCloseMark {
 	return &model.IssueCloseMark{Disposition: model.IssueCloseVerified, RequestID: &c.RequestID, Actor: actor}
 }
 
-// RecheckableRefusal reports whether Dispatch rechecks this refusal on a repeat at the same revision.
-func (record *IssueCloseRecord) RecheckableRefusal() bool {
+// RefusedForChecks reports a refusal for the issue's checks. A write of the project's gated steps
+// can change which checks verified close counts without a new revision of the issue, so a repeat of
+// its request is judged again (judgeCheckRefusalAgain).
+func (record *IssueCloseRecord) RefusedForChecks() bool {
 	return record.Outcome == closeOutcomeRefused && record.Code != nil &&
-		(*record.Code == apicode.CloseCheckPending.Name() || *record.Code == apicode.CloseCheckFailed.Name() ||
-			*record.Code == apicode.CloseDeliveryMissing.Name())
+		(*record.Code == apicode.CloseCheckPending.Name() || *record.Code == apicode.CloseCheckFailed.Name())
 }
 
 func (record *IssueCloseRecord) Refuse(code apicode.Code, reason string) {

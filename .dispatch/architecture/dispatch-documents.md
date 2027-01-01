@@ -45,7 +45,7 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest/module_documents.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_documents.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/documents.txt
-  - packages/envoy/internal/dispatch/api/tests/sight/module_documents_test.go
+  - packages/envoy/internal/dispatch/api/tests/access/module_documents_test.go
   - packages/envoy/internal/dispatch/api/tests/documents/module_documents_test.go
   - packages/envoy/internal/dispatch/api/tests/legion/module_documents_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_documents_test.go

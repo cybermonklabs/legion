@@ -268,7 +268,6 @@ type hubStack struct {
 	api                        *hubAPI
 	stack                      auto.Stack
 	kubeconfig, accounts, file string
-	values                     *string
 	args                       *gcp.ClusteredNatsHubArgs
 	partition                  int
 	previewed                  bool
@@ -296,7 +295,6 @@ func newHubStackOn(t *testing.T, plugins, kubeconfig string, limit time.Duration
 		}
 		hub.Accounts.ApplyT(func(accounts string) string { h.accounts = accounts; return accounts })
 		hub.FileConfigMapName.ApplyT(func(name string) string { h.file = name; return name })
-		hub.ChartValuesHash.ApplyT(func(hash *string) *string { h.values = hash; return hash })
 		return nil
 	})
 	return h
@@ -539,8 +537,7 @@ func configMapsNamedIn(value any) []string {
 // A deploy to B that is killed or cancelled after it has written the StatefulSet leaves a record of Pulumi
 // that says A. The way back to A then writes no StatefulSet, and the servers finish the roll to B. So Gate
 // fails that deploy, with the names that the hub gives it. After a refresh of the StatefulSet, a deploy gives
-// the StatefulSet A, and Gate passes. B has other accounts, or another user's right, another nats.conf or
-// another image alone.
+// the StatefulSet A, and Gate passes. B has other accounts, or another user's right alone.
 func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	plugins := pulumiPlugins(t)
@@ -553,9 +550,6 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 		args.AccountLayout = string(natslayout.StepContainment)
 		return args
 	}
-	syncAlways, otherImage := accountsHub("example.a"), accountsHub("example.a")
-	syncAlways.SyncAlways = true
-	otherImage.NatsImage = otherImage.NatsImage[:len(otherImage.NatsImage)-4] + "abcd"
 	for name, row := range map[string]struct {
 		back, ended  *gcp.ClusteredNatsHubArgs
 		sameAccounts bool
@@ -563,8 +557,6 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 	}{
 		"other accounts":                 {accountsHub("example.a"), containment(), false, syscall.SIGKILL},
 		"another right of a user":        {accountsHub("example.a"), accountsHub("example.b"), true, syscall.SIGKILL},
-		"another nats.conf alone":        {accountsHub("example.a"), syncAlways, true, syscall.SIGKILL},
-		"another image alone":            {accountsHub("example.a"), otherImage, true, syscall.SIGKILL},
 		"other accounts, after a cancel": {accountsHub("example.a"), containment(), false, syscall.SIGINT},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -581,7 +573,7 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 			require.NotContains(t, h.api.writesOf(func() { require.NoError(t, h.up()) }), "WRITE "+statefulSetPath, "Pulumi does not know the file of now")
 			require.ErrorContains(t, h.gate(), "pulumi refresh --target")
 
-			require.NoError(t, h.refresh(optrefresh.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet", "envoy-nats")})))
+			require.NoError(t, h.refresh(optrefresh.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet")})))
 			require.Contains(t, h.api.writesOf(func() { require.NoError(t, h.up()) }), "WRITE "+statefulSetPath)
 			require.Equal(t, wanted["spec"], h.api.held(statefulSetPath)["spec"])
 			require.NoError(t, h.gate())
@@ -659,7 +651,7 @@ func (h *hubStack) endAfterItWrote(signal syscall.Signal, at string, args *gcp.C
 	require.NoError(h.t, h.stack.Cancel(h.t.Context()))
 }
 
-func (h *hubStack) urnOf(typ, object string) string {
+func (h *hubStack) urnOf(typ string) string {
 	h.t.Helper()
 	state, err := h.stack.Export(h.t.Context())
 	require.NoError(h.t, err)
@@ -667,7 +659,7 @@ func (h *hubStack) urnOf(typ, object string) string {
 	require.NoError(h.t, json.Unmarshal(state.Deployment, &held))
 	var urns []string
 	for _, resource := range held.Resources {
-		if resource.Type == typ && strings.HasSuffix(resource.URN, "/"+object) {
+		if resource.Type == typ {
 			urns = append(urns, resource.URN)
 		}
 	}
@@ -686,7 +678,7 @@ func (h *hubStack) gate() error {
 	metadata := set["metadata"].(map[string]any)
 	_, err := accountgate.Gate(h.t.Context(), h.kubeconfig, accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: "envoy", StatefulSet: "envoy-nats", Service: "envoy-nats"},
-		Accounts: h.accounts, FileConfigMap: h.file, ChartValues: *h.values, Job: accountgate.Job{Image: accountgatetest.Image},
+		Accounts: h.accounts, FileConfigMap: h.file, Job: accountgate.Job{Image: accountgatetest.Image},
 	}, accountgate.Passed{UID: metadata["uid"].(string), Generation: int64(metadata["generation"].(float64)), Run: run}, clock.Real(), func(string) {})
 	return err
 }
@@ -710,7 +702,7 @@ func hubFileKeepsItsForm(t *testing.T, plugins string) {
 	flat.deploy(flatHub())
 	shared, servers := flat.api.held(sharedPath), flat.api.held(statefulSetPath)
 	require.Contains(t, shared["data"], "auth.conf")
-	flat.refused(accountsHub(), "accountLayout", "shows this hub without accounts", "envoy/envoy-nats-config")
+	flat.refused(accountsHub(), "accountLayout", "runs without accounts", "envoy/envoy-nats-config")
 	require.Equal(t, shared, flat.api.held(sharedPath))
 	require.Equal(t, servers, flat.api.held(statefulSetPath))
 	_, authConf, _ := flat.deploy(flatHub("example.later"))
@@ -719,7 +711,7 @@ func hubFileKeepsItsForm(t *testing.T, plugins string) {
 	h := newHubStack(t, plugins)
 	h.deploy(accountsHub())
 	h.refusedUnwritten(flatHub(), "accountLayout", "runs with accounts", "envoy/envoy-nats-config")
-	require.ErrorContains(t, h.up(optup.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet", "envoy-nats")})), "the StatefulSet envoy/envoy-nats")
+	require.ErrorContains(t, h.up(optup.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet")})), "the StatefulSet envoy/envoy-nats")
 	h.args = accountsHub("example.later")
 	require.NoError(t, h.preview())
 	h.deploy(h.args)
@@ -729,7 +721,7 @@ func hubFileKeepsItsForm(t *testing.T, plugins string) {
 func hubFileRecordIsPutRight(t *testing.T, plugins string) {
 	flat := newHubStack(t, plugins)
 	flat.deploy(flatHub())
-	urn := flat.urnOf("kubernetes:core/v1:ConfigMap", "envoy-nats-config")
+	urn := flat.urnOf("kubernetes:core/v1:ConfigMap")
 	refresh := func() {
 		t.Helper()
 		require.NoError(t, flat.refresh(optrefresh.Target([]string{urn})))

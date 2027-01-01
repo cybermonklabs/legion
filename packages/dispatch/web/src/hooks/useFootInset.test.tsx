@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { type RenderResult, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { nextFrame } from "../__tests__/frames";
@@ -10,7 +9,6 @@ import {
   footPassNow,
   MARK_ATTRIBUTE,
   SCROLL_SETTLE_MS,
-  TYPING_SETTLE_MS,
   useFootInset,
 } from "./useFootInset";
 
@@ -447,54 +445,6 @@ test("a scroll that brings a box of rows under a float gives it the end room onc
     await afterTheScrollSettles();
     expect(rows).toHaveAttribute(MARK_ATTRIBUTE);
     expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
-  } finally {
-    view.unmount();
-  }
-});
-
-function PageThatGrowsAsItIsTyped() {
-  const [text, setText] = useState("");
-  return (
-    <>
-      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
-        <p data-testid="line">The last line of the page.</p>
-        <textarea
-          aria-label="Reply"
-          onChange={(event) => setText(event.target.value)}
-          value={text}
-        />
-        {text === "" ? null : (
-          <button data-testid="next" type="button">
-            Next line
-          </button>
-        )}
-      </main>
-      <Float />
-    </>
-  );
-}
-
-test("letters typed in a box that adds an element hit-test the page under no float, and one pass comes once the typing pauses", async () => {
-  under = "line";
-  const view = render(<PageThatGrowsAsItIsTyped />);
-  const user = userEvent.setup();
-  try {
-    await nextFrame();
-    expect(points).toBeGreaterThan(0);
-    await user.click(screen.getByRole("textbox", { name: "Reply" }));
-    await nextFrame();
-    const typedFrom = points;
-    for (const letter of "the quick brown fox") {
-      await user.keyboard(letter);
-      await nextFrame();
-    }
-    expect(screen.getByTestId("next")).toBeInTheDocument();
-    expect(points - typedFrom, "page hit tests while the letters were typed").toBe(0);
-    const settled = Promise.withResolvers<void>();
-    setTimeout(settled.resolve, TYPING_SETTLE_MS + 20);
-    await settled.promise;
-    await nextFrame();
-    expect(points - typedFrom, "page hit tests once the typing paused").toBe(9);
   } finally {
     view.unmount();
   }

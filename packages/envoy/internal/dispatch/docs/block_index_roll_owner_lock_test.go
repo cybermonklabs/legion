@@ -53,7 +53,7 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	answered := make(chan answer, 1)
 	go func() {
 		var tick BlockIndexTick
-		_, err := service.readEventsAfterCursor(ctx, &tick)
+		_, _, err := service.readEventsAfterCursor(ctx, &tick)
 		answered <- answer{tick, err}
 	}()
 	testwait.Eventually(t, "the tick's read of the events after its build's cursor to answer or to wait on an owner lock", func() bool {

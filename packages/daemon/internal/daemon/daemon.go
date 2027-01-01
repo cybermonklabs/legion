@@ -422,7 +422,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			workflow.stopLaunchMarks = plan.launchMarks.bind(ctx, workflow.enqueueGatewayClass, log)
 		}
 	}
-	planRole = planRole.withOpenPlans(st)
 	if cfg.Runtime.Name == "tmux" {
 		var paneEnvPath string
 		if block := cfg.Runtime.Tmux; block != nil {

@@ -1,10 +1,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { MyAnswersResponse, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: adoption must follow a bare outside pointerup, without user-event's mouseup or click.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
+
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { correction, correctionFeed, DELETION } from "../../__tests__/correction-feed";
 import { ApiError, api } from "../../api/client";
@@ -16,6 +16,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import type { MyAnswersResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
 import { holdThreadsRead } from "./inbox-page-fixture";

@@ -22,8 +22,7 @@ import { newSendKey } from "../../../lib/send-key";
 import { statusText } from "../../project/board-model";
 import { doubtedNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { useWrites } from "../../writes/useWrites";
-import { signedInLogin } from "../../writes/write-store";
+import { signedInLogin, useWrites } from "../../writes/write-store";
 
 const PARENT_STATUS_CONFLICT = "PARENT_STATUS_CONFLICT";
 

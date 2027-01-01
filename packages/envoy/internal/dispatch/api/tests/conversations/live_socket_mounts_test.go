@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The live socket's mount signals its upgrade's resolution (liveUpgradeResolved, which the read of
-// its viewer sends, liveSocketViewer): the socket's checks start only once it has, so a
+// The live socket's mount signals its upgrade's resolution (liveUpgradeResolved, which the sight
+// gate's viewer read sends, liveSocketViewer): the socket's checks start only once it has, so a
 // mount whose chain never sends it leaves its socket unchecked for its whole life
 // (WhileCallerResolves). The server is mounted as a checkProcess mounts it, on a
 // routing.RecordingMux, which records each pattern register mounted, with a fake clock and a check

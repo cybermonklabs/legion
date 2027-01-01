@@ -11,21 +11,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s *Server) documentSocketViewer(r *http.Request) (*http.Request, error) {
+func (s *Server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	reader, judged := r.Context().Value(documents.DocumentSocketReaderKey{}).(documents.DocumentSocketReader)
 	if !judged || s.Deps.Store == nil {
-		return r, nil
+		return r, model.Viewer{}, false, nil
 	}
 	epoch := s.SocketAccess.Epoch()
 	r = core.RequestWithViewer(r, reader.Actor)
 	viewer, err := s.RequestViewer(r.Context())
 	if err != nil {
-		return r, err
+		return r, model.Viewer{}, false, err
 	}
-	return r.WithContext(context.WithValue(r.Context(), apiaccess.LiveSocketReadKey{}, core.LiveSocketRead{Epoch: epoch, Viewer: &viewer})), nil
+	return r.WithContext(context.WithValue(r.Context(), apiaccess.LiveSocketReadKey{}, core.LiveSocketRead{Epoch: epoch, Viewer: &viewer})), viewer, true, nil
 }
 
 func SightClassRefusals(routes []core.ApiRoute) []string {

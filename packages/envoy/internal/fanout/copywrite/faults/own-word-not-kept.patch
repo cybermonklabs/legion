@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -602,7 +602,7 @@
+@@ -574,7 +574,7 @@
  		if answer := classify(ack, err); answer.Outcome == Stored {
  			r.Answer = answer
  			pos.seq, pos.condition, pos.at = ack.Sequence, ack.Sequence, r.At

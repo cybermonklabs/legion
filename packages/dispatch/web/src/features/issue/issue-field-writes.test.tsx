@@ -63,9 +63,8 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/useWrites";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { plainWrite, type Writes } from "../writes/write-store";
+import { plainWrite, type Writes, writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { cachedLook } from "./issue-field-looks";
 import { pickLabel } from "./issue-field-writes";

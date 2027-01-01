@@ -1,13 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type {
-  IssueDetails,
-  Message,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-} from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+
 import {
   BODY,
   drawInboxColumn,
@@ -23,6 +17,13 @@ import {
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import type {
+  IssueDetails,
+  Message,
+  MessageRead,
+  MyReplyRow,
+  MyReplyThreadRow,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { threadSendKey } from "./ThreadBody";

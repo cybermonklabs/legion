@@ -1,5 +1,5 @@
 {
-  "comment": "Alpine 3.22 packages for Git and curl and their runtime dependencies, and for the strace build. Bazel checks each SHA-256 for the chosen architecture.",
+  "comment": "Alpine 3.22 packages for Git and the strace build. Bazel checks each SHA-256 for the chosen architecture.",
   "release": "v3.22",
   "packages": {
     "brotli-libs": {
@@ -16,11 +16,6 @@
       "version": "20261020-r0",
       "x86_64": "d35216a0a9adde79031df246759bad03f235cf201bf0aff8436b88bff59594eb",
       "aarch64": "eb15a8dba0e6ae8c540d172836d44fe058d6c64adc4a2fca5d2c6eaffa015f1c"
-    },
-    "curl": {
-      "version": "8.14.1-r4",
-      "x86_64": "3e782736df7039c2b8da2ff9bb4c79a67aee9520561c63e746b1c22ebb0938fb",
-      "aarch64": "3a9d21f071031f36a323dc245005b6f711e7e0a9f76854dd5c85be0ba8a7e651"
     },
     "git": {
       "version": "2.49.1-r0",

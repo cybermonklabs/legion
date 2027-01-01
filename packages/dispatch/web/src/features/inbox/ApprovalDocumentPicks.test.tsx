@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import type { AskApprovalDocument, Version } from "@legion/contracts";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
+
+import type { AskApprovalDocument, Version } from "../../api/types";
 import { DocumentTabs, REQUEST_DOCUMENTS_LABEL, VersionControl } from "./ApprovalDocumentPicks";
 
 function requestDocument(overrides: Partial<AskApprovalDocument> = {}): AskApprovalDocument {

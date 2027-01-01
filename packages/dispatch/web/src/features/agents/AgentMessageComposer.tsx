@@ -31,9 +31,7 @@ import { inboxThreadSentBy } from "../inbox/inbox-row";
 import type { AgentRow } from "../refs/agent-registry";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { LateStatus } from "../writes/LateStatus";
-import { useWriteSelection, useWrites } from "../writes/useWrites";
-import { isLive, type Write } from "../writes/write-rows";
-import { ofKind } from "../writes/write-store";
+import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
 import {
   AGENT_ROW_SELECTOR,
   ISSUE_LIST_MARKS,

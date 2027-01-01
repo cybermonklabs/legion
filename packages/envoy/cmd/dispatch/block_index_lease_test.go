@@ -13,14 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func holdPassLeases(t *testing.T, leases duty.Leases, name string, wait time.Duration, output func() string) func() {
+func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait time.Duration, output func() string) func() {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
-	release, err := tryHoldPassLeases(ctx, t.Name(), leases, output)
+	release, err := tryHoldBlockIndexLease(ctx, t.Name(), leases, output)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Fatalf("the leases %q and %q were not taken within %s, so %s could not go on with the passes held off: %v",
-			docs.BlockIndexLease, docs.ObjectNodesLease, wait, name, err)
+		t.Fatalf("the %q lease was not taken within %s, so %s could not go on with the pass held off: %v",
+			docs.BlockIndexLease, wait, name, err)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
@@ -32,30 +32,18 @@ func holdPassLeases(t *testing.T, leases duty.Leases, name string, wait time.Dur
 	}
 }
 
-func tryHoldPassLeases(ctx context.Context, testName string, leases duty.Leases, output func() string) (func() error, error) {
-	releaseIndex, err := tryHoldLease(ctx, testName, leases, docs.BlockIndexLease, output)
-	if err != nil {
-		return nil, err
-	}
-	releaseObjects, err := tryHoldLease(ctx, testName, leases, docs.ObjectNodesLease, output)
-	if err != nil {
-		return nil, errors.Join(err, releaseIndex())
-	}
-	return func() error { return errors.Join(releaseObjects(), releaseIndex()) }, nil
-}
-
-func tryHoldLease(ctx context.Context, testName string, leases duty.Leases, lease string, output func() string) (func() error, error) {
+func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Leases, output func() string) (func() error, error) {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("take a connection for the lease %q: %w", lease, err)
+		return nil, fmt.Errorf("take a connection for the block-index lease: %w", err)
 	}
-	err = waitForMemory(ctx, testName, fmt.Sprintf("the lease %q", lease), func() (string, bool, error) {
+	err = waitForMemory(ctx, testName, "the block-index lease", func() (string, bool, error) {
 		var held bool
 		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-			advisorystore.LeaseNamespace, lease).Scan(&held); err != nil {
-			return "", false, fmt.Errorf("take the lease %q: %w", lease, err)
+			advisorystore.LeaseNamespace, docs.BlockIndexLease).Scan(&held); err != nil {
+			return "", false, fmt.Errorf("take the block-index lease: %w", err)
 		}
-		return fmt.Sprintf("a pass still holds the lease %q", lease), held, nil
+		return "the block-index pass still holds the lease", held, nil
 	})
 	if err != nil {
 		conn.Release()
@@ -63,8 +51,8 @@ func tryHoldLease(ctx context.Context, testName string, leases duty.Leases, leas
 	}
 	return func() error {
 		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`,
-			advisorystore.LeaseNamespace, lease); err != nil {
-			return fmt.Errorf("give the lease %q back: %w", lease, err)
+			advisorystore.LeaseNamespace, docs.BlockIndexLease); err != nil {
+			return fmt.Errorf("give the block-index lease back: %w", err)
 		}
 		return nil
 	}, nil

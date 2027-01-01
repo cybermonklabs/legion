@@ -68,6 +68,5 @@ export async function visitNavigation(page: Page, path: string, width: number) {
     await expect(page.getByRole("navigation", { name: "Navigation" })).toHaveCount(0);
     await page.getByRole("button", { name: "Open navigation" }).click();
     await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
-    await expect(page.getByRole("dialog", { name: "Navigation" }).locator(":focus")).toHaveCount(1);
   }
 }

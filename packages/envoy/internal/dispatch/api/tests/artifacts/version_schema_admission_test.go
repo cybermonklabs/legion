@@ -522,12 +522,6 @@ func halfDonePrune(t *testing.T, database *store.Store, artifactID string) {
 	`, artifactID); err != nil || written.RowsAffected() != 1 {
 		t.Fatalf("leave an update above the prune's ceiling of %s: %v", artifactID, err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into doc_room_state (artifact_id, generation) values ($1::uuid, 1)
-		on conflict (artifact_id) do update set generation = doc_room_state.generation + 1
-	`, artifactID); err != nil {
-		t.Fatalf("replace the history of %s: %v", artifactID, err)
-	}
 }
 
 func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler, *apitest.InvalidLoadOnceStore, string, model.Artifact) {
@@ -553,6 +547,14 @@ func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler
 	apitest.StoreNewerElement(t, service, database, document.ID, latest, v)
 	apitest.StoreDeclaredVersion(t, database, document.ID, latest, v)
 	halfDonePrune(t, database, document.ID)
+	// An open document that only lacks newer rows is read without a whole load.
+	// One whose history another server replaced is not.
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into doc_room_state (artifact_id, generation) values ($1::uuid, 1)
+		on conflict (artifact_id) do update set generation = doc_room_state.generation + 1
+	`, document.ID); err != nil {
+		t.Fatalf("replace the history of %s: %v", document.ID, err)
+	}
 	return handler, broken, issue.Key, document
 }
 

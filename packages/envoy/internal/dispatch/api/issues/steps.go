@@ -365,76 +365,61 @@ func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWr
 	if err != nil || viewer.Restricted {
 		return nil, err
 	}
+	var sessions []string
+	for _, task := range tasks {
+		for _, run := range task.Steps {
+			if run.Session != "" {
+				sessions = append(sessions, run.Session)
+			}
+		}
+	}
 	handoffs, err := s.readHandoffSummaries(ctx, key)
 	if err != nil {
 		return nil, err
-	}
-	recorded, err := recordedStepConversations(ctx, s.Deps.Store.Pool, viewer, StepRecordsOf(tasks), handoffs)
-	if err != nil {
-		return nil, err
-	}
-	return s.openStepConversations(ctx, w, viewer, recorded)
-}
-
-type stepConversations struct {
-	rooted   []string
-	rootless map[string]struct{}
-}
-
-func recordedStepConversations(ctx context.Context, q store.Queryer, viewer model.Viewer, runs []model.StepRecord, handoffs []model.HandoffSummary) (stepConversations, error) {
-	var sessions []string
-	for _, run := range runs {
-		if run.Session != "" {
-			sessions = append(sessions, run.Session)
-		}
 	}
 	for _, handoff := range handoffs {
 		if handoff.StepSession != nil {
 			sessions = append(sessions, *handoff.StepSession)
 		}
 	}
-	recorded := stepConversations{rootless: make(map[string]struct{})}
 	if len(sessions) == 0 {
-		return recorded, nil
+		return nil, nil
 	}
 
 	roots := seenStepConversationRoots
 	if access.SeesEveryRow(viewer) {
 		roots = everyStepConversationRoots
 	}
-	rows, err := q.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
+	rows, err := s.Deps.Store.Pool.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
-		return stepConversations{}, fmt.Errorf("read recorded conversations: %w", err)
+		return nil, fmt.Errorf("read recorded conversations: %w", err)
 	}
+	recorded := make(map[string]struct{})
+	var historical []string
 	var id string
 	var hasRoot bool
 	if _, err := pgx.ForEachRow(rows, []any{&id, &hasRoot}, func() error {
 		if text.IsSessionID(id) && id != "." && id != ".." {
 			if hasRoot {
-				recorded.rooted = append(recorded.rooted, id)
+				historical = append(historical, id)
 			} else {
-				recorded.rootless[id] = struct{}{}
+				recorded[id] = struct{}{}
 			}
 		}
 		return nil
 	}); err != nil {
-		return stepConversations{}, fmt.Errorf("collect recorded conversations: %w", err)
+		return nil, fmt.Errorf("collect recorded conversations: %w", err)
 	}
-	return recorded, nil
-}
-
-func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWriter, viewer model.Viewer, recorded stepConversations) ([]string, error) {
-	open := recorded.rooted
-	if len(recorded.rootless) == 0 {
-		slices.Sort(open)
-		return open, nil
+	if len(recorded) == 0 {
+		slices.Sort(historical)
+		return historical, nil
 	}
 
 	roster := s.RouteRosterOrUnknown(ctx)
 	var listed []string
 	if roster.Answered {
 		for _, session := range roster.Sessions {
-			if _, matches := recorded.rootless[session.SessionID]; matches {
+			if _, matches := recorded[session.SessionID]; matches {
 				listed = append(listed, session.SessionID)
 			}
 		}
@@ -447,9 +432,9 @@ func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWrite
 	if err != nil {
 		return nil, err
 	}
-	open = append(open, s.sessionsWithLiveReplay(ctx, readable)...)
-	slices.Sort(open)
-	return open, nil
+	historical = append(historical, s.sessionsWithLiveReplay(ctx, readable)...)
+	slices.Sort(historical)
+	return historical, nil
 }
 
 func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []string {
@@ -588,12 +573,12 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (mod
 			recorded[step.ID] = true
 		}
 		native = slices.DeleteFunc(native, func(step model.StepRecord) bool { return recorded[step.ID] })
-		read.Tasks = AppendNativeStepTasks(read.Tasks, native)
+		read.Tasks = appendNativeStepTasks(read.Tasks, native)
 	}
 	return read, nil
 }
 
-func AppendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
+func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
 	indexes := make(map[string]int, len(tasks))
 	for index, task := range tasks {
 		indexes[task.Task] = index
@@ -608,6 +593,110 @@ func AppendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []
 		tasks[index].Steps = append(tasks[index].Steps, step)
 	}
 	return tasks
+}
+
+type firstStepRecords struct {
+	records []model.StepRecord
+	runs    int
+}
+
+func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string, limit int, visibleProjects []string) (map[string]firstStepRecords, error) {
+	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	planned := make(map[string][]string, len(plans))
+	for key, held := range plans {
+		if len(held.Versions) == 0 {
+			continue
+		}
+		tasks := held.Versions[len(held.Versions)-1].Plan.Tasks
+		planned[key] = make([]string, len(tasks))
+		for index, task := range tasks {
+			planned[key][index] = task.ID
+		}
+	}
+	nativeReader := workflowstore.NewListedNativeStepRead(plans, visibleProjects)
+	nativeCounts, err := nativeReader.Counts(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]map[string]int, len(nativeCounts))
+	for key, taskCounts := range nativeCounts {
+		counts[key] = taskCounts.ByTask
+	}
+	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit, counts, visibleProjects)
+	if err != nil {
+		return nil, err
+	}
+	tasksByIssue := make(map[string][]model.StepTask, len(keys))
+	budgets := make(map[string]map[string]int, len(nativeCounts))
+	for _, key := range keys {
+		tasks := IssueStepTasks(key, plans[key].Versions, runs[key].Steps).Tasks
+		tasksByIssue[key] = tasks
+		if budget := listedNativeStepBudget(tasks, nativeCounts[key], limit); len(budget) != 0 {
+			budgets[key] = budget
+		}
+	}
+	native, err := nativeReader.Steps(ctx, q, budgets)
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[string]firstStepRecords, len(keys))
+	for _, key := range keys {
+		tasks := tasksByIssue[key]
+		if len(native[key]) != 0 {
+			tasks = appendNativeStepTasks(tasks, native[key])
+		}
+		total := runs[key].Runs + nativeCounts[key].Total
+		records := make([]model.StepRecord, 0, min(total, limit))
+		for _, task := range tasks {
+			records = append(records, task.Steps[:min(limit-len(records), len(task.Steps))]...)
+			if len(records) == limit {
+				break
+			}
+		}
+		read[key] = firstStepRecords{records: records, runs: total}
+	}
+	return read, nil
+}
+
+// History comes first within a task. Tasks that have only native records and
+// are absent from the latest plan follow every task already in the history.
+func listedNativeStepBudget(tasks []model.StepTask, native workflowstore.ListedNativeStepCounts, limit int) map[string]int {
+	if native.Total == 0 {
+		return nil
+	}
+	last := make(map[string]int, len(tasks))
+	for index, task := range tasks {
+		last[task.Task] = index
+	}
+	budget := map[string]int{}
+	remaining := limit
+	take := func(task string) {
+		if slots := min(remaining, native.ByTask[task]); slots > 0 {
+			budget[task] = slots
+			remaining -= slots
+		}
+	}
+	for index, task := range tasks {
+		remaining -= len(task.Steps)
+		if remaining <= 0 {
+			return budget
+		}
+		if last[task.Task] == index {
+			take(task.Task)
+		}
+	}
+	for _, task := range native.Order {
+		if remaining == 0 {
+			break
+		}
+		if _, known := last[task]; !known {
+			take(task)
+		}
+	}
+	return budget
 }
 
 func StepRecordsOf(tasks []model.StepTask) []model.StepRecord {

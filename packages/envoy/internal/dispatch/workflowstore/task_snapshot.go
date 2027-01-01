@@ -1,7 +1,6 @@
 package workflowstore
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 
@@ -597,7 +596,6 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
 			a.TestedCommit, a.ChecksNotPassed = tested, notPassed
 			state := w.byAttempt[a.ID]
-			a.RoleType = cmp.Or(state.launchRoleTypes[launch], a.Definition.Type)
 			state.decision, state.protectedTestEvidence = decision, protectedTest
 			state.pullRepositoryID, state.pullRequestID = repositoryID, pullID
 			state.identityChecked = identityChecked

@@ -16,7 +16,7 @@ func (s *Server) DocumentSocketHandler(socket documents.DocumentSocket) http.Han
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	room := apiaccess.CarryViewer(s.documentSocketViewer, s.WriteSocketRefusal,
+	room := (&apiaccess.Server{Server: s.Server}).HoldUntilPrivate("GET "+core.DocumentSocketPattern, s.documentSocketViewer, s.WriteSocketRefusal,
 		s.seenDocumentSocket(documents.PlanDocumentSocket{DocumentSocket: socket, Server: s.Server}))
 	checks := s.WhileCallerResolves((&documents.Server{Server: s.Server}).DocumentSocketStillResolves, (&documents.Server{Server: s.Server}).DocumentSocketStillReadsRoom, room)
 	caller := (&documents.Server{Server: s.Server}).DecideDocumentSocketCaller(apiaccess.Of(s.Server).RefuseUnstorableParameters(core.DocumentSocketPattern, checks))

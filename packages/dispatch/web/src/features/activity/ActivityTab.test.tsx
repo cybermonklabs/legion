@@ -22,7 +22,7 @@ import {
 import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { runningAgent } from "../credentials/agent-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { ActivityTab } from "./ActivityTab";
 
 beforeAll(async () => {

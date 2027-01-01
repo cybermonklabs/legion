@@ -125,8 +125,8 @@ func TestATaskByCommandHasNoTextForTheArchitectTheControllerAndAPlansOwnRoles(t 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude-mechanics.md", "checker+pod+common.md", "implementer+pod+common.md", "merger+pod+common.md",
-		"planner+pod+common.md", "pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md"}
+	want := []string{"claude-mechanics.md", "implementer+pod+common.md", "merger+pod+common.md", "planner+pod+common.md",
+		"pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md"}
 	if !slices.Equal(written, want) {
 		t.Errorf("the composer for tasks by command writes %q, want only %q", written, want)
 	}

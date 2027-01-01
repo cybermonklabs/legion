@@ -48,7 +48,9 @@ func (s *verifySim) verifyLoops() []*verifyLoop {
 	s.t.Helper()
 	loops := make([]*verifyLoop, len(s.processes))
 	for process, r := range s.processes {
-		s.h.mintToken(r)
+		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
+			s.t.Fatalf("mint the installation token process %d's answers share: %v", process, err)
+		}
 		loop := &verifyLoop{r: r, clock: clocktest.New(s.clock.Now()), returned: make(chan struct{}, 1)}
 		loop.run = dutytest.RunWoken(s.t, dutytest.Loop{
 			Name: fmt.Sprintf("process %d's CI verify loop", process),

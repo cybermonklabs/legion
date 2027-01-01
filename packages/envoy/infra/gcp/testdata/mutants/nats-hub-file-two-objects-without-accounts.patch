@@ -4,12 +4,12 @@
 # must fail: TestProductionRender
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
-@@ -458,7 +458,7 @@
+@@ -329,7 +329,7 @@
+ 		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(chartValuesDigest(websocket))
  	}
  	configMap, container := pulumi.Map{}, pulumi.Map{}
- 	podPatch, recoveryConf := pulumi.Array{}, pulumi.Map{"$tplYaml": pulumi.String(s.recoveryConfTemplate)}
 -	if s.fileConfigMap == "" {
-+	if podPatch = clusteredHubFileVolume(s); s.fileConfigMap == "" {
- 		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf), clusteredHubRecoveryConf: recoveryConf}}
++	if podTemplate["patch"] = clusteredHubFileVolume(s); s.fileConfigMap == "" {
+ 		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}
  	} else {
  		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}

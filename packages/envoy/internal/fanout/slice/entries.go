@@ -25,17 +25,7 @@ const (
 	missingWait  = 100 * time.Millisecond
 )
 
-var errDamaged = damagedError{}
-
-// damagedError counts as nats.ErrMsgNotFound and wraps nothing: the NATS client takes its own error for each one that
-// holds an error of the same code, so an entry that has ended would count as damaged.
-type damagedError struct{}
-
-func (damagedError) Error() string {
-	return "slice: an entry of a mailbox stands and nobody can read it"
-}
-
-func (damagedError) Is(target error) bool { return target == nats.ErrMsgNotFound }
+var errDamaged = fmt.Errorf("slice: an entry of a mailbox stands and nobody can read it: %w", nats.ErrMsgNotFound)
 
 type entries struct {
 	js    jetstream.JetStream
@@ -87,10 +77,7 @@ func (e *entries) judgeMissing(ctx context.Context, seqs []uint64) error {
 		return err
 	}
 	for _, seq := range seqs {
-		switch {
-		case seq > store.last:
-			return fmt.Errorf("slice: the mailboxes' leader ends at %d, and %d was stored", store.last, seq)
-		case seq >= store.first:
+		if seq >= store.first {
 			e.judgedMissing(ctx, seq, nil)
 		}
 	}
@@ -164,9 +151,7 @@ func (e *entries) once(ctx context.Context, seqs iter.Seq[uint64], take func(*na
 			return nil
 		})
 	}
-	if err = gets.Wait(); err == nil {
-		err = ctx.Err()
-	}
+	err = gets.Wait()
 	slices.Sort(missing)
 	return missing, err
 }

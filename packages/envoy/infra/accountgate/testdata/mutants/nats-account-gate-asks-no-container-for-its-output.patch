@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged
 --- a/packages/envoy/infra/accountgate/job.go
 +++ b/packages/envoy/infra/accountgate/job.go
-@@ -178,7 +178,7 @@
+@@ -144,7 +144,7 @@
  	if len(pods) > 1 {
- 		return "", seen, errors.New("the Job has more than one pod")
+ 		return "", errors.New("the Job has more than one pod")
  	}
 -	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{Container: container}).Stream(ctx)
 +	log, err := g.client.CoreV1().Pods(job.Namespace).GetLogs(pods[0].Name, &corev1.PodLogOptions{}).Stream(ctx)
  	if err != nil {
- 		return "", seen, kubeclient.WithoutAddress(err)
+ 		return "", kubeclient.WithoutAddress(err)
  	}

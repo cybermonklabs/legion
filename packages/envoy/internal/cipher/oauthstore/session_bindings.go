@@ -150,9 +150,9 @@ func (s *Store) SessionHolder(ctx context.Context, session string) (SessionHoldi
 
 const stillHeld = ` and binding.expires_at > now()`
 
-// LiveSessionHolder reads session's binding while it is live. It is no call of LiveSessionHolders with
-// one name: over a full table PostgreSQL plans a read by a list anew each time, which takes longer than
-// the read.
+// LiveSessionHolder reads session's binding while it is live. Each sign-in asks it, so it is no call
+// of LiveSessionHolders with one name: PostgreSQL plans a read by a list anew each time, which takes
+// longer than the read.
 func (s *Store) LiveSessionHolder(ctx context.Context, session string) (SessionHolding, error) {
 	return s.sessionHolding(ctx, session, stillHeld)
 }
@@ -173,19 +173,17 @@ func (s *Store) sessionHolding(ctx context.Context, session, condition string) (
 // LiveSessionHolders reads the live binding of each of sessions in one statement. A name with no
 // live binding has no entry in the answer.
 func (s *Store) LiveSessionHolders(ctx context.Context, sessions []string) (map[string]SessionHolding, error) {
+	rows, err := s.db(ctx).Query(ctx, `select binding.session, `+holdingsOf+`any($1::text[])`+stillHeld, sessions)
+	if err != nil {
+		return nil, fmt.Errorf("read the holders of session names: %w", err)
+	}
 	holdings := make(map[string]SessionHolding)
-	var both pgx.Batch
-	both.Queue(findByKeys)
-	both.Queue(`select binding.session, `+holdingsOf+`any($1::text[])`+stillHeld, sessions).Query(func(rows pgx.Rows) error {
-		var session string
-		var held SessionHolding
-		_, err := pgx.ForEachRow(rows, []any{&session, &held.Holder, &held.Pane, &held.Registrar, &held.Person}, func() error {
-			holdings[session] = held
-			return nil
-		})
-		return err
-	})
-	if err := s.db(ctx).SendBatch(ctx, &both).Close(); err != nil {
+	var session string
+	var held SessionHolding
+	if _, err := pgx.ForEachRow(rows, []any{&session, &held.Holder, &held.Pane, &held.Registrar, &held.Person}, func() error {
+		holdings[session] = held
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("read the holders of session names: %w", err)
 	}
 	return holdings, nil

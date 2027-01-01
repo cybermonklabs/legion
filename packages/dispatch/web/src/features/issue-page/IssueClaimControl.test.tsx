@@ -25,7 +25,7 @@ import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
 import { knownSessionQuery } from "../refs/known-sessions";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueClaimControl, RELEASE_FAILED } from "./IssueClaimControl";
 import {

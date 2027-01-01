@@ -357,9 +357,7 @@ export async function discardWaiting(
     sayUnread(join(directory, "takes"), error)
     return []
   })
-  for (const { name, item } of lines) {
-    if (item.githubWithheld !== true) forgetHookTakes(directory, name)
-  }
+  for (const { name } of lines) forgetHookTakes(directory, name)
   const waiting = join(directory, "waiting")
   let names: string[]
   try {

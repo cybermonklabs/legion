@@ -201,7 +201,7 @@ func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string)
 func forgetExpertPressCommentTree(t *testing.T, database *store.Store, body string) {
 	t.Helper()
 	testserver.AwaitQuietDatabase(t, database, false)
-	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
+	sum := pmdoc.TextSum(body)
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
 		t.Fatalf("forget the comment's stored tree: %v", err)
 	}

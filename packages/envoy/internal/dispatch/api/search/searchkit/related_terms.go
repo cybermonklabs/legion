@@ -159,7 +159,6 @@ var relatedHiddenStatusRow = `(s.kind = 'comment' and ` + refs.StatusCommentAuth
               and (coalesce(s.search @@ (select h.query from hidden_keys h), false) or (select h.keyless from hidden_keys h)))`
 
 func readRelatedHiddenKeyWords(ctx context.Context, q core.Queryer, viewer model.Viewer) (words []string, keyless bool, err error) {
-	defer core.AuthTimeOf(ctx).Span()()
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, relatedHiddenKeyWordsSQL, access.VisibilityArgument(viewer)).Scan(&words, &keyless)
 	})
@@ -326,7 +325,7 @@ func (s *Server) PickRelatedTerms(
 func readRelatedTermCounts(
 	ctx context.Context, q core.RelatedTermReader, project string, lexemes []string, exclude RelatedExclusion,
 	viewer model.Viewer,
-) (counts core.RelatedTermCounts, err error) {
+) (core.RelatedTermCounts, error) {
 	if !viewer.Reads(project) {
 		return core.RelatedTermCounts{}, nil
 	}
@@ -339,27 +338,14 @@ func readRelatedTermCounts(
 		}
 		set, live, arguments = relatedTermShownSetSQL, relatedTermShownCountsSQL, append(arguments, access.VisibilityArgument(viewer), words, keyless)
 	}
-	err = weighRelatedTermsAsOwner(ctx, q, func(q core.RelatedTermReader) error {
-		items, df, err := queryRelatedTermCounts(ctx, q, set, arguments...)
-		switch {
-		case err != nil:
-			return err
-		case items == nil:
-			counts, err = countRelatedTerms(ctx, q, live, arguments)
-			return err
-		}
-		counts = core.RelatedTermCounts{Items: *items, Df: df}
-		return nil
-	})
-	return counts, err
-}
-
-func weighRelatedTermsAsOwner(ctx context.Context, q core.RelatedTermReader, read func(core.RelatedTermReader) error) error {
-	tx, ok := q.(pgx.Tx)
-	if !ok {
-		return pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error { return weighRelatedTermsAsOwner(ctx, tx, read) })
+	items, df, err := queryRelatedTermCounts(ctx, q, set, arguments...)
+	switch {
+	case err != nil:
+		return core.RelatedTermCounts{}, err
+	case items == nil:
+		return countRelatedTerms(ctx, q, live, arguments)
 	}
-	return store.AsOwner(ctx, tx, store.OwnerWeighsRelatedTerms, func(tx pgx.Tx) error { return read(tx) })
+	return core.RelatedTermCounts{Items: *items, Df: df}, nil
 }
 
 func countRelatedTerms(ctx context.Context, q core.RelatedTermReader, statement string, arguments []any) (core.RelatedTermCounts, error) {

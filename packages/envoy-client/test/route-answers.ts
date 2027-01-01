@@ -226,7 +226,7 @@ export interface DeclaredAnswer {
   readonly held: OpenApiDocument;
 }
 
-export function answersOf(route: string, component?: string): DeclaredAnswer[] {
+export function answersOf(route: string): DeclaredAnswer[] {
   const { document: held } = versionOf(route);
   const out: DeclaredAnswer[] = [];
   const { responses } = operationOf(route).operation;
@@ -237,12 +237,9 @@ export function answersOf(route: string, component?: string): DeclaredAnswer[] {
     const schema = answerSchema(route, status);
     const top = resolved(schema, held);
     const branches = (top["anyOf"] ?? top["oneOf"]) as Schema[] | undefined;
-    const parts = (branches ?? [schema]).flatMap((part) =>
-      memberBranches(part, held).map((schema) => ({ schema, ref: part["$ref"] }))
-    );
-    for (const [branch, { schema, ref }] of parts.entries()) {
-      if (component !== undefined && ref !== `#/components/schemas/${component}`) continue;
-      out.push({ status, branch, schema, held });
+    const parts = (branches ?? [schema]).flatMap((part) => memberBranches(part, held));
+    for (const [branch, part] of parts.entries()) {
+      out.push({ status, branch, schema: part, held });
     }
   }
   return out;

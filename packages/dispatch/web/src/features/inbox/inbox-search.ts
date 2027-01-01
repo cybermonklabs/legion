@@ -1,5 +1,6 @@
-import type { InboxRow, MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+
+import type { InboxRow, MyReplyRow } from "../../api/types";
 import { askIssueKey } from "./ask-name";
 import type { AnsweredAsk, InboxListRow } from "./list-row";
 

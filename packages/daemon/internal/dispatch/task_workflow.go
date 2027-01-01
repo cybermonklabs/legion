@@ -630,6 +630,8 @@ func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLa
 }
 
 // TaskLaunchText asks Dispatch about one launch and keeps what it says of the launch's task text.
+// The route never answers with the text itself: the worker reads that on its own route, and the
+// times here say only when it was saved and when it was first read.
 func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (TaskLaunchWord, error) {
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
 		return TaskLaunchWord{}, fmt.Errorf("the current claim has no exact task launch proof")

@@ -82,6 +82,7 @@ interface Server {
   asks?: IssueAskRow[];
   refuseRead?: Error;
   refuseAsks?: boolean;
+  asksHeld?: Promise<void>;
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -148,14 +149,15 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () =>
-      given.refuseAsks === true
+    http.get("/api/v1/issues/:key/asks", async () => {
+      await given.asksHeld;
+      return given.refuseAsks === true
         ? Response.json(
             { code: "INTERNAL", error: "the questions could not be read" },
             { status: 500 }
           )
-        : Response.json(asks())
-    ),
+        : Response.json(asks());
+    }),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
       return read === undefined
@@ -402,6 +404,30 @@ test("Contents marks an open question as waiting for the person until the person
   );
   await withTree(given, async () => {
     await waitFor(() => expect(marked()).toBeNull());
+  });
+});
+
+test("the questions' answer that says a question waits for the agent clears its mark in Contents and leaves the current row where the tree opened", async () => {
+  const page = samplePage();
+  const answered = Promise.withResolvers<void>();
+  const given = server({
+    ...page,
+    nodes: page.nodes.filter((node) => node.id === IDS.q2 || node.id === IDS.post),
+  });
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
+  );
+  given.asksHeld = answered.promise;
+  const waits = () => entry(Q2).querySelector(`[role=img][aria-label="${TREE_WORDS.waits}"]`);
+  await withTree(given, async ({ row }) => {
+    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
+    expect(markedEntry()).toBe(Q2);
+    expect(waits()).not.toBeNull();
+    await act(async () => answered.resolve());
+    await waitFor(() => expect(waits()).toBeNull());
+    expect(markedEntry(), "the current row moved when the questions arrived").toBe(Q2);
+    expect(row(Q2).getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(row(Q2));
   });
 });
 

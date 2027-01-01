@@ -4,7 +4,7 @@ import type {
   MyAnswersResponse,
   MyAnswerToken,
   MyReplyThreadRow,
-} from "@legion/contracts";
+} from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { replyRow } from "../threads/replies-fixture";
 import type { AnsweredAsk } from "./list-row";

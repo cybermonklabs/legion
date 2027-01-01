@@ -1,7 +1,7 @@
-import { beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` event below is a picture failing to load, which user-event has no form for.
-import { act, fireEvent, waitFor, within } from "@testing-library/react";
+import { fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -13,6 +13,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);
+
+afterEach(() => {
+  for (const dialog of document.querySelectorAll("dialog")) dialog.remove();
+});
 
 const WEB_PICTURE = "https://ci.example.test/flip-rate.png";
 const STORED_PICTURE = "/api/v1/issues/CORE-1/artifacts/rollout-png/versions/1";
@@ -45,8 +49,8 @@ function askingWith(line: string) {
   return openAsk({ question: `Which release path?\n\nThe map shows both.\n\n${line}` });
 }
 
-function lightbox(): HTMLElement | null {
-  return document.querySelector<HTMLElement>('[role="dialog"][data-testid="picture-lightbox"]');
+function lightbox(): HTMLDialogElement | null {
+  return document.querySelector<HTMLDialogElement>('dialog[data-testid="picture-lightbox"]');
 }
 
 function frameOf(picture: HTMLElement): HTMLElement {
@@ -68,7 +72,7 @@ test("a web picture in the card's question keeps a fixed frame, and a click open
     );
 
     await user.click(picture);
-    await waitFor(() => expect(lightbox()).not.toBeNull());
+    await waitFor(() => expect(lightbox()?.open).toBe(true));
     expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe(WEB_PICTURE);
     expect(lightbox()?.querySelector("img")?.className.split(" ")).toEqual(
       expect.arrayContaining(["max-h-full", "max-w-full"])
@@ -87,7 +91,7 @@ test("a keyboard opens the card's question picture at full size", async () => {
     opener.focus();
     expect(opener).toHaveFocus();
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(lightbox()).not.toBeNull());
+    await waitFor(() => expect(lightbox()?.open).toBe(true));
     expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe(WEB_PICTURE);
   } finally {
     view.unmount();
@@ -98,9 +102,8 @@ test("a press a screen reader sends to the picture's button opens it at full siz
   const view = draw(<Body framed ask={askingWith(`![Flip rate](${WEB_PICTURE})`)} />);
   try {
     const question = within(cardQuestion(view.container));
-    const opener = await question.findByRole("button", { name: "Flip rate" });
-    act(() => opener.click());
-    expect(lightbox()).not.toBeNull();
+    (await question.findByRole("button", { name: "Flip rate" })).click();
+    expect(lightbox()?.open).toBe(true);
   } finally {
     view.unmount();
   }
@@ -138,7 +141,7 @@ test("a stored picture in the card's question keeps the same frame and opens at 
     );
 
     await user.click(picture);
-    await waitFor(() => expect(lightbox()).not.toBeNull());
+    await waitFor(() => expect(lightbox()?.open).toBe(true));
     expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe(STORED_PICTURE);
   } finally {
     view.unmount();

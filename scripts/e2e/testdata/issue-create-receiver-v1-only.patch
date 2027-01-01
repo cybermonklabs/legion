@@ -9,7 +9,7 @@
  }
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
-@@ -107,3 +107,16 @@
+@@ -106,3 +106,16 @@
 +func (s *Server) CreateIssueFromV1(w http.ResponseWriter, r *http.Request, input CreateIssueInput) {
 +	caller, err := s.RequestWriter(r, input.Actor)
 +	if err != nil {
@@ -26,7 +26,7 @@
  // createIssueFrom is the create both versions of POST issues make of the body each has read, with
  // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
  func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
-@@ -120,7 +133,7 @@
+@@ -119,7 +132,7 @@
  		return
  	}
  	input.Project = strings.TrimSpace(input.Project)

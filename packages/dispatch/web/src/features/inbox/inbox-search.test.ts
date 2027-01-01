@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { InboxRow, MyReplyRow } from "@legion/contracts";
+import type { InboxRow, MyReplyRow } from "../../api/types";
 import { searchWords } from "../agents/agent-search";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { issueAsk } from "./inbox-fixture";

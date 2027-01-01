@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var RoutePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
@@ -36,7 +35,6 @@ var RoutePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		core.PlanDocumentWriteText("An edit of") + " " +
 		core.PointerIndexOwedDescription,
 	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },
-	OwnerRules:    []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    routing.ScopeProject,
 	WritesContent: true,

@@ -21,6 +21,7 @@ const (
 	mailboxBarrier = "notifications.envoy.mailbox.hold.barrier"
 	roleBarrier    = "notifications.envoy.mailbox.role.hold.barrier"
 	agentInputCut  = "notifications.envoy.agentinput.cut"
+	notifMsgGet    = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
 )
 
 const (
@@ -47,50 +48,20 @@ func heldOperator(name string) bool {
 	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn")
 }
 
-// Each held row of the held operator, the three barriers and the agent-input cut, is the held
-// phase's alone: Operator(held) publishes it, and neither the released nor the prepare phase, nor a
-// phase outside the three, does.
+// Each held row of the held operator, the three barriers, the agent-input cut and the
+// notification stream's stored-message get, is the held phase's alone: Operator(held) publishes
+// it, and neither the released nor the prepare phase, nor a phase outside the three, does.
 func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, holdBarrier, bus.NotificationsHoldBarrier)
 	require.Equal(t, mailboxBarrier, bus.MailboxHoldBarrier)
 	require.Equal(t, roleBarrier, bus.RoleMailboxHoldBarrier)
 	require.Equal(t, agentInputCut, native.AgentInputCutSubject)
-	for _, row := range []string{holdBarrier, mailboxBarrier, roleBarrier, agentInputCut} {
+	for _, row := range []string{holdBarrier, mailboxBarrier, roleBarrier, agentInputCut, notifMsgGet} {
 		require.True(t, serverPublishes(natsgrant.Operator(natsgrant.OperatorPhaseHeld), row), "Operator(held) does not publish %s", row)
 		require.Contains(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, row, "Operator(held) names %s only through a wider entry", row)
 		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, "paused"} {
 			require.False(t, serverPublishes(natsgrant.Operator(phase), row), "Operator(%s) publishes %s, a row of the held phase alone", phase, row)
-		}
-	}
-}
-
-// In every phase the operator can do the four things that the check of fan-out's notes of a loss needs,
-// and it can call, read and write nothing else of fan-out's bucket.
-func TestTheOperatorReachesOnlyTheSignsOfFanout(t *testing.T) {
-	t.Parallel()
-	const (
-		keys  = "$KV.envoy_fanout."
-		gets  = "$JS.API.DIRECT.GET.KV_envoy_fanout"
-		leads = "$JS.API.STREAM.LEADER.STEPDOWN."
-		reads = "$JS.API.STREAM.MSG.GET."
-	)
-	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld, "paused"} {
-		operator := natsgrant.Operator(phase)
-		for _, subject := range []string{
-			leads + "ENVOY_NOTIFICATIONS", leads + "ENVOY_MAILBOXES", reads + "ENVOY_NOTIFICATIONS", reads + "ENVOY_MAILBOXES",
-			gets + "." + keys + "sign.0", keys + "sign.7",
-		} {
-			require.True(t, serverPublishes(operator, subject), "Operator(%s) does not publish %s", phase, subject)
-		}
-		for _, subject := range []string{
-			keys + "readiness", keys + "wake-key", keys + "slice.0", keys + "place.0", keys + "checkpoint.0", keys + "newest.s1", keys + "sign", keys + "sign.0.1",
-			gets, gets + "." + keys + "readiness", gets + "." + keys + "place.0", gets + "." + keys + "sign.0.1",
-			leads + "KV_envoy_fanout", reads + "KV_envoy_fanout", leads + "ENVOY_ROLE_MAILBOXES_0", reads + "ENVOY_ROLE_MAILBOXES_0",
-			"$JS.API.STREAM.INFO.KV_envoy_fanout", "$JS.API.STREAM.PURGE.KV_envoy_fanout", "$JS.API.STREAM.MSG.DELETE.KV_envoy_fanout",
-			"$JS.API.CONSUMER.CREATE.KV_envoy_fanout.x", "$JS.API.STREAM.INFO.ENVOY_MAILBOXES",
-		} {
-			require.False(t, serverPublishes(operator, subject), "Operator(%s) publishes %s", phase, subject)
 		}
 	}
 }
@@ -159,7 +130,7 @@ var heldStreams = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
 	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
-	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES", "KV_envoy_fanout",
+	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES",
 }
 
 var operatorHeldShared = []string{
@@ -244,8 +215,6 @@ func TestEveryHeldEntryIsAttributed(t *testing.T) {
 	for entry, stream := range map[string]string{
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":           "ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES":    "ENVOY_MAILBOXES",
-		"$KV.envoy_fanout.sign.*":                           "KV_envoy_fanout",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*":       "ENVOY_NOTIFICATIONS",
 		"$JS.SNAPSHOT.RESTORE.KV_envoy_roles.*":             "KV_envoy_roles",
 		"$KV.envoy_roles.hold.barrier.*":                    "KV_envoy_roles",

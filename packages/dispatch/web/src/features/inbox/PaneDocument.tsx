@@ -19,7 +19,7 @@ import {
   type SignedInUser,
   whoAmIQuery,
 } from "../../api/queries";
-import type { ShownArtifact } from "../../api/read-shapes";
+import type { ShownArtifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
@@ -308,7 +308,6 @@ function useDocumentAtBlock({
           bringMarkIntoView(drawn, markId, column);
         }
         recordSectionPlacement(column, before);
-        if (openAt === "start") hold.release();
       }
       const bar = sectionBarOf(drawn, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));

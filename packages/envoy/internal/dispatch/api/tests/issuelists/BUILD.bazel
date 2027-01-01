@@ -64,7 +64,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/documents",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
-        "//packages/envoy/internal/dispatch/api/issues/lists",
         "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",

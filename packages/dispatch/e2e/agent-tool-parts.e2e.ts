@@ -188,8 +188,8 @@ test("a command's row and an edit's row each read as one line, and open to the c
     await expect(edit.getByTestId("agent-diff-file")).toContainText("src/parser.ts+1 −1");
     await expect(edit.getByTestId("agent-diff-line")).toHaveText([
       "40 const header = rows[0];",
-      "removed: 41−const order = FIXED;",
-      "added: 41+const order = readOrder(header);",
+      "41−const order = FIXED;",
+      "41+const order = readOrder(header);",
     ]);
     await expect(edit).toContainText("12 more lines not shown");
     await expect(edit).not.toContainText(RAW_ONLY);
@@ -755,7 +755,7 @@ test('by touch, the "raw", the "result", the "more subagents" and the line of ea
       const calls = frontLiveView(page).getByTestId("agent-tool-call");
       const failed = calls.filter({ hasText: "Run the parser tests" });
       const running = calls.filter({ hasText: STILL_RUNS });
-      for (const call of [running, failed]) await call.getByTestId("agent-tool-header").tap();
+      for (const call of [failed, running]) await call.getByTestId("agent-tool-header").tap();
       await expect(running.getByTestId("agent-tool-body")).toHaveText("raw");
       const one = calls.filter({ hasText: "general-purpose" });
       const several = calls.filter({ hasText: "started 12 subagents" });

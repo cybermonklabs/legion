@@ -6,7 +6,6 @@ import {
   type GraphVerdict,
   MAX_ID,
   parseJudgedAct,
-  recordedEntry,
   renderGraphEntry,
 } from "./entry.ts";
 import { asObject, field, isStrings, stringField } from "./json.ts";
@@ -82,7 +81,7 @@ function sizeFault(
       reason: reading.reason,
     };
   }
-  const bytes = Buffer.byteLength(renderGraphEntry(recordedEntry(entry)), "utf8");
+  const bytes = Buffer.byteLength(renderGraphEntry(entry), "utf8");
   return bytes > MAX_ENTRY_BYTES
     ? `the judge's answer is too large: its entry would take ${bytes} bytes of the day's record, at most ${MAX_ENTRY_BYTES}`
     : null;

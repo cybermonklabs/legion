@@ -260,11 +260,7 @@ const (
 
 func writeThroughLedger(t *testing.T, service *Service, artifactID string, actor model.Actor, markdown string, version ledgerWriteVersion) {
 	t.Helper()
-	writeThroughLedgerIn(context.Background(), t, service, artifactID, actor, markdown, version)
-}
-
-func writeThroughLedgerIn(ctx context.Context, t *testing.T, service *Service, artifactID string, actor model.Actor, markdown string, version ledgerWriteVersion) {
-	t.Helper()
+	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s's write: %v", actor.ID, err)

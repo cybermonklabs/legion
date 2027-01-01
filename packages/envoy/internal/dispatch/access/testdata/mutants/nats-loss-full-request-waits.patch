@@ -3,12 +3,12 @@
 # must fail: TestAFullRequestIsFollowedAtOnce
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -131,7 +131,7 @@
- 	for _, id := range sent {
- 		delete(s.acknowledged, id)
+@@ -116,7 +116,7 @@
+ 		return false, fmt.Errorf("delete the notes that the secrets broker said yes to: %w", err)
  	}
--	return batchSize == cipherwire.MaxAccessLosses, nil
+ 	s.since.Store(&readAt)
+-	return len(losses) == cipherwire.MaxAccessLosses, nil
 +	return false, nil
  }
  
- func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, err error) {
+ // read reads the oldest notes and sets since by them. readAt is from just before.

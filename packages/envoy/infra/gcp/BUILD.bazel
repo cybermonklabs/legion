@@ -42,7 +42,6 @@ go_library(
         "clusteredhub_listener.go",
         "clusteredhub_listener_settings.go",
         "clusteredhub_proofs.go",
-        "clusteredhub_recovery.go",
         "clusteredhub_route.go",
         "clusteredhub_tailnet.go",
         "dispatch.go",
@@ -62,8 +61,6 @@ go_library(
         "eventstore_backup.go",
         "eventstore_keeper.go",
         "eventstore_kube.go",
-        "fanout.go",
-        "fanout_kube.go",
         "listener_alarms.go",
         "nats_credential.go",
         "natshub.go",
@@ -171,8 +168,6 @@ go_test(
         "clusteredhub_own_listener_test.go",
         "clusteredhub_ping_live_test.go",
         "clusteredhub_proofs_test.go",
-        "clusteredhub_recovery_live_test.go",
-        "clusteredhub_recovery_test.go",
         "clusteredhub_refusals_test.go",
         "clusteredhub_relabel_test.go",
         "clusteredhub_route_live_test.go",
@@ -237,7 +232,6 @@ go_test(
         "eventstore_backup_test.go",
         "eventstore_test.go",
         "export_test.go",
-        "fanout_test.go",
         "fetch_key_test.go",
         "listener_alarms_test.go",
         "listener_grace_test.go",
@@ -279,10 +273,6 @@ go_test(
     env = _PROGRAMS_ENV,  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
-    tools = [
-        "curl",
-        "jq",
-    ],  # keep
     deps = [
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/buckets",
@@ -337,8 +327,10 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource/plugin",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_pulumi_pulumi_sdk_v3//go/propertyrpc",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/provider",
         "@com_github_pulumi_pulumi_sdk_v3//proto/go",
         "@com_github_pulumi_pulumi_tailscale_sdk//go/tailscale",
         "@com_github_stretchr_testify//assert",

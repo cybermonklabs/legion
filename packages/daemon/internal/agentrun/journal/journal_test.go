@@ -1,7 +1,6 @@
 package journal
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -71,7 +70,7 @@ func (r *rig) compact() string {
 
 func (r *rig) steer(message, actor string) string {
 	r.t.Helper()
-	sent, err := r.Steer(message, actor, 2, nil)
+	sent, err := r.Steer(message, actor, 2)
 	r.must(err)
 	return sent
 }
@@ -567,45 +566,6 @@ func TestAnUnreadMessageIsKeptUntilTheModelAnswered(t *testing.T) {
 	r.must(r.Seen("inside"))
 	r.must(r.NewRun("run-3"))
 	r.wantMessage("in a new run after the answer", "inside", Message{})
-}
-
-func TestAMessageThatTheProgramKeepsIsUnreadUntilTheNextRun(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	r.must(r.NewRun("run-1"))
-	turn := r.begin("own")
-	r.steer("kept", "")
-	r.end(turn, launcherwire.EndReasonCompleted)
-	r.wantUnread("before Keep", false)
-	for _, message := range []string{"kept", "own", "a message that nobody knows"} {
-		r.must(r.Keep(message))
-	}
-	r.reopen()
-	r.wantUnread("after Keep", true, "kept")
-	r.wantMessage("after Keep", "a message that nobody knows", Message{})
-
-	r.end(r.points(), launcherwire.EndReasonInterrupted)
-	r.wantUnread("after a death in the turn that points to it", true, "kept")
-	points := r.points()
-	r.wantUnread("in the next one", false, "kept")
-	r.must(r.Shown(turn, "kept"))
-	r.end(points, launcherwire.EndReasonFailed)
-	r.reopen()
-	r.wantUnread("after the conversation showed it, and the turn failed", false, "kept")
-	r.must(r.NewRun("run-2"))
-	r.wantUnread("in the next run, with its proof", false, "kept")
-	r.must(r.Seen("kept"))
-	r.wantUnread("after an answer", false)
-
-	turn = r.begin("")
-	r.steer("lost", "")
-	r.end(turn, launcherwire.EndReasonCompleted)
-	r.must(r.Keep("lost"))
-	r.wantUnread("before the program died", true, "lost")
-	r.must(r.NewRun("run-2"))
-	r.reopen()
-	r.wantUnread("after the program died", false)
-	r.wantUnfound("after the program died", "lost")
 }
 
 func (r *rig) points() string {
@@ -1851,74 +1811,4 @@ func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
 	if got := r.Message("new").State; got != MessageOwed {
 		t.Errorf("after a turn that was interrupted before its proof the message is %q, want owed", got)
 	}
-}
-
-// TestTheWordsOfAMessageGoWithATurnOfItsOwnThatCompleted: a message whose words the journal keeps gets a turn of its
-// own, and the turn completes. The model read the message, so the launcher does not give its words again after a
-// restart, and the journal lets the message go when its time is over.
-func TestTheWordsOfAMessageGoWithATurnOfItsOwnThatCompleted(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	r.must(r.NewRun("run-1"))
-	other := r.begin("other")
-	_, err := r.Steer("kept", "", 1, json.RawMessage(`["a"]`))
-	r.must(err)
-	r.end(other, launcherwire.EndReasonCompleted)
-	own, err := r.BeginTurn(KindWork, "kept", "", 1, true)
-	r.must(err)
-	r.end(own.ID, launcherwire.EndReasonCompleted)
-	r.reopen()
-	if got := r.Words(); len(got) != 0 {
-		t.Errorf("after the turn of its own completed, the journal still gives the words %+v", got)
-	}
-	r.at = r.at.Add(2 * messageLife)
-	r.must(r.NewRun("run-2"))
-	r.wantMessage("much later, in the next run", "kept", Message{})
-}
-
-func TestTheWordsOfAMessageStayUntilTheConversationShowsIt(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	words := func(when string, want ...string) {
-		t.Helper()
-		r.reopen()
-		var got []string
-		for _, said := range r.Words() {
-			got = append(got, said.Message+" "+string(said.Said))
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("%s, the journal has the words %q, want %q", when, got, want)
-		}
-	}
-	steer := func(message, words string) {
-		t.Helper()
-		_, err := r.Steer(message, "", 1, json.RawMessage(words))
-		r.must(err)
-		r.at = r.at.Add(time.Second)
-	}
-	r.must(r.NewRun("run-1"))
-	turn := r.begin("own")
-	steer("second", `["a"]`)
-	steer("first", `["b"]`)
-	r.steer("no words", "")
-	words("after Steer", `second ["a"]`, `first ["b"]`)
-	r.must(r.Shown(turn, "second"))
-	words("after the proof of one", `first ["b"]`)
-	r.end(turn, launcherwire.EndReasonCompleted)
-	r.at = r.at.Add(2 * messageLife)
-	r.must(r.NewRun("run-2"))
-	words("in the next run, much later", `first ["b"]`)
-
-	turn = r.begin("first")
-	r.end(turn, launcherwire.EndReasonInterrupted)
-	words("after a turn of its own that died", `first ["b"]`)
-	r.must(r.Forget("first"))
-	r.must(r.Forget("a message that nobody knows"))
-	words("after Forget")
-	r.wantMessage("after Forget", "a message that nobody knows", Message{})
-
-	r.begin("")
-	steer("third", `["c"]`)
-	r.must(r.SetConversation(Conversation{ID: "another"}))
-	words("in another conversation")
 }

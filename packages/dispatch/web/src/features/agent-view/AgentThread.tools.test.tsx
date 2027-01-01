@@ -312,9 +312,9 @@ test("an edit's row opens to each file's changed lines, their counts and numbers
       .map((line) => [line.dataset.kind, line.textContent])
   ).toEqual([
     ["context", "44 const header = rows[0];"],
-    ["removed", "removed: 41−const order = FIXED;"],
-    ["added", "added: 45+const order = readOrder(header);"],
-    ["added", "added: 46+check(order);"],
+    ["removed", "41−const order = FIXED;"],
+    ["added", "45+const order = readOrder(header);"],
+    ["added", "46+check(order);"],
   ]);
   expect(within(row).getByText("12 more lines not shown")).toBeTruthy();
   expect(row.textContent).not.toContain("Edited src/parser.ts");

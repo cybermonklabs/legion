@@ -39,7 +39,7 @@ import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { narrowIssue } from "./issue-fixtures";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import {

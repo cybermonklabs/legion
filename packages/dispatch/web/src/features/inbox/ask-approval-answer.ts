@@ -1,4 +1,4 @@
-import type { Ask } from "@legion/contracts";
+import type { Ask } from "../../api/types";
 
 export const APPROVE = "Approve";
 export const REQUEST_CHANGES = "Request changes";

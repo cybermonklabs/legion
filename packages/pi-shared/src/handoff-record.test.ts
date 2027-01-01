@@ -276,23 +276,6 @@ test("every file-backed role sends its report and the head it names", async () =
   }
 });
 
-test("an implementation role assigned a check reports its exact revision without pushing", async () => {
-  const { jj, calls } = fakeJj();
-  const phase = "reviewing";
-  await expect(
-    findHandoffReport({
-      phase,
-      completionPhase: phase,
-      role: "implementer",
-      env,
-      step: taskReportStepCopy(env, phase, undefined, undefined),
-      jj,
-      report: REPORT,
-    })
-  ).resolves.toEqual({ commit: HEAD, report: REPORT });
-  expect(calls).toEqual([]);
-});
-
 test("a report naming no head, or one of another shape, leaves those three without a commit", async () => {
   const unreadable = [
     body(),

@@ -59,8 +59,6 @@ type entry struct {
 	Dropped      bool               `json:"dropped,omitempty"`
 	Own          bool               `json:"own,omitempty"`
 	Inside       bool               `json:"inside,omitempty"`
-	Kept         bool               `json:"kept,omitempty"`
-	Words        json.RawMessage    `json:"words,omitempty"`
 	Pointed      string             `json:"pointed,omitempty"`
 	Alone        bool               `json:"alone,omitempty"`
 	Lost         int                `json:"lost,omitempty"`
@@ -79,13 +77,11 @@ func (m entry) went(now time.Time) time.Time {
 
 func (m entry) into() bool { return m.Inside && m.Proof == "" && !m.Client }
 
-func (m entry) unread() bool { return m.Inside && (m.Kept || m.Proof != "") }
+func (m entry) unread() bool { return m.Inside && m.Proof != "" }
 
 func (s *state) unread(m entry) bool { return m.unread() && m.Conversation == s.Conversation.ID }
 
-func (m entry) old(now time.Time) bool {
-	return now.Sub(m.At) > messageLife && !m.unread() && m.Words == nil
-}
+func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife && !m.unread() }
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
@@ -109,7 +105,7 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 		}
 		switch own := id == open.Message; {
 		case own && well:
-			m.Proof, m.ProofTurn, m.At, m.Words = launcherwire.ProofTurn, open.ID, now, nil
+			m.Proof, m.ProofTurn, m.At = launcherwire.ProofTurn, open.ID, now
 		case own && died:
 			m.Lost++
 		case well || died:

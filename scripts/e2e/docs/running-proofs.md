@@ -10,7 +10,7 @@ TMPDIR=/path/to/scratch scripts/e2e/daemon-go-job.sh --ref HEAD \
   --out /path/to/evidence
 ```
 
-On a GitHub pull request, the `ci` job runs the small tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
+The `ci` job on GitHub pull requests runs affected small Bazel tests.
 See [which tests a CI job ran](../../../docs/testing/which-tests-a-ci-job-ran.md) for its results.
 
 ## Proof scripts

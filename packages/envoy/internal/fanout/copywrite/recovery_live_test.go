@@ -325,18 +325,19 @@ func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
 		lost          func(stream jetstream.Stream, gapAt uint64) error
 		missed, times int32
 		miss          error
+		want          Outcome
 	}{
-		{"the gap is found at the second try", nil, 2, 2, nats.ErrMsgNotFound},
-		{"the known entry is found at the second try", nil, 1, 2, nats.ErrMsgNotFound},
-		{"the server loads the gap at the second try", nil, 2, 2, notLoaded},
-		{"the server loads the known entry at the second read", nil, 1, 1, notLoaded},
-		{"the known entry is found by the second read", nil, 1, 1, nats.ErrMsgNotFound},
+		{"the gap is never found and the stream holds it", nil, 2, 2, nats.ErrMsgNotFound, Unknown},
+		{"the known entry is never found and the stream holds it", nil, 1, 2, nats.ErrMsgNotFound, Unknown},
+		{"the server cannot load the gap", nil, 2, 2, notLoaded, Unknown},
+		{"the server loads the known entry at the second read", nil, 1, 1, notLoaded, Stored},
+		{"the known entry is found by the second read", nil, 1, 1, nats.ErrMsgNotFound, Stored},
 		{"the gap was removed from inside the stream", func(stream jetstream.Stream, gapAt uint64) error {
 			return stream.DeleteMsg(context.Background(), gapAt)
-		}, 0, 0, nil},
+		}, 0, 0, nil, Stored},
 		{"the gap ended with all that stood below it", func(stream jetstream.Stream, gapAt uint64) error {
 			return stream.Purge(context.Background(), jetstream.WithPurgeSequence(gapAt+1))
-		}, 0, 0, nil},
+		}, 0, 0, nil, Stored},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js, reads := clusterWriter(t)
@@ -363,8 +364,8 @@ func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
 			}}
 			c, m := gap()
 			got := send(t, w, c, m)
-			if got.Answer.Outcome != Stored || got.Damaged != 0 {
-				t.Errorf("the gap: %+v, want it stored, and no damaged entry", got)
+			if got.Answer.Outcome != tc.want || errors.Is(got.Err, bus.ErrUnreadableSubject) != (tc.want == Unknown) {
+				t.Errorf("the gap: %+v, want outcome %d", got, tc.want)
 			}
 			info, err := reads.StreamInfo("ENVOY_MAILBOXES", &nats.StreamInfoRequest{SubjectsFilter: mailbox("session") + "*"})
 			if err != nil {
@@ -395,27 +396,23 @@ func (f *firstAnswer) RequestWithContext(ctx context.Context, subject string, da
 }
 
 func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
-	const info = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"%s","num_replicas":1},"state":{"first_seq":%d,"last_seq":%d},"cluster":{"leader":"n1","replicas":[%s]}}`
+	const ended = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"%s","num_replicas":1},"state":{"first_seq":1,"last_seq":1},"cluster":{"leader":"n1","replicas":[%s]}}`
 	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
 	word := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
 	for _, tc := range []struct {
 		name, stream, others string
-		first, last          int
-		outcome              Outcome
-		cause                Cause
 		want                 int
 	}{
-		{"the leader's stream starts after the known entry", "ENVOY_MAILBOXES", ``, 3, 3, Stored, NoCause, 3},
-		{"another server's stream starts after the known entry", "ENVOY_MAILBOXES", `{"name":"n1"}`, 3, 3, Stored, NoCause, 2},
-		{"another stream starts after the known entry", "OTHER", ``, 3, 3, Stored, NoCause, 2},
-		{"the leader's stream ends before the known entry", "ENVOY_MAILBOXES", ``, 1, 1, Unknown, LowerNumber, 2},
+		{"the leader's stream ends before the known entry", "ENVOY_MAILBOXES", ``, 3},
+		{"another server's stream ends before the known entry", "ENVOY_MAILBOXES", `{"name":"n1"}`, 2},
+		{"another stream ends before the known entry", "OTHER", ``, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js, reads := clusterWriter(t)
 			stood := store(t, js, "session", gap, word)
 			w := New(js, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
-			w.mail.leader.Requests = &firstAnswer{Requester: w.mail.leader.Requests, answer: fmt.Sprintf(info, tc.stream, tc.first, tc.last, tc.others)}
+			w.mail.leader.Requests = &firstAnswer{Requester: w.mail.leader.Requests, answer: fmt.Sprintf(ended, tc.stream, tc.others)}
 			w.Known("session", stood[2], 0)
 			var lookups atomic.Int32
 			w.mail.reads = checkedReads{reads, func() error {
@@ -425,7 +422,7 @@ func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
 				return nil
 			}}
 			c, m := gap()
-			if got := send(t, w, c, m); got.Answer.Outcome != tc.outcome || got.Cause != tc.cause {
+			if got := send(t, w, c, m); got.Answer.Outcome != Stored {
 				t.Errorf("the gap: %+v", got)
 			}
 			if standing := kinds(held(t, reads, "session")); len(standing) != tc.want {
@@ -544,71 +541,6 @@ func TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut(t *testing.T) {
 				t.Fatalf("with no read of entry %d in %s message %d ends as %+v, want it to stand once, in that entry: %t, or right behind it", newest, c.name, c.seq, got, c.stands)
 			}
 		})
-	}
-}
-
-type readsWithout struct {
-	nats.JetStreamContext
-	seq uint64
-}
-
-func (r readsWithout) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	if seq == r.seq {
-		return nil, nats.ErrMsgNotFound
-	}
-	return r.JetStreamContext.GetMsg(stream, seq, opts...)
-}
-
-type readsWithoutHeader struct{ readsWithout }
-
-func (r readsWithoutHeader) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	raw, err := r.JetStreamContext.GetMsg(stream, seq, opts...)
-	if err == nil && seq == r.seq {
-		raw.Header = nil
-	}
-	return raw, err
-}
-
-func TestAWordGoesPastADamagedEntryOfTheLogBefore(t *testing.T) {
-	js, reads := clusterWriter(t)
-	stood := store(t, js, "session", messageUnder("log-before", 10, 1), messageUnder("log-before", 11, 1), messageUnder("log-before", 12, 1))
-	known, without := stood[3], readsWithout{reads, stood[2]}
-	for n, damaged := range []nats.JetStreamContext{without, readsWithoutHeader{without}} {
-		w := New(js, Config{MailboxID: "mailbox"})
-		defer closeWriter(t, w)
-		w.mail.reads = damaged
-		w.Known("session", known, 0)
-		word, m := removalWord(t, fmt.Sprintf("ACME%d", n), uint64(2*n+1))
-		first := send(t, w, word, m)
-		if first.Answer.Outcome != Stored || first.Before != known || first.Damaged != stood[2] {
-			t.Fatalf("through %T the word ends as %+v, want it stored behind entry %d with the damaged entry %d named", damaged, first, known, stood[2])
-		}
-		next, m := removalWord(t, fmt.Sprintf("BETA%d", n), uint64(2*n+2))
-		got := send(t, w, next, m)
-		if got.Answer.Outcome != Stored || got.Before != first.Answer.Seq || got.Damaged != 0 {
-			t.Fatalf("through %T the next word ends as %+v, want it stored behind the first one, with no damaged entry named again", damaged, got)
-		}
-		known = got.Answer.Seq
-	}
-}
-
-func TestACopyWhoseAnswerIsLostStillNamesTheDamagedEntryBeforeIt(t *testing.T) {
-	js, reads := clusterWriter(t)
-	stood := store(t, js, "session", messageUnder("log", 10, 1), messageUnder("log", 11, 1))
-	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
-		ack, err := js.PublishMsg(ctx, msg, opts...)
-		if err == nil {
-			err = jetstream.ErrNoStreamResponse
-		}
-		return ack, err
-	}}, Config{MailboxID: "mailbox"})
-	defer closeWriter(t, w)
-	w.mail.reads = readsWithout{reads, stood[2]}
-	w.Known("session", stood[1], 0)
-	c, m := messageUnder("log", 12, 1)()
-	got := send(t, w, c, m)
-	if got.Answer.Outcome != Stored || got.Answer.Seq <= stood[2] || got.Before != stood[2] || got.Damaged != stood[2] {
-		t.Fatalf("the copy ends as %+v, want it found in the mailbox behind the damaged entry %d, with that number", got, stood[2])
 	}
 }
 

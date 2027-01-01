@@ -15,7 +15,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern: "/api/v1/artifacts/{id}/rebuild",
 	Caller:  routing.Caller{Kind: routing.CallerPerson},
 	Sight:   routing.SightPath,
-	Description: "Rebuild a document history ygo cannot load; a live document, unless only an agent's edit keeps it open, and one that a process of another build may hold, is 409 DOCUMENT_LIVE and one that loads is 409 DOCUMENT_LOADS, whether or not it is retired. A retired document whose history does not load, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; it is 409 DECISIONS_ARE_NODES instead where it is an issue's decisions document: a decision is a `decision` block in the spec." +
+	Description: "Rebuild a document history ygo cannot load; a live document, and one that a process of another build may hold, is 409 DOCUMENT_LIVE and one that loads is 409 DOCUMENT_LOADS, whether or not it is retired. A retired document whose history does not load, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; it is 409 DECISIONS_ARE_NODES instead where it is an issue's decisions document: a decision is a `decision` block in the spec." +
 		"\n\n" +
 		"Rebuild only a document whose durable history cannot load. Reads of that document give 409 " +
 		"DOCUMENT_UNLOADABLE.\n\n" +

@@ -36,9 +36,15 @@ import {
   SEND_DEADLINE_MS,
   type Unseen,
 } from "../writes/keyed-write";
-import { useWriteSelection, writesOf } from "../writes/useWrites";
-import type { Write } from "../writes/write-rows";
-import { defineWriteKind, type IndicatorRow, ofKind, type Writes } from "../writes/write-store";
+import {
+  defineWriteKind,
+  type IndicatorRow,
+  ofKind,
+  useWriteSelection,
+  type Write,
+  type Writes,
+  writesOf,
+} from "../writes/write-store";
 import { SEND_KIND_WORDS } from "../writes/write-words";
 import { commentListKey, type ReplyTarget } from "./composer-model";
 import { KEPT_EDIT_WORDS } from "./composer-words";

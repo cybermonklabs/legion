@@ -145,10 +145,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   "How a message reaches the model"): the prompt of a turn that an idle session starts
   (`$.prompt.submit`), a person's message that entered the running turn, or a row
   (`$.session.append`), each once a request carried it. A prompt whose row the mod does not see
-  within 2 seconds goes back and comes once more, with a last line that says that it may be a
-  repeat; in a session without host records it counts as carried then. A row that an Escape left
-  standing waits for the next request. Only in a session without host records is it `done` at once
-  where a request had carried it and the model had answered in that turn. Claude Code writes
+  within 2 seconds counts as carried then. A row that an Escape left standing waits for the next
+  request. Only in a session without host records is it `done` at once where a request had carried it
+  and the model had answered in that turn. Claude Code writes
   a prompt or a row to the transcript up to about 0.1 seconds after the request, so `done` also waits
   until it stands there: for a person's message in a session without host records 30 seconds at most
   (`SENT_ROW_MS`), and not at all where the mod did not see its row. A Stop that withdraws the
@@ -1258,9 +1257,6 @@ One such look is not enough, and each request of the mod starts the count again,
 The requests that a mod took end once it is given up in this way, and so does a person's message or a card that waits for the mod's next request to the model, also one for a session that the terminal has left since.
 Such a message goes back to Envoy's relay, which sends it again.
 A person's message then says that it may be a repeat where its line was already allowed and is not in the conversation.
-In a session with host records, a mod that lives and did not answer within 30 s is asked whether it still has the message.
-A message that it still has stays with it until Claude Code answers, and the messages behind it go on.
-Any other goes back, and its repeat says that it may be one.
 A command and a side question do not run again, and their sender is told that the answer did not come.
 A mod that lost the server for its session is not gone: the poll that waits from it is answered with no request, and its answers to earlier requests still count.
 A mod sends the result of a request to the server that asked, at the socket where that server is now, and only where that fails to the server that it has.

@@ -138,9 +138,9 @@ describe("each read command with and without --as-of", () => {
   test("read of an issue leaves out the graph, the coverage and liveness, and says nothing present of its route or claim", async () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
+        "GET /api/v1/agents",
         "GET /api/v1/issues/{key}/coverage",
         "GET /api/v1/references",
-        "GET /api/v2/agents/states",
         "GET /api/v2/issues/{key}/reference-summary",
         "GET /api/v2/references",
       ],

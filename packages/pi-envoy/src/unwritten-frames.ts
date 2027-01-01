@@ -192,7 +192,7 @@ export class UnwrittenFrames {
     return "queued";
   }
 
-  sendNotice(content: string, onceAs?: string): "stored" | "handed" | undefined {
+  sendNotice(content: string, onceAs?: string): "stored" | undefined {
     const sessionID = this.#host.sessionID();
     const id = onceAs ?? crypto.randomUUID();
     if (this.#handedNotices.has(noticeKey(sessionID, id))) return "stored";
@@ -210,11 +210,9 @@ export class UnwrittenFrames {
     }
     if (onceAs !== undefined) this.#saveNotice(notice);
     this.handNotices();
-    const held = this.#notices.includes(notice);
-    if (held && onceAs === undefined) this.#saveNotice(notice);
+    if (this.#notices.includes(notice) && onceAs === undefined) this.#saveNotice(notice);
     this.#syncHandBack();
-    if (notice.recorded) return "stored";
-    return held ? undefined : "handed";
+    return notice.recorded ? "stored" : undefined;
   }
 
   restoreNotices({ held, handed }: ReplayNotices): void {
@@ -273,7 +271,9 @@ export class UnwrittenFrames {
     return adopted.tag;
   }
 
-  takeCommands(sessionID: string): readonly {
+  takeCommands(
+    sessionID: string
+  ): readonly {
     readonly identity: HandledIdentity;
     readonly end: Promise<HandledOutcome>;
   }[] {

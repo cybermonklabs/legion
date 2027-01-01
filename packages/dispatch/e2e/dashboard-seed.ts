@@ -189,13 +189,6 @@ export interface TileCount {
   readonly whole: number;
 }
 
-interface ShownDecision {
-  readonly id: string;
-  readonly node: string;
-  readonly heading: string;
-  readonly words: string;
-}
-
 export interface DashboardSeed {
   readonly key: string;
   readonly decisionsDocumentId: string;
@@ -213,8 +206,8 @@ export interface DashboardSeed {
     readonly urgent: string;
   };
   readonly decisions: {
-    readonly first: ShownDecision;
-    readonly second: ShownDecision;
+    readonly first: { readonly id: string; readonly heading: string; readonly words: string };
+    readonly second: { readonly id: string; readonly heading: string; readonly words: string };
     readonly kept: string;
     readonly person: string;
     readonly replaced: string;
@@ -376,7 +369,6 @@ function quotedWords(words: string): string {
 interface DecisionRead {
   readonly id: string;
   readonly kept: boolean;
-  readonly node: string;
   readonly textSha256: string;
   readonly waiting: boolean;
 }
@@ -390,7 +382,6 @@ async function readDecisions(key: string): Promise<readonly DecisionRead[]> {
       {
         id: blockId,
         kept: entry.kept !== null,
-        node: entry.node.id,
         textSha256: entry.text_sha256,
         waiting: entry.waiting_review,
       },
@@ -609,8 +600,6 @@ export async function seedDashboard(
   const written = await writeDecisions(key, specArtifactId, words);
   const keptId = written.ids.kept;
   const kept = written.read.find((decision) => decision.id === keptId);
-  const first = written.read.find((decision) => decision.id === written.ids.first);
-  if (first === undefined) throw new Error(`${key} holds no first decision`);
   await keepDecision(specArtifactId, keptId, kept?.textSha256 ?? "");
   await awaitDecisions(key, "the first waiting and one kept", (decisions) =>
     decisions.some((one) => one.id === keptId && one.kept && !one.waiting)
@@ -690,7 +679,6 @@ export async function seedDashboard(
       first: {
         heading: words.first.heading,
         id: written.ids.first,
-        node: first.node,
         words: quotedWords(words.first.words),
       },
       kept: keptId,
@@ -698,8 +686,7 @@ export async function seedDashboard(
       replaced: written.ids.replaced,
       second: {
         heading: words.second.heading,
-        id: second.id,
-        node: second.node,
+        id: second,
         words: quotedWords(words.second.words),
       },
     },
@@ -708,8 +695,8 @@ export async function seedDashboard(
       { id: threads.comment, kind: "thread" },
       { id: verificationArtifactId, kind: "stale" },
       { id: approval.id, kind: "approval" },
-      { id: second.node, kind: "decision" },
-      { id: first.node, kind: "decision" },
+      { id: second, kind: "decision" },
+      { id: written.ids.first, kind: "decision" },
       { id: replied.id, kind: "question" },
       { id: inWords.id, kind: "question" },
       { id: byOption.id, kind: "question" },
@@ -813,18 +800,16 @@ async function writeSecondDecision(
   key: string,
   specArtifactId: string,
   words: SeededDecisions
-): Promise<DecisionRead> {
+): Promise<string> {
   await writeDecision(
     specArtifactId,
     { ...words.second, id: "d-second", shaped: statement(key, "r4") },
     asPlanner
   );
-  const read = await awaitDecisions(key, "the second decision block", (decisions) =>
+  await awaitDecisions(key, "the second decision block", (decisions) =>
     decisions.some((one) => one.id === "d-second")
   );
-  const second = read.find((one) => one.id === "d-second");
-  if (second === undefined) throw new Error(`${key} holds no second decision`);
-  return second;
+  return "d-second";
 }
 
 async function awaitUnread(key: string, threads: readonly string[]): Promise<void> {

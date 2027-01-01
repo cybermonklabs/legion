@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -15,7 +16,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -25,42 +25,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-type openAPIDocuments map[string]map[string]any
+type openAPIDocuments map[core.ApiVersionForTest]map[string]any
 
 func readOpenAPIDocuments(t *testing.T) openAPIDocuments {
 	t.Helper()
-	files, err := testserver.RenderedOpenAPI()
-	if err != nil {
-		t.Fatalf("render the OpenAPI documents: %v", err)
-	}
-	roots := map[string]string{
-		api.OpenAPIDocumentPath:         core.VersionPrefix(core.ApiV1ForTest),
-		api.OpenAPIV2DocumentPath:       core.VersionPrefix(core.ApiV2ForTest),
-		api.OpenAPIInternalDocumentPath: core.InternalPrefix,
-	}
 	documents := openAPIDocuments{}
-	for _, file := range files {
-		root, described := roots[file.Path]
-		if !described {
-			continue
-		}
-		var document map[string]any
-		if err := json.Unmarshal(file.Bytes, &document); err != nil {
-			t.Fatalf("read the emitted %s: %v", file.Path, err)
-		}
-		documents[root] = document
+	for _, version := range testserver.OpenAPIVersions {
+		node, _ := testserver.ReadOpenAPITreeOf(t, version)
+		documents[version], _ = node.(map[string]any)
 	}
 	return documents
 }
 
 func (d openAPIDocuments) of(t *testing.T, pattern string) map[string]any {
 	t.Helper()
-	for root, document := range d {
-		if strings.HasPrefix(pattern, root+"/") {
+	for version, document := range d {
+		if strings.HasPrefix(pattern, fmt.Sprintf("/api/v%d/", version)) {
 			return document
 		}
 	}
-	t.Fatalf("no OpenAPI document describes %s", pattern)
+	t.Fatalf("no OpenAPI document is of the version of %s", pattern)
 	return nil
 }
 

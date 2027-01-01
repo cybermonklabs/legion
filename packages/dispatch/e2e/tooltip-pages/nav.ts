@@ -1,8 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
-import { NAVIGATION } from "../page-column";
 import { navigationShortcuts as keys } from "../tooltip-expected/nav";
 
-export const navigationShell = (page: Page) => page.locator(NAVIGATION);
+export const navigationShell = (page: Page) => page.locator('aside[aria-label="Navigation"]');
 
 export type NavigationTooltip = { name: string; trigger: Locator; key: string | RegExp };
 

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/followers/server.go
 +++ b/packages/envoy/internal/fanout/followers/server.go
-@@ -87,7 +87,7 @@
+@@ -88,7 +88,7 @@
  	}
  	for _, follower := range reading.Followers {
  		if sight.session(follower.Projects) {

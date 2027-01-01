@@ -502,19 +502,6 @@ func readLastPerson(ctx context.Context, q store.Queryer, room string) (*model.A
 	return &actor, nil
 }
 
-func saveOwesPersonsText(ctx context.Context, q store.Queryer, room string) (bool, error) {
-	owed, err := settlementPending(ctx, q, room)
-	if err != nil || !owed {
-		return false, err
-	}
-	person, err := readLastPerson(ctx, q, room)
-	if err != nil || person != nil {
-		return err == nil, err
-	}
-	authors, err := readPendingAuthors(ctx, q, room)
-	return anyPerson(authors), err
-}
-
 func transactionLastPerson(ctx context.Context, tx pgx.Tx, room string) (*model.Actor, error) {
 	if queued := queuedOwedRowOf(ctx, tx, room); queued.personSet {
 		return queued.person, nil

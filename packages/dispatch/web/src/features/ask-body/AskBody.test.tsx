@@ -873,9 +873,8 @@ test("a Rewrite failed badge on an answered ask offers no retry and no Try again
   const view = draw(<AskCard ask={answered} initialThread={thread(answered)} mode="change" />);
   try {
     const badge = await within(view.container).findByRole("button", { name: "Rewrite failed" });
-    expect(within(badge).getByTitle("Model timed out.")).toBeTruthy();
-    expect(badge).toHaveAccessibleDescription("Model timed out.");
-    expect(badge, "a badge with nothing to press").toHaveAttribute("aria-disabled", "true");
+    expect(badge).toHaveAttribute("title", "Model timed out.");
+    expect(badge.getAttribute("title")).not.toContain("Try again (r)");
     await user.click(badge);
     expect(rewriteAsk).not.toHaveBeenCalled();
   } finally {
@@ -906,7 +905,7 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
     await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
 
     const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
-    expect(within(failed).getByTitle(/Quota exceeded/)).toBeTruthy();
+    expect(failed.getAttribute("title")).toContain("Quota exceeded");
     expect(rewrite).toHaveBeenCalledTimes(1);
 
     const updated = openAsk({
@@ -938,7 +937,7 @@ test("a Rewrite on a Dispatch with no model for it ends after one request, and i
     await user.click(within(body).getByRole("button", { name: "More actions" }));
     await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
     const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
-    expect(within(failed).getByTitle(new RegExp(reason))).toBeTruthy();
+    expect(failed.getAttribute("title")).toContain(reason);
     expect(rewrite).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();

@@ -19,17 +19,9 @@
 //
 // - a count at the head is above its count at the base, move or no move;
 // - an entry at the head has no equal at the base (the same rule and key as many times), unless a
-//   move applies or the entry is that of a file that moved;
-// - an entry's size at the head is above the size of the entry of its rule and key at the base, or
-//   of the entry at its old path where its file moved;
+//   move applies;
+// - an entry's size at the head is above the size of the entry of its rule and key at the base;
 // - the reader gives null at the head where it gave a list at the base, an empty one included.
-//
-// A file moved where the one at the base is gone at the head and the one at the head was not at the
-// base; in a key that names two files, an importer and its target, it also keeps its name. An entry
-// is that of a file that moved where the base holds an entry with no equal at the head, of the same
-// reader and rule, whose key differs only in files that moved. Each entry of the base answers for
-// one entry of the head. The files are those of packages/dispatch and packages/proof-editor
-// (web/scripts/tree-files.ts).
 //
 // It prints UNKNOWN and exits 2 where it reads 0 rules: no reader, or no entry on either side. It
 // exits 2 as well on a bad command line; on a ref that names no commit; on a change base whose
@@ -44,12 +36,11 @@
 import { spawnSync } from "node:child_process";
 import { type Dirent, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { git } from "../census/git";
 import { type Base, changeBase } from "../change-base";
 import { commitOf, movesOf, REGISTRY, registryAtCommit, registryInTree } from "../moves";
-import { PACKAGES, trackedFiles } from "../tree-files";
 
 // One entry of a baseline. Equal entries have the same rule and key.
 export interface RatchetEntry {
@@ -57,7 +48,6 @@ export interface RatchetEntry {
   // The issue that takes the entry away, or null where none does.
   readonly owner: string | null;
   readonly key: string;
-  readonly place?: { readonly files: readonly string[]; readonly rest: string };
   // A measure that may only come down, such as a file's line ceiling.
   readonly size?: number;
 }
@@ -78,8 +68,6 @@ const BASE_STATE = "RATCHETS_BASE_STATE";
 const USAGE = `usage: bun run ratchets -- --base <ref>, or bun run ratchets with ${BASE_STATE} set (the Bazel target //packages/dispatch:ratchets)`;
 
 type Side = "base" | "head";
-
-export type Files = Readonly<Record<Side, ReadonlySet<string>>>;
 
 export interface Read {
   readonly name: string;
@@ -102,7 +90,6 @@ interface Row {
 interface Keyed {
   readonly rule: string;
   readonly key: string;
-  readonly place: RatchetEntry["place"];
   count: number;
   size?: number;
 }
@@ -187,9 +174,9 @@ async function readersOf(directory: string): Promise<RatchetReader[]> {
 // Each rule and key of entries, sorted.
 function keyed(entries: readonly RatchetEntry[]): Map<string, Keyed> {
   const keys = new Map<string, Keyed>();
-  for (const { rule, key, place, size } of entries) {
+  for (const { rule, key, size } of entries) {
     const id = JSON.stringify([rule, key]);
-    const held = keys.get(id) ?? { rule, key, place, count: 0 };
+    const held = keys.get(id) ?? { rule, key, count: 0 };
     held.count += 1;
     if (size !== undefined) held.size = size;
     keys.set(id, held);
@@ -246,53 +233,13 @@ function rowsOf({ name, base, head }: Read): Row[] {
   return [...rows.values()].sort(byRow);
 }
 
-function movedKey({ rule, place }: Keyed, side: Side, files: Files): string | undefined {
-  if (place === undefined) return undefined;
-  const other = files[side === "base" ? "head" : "base"];
-  const moved = place.files.map((file) => files[side].has(file) && !other.has(file));
-  if (!moved.includes(true)) return undefined;
-  const name = (file: string) => (place.files.length === 1 ? "" : basename(file));
-  const ends = place.files.map((file, index) => (moved[index] ? { name: name(file) } : file));
-  return JSON.stringify([rule, place.rest, ...ends]);
-}
-
-function movedFrom(
-  atBase: ReadonlyMap<string, Keyed>,
-  atHead: ReadonlyMap<string, Keyed>,
-  files: Files
-): Map<string, number[]> {
-  const from = new Map<string, number[]>();
-  for (const [id, entry] of atBase) {
-    const shared = atHead.has(id) ? undefined : movedKey(entry, "base", files);
-    if (shared === undefined) continue;
-    const sizes = from.get(shared) ?? [];
-    for (let each = 0; each < entry.count; each += 1) sizes.push(entry.size ?? Infinity);
-    from.set(shared, sizes);
-  }
-  return from;
-}
-
-function takeSize(sizes: number[], size: number): number | undefined {
-  sizes.sort((one, other) => one - other);
-  const at = sizes.findIndex((each) => each >= size);
-  return sizes.splice(at, 1)[0];
-}
-
-function judged(
-  { name, base, head }: Read,
-  rows: readonly Row[],
-  moved: boolean,
-  files: Files
-): { failures: string[]; followed: number } {
-  if (base === null) return { failures: [], followed: 0 };
+function failuresOf({ name, base, head }: Read, rows: readonly Row[], moved: boolean): string[] {
+  if (base === null) return [];
   if (head === null) {
     // A base that held no entry loses nothing; with no rows the run is UNKNOWN instead.
-    if (base.length === 0) return { failures: [], followed: 0 };
+    if (base.length === 0) return [];
     const entries = counted(base.length, "entry", "entries");
-    return {
-      failures: [`fail (reader read nothing at the head): ${name}: base ${entries}, head null`],
-      followed: 0,
-    };
+    return [`fail (reader read nothing at the head): ${name}: base ${entries}, head null`];
   }
   const failures = rows
     .filter((row) => row.head > row.base)
@@ -301,38 +248,21 @@ function judged(
         `fail (count above the base): ${name} | ${row.rule} | ${row.owner}: base ${row.base}, head ${row.head}`
     );
   const atBase = keyed(base);
-  const atHead = keyed(head);
-  const from = movedFrom(atBase, atHead, files);
-  let followed = 0;
-  const largestFirst = [...atHead].sort(
-    ([, one], [, other]) => (other.size ?? 0) - (one.size ?? 0)
-  );
-  for (const [id, entry] of largestFirst) {
-    const { rule, key, count, size } = entry;
+  for (const [id, { rule, key, count, size }] of keyed(head)) {
     const was = atBase.get(id);
     const before = was?.count ?? 0;
-    let allowed = was?.size;
-    let found = 0;
     if (!moved && count > before) {
-      const sizes = from.get(movedKey(entry, "head", files) ?? "") ?? [];
-      if (sizes.length < count - before) {
-        failures.push(
-          `fail (entry with no equal at the base): ${name} | ${rule} | ${key}: base ${before}, head ${count}`
-        );
-      } else {
-        found = count - before;
-        for (let each = before; each < count; each += 1) allowed = takeSize(sizes, size ?? 0);
-      }
-    }
-    if (size !== undefined && allowed !== undefined && size > allowed) {
       failures.push(
-        `fail (size above the base): ${name} | ${rule} | ${key}: base ${allowed}, head ${size}`
+        `fail (entry with no equal at the base): ${name} | ${rule} | ${key}: base ${before}, head ${count}`
       );
-    } else {
-      followed += found;
+    }
+    if (size !== undefined && was?.size !== undefined && size > was.size) {
+      failures.push(
+        `fail (size above the base): ${name} | ${rule} | ${key}: base ${was.size}, head ${size}`
+      );
     }
   }
-  return { failures, followed };
+  return failures;
 }
 
 function statusOf({ fresh, base, head }: Row): string {
@@ -353,27 +283,16 @@ function tableOf(rows: readonly Row[]): string[] {
   ];
 }
 
-// The move line, a line for each reader with entries of files that moved, the table, the failures
-// and the summary over what each reader gave, where the head adds the registry directories moves
-// and the sides hold files, and the exit status.
+// The move line, the table, the failures and the summary over what each reader gave, where the
+// head adds the registry directories moves, and the exit status.
 export function judge(
   reads: readonly Read[],
-  moves: readonly string[],
-  files: Files
+  moves: readonly string[]
 ): { status: number; lines: string[] } {
   const moved = moves.length > 0;
-  const perReader = reads.map((read) => {
-    const rows = rowsOf(read);
-    return { name: read.name, rows, ...judged(read, rows, moved, files) };
-  });
+  const perReader = reads.map((read) => ({ read, rows: rowsOf(read) }));
   const rows = perReader.flatMap((each) => each.rows).sort(byRow);
-  const failures = perReader.flatMap((each) => each.failures);
-  const followed = perReader
-    .filter((each) => each.followed > 0)
-    .map(
-      (each) =>
-        `moved files: ${counted(each.followed, "entry", "entries")} of ${each.name} ${each.followed === 1 ? "passes at a new path" : "pass at new paths"}, since the old file is gone at the head`
-    );
+  const failures = perReader.flatMap((each) => failuresOf(each.read, each.rows, moved));
   const readers = counted(reads.length, "reader", "readers");
   const counts = `${counted(rows.length, "row", "rows")} of ${readers}`;
   const status = failures.length > 0 ? 1 : rows.length === 0 ? 2 : 0;
@@ -386,7 +305,7 @@ export function judge(
     ? `move: applies, the head adds ${moves.join(", ")}, so an entry with no equal at the base passes`
     : `move: does not apply, the head adds no directory under ${REGISTRY}`;
   const table = rows.length > 0 ? tableOf(rows) : [];
-  return { status, lines: [move, ...followed, ...table, ...failures, `ratchets: ${summary}`] };
+  return { status, lines: [move, ...table, ...failures, `ratchets: ${summary}`] };
 }
 
 async function compare(head: string, base: BaseTree, readers: readonly RatchetReader[]) {
@@ -407,11 +326,7 @@ async function compare(head: string, base: BaseTree, readers: readonly RatchetRe
       base: await entriesOf(reader, base.tree, "base"),
     });
   }
-  const files: Files = {
-    base: new Set(await trackedFiles(base.tree, PACKAGES)),
-    head: new Set(await trackedFiles(head, PACKAGES)),
-  };
-  const { status, lines } = judge(reads, await movesOf(head, base.registry), files);
+  const { status, lines } = judge(reads, await movesOf(head, base.registry));
   console.log(lines.join("\n"));
   return status;
 }

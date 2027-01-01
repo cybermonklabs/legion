@@ -16,7 +16,6 @@ go_test(
         "auditreader_test.go",
         "catchup_test.go",
         "envoyinfra_test.go",
-        "fanout_test.go",
         "faultproxy_test.go",
         "listener_test.go",
         "program_test.go",

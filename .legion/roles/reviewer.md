@@ -5,7 +5,7 @@
 | Any change | Use `skill://requesting-code-review` to prepare each review subagent's brief. |
 | A change to a role prompt, a skill or a task agent definition (such as a file in `packages/pi-legion/agents/`) | `skill://writing-skills` |
 
-- **CI lanes.** On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects. It runs no other test that the change reaches, so a green run does not show that those pass, whatever their size. No pull request label changes these filters.
+- **CI lanes.** On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects. It neither builds nor tests the other targets that the change reaches, so a green run is no evidence for them, whatever their size. No pull request label changes these filters.
   `merge-window:held` pauses pull request builds and tests.
   - Find a test's result by its Bazel label in the run's `bazel-bep-*` artifacts.
   - In Dispatch Verification, a `before_merge` `ci_check` names neither a test job nor a test leg such as `test-arm64 (3)`. It also does not name `ci-ok`.

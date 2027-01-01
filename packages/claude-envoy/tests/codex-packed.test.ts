@@ -11,7 +11,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settled } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
-import { codexServerReceived } from "../src/codex/codex-standby"
 import { readerDone } from "./device-login-hooks"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -200,7 +199,7 @@ async function runPackedHook(
   env: Record<string, string>,
   session: string,
 ): Promise<Run> {
-  const child = Bun.spawn(["/bin/sh", "-c", event === "PreToolUse" ? `exec ${command}` : command], {
+  const child = Bun.spawn(["/bin/sh", "-c", command], {
     cwd,
     env,
     stdin: new TextEncoder().encode(
@@ -212,7 +211,6 @@ async function runPackedHook(
         source: "startup",
         turn_id: "turn-1",
         model: "gpt-5",
-        ...(event === "PreToolUse" ? { tool_name: "request_user_input_async" } : {}),
         ...(event === "PostToolUse"
           ? {
               transcript_path: join(
@@ -257,14 +255,7 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
         groups.flatMap((group) => group.hooks).length,
       ]),
     ),
-  ).toEqual({
-    SessionStart: 3,
-    SessionEnd: 1,
-    UserPromptSubmit: 1,
-    PreToolUse: 1,
-    PostToolUse: 1,
-    Stop: 1,
-  })
+  ).toEqual({ SessionStart: 3, SessionEnd: 1, UserPromptSubmit: 1, PostToolUse: 1, Stop: 1 })
   const stopEntries = (hooksJson.hooks["Stop"] ?? []).flatMap((group) => group.hooks)
   expect(stopEntries).toHaveLength(1)
   const stopEntry = stopEntries[0]
@@ -322,12 +313,6 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
       XDG_CONFIG_HOME: xdgConfigHome,
       DISPATCH_STATE_DIR: join(stopRoot, "state"),
     }
-    const servers = join(pluginData, "codex-servers", String(process.pid))
-    await mkdir(servers, { recursive: true })
-    await writeFile(
-      join(servers, "1.json"),
-      JSON.stringify({ pid: process.pid, started: null, received: codexServerReceived(env) }),
-    )
     const marker = join(stopRoot, "checkout-preloads")
     await writeFile(marker, "")
     await writeFile(join(checkout, "bunfig.toml"), 'preload = ["./preload.js"]\n')
@@ -383,12 +368,6 @@ appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) 
           const output = JSON.parse(hook.stdout).hookSpecificOutput
           expect(output.hookEventName).toBe("SessionStart")
           expect(output.additionalContext).toStartWith("<dispatch-first-skill>")
-        }
-        if (event === "PreToolUse") {
-          expect(hook.stderr).toBe("")
-          const output = JSON.parse(hook.stdout).hookSpecificOutput
-          expect(output.permissionDecision).toBe("deny")
-          expect(output.permissionDecisionReason).toContain("`dispatch ask`")
         }
         if (event === "PostToolUse") {
           expect(hook.stderr).toBe("")

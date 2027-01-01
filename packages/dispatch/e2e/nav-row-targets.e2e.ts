@@ -4,7 +4,6 @@ import { setLiveSessions } from "./agents";
 import * as api from "./api";
 import { setDefaultFont } from "./default-font";
 import { expectDesignAudits } from "./design-audits";
-import { NAVIGATION } from "./page-column";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 import { workspaceSessions } from "./workspace";
@@ -108,9 +107,9 @@ for (const width of [1440, 1024, 390]) {
       expect
         .soft(detail.width, `${href} first word visible`)
         .toBeGreaterThanOrEqual(detail.firstWord);
-      const size = await row.evaluate((node, column) => {
+      const size = await row.evaluate((node) => {
         const rect = node.getBoundingClientRect();
-        const sidebar = node.closest(column);
+        const sidebar = node.closest("aside");
         if (!sidebar) throw new Error("missing navigation container");
         const misses = [];
         for (const dx of [-21, 0, 21]) {
@@ -132,7 +131,7 @@ for (const width of [1440, 1024, 390]) {
           x: rect.x + rect.width / 2,
           y: rect.y + rect.height / 2,
         };
-      }, NAVIGATION);
+      });
       expect(size.coarse).toBe(true);
       expect(size.fine).toBe(!phone);
       expect

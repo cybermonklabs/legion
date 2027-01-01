@@ -309,6 +309,12 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 	})
 }
 
+func roomGenerationOf(state *roomState) uint64 {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.roomGeneration
+}
+
 func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	t.Parallel()
 	const settle = time.Hour

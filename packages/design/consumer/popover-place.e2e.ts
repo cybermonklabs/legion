@@ -278,32 +278,3 @@ test("a popover cut by a window that gets shorter keeps the focused control in s
   );
   expect(await popup.evaluate((box) => box.scrollTop), "the popover scrolled back").toBe(0);
 });
-
-test("the item with the focus stays whole in a long menu while the window gets lower", async ({
-  page,
-}) => {
-  await load(page);
-  await page.setViewportSize({ height: 900, width: 1440 });
-  const trigger = button(page, "Long menu");
-  await trigger.evaluate((node) => node.scrollIntoView({ block: "start" }));
-  await trigger.press("Enter");
-  const menu = page.getByRole("menu", { name: "Long menu" });
-  await expect(menu.getByRole("menuitem", { exact: true, name: "Item 1" })).toBeFocused();
-  await page.keyboard.press("End");
-  const last = menu.getByRole("menuitem", { exact: true, name: "Item 30" });
-  await expect(last).toBeFocused();
-  await page.setViewportSize({ height: 400, width: 1440 });
-  const place = () =>
-    last.evaluate((item) => {
-      const box = item.closest('[role="menu"]');
-      if (box === null) return "no menu";
-      const { bottom, top } = item.getBoundingClientRect();
-      const edge = box.getBoundingClientRect();
-      return {
-        cut: top < edge.top || bottom > edge.bottom,
-        scrolls: box.scrollHeight > box.clientHeight,
-      };
-    });
-  await expect.poll(place).toEqual({ cut: false, scrolls: true });
-  await expect(last).toBeFocused();
-});

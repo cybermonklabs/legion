@@ -350,11 +350,7 @@ _CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a managed worker.s mess
 
 _CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
 
-_CODEX_NEW_THREAD_ROWS = {
-    "held": "(a message that a killed process|with a role, after) ",
-    "moves": "(a role|after a /)",
-    "topics": "(a fork.s own|a person.s removal|a session goes on|a topic|an empty topic|the Envoy tools) ",
-}
+_CODEX_NEW_THREAD_HELD_ROWS = "(a message that a killed process|with a role, after) "
 
 _CODEX_NEW_THREAD_NOTICE_TESTS = ["tests/codex-new-thread-notices.test.ts"]
 
@@ -644,13 +640,20 @@ bun_test(
                 "'^%s'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
             ],
         ),
-        ("bun_test_codex_new_thread_notices", _CODEX_NEW_THREAD_NOTICE_TESTS, []),
         (
-            "bun_test_codex_new_thread_rest",
+            "bun_test_codex_new_thread_held",
             _CODEX_NEW_THREAD_TESTS,
             [
                 "-t",
-                "'^(?!%s)'" % "|".join(_CODEX_NEW_THREAD_ROWS.values()),
+                "'^%s'" % _CODEX_NEW_THREAD_HELD_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_new_thread_rest",
+            _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_NEW_THREAD_HELD_ROWS,
             ],
         ),
         (
@@ -704,16 +707,6 @@ bun_test(
             ],
         )
         for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
-    ] + [
-        (
-            "bun_test_codex_new_thread_" + part,
-            _CODEX_NEW_THREAD_TESTS,
-            [
-                "-t",
-                "'^%s'" % rows,
-            ],
-        )
-        for part, rows in _CODEX_NEW_THREAD_ROWS.items()
     ]
 ]
 
@@ -981,10 +974,7 @@ filegroup(
     srcs = glob(
         ["src/**"],
         exclude = ["**/*.test.ts"],
-    ) + [
-        "codex/.codex-plugin/plugin.json",
-        "package.json",
-    ],
+    ) + ["package.json"],
     visibility = [
         "//scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",

@@ -14,7 +14,6 @@
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
 | <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
-| <a name="gcpfanout"></a>`gcp:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on GKE, which copies each message of the log into the mailboxes of its sessions. See [how to deploy it](#deploy-fan-out). |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
 The AWS and Google hubs build static users from the same topology grants.
@@ -35,7 +34,6 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
   An exit of zero is not a usable reading.
   A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
-- [`envoy-infra fanout sign`](#a-lost-message-stops-fan-out): find out which NATS servers still hold a message that fan-out found lost, and let fan-out go on once all of them show it.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
@@ -200,157 +198,6 @@ The component refuses any other provider version, so an update that moves the co
 Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
-
-## Deploy fan-out
-
-`gcp:Fanout` runs `envoy-fanout` in a cluster that the consumer names with `kubeconfig` or `gkeCluster`, as on `gcp:ClusteredNatsHub`.
-It makes a Deployment `<name>-fanout` with its ServiceAccount, and the objects that keep it available, closed to other pods and scraped.
-
-Do these steps in this order:
-
-1. Make the stores that the program reads and writes, since it creates none.
-   `envoy-infra topology apply` makes `envoy_private_projects`, `envoy_fanout` and `envoy_fanout_liveness`, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
-   Nothing in this release makes the mailboxes, `ENVOY_MAILBOXES`.
-   The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
-2. Add fan-out's namespace to `clientNamespaces` of the hub.
-3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
-   The component's output `serviceAccount` is the `<account>`: `system:serviceaccount:<namespace>:<name>-fanout`.
-4. Roll the auth service out.
-5. Roll the read service, `envoy-catchup`, out at the release of fan-out's image or a later one.
-   It reads what fan-out stores, and refuses a field that it does not know.
-   Keep this order at each later release too.
-6. Roll the component out.
-
-| Input | Default | What it sets |
-| --- | --- | --- |
-| `kubeconfig` or `gkeCluster` | One is required | The cluster |
-| `namespace`, `name` | Required | Where the objects stand, and the start of their names |
-| `image` | Required | An Envoy image by digest that holds `envoy-fanout` |
-| `natsUrls` | Required | The NATS servers of the log |
-| `nativeNatsUrls` | The servers of the log | The NATS servers of the mailboxes |
-| `natsAudience` | Required | The audience of the token that both logins present: the one the auth service accepts |
-| `instructionsFrom` | None | The time from which instructions and controls for agents are copied, as RFC 3339. Without it none is |
-| `quietCopies` | 1 | How many copies may be open at once for sessions that had none for a while |
-| `replicas` | 2 | From 1 to 8, since fan-out has eight slices |
-| `cpu`, `memory` | `2`, `8Gi` | What a replica asks for, which is also its limit |
-| `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces whose pods may scrape a replica |
-
-The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
-`/readyz` of a replica names what keeps it from being ready.
-The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
-
-## A lost message stops fan-out
-
-Fan-out compares the messages that it knows with those that the NATS servers still give.
-Where a server lacks one, fan-out writes a note at `sign.<slice>` in the bucket `envoy_fanout`, and every slice stops.
-No session of the native path gets mail then, and nothing is lost by the wait while the log still holds the messages, which is for 72 hours.
-The log line `fanout: a store shows a sign of loss, so every slice stops until an operator has looked` has the slice and the number.
-
-Nothing but `envoy-infra fanout sign` removes a note.
-Do not delete one by hand: fan-out would go on over a loss.
-Restart no NATS server while a note stands.
-A server that starts again takes the messages of the one that leads, and can lose good ones that way.
-
-### Run the command
-
-```sh
-export NATS_URLS=<the servers of the log>
-export NATIVE_NATS_URLS=<the servers of the mailboxes, where those are others>
-envoy-infra fanout sign \
-  --token-file <an operator's token> \
-  --kubeconfig <file> \
-  --namespace <the namespace of the servers of NATS_URLS> \
-  --statefulset <their StatefulSet> \
-  --native-namespace <the namespace of the servers of NATIVE_NATS_URLS> \
-  --native-statefulset <their StatefulSet> \
-  --native-stepdown-token-file <a token of the login stepdown there>
-```
-
-Give the addresses that fan-out itself has.
-Leave `NATIVE_NATS_URLS` and the three flags that begin with `--native-` out where one set of servers holds everything.
-Servers with the account layout `native` let no operator move a lead, so there the command moves it with the login `stepdown`.
-The command needs the hub in Kubernetes, with three servers in each set, because it reads and writes the ConfigMap `envoy-lacking-servers` there.
-So it does not run for a hub on AWS.
-Each set has a namespace of its own, with such a ConfigMap of its own.
-An entry in one of them holds back no server and no note of the other set.
-The auth service has to be of this release or a later one, because it gives the operator the rights.
-Do not run the command while a writer hold stands.
-
-Run it between 08:00Z and 01:30Z.
-Outside these hours the cloud can restart a machine of the cluster, and no lead may move then.
-Where a freeze keeps the machines from restarting, give its end with `--freeze-ends <time>`.
-
-The command gives each server the lead of the note's stream in turn, and compares what it shows with the note.
-All turns together take 30 minutes at most.
-It prints numbers, digests, stored times and names of servers, and never the text of a message.
-
-### What an answer means
-
-| The line says of a server | Meaning |
-| --- | --- |
-| `shows the right message` | The server holds what the note names |
-| `shows ended by age` | The message was older than 71 hours, and the server has passed its number in good order |
-| `shows not the right message` | The server has another message at the number, or none |
-| `nothing is known of` | The server did not take the lead or did not answer, or `envoy-lacking-servers` names it |
-
-The last lines say what became of each note, and the exit code is 0 only when no note counts any more.
-
-| The command says of a note | What to do |
-| --- | --- |
-| `removed` | Nothing. The slices go on within seconds |
-| `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
-| `stays: the noted messages are not at <server>` | That server lacks messages, and no longer leads. [Repair it](#repair-a-server-that-lacks-messages) |
-| `stays: nothing is known of <server>` | Bring the server back, and run the command again |
-| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
-| `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
-| `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |
-| `stays: the entry compare.fanout-sign stays` | Another line says why the entry stays. Run the command again |
-| `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
-| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
-| `every note stays` | The command could not check any note, and the line says why. Put that right, and run the command again |
-| `every note of these servers stays` | The same, for the notes of one set of servers |
-
-### Repair a server that lacks messages
-
-Each entry of `envoy-lacking-servers` is a reason why no server of its set may restart.
-Where a server shows a wrong message and another shows the right one, the command writes the entry `person.fanout-sign.<server>`.
-The entry has the streams, the numbers of the messages and the servers that showed the right ones.
-From then on the command gives this server no lead, and keeps the note.
-
-No program takes this entry out: a comparison of the servers counts messages, and can find a server with a wrong message equal to the others.
-So the way out is yours:
-
-1. Give the server a new disk, and wait until it has the same messages as the others.
-2. Take the entry out, in the namespace of this server:
-
-   ```sh
-   kubectl -n <namespace> patch configmap envoy-lacking-servers --type json -p \
-     '[{"op":"remove","path":"/data/person.fanout-sign.<server>"}]'
-   ```
-
-3. Run the command again. It removes the note when all three servers show the right message.
-
-The command names no server where none is known to be better than the others.
-That is so where no server shows the right message, and where each one that answers lacks a message that another has.
-Its own entry stays then.
-
-### The command's own entry
-
-Before the first turn on a set of servers the command writes the entry `compare.fanout-sign` in the namespace of that set.
-It takes the entry out once a server that lacks nothing leads again.
-The entry stays after an interruption, and where the command found a server with a wrong message and names none.
-Run the command again: the next run goes on with it.
-Where no note of the set counts any more, the next run takes the entry out once it is older than 30 minutes.
-A younger entry can be that of a run that still goes on, so the command leaves it and exits 1.
-
-### No server holds the messages
-
-The messages are gone from all three servers.
-The command does not remove the note, because fan-out may not go on in the same stores: their numbers will come again with other messages.
-The way on is a recovery without a restore, which gives the log and the mailboxes new identities.
-Then the note counts for nothing, and fan-out goes on behind the loss.
-No command of this release does that recovery.
-Leave fan-out stopped, keep the disks of all three servers, and ask the owner of the NATS hub.
 
 ## Census readers
 

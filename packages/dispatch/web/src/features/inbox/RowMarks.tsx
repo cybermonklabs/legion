@@ -1,6 +1,7 @@
-import type { ApprovalGateLine, ArtifactApproval, InboxThreadType } from "@legion/contracts";
 import { Sign } from "@legion/design/forms";
 import type { ReactNode } from "react";
+
+import type { ApprovalGateLine, ArtifactApproval, InboxThreadType } from "../../api/types";
 import { badgeMed } from "../../theme/classes";
 import {
   APPROVAL_NOT_REQUESTED_LABEL,

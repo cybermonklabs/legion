@@ -1,6 +1,6 @@
-import type { InboxReadResponse, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
+
 import { markInboxReadByTypeRequest, markInboxReadRequest } from "../../api/client";
 import { withUnreadTaken } from "../../api/inbox-one-read";
 import {
@@ -10,6 +10,7 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import type { InboxReadResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { doubtedNote, endedWithoutVerdict } from "../writes/keyed-write";

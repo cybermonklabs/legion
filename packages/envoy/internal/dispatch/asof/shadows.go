@@ -308,7 +308,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if length > 0 {
 			length += len(",\n")
 		}
-		template := cut.template(index)
+		template := &shadowTemplates[index]
 		length += template.length + (len(template.parts)-1)*len(literal)
 	}
 	var list strings.Builder
@@ -320,7 +320,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		parts := cut.template(index).parts
+		parts := shadowTemplates[index].parts
 		list.WriteString(parts[0])
 		for _, part := range parts[1:] {
 			list.WriteString(literal)

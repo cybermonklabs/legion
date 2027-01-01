@@ -467,10 +467,6 @@ export class TranscriptRows {
     this.#added.push(row);
   }
 
-  has(key: string): boolean {
-    return this.#bySlot.has(key);
-  }
-
   move(key: string, at: number): void {
     const row = this.#bySlot.get(key);
     if (row === undefined || row.at === at) return;

@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
@@ -28,6 +28,7 @@ import {
 import {
   sessionDirectory as dispatchSessionDirectory,
   registeredCodexSession,
+  SESSION_VARIABLES,
 } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import {
@@ -44,6 +45,7 @@ import {
   type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
+  sessionDispatchUrl,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
 import {
@@ -217,7 +219,6 @@ import { hasCodexHostRecords, threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
-import { ownDispatchCommand } from "./dispatch-command-env"
 
 const CODEX_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -568,6 +569,72 @@ export function dispatchToolRefusal(args: readonly string[]): string | undefined
     }
   }
   return undefined
+}
+
+const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
+  AGENT_SECRETS_DEVICE_LOGIN_FILE: true,
+  AGENT_SECRETS_KEY_DIR: true,
+  AGENT_SECRETS_MACHINE_TOKEN_FILE: true,
+  AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE: true,
+  AGENT_SECRETS_SIGNIN_DIR: false,
+  CIPHER_TOKEN_FILE: true,
+  DISPATCH_BROKER_DPOP_KEY_FILE: false,
+  DISPATCH_BROKER_TOKEN_FILE: false,
+  DISPATCH_STATE_DIR: false,
+  DISPATCH_TOKEN_FILE: false,
+  ENVOY_TOKEN_FILE: false,
+  HOME: false,
+  NODE_EXTRA_CA_CERTS: false,
+  SSL_CERT_DIR: false,
+  SSL_CERT_FILE: false,
+  XDG_STATE_HOME: false,
+}
+
+const DISPATCH_TOOL_DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+function absolutePathEntries(path: string | undefined): string {
+  const entries = (path ?? "").split(delimiter).filter((entry) => isAbsolute(entry))
+  return entries.length > 0 ? entries.join(delimiter) : DISPATCH_TOOL_DEFAULT_PATH
+}
+
+export function dispatchCommandEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+  options: {
+    readonly home: string
+    readonly sessionId: string
+    readonly configFilePath: string | null
+  },
+): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [name, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue
+    if (!Object.hasOwn(DISPATCH_TOOL_PATHS, name)) {
+      env[name] = value
+      continue
+    }
+    const path = DISPATCH_TOOL_PATHS[name] ? value.trim() : value
+    env[name] = path === "" ? value : resolve(path)
+  }
+  for (const variable of SESSION_VARIABLES) delete env[variable]
+  env["PATH"] = absolutePathEntries(baseEnv["PATH"])
+  env["CODEX_HOME"] = options.home
+  env["CODEX_THREAD_ID"] = options.sessionId
+  env["DISPATCH_HOST"] = "codex"
+  if (options.configFilePath !== null) env["ENVOY_CONFIG_FILE"] = options.configFilePath
+  return env
+}
+
+async function pinOwnDispatchServer(
+  env: Record<string, string>,
+  configFile: SessionConfigFile,
+  ownDirectory: string,
+): Promise<boolean> {
+  if ((env["DISPATCH_URL"] ?? "") !== "") return true
+  delete env["DISPATCH_URL"]
+  const url = await sessionDispatchUrl(configFile, env, { cwd: ownDirectory })
+  if (url === undefined) return false
+  env["DISPATCH_URL"] = url
+  return true
 }
 
 export function runDispatchCommand(
@@ -1027,13 +1094,13 @@ async function runDispatchTool(
   const sessionId = thread
   const own = current?.session_id === sessionId ? current : undefined
   const home = own?.codex_home ?? codexHome(process.env)
-  const { env, isPinned } = await ownDispatchCommand(configFile, {
-    baseEnv: process.env,
+  const env = dispatchCommandEnv(process.env, {
+    configFilePath: configFile.path,
     home,
     sessionId,
-    pluginDirectory: build.directory,
   })
-  const turnCwd = isPinned
+  const pinned = await pinOwnDispatchServer(env, configFile, build.directory)
+  const turnCwd = pinned
     ? ((await latestTurnCwd(
         await findTranscript(home, sessionId, own?.transcript_path).catch(
           () => own?.transcript_path ?? null,

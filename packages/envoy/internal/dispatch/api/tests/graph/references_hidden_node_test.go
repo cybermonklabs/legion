@@ -68,10 +68,7 @@ func TestAnOwedBlockOfAHiddenDocumentAnswersAsAnAddressNobodyHolds(t *testing.T)
 				t.Errorf("bob's %s answers %d %s, which tells that its block index is owed", what, hidden.Code, hidden.Body.String())
 			}
 			requireAnsweredAsNobodys(t, what, hidden, at(owed.nobody, "bob"), owed.held)
-			byAlice := at(owed.block, "alice")
-			t.Run("alice's "+what, func(t *testing.T) {
-				apitest.RequireRefused(t, byAlice, http.StatusConflict, "BLOCK_INDEX_OWED", owed.document, owed.version)
-			})
+			apitest.RequireRefusedNaming(t, "alice's "+what, at(owed.block, "alice"), http.StatusConflict, "BLOCK_INDEX_OWED", owed.document, owed.version)
 		}
 	}
 }

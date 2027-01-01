@@ -1046,8 +1046,6 @@ func TestAStopAllEndsALiveRelayOnceAtItsRunsExit(t *testing.T) {
 // loop: the session's registration then starts a new relay, with a new id and record, and its
 // receipts count there; the ended relay's open receipt counts once. The loop is held from before
 // the move until the run has returned (loopGate), so only the run's own check can end the relay.
-// The new relay can start a second time after the new message is stored, which raises its boundary
-// over that message, whose receipt then counts as one after a hand-over.
 func TestARunAfterItsRelayEndedStartsANewRelay(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
@@ -1067,20 +1065,15 @@ func TestARunAfterItsRelayEndedStartsANewRelay(t *testing.T) {
 	standIn.silent.Store(false)
 	rig.register(t, sessionID)
 	view := rig.awaitRelay(t, sessionID, "start again", func(view relayView) bool { return view.started && view.id != ended.id })
-	fresh, freshSeq := storeAs(t, rig.relayRig, sessionID, "done-")
+	fresh, _ := storeAs(t, rig.relayRig, sessionID, "done-")
 	for {
 		if frame := testwait.Receive(t, "a frame of the new relay", standIn.frames); frame.item.EventID == fresh.EventID {
 			break
 		}
 	}
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
-	after, _ := rig.relayOf(sessionID)
-	received, handovers := 2.0, 1.0
-	if after.boundary >= freshSeq && seriesValue(t, rig.met, handoverReceiptsMetric) == 2 {
-		received, handovers = 1, 2
-	}
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): received, handoverReceiptsMetric: handovers, openReceiptsTotalMetric: 1})
-	if after.id != view.id {
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2, openReceiptsTotalMetric: 1})
+	if after, _ := rig.relayOf(sessionID); after.id != view.id {
 		t.Fatalf("the session's relay is %s, want the new relay %s", after.id, view.id)
 	}
 }

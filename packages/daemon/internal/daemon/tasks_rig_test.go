@@ -71,7 +71,6 @@ type tasksRig struct {
 	changesAsked    map[string]int
 	afterStep       func(c *stepClaimant, step taskStep)
 	ended           map[claim.Token]bool
-	stoppedStarts   []string
 	done            bool
 	tune            func(*overrides)
 
@@ -600,7 +599,7 @@ func (r *tasksRig) attach() {
 	for _, token := range order {
 		spec := last[token]
 		c, ok := r.claims[token]
-		if ok && c.bootToken == spec.BootToken || slices.Contains(r.stoppedStarts, spec.BootToken) {
+		if ok && c.bootToken == spec.BootToken {
 			continue
 		}
 		// The fake runtime records a call even when its process never becomes attachable.
@@ -612,7 +611,6 @@ func (r *tasksRig) attach() {
 		switch {
 		case !ok || r.ended[token]:
 			if !r.joinTaskAgent(spec, agent, &secret) {
-				r.stoppedStarts = append(r.stoppedStarts, spec.BootToken)
 				continue
 			}
 			if ok {

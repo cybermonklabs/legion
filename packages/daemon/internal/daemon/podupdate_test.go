@@ -373,18 +373,18 @@ func (r *podUpdateRig) awaitInRound(role claim.Role, round string) supervise.Cla
 }
 
 // awaitInRoundOf waits, sweeping, until the claim records the update round. The round asks the
-// claim nothing. It sweeps only when the claim has decided what the sweep before posted: a sweep
-// replaces the pod of an open round that nothing holds, which ends the round.
+// claim nothing.
 func (r *podUpdateRig) awaitInRoundOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
 	recorded := func() bool { return r.machineClaim(token).UpdateRound == round }
+	landing := true
 	testwait.Eventually(r.t, fmt.Sprintf("%s: the update round %s on its claim", token, round), func() bool {
 		if recorded() {
 			return true
 		}
-		r.awaitPostedOf(token, string(token))
-		if recorded() {
-			return true
+		if landing {
+			landing = false
+			return false
 		}
 		r.tick()
 		return recorded()

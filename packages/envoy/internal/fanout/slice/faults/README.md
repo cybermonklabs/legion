@@ -246,6 +246,9 @@ Each must fail in the case named below; the release source contains no fault swi
 `subagent-gap-has-number.patch` gives the row of that gap the number of the subagent's message.
 `TestSubagentMailBeforeTheParentsListIsToldAndHidesNoDirectMail` must fail.
 
+`handover-tells-nobody.patch` tells nobody of a changed list or chain.
+`TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber` must fail.
+
 `route-by-present-chain.patch` routes owed mail by the chain as it is now.
 `TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber` must fail.
 

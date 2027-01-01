@@ -27,9 +27,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { doubtedNote } from "../writes/keyed-write";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { useWriteSelection, useWrites } from "../writes/useWrites";
-import { isLive } from "../writes/write-rows";
-import type { Writes } from "../writes/write-store";
+import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =

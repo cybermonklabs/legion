@@ -20,30 +20,29 @@ import (
 
 // TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord ends the sign-in of a stop at two moments.
 // A step of an invocation stores a recovery point before its session is asked to stop, and the
-// credential is asked about there: a sign-in that ended by then stops nothing and keeps no key. Once
-// the session stopped, the key of every stop keeps what the session withdrew, with or without an
-// invocation. That is a record of the key and not the request's first store, so a message is
-// withdrawn only while the credential lives, however long a busy issue holds that write. A stop
-// refused there keeps its key, and the same stop sent with a new sign-in withdraws the message
-// without asking the session again.
+// credential is asked about there: a sign-in that ended by then stops nothing and keeps no key. The
+// point is a record of the step's key and not the request's first store, so what the session
+// withdrew is stored only while the credential lives, however long a busy issue holds that record,
+// as in a stop without an invocation. A step refused there keeps its point, since the session did
+// stop, and the same step sent with a new sign-in runs again.
 //
 // Controls: a point that takes no question lets an ended sign-in stop the session, and one that
 // counts as the first store lets the step of an ended sign-in record the withdrawal.
 func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		step    bool
-		early   bool
-		ended   bool
-		status  int
-		stops   int
-		records int64
-		kept    int64
+		name          string
+		step          bool
+		early         bool
+		ended         bool
+		status        int
+		stops         int
+		records       int64
+		mayHaveLanded int64
 	}{
 		{name: "a step whose sign-in ended before the stop", step: true, early: true, ended: true, status: http.StatusUnauthorized},
-		{name: "a step whose sign-in ended behind a busy issue", step: true, ended: true, status: http.StatusUnauthorized, stops: 1, kept: 1},
-		{name: "a stop without an invocation whose sign-in ended behind a busy issue", ended: true, status: http.StatusUnauthorized, stops: 1, kept: 1},
+		{name: "a step whose sign-in ended behind a busy issue", step: true, ended: true, status: http.StatusUnauthorized, stops: 1, mayHaveLanded: 1},
+		{name: "a stop without an invocation whose sign-in ended behind a busy issue", ended: true, status: http.StatusUnauthorized, stops: 1},
 		{name: "a step whose sign-in lives behind a busy issue", step: true, status: http.StatusOK, stops: 1, records: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -99,10 +98,10 @@ func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 				want      int64
 			}{
 				"withdrawals": {`select count(*) from message_deliveries where withdrawn_at is not null`, row.records},
-				"keys that keep what the session withdrew": {
-					`select count(*) from request_keys where jsonb_array_length(recovery->'withdrawn') = 1 and status is null and committed_at is null and leased_at is null`, row.kept,
+				"keys whose stop may have landed": {
+					`select count(*) from request_keys where recovery ? 'outside' and status is null and committed_at is null and leased_at is null`, row.mayHaveLanded,
 				},
-				"keys": {`select count(*) from request_keys`, row.records + row.kept},
+				"keys": {`select count(*) from request_keys`, row.records + row.mayHaveLanded},
 			} {
 				if found := apitest.CountRows(t, pair.Database, count.statement); found != count.want {
 					t.Errorf("%d %s are stored, want %d", found, what, count.want)
@@ -117,9 +116,6 @@ func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 			}
 			if records := apitest.CountRows(t, pair.Database, `select count(*) from message_deliveries where withdrawn_at is not null`); records != 1 {
 				t.Errorf("%d withdrawals are stored after the repeat, want 1", records)
-			}
-			if asked := stream.Interrupts(apitest.InterruptTestSession); len(asked) != 1 {
-				t.Errorf("the session was asked to stop %q after the repeat, want one request", asked)
 			}
 		})
 	}

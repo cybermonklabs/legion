@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -253,17 +252,17 @@ func openLast(a, b apitest.StoredIssueMeta) int {
 }
 
 type oracleOrder struct {
-	order   lists.V2OrderForTest
+	order   apiissues.V2OrderForTest
 	sort    string
 	compare func(a, b apitest.StoredIssueMeta) int
 }
 
 var oracleReorders = []oracleOrder{
-	{lists.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-	{lists.V2OrderRankForTest, "rank", oracleCompareRank},
-	{lists.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
-	{lists.V2OrderClosedForTest, "closed_at", oracleCompareClosed},
-	{lists.V2OrderClosedReversedForTest, "-closed_at", func(a, b apitest.StoredIssueMeta) int { return cmp.Or(openLast(a, b), oracleCompareClosed(b, a)) }},
+	{apiissues.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+	{apiissues.V2OrderRankForTest, "rank", oracleCompareRank},
+	{apiissues.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+	{apiissues.V2OrderClosedForTest, "closed_at", oracleCompareClosed},
+	{apiissues.V2OrderClosedReversedForTest, "-closed_at", func(a, b apitest.StoredIssueMeta) int { return cmp.Or(openLast(a, b), oracleCompareClosed(b, a)) }},
 }
 
 func oracleHasLabel(labels []string, want string) bool {
@@ -2125,7 +2124,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		board := strings.Contains(row.name, "_index_board_")
 		for _, o := range oracleReorders {
-			if board && lists.V2OrderRankForTest2(o.order) {
+			if board && apiissues.V2OrderRankForTest2(o.order) {
 				continue
 			}
 			target := apitest.WithQuery(row.target, "sort="+o.sort)
@@ -2146,14 +2145,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				page = v2InventoryAncestorPage
 			}
 			scope, plainRoutes := strings.CutSuffix(row.name, "_routed_routes")
-			names := []string{row.name + lists.V2OrderNameForTest(o.order)}
+			names := []string{row.name + apiissues.V2OrderNameForTest(o.order)}
 			if plainRoutes {
-				inventory = append(inventory, textRow{name: scope + "_routes" + lists.V2OrderNameForTest(o.order), target: target, refused: true, reader: reader, expected: row.expected})
-				if lists.V2OrderRankForTest2(o.order) {
-					names = []string{scope + "_routed_keys" + lists.V2OrderNameForTest(o.order), scope + "_routed_count"}
+				inventory = append(inventory, textRow{name: scope + "_routes" + apiissues.V2OrderNameForTest(o.order), target: target, refused: true, reader: reader, expected: row.expected})
+				if apiissues.V2OrderRankForTest2(o.order) {
+					names = []string{scope + "_routed_keys" + apiissues.V2OrderNameForTest(o.order), scope + "_routed_count"}
 				}
 			}
-			everyProject := lists.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
+			everyProject := apiissues.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
 				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, reader: reader, page: page, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
@@ -2295,7 +2294,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		for _, o := range oracleReorders {
 			inventory = append(inventory, textRow{
-				name: row.name + lists.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, "sort="+o.sort), pinned: row.pinned, keysAlone: true, stored: row.stored, drops: row.drops, reader: reader,
+				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, "sort="+o.sort), pinned: row.pinned, keysAlone: true, stored: row.stored, drops: row.drops, reader: reader,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)
@@ -2485,7 +2484,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					if row.refused {
 						resp := cred.send(row.target)
 						if len(row.expected(cred)) == 0 {
-							if page := apitest.DecodeBody[lists.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
+							if page := apitest.DecodeBody[apiissues.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
 								t.Fatalf("%s as %s with the listener down: status=%d body=%s, want an empty page", row.target, cred.name, resp.Code, resp.Body.String())
 							}
 						} else if code, _ := testserver.RefusalOf(t, resp); resp.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
@@ -3232,7 +3231,7 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 
 func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) v2ChangedAfterTestPage {
 	t.Helper()
-	due := fake.Now().Add(lists.ChangedAfterSinceWaitForTest)
+	due := fake.Now().Add(apiissues.ChangedAfterSinceWaitForTest)
 	answered := apitest.StartRead(t, handler, target)
 	answeredEarly := func() {
 		select {

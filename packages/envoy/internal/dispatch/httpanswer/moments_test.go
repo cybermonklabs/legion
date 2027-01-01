@@ -28,8 +28,6 @@ const (
 	momentBound  = 150 * time.Millisecond
 	momentLong   = time.Minute
 	momentMargin = time.Second
-
-	terminatorBound = time.Second
 )
 
 var momentPayload = strings.Repeat("x", 3000)
@@ -43,7 +41,7 @@ type momentCall struct {
 }
 
 type momentConn struct {
-	net.Conn
+	*net.TCPConn
 	stallsTerminator bool
 	mu               sync.Mutex
 	calls            []momentCall
@@ -77,17 +75,17 @@ func (c *momentConn) record(read, write, hijack bool, value time.Time) {
 
 func (c *momentConn) SetReadDeadline(at time.Time) error {
 	c.record(true, false, false, at)
-	return c.Conn.SetReadDeadline(at)
+	return c.TCPConn.SetReadDeadline(at)
 }
 
 func (c *momentConn) SetWriteDeadline(at time.Time) error {
 	c.record(false, true, false, at)
-	return c.Conn.SetWriteDeadline(at)
+	return c.TCPConn.SetWriteDeadline(at)
 }
 
 func (c *momentConn) SetDeadline(at time.Time) error {
 	c.record(true, true, true, at)
-	return c.Conn.SetDeadline(at)
+	return c.TCPConn.SetDeadline(at)
 }
 
 func (c *momentConn) Read(p []byte) (int, error) {
@@ -98,20 +96,17 @@ func (c *momentConn) Read(p []byte) (int, error) {
 		}
 		c.mu.Unlock()
 	}
-	return c.Conn.Read(p)
+	return c.TCPConn.Read(p)
 }
 
 func (c *momentConn) Close() error {
 	c.markClosed()
-	return c.Conn.Close()
+	return c.TCPConn.Close()
 }
 
 func (c *momentConn) CloseWrite() error {
 	c.markClosed()
-	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return half.CloseWrite()
-	}
-	return c.Conn.Close()
+	return c.TCPConn.CloseWrite()
 }
 
 func (c *momentConn) markClosed() {
@@ -148,32 +143,34 @@ func (c *momentConn) snapshot() (calls []momentCall, background, hijack, abort i
 }
 
 type momentListener struct {
-	net.Listener
+	*net.TCPListener
 	accepted         chan *momentConn
 	stallsTerminator bool
 }
 
 func (l *momentListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
+	conn, err := l.AcceptTCP()
 	if err != nil {
 		return nil, err
 	}
-	if socket, ok := conn.(*net.TCPConn); ok {
-		if err := socket.SetWriteBuffer(4096); err != nil {
-			_ = conn.Close()
-			return nil, err
-		}
+	if err := conn.SetWriteBuffer(4096); err != nil {
+		_ = conn.Close()
+		return nil, err
 	}
-	wrapped := &momentConn{Conn: conn, stallsTerminator: l.stallsTerminator, background: -1, hijack: -1, abort: -1, closed: make(chan struct{})}
+	wrapped := &momentConn{TCPConn: conn, stallsTerminator: l.stallsTerminator, background: -1, hijack: -1, abort: -1, closed: make(chan struct{})}
 	l.accepted <- wrapped
 	return wrapped, nil
 }
 
 type momentConnKey struct{}
 
-func startMoments(t testing.TB, raw net.Listener, handler http.Handler, options Options, stallsTerminator bool) *momentListener {
+func startMoments(t *testing.T, handler http.Handler, options Options, stallsTerminator bool) *momentListener {
 	t.Helper()
-	listener := &momentListener{Listener: raw, accepted: make(chan *momentConn, 4), stallsTerminator: stallsTerminator}
+	raw, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := &momentListener{TCPListener: raw, accepted: make(chan *momentConn, 4), stallsTerminator: stallsTerminator}
 	boundary := Wrap(handler, options)
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -213,18 +210,17 @@ func (c *momentConn) Write(p []byte) (int, error) {
 			return 0, err
 		}
 	}
-	return c.Conn.Write(p)
+	return c.TCPConn.Write(p)
 }
 
 func (c *momentConn) fill() error {
-	socket := c.Conn.(*net.TCPConn)
-	raw, err := socket.SyscallConn()
+	raw, err := c.SyscallConn()
 	if err != nil {
 		return err
 	}
 	chunk := make([]byte, 64<<10)
 	for {
-		if err := socket.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		if err := c.TCPConn.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
 			return err
 		}
 		called, written := false, 0
@@ -254,7 +250,7 @@ func (c *momentConn) fill() error {
 		}
 	}
 	_, write := c.deadlines()
-	return socket.SetWriteDeadline(write)
+	return c.TCPConn.SetWriteDeadline(write)
 }
 
 type momentClient uint8
@@ -263,16 +259,15 @@ const (
 	stalledReader momentClient = iota
 	heldBody
 	steadyReader
+	silentReader
 	resettingClient
 	slowSender
 	terminatorReader
 )
 
 func (c momentClient) String() string {
-	return [...]string{"a client that stops reading", "a client that holds back the body's last byte", "a steady client", "a client that resets", "a client that sends its body slowly", "a client that stops reading before the chunk terminator"}[c]
+	return [...]string{"a client that stops reading", "a client that holds back the body's last byte", "a steady client", "a client that sends its body and reads nothing", "a client that resets", "a client that sends its body slowly", "a client that stops reading before the chunk terminator"}[c]
 }
-
-func (c momentClient) piped() bool { return c == heldBody || c == steadyReader }
 
 type momentEnding uint8
 
@@ -509,9 +504,9 @@ func (k momentKind) terminatorCell() momentCell {
 		method:  k.method,
 		client:  terminatorReader,
 		status:  k.status,
-		bounds:  k.bounds(terminatorBound, terminatorBound),
-		handler: k.handle(endNormal, terminatorBound, momentLong),
-		closes:  terminatorBound,
+		bounds:  k.bounds(momentBound, momentBound),
+		handler: k.handle(endNormal, momentBound, momentLong),
+		closes:  momentBound,
 	}
 }
 
@@ -622,10 +617,9 @@ func momentCells() []momentCell {
 	}
 	cells = append(cells,
 		momentCell{
-			name:   "event stream/net/http's discard of a small body at the header, then a pause/" + steadyReader.String(),
-			method: http.MethodPost, size: 5, body: "abcde", client: steadyReader, status: http.StatusOK,
+			name:   "event stream/net/http's discard of a small body at the header, then a pause/" + silentReader.String(),
+			method: http.MethodPost, size: 5, body: "abcde", client: silentReader, status: http.StatusOK,
 			bounds: Bounds{Whole: momentLong, Download: momentLong, EventFrame: momentBound}, closes: -1,
-			answer: "data: one\n\ndata: two\n\n",
 			handler: func(momentReport) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
 					Declare(w, EventStream)
@@ -773,69 +767,34 @@ func momentCells() []momentCell {
 }
 
 // TestNetHTTPsMomentsEndWithinTheirAnswersBound serves each kind of answer, ending and client
-// behaviour on a real http.Server, whose connections record each deadline net/http and the boundary
-// set. A cell whose client reads the answer or holds back the body's last byte runs on an in-memory
-// connection in a bubble, whose clock stands while the server works, so a machine that stops for a
-// moment spends none of its bound. That bubble ends a margin after its cell, since net/http can
-// wait half a second before it closes a connection. The others need a socket: its send queue fills,
-// or its client resets it or sends while the server closes. Each cell's connection closes within
-// the bound that its kind, its abort or its inner layer gives it, plus a margin, and no earlier
-// than a discard's due. Its access-log row, where its mount writes one, holds its one outcome;
-// net/http writes a chunk terminator after that row, so a terminator cut at its deadline leaves the
-// row answered. A terminator cell fills the connection's send queue before that write, so the write
-// waits for its deadline, and fails where the fill fails. A discard that ends at the due its write
-// deadline shares is followed by net/http's header write, which that deadline cuts only where its
-// own timer has fired by then: that row is a cut, or answered where the client received the header.
-// The client that holds back a byte reads each write whole, since the deadline could cut a write
-// between two reads, after the header. A hijacked socket holds no deadline of the answer, the
-// boundary sets none after the hijack (net/http's hijack is its connection's only SetDeadline
-// call), and the next request on a kept connection starts with none. Once net/http's background
-// read began (its one-byte read, which starts at the body's end), every read deadline set is zero
-// or an abort's: net/http's own abort of its pending read (time.Unix(1, 0), lifted at once), or the
-// boundary's, which sets the write deadline and then the read deadline to the one moment it aborts
-// at, as its last deadlines before it panics with http.ErrAbortHandler. Any other, passed or not,
-// fires in that read, and net/http then cancels the request.
+// behaviour on a real http.Server, whose connections record each deadline net/http and the
+// boundary set. Each cell's connection closes within the bound that its kind, its abort or its
+// inner layer gives it, plus a margin, and no earlier than a discard's due. Its access-log row,
+// where its mount writes one, holds its one outcome; net/http writes a chunk terminator after
+// that row, so a terminator cut at its deadline leaves the row answered. A terminator cell fills
+// the connection's send queue before that write, so the write waits for its deadline, and fails
+// where the fill fails. A discard that ends at the due its write deadline shares is followed by
+// net/http's header write, which the runtime cuts only once the write deadline's own timer has
+// fired, and that timer can fire a moment after the read deadline's: that row is a cut, or
+// answered where the client received the header. A hijacked socket holds no deadline of the
+// answer, the boundary sets none after the hijack (net/http's hijack is its connection's only
+// SetDeadline call), and the next request on a kept connection starts with none. Once net/http's
+// background read began (its one-byte read, which starts at the body's end), every read deadline
+// set is zero or an abort's: net/http's own abort of its pending read (time.Unix(1, 0), lifted at
+// once), or the boundary's, which sets the write deadline and then the read deadline to the one
+// moment it aborts at, as its last deadlines before it panics with http.ErrAbortHandler. Any
+// other, passed or not, fires in that read, and net/http then cancels the request.
 func TestNetHTTPsMomentsEndWithinTheirAnswersBound(t *testing.T) {
 	t.Parallel()
 	for _, cell := range momentCells() {
 		t.Run(cell.name, func(t *testing.T) {
 			t.Parallel()
-			if cell.client.piped() {
-				testwait.Bubble(t, func(t testing.TB) {
-					t.Cleanup(func() { time.Sleep(momentMargin) })
-					runMomentCell(t, cell)
-				})
-				return
-			}
 			runMomentCell(t, cell)
 		})
 	}
 }
 
-func (c momentClient) connect(t testing.TB) (client net.Conn, listener net.Listener) {
-	t.Helper()
-	if c.piped() {
-		client, listener = listenPiped()
-		t.Cleanup(func() { _ = client.Close() })
-		return client, listener
-	}
-	raw, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = raw.Close() })
-	socket, err := net.DialTCP("tcp", nil, raw.Addr().(*net.TCPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = socket.Close() })
-	if err := socket.SetReadBuffer(4096); err != nil {
-		t.Fatal(err)
-	}
-	return socket, raw
-}
-
-func runMomentCell(t testing.TB, cell momentCell) {
+func runMomentCell(t *testing.T, cell momentCell) {
 	logged := &logtest.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logged, nil))
 	registry := metrics.New()
@@ -859,8 +818,7 @@ func runMomentCell(t testing.TB, cell momentCell) {
 	if !cell.unlogged {
 		route = accesslog.HandlerOn("/", route, nil, logger, nil)
 	}
-	client, raw := cell.client.connect(t)
-	listener := startMoments(t, raw, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	listener := startMoments(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/next" {
 			read, write := r.Context().Value(momentConnKey{}).(*momentConn).deadlines()
 			next <- [2]time.Time{read, write}
@@ -869,6 +827,14 @@ func runMomentCell(t testing.TB, cell momentCell) {
 		}
 		route.ServeHTTP(w, r)
 	}), Options{Bounds: cell.bounds, Logger: logger, Metrics: registry}, cell.client == terminatorReader)
+	client, err := net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	if err := client.SetReadBuffer(4096); err != nil {
+		t.Fatal(err)
+	}
 	head := fmt.Sprintf("%s / HTTP/1.1\r\nHost: localhost\r\n", cell.method)
 	if cell.size > 0 {
 		head += fmt.Sprintf("Content-Length: %d\r\n", cell.size)
@@ -889,7 +855,7 @@ func runMomentCell(t testing.TB, cell momentCell) {
 			t.Fatal(err)
 		}
 	case resettingClient:
-		if err := client.(*net.TCPConn).SetLinger(0); err != nil {
+		if err := client.SetLinger(0); err != nil {
 			t.Fatal(err)
 		}
 		_ = client.Close()
@@ -900,7 +866,7 @@ func runMomentCell(t testing.TB, cell momentCell) {
 	switch cell.client {
 	case heldBody:
 		go func() {
-			got, _ := io.ReadAll(bufio.NewReaderSize(client, 8<<10))
+			got, _ := io.ReadAll(client)
 			received <- got
 		}()
 	case steadyReader:
@@ -973,7 +939,7 @@ func runMomentCell(t testing.TB, cell momentCell) {
 	}
 }
 
-func sendSlowly(ctx context.Context, client net.Conn, head string, size int) {
+func sendSlowly(ctx context.Context, client *net.TCPConn, head string, size int) {
 	if _, err := io.WriteString(client, head); err != nil {
 		return
 	}
@@ -992,7 +958,7 @@ func sendSlowly(ctx context.Context, client net.Conn, head string, size int) {
 	}
 }
 
-func readSteadily(t testing.TB, client net.Conn, cell momentCell, next <-chan [2]time.Time) {
+func readSteadily(t *testing.T, client *net.TCPConn, cell momentCell, next <-chan [2]time.Time) {
 	t.Helper()
 	if err := client.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -1022,7 +988,7 @@ func readSteadily(t testing.TB, client net.Conn, cell momentCell, next <-chan [2
 	}
 }
 
-func (cell momentCell) checkRow(t testing.TB, row, logged string, registry *metrics.Registry) {
+func (cell momentCell) checkRow(t *testing.T, row, logged string, registry *metrics.Registry) {
 	t.Helper()
 	status := fmt.Sprintf(" status=%d ", cell.status)
 	var has, lacks []string

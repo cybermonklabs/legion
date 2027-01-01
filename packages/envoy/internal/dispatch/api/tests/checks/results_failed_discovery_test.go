@@ -1189,33 +1189,6 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 		}
 	})
 
-	t.Run("default_branch scoped to a linked repository with no known merge reads unknown for read_failed when that repository's discovery exhausts its 502 retries", func(t *testing.T) {
-		t.Parallel()
-		for _, recorded := range []bool{true, false} {
-			t.Run(fmt.Sprintf("the check has a pass: %t", recorded), func(t *testing.T) {
-				t.Parallel()
-				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-					rig := newDiscoveryRig(t, appKey, "FDSL", parityBeforeMergeCheck+"\n"+apitest.CiCheckBlock("d1", apitest.CiCheckOrdinary+` when="default_branch" ci_repo="`+parityLinkedRepo+`"`))
-					rig.linksTools(t)
-					rig.recordLinked(t)
-					if recorded {
-						rig.recordOfLinked(t, linkedTrunkPass, "d1", linkedUnheadedCommit)
-					}
-					rig.github.Answer(parityLinkedCall(parityCompare), discoveryAnswered(`{"status":"behind"}`))
-					rig.github.Answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
-
-					read, asked := rig.Read(t, caller, "the read whose failed discovery may hide the issue's first merge")
-					wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
-					wantComparedWith(t, read, "d1", "branch main of "+parityLinkedRepo)
-					if recorded {
-						rig.wantStands(t, read, "d1", linkedTrunkPass, notKnownResult+" of "+parityLinkedRepo)
-					}
-					wantPass(t, read, "d1", notKnownPass)
-				})
-			})
-		}
-	})
-
 	t.Run("default_branch scoped to the issue's own repository keeps its answer when only a linked discovery exhausts its 502 retries", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {

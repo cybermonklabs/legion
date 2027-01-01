@@ -58,8 +58,8 @@ func AdmitIssueClose(ctx context.Context, q Queryer, key string, input IssueClos
 		return nil, err
 	}
 	if found {
-		request.RechecksRefusal = held.RecheckableRefusal()
-		if !request.RechecksRefusal {
+		request.RepeatsCheckRefusal = held.RefusedForChecks()
+		if !request.RepeatsCheckRefusal {
 			request.Record = &held
 		}
 	}

@@ -3,6 +3,7 @@ package graphcensus
 import (
 	"context"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,13 +27,14 @@ func TestTheBackfillRefusesToRunWithoutItsIndexes(t *testing.T) {
 		if blocks, horizons := written(); blocks != 0 || horizons != 0 {
 			t.Errorf("the refused run with %s dropped named %d block node(s) and recorded %d horizon(s), want none", index, blocks, horizons)
 		}
-		buildByHand(t, pool, index, definitions[index])
+		buildInTheBackground(t, database, index)
+		requireDefinition(t, pool, index, definitions[index])
 	}
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("the backfill with every index built again, the control: %v", err)
+		t.Fatalf("the backfill with every index built again by the background job, the control: %v", err)
 	}
 	if blocks, horizons := written(); blocks != 1 || horizons != 1 {
-		t.Errorf("the backfill with every index built again named %d block node(s) and recorded %d horizon(s), want 1 and 1", blocks, horizons)
+		t.Errorf("the backfill with every index built again by the background job named %d block node(s) and recorded %d horizon(s), want 1 and 1", blocks, horizons)
 	}
 }
 
@@ -59,12 +61,13 @@ func TestTheBackfillRefusesToRunOverAnInvalidIndex(t *testing.T) {
 	if blocks, horizons := written(); blocks != 0 || horizons != 0 {
 		t.Errorf("the refused run named %d block node(s) and recorded %d horizon(s), want none", blocks, horizons)
 	}
-	buildByHand(t, pool, index, definition)
+	buildInTheBackground(t, database, index)
+	requireDefinition(t, pool, index, definition)
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("the backfill with the index built again, the control: %v", err)
+		t.Fatalf("the backfill with the index built again by the background job, the control: %v", err)
 	}
 	if blocks, horizons := written(); blocks != 2 || horizons != 1 {
-		t.Errorf("the backfill with the index built again named %d block node(s) and recorded %d horizon(s), want 2 and 1", blocks, horizons)
+		t.Errorf("the backfill with the index built again by the background job named %d block node(s) and recorded %d horizon(s), want 2 and 1", blocks, horizons)
 	}
 }
 
@@ -108,7 +111,7 @@ func requireRefusal(t *testing.T, err error, index string) {
 			t.Errorf("the refusal with only %s unusable names %s too: %q", index, other, message)
 		}
 	}
-	for _, want := range []string{"packages/envoy/internal/dispatch/store/migrations", "build it by its definition there"} {
+	for _, want := range []string{"the background index build of a serving Dispatch process builds it", "store/background-index-builds.md"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("the refusal with %s unusable is %q, want it to name its remedy: %q", index, message, want)
 		}
@@ -119,11 +122,24 @@ func requireRefusal(t *testing.T, err error, index string) {
 	t.Logf("with %s unusable: %s", index, message)
 }
 
-func buildByHand(t *testing.T, pool *store.Pool, index, definition string) {
+func buildInTheBackground(t *testing.T, database *store.Store, index string) {
 	t.Helper()
-	for _, statement := range []string{"drop index if exists " + index, definition} {
-		if _, err := pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("build %s by hand: %s: %v", index, statement, err)
-		}
+	built, err := database.BuildOwedIndexes(context.Background(), nil, nil)
+	if err != nil || !slices.Equal(built, []store.IndexName{{Schema: "public", Index: index}}) {
+		t.Fatalf("the background index build with %s unusable answered %v, %v; want it built alone", index, built, err)
+	}
+}
+
+func requireDefinition(t *testing.T, pool *store.Pool, name, definition string) {
+	t.Helper()
+	var got string
+	var valid bool
+	if err := pool.QueryRow(context.Background(), `
+		select pg_get_indexdef(i.indexrelid), i.indisvalid from pg_index i where i.indexrelid = to_regclass($1)
+	`, name).Scan(&got, &valid); err != nil {
+		t.Fatalf("read %s after the background index build: %v", name, err)
+	}
+	if got != definition || !valid {
+		t.Errorf("the background index build built %s as %q (valid %t), want %q, valid, as its migration built it", name, got, valid, definition)
 	}
 }

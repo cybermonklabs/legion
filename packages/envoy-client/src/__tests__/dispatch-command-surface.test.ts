@@ -148,8 +148,8 @@ function answerFor(
       return response(fakeSearchResponse([]));
     case "GET /api/v1/whoami":
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
-    case "GET /api/v2/agents/states":
-      return page();
+    case "GET /api/v1/agents":
+      return response([]);
     case "POST /api/v2/deploys":
       return response(deployBody(), 201);
     case "GET /api/v2/deploys":
@@ -440,7 +440,7 @@ function answerFor(
         { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },
         201
       );
-    if (rest === "related-searches") {
+    if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
     if (rest === "legion/daemon")
@@ -692,7 +692,7 @@ test("every write reports recipients", async () => {
         const records =
           method !== "GET" &&
           !pathname.includes("/markdown-") &&
-          !pathname.endsWith("/related-searches") &&
+          !pathname.endsWith("/related") &&
           !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -519,7 +519,7 @@
+@@ -491,7 +491,7 @@
  			return nil, err
  		}
  		if !strings.HasPrefix(raw.Subject, session) {

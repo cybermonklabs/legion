@@ -66,54 +66,6 @@ func TestAPlanRefusesAnAcceptanceThatWaitsForTheDeliveryOfAJoinThatAttestsItsInp
 	}
 }
 
-// Work that leaves its merge open goes with the join that needs it, also when that join attests other
-// work. Control: a check with a producer role and no merge of its own leaves the work to merge itself.
-func TestAJoinThatAttestsOtherWorkMergesTheWorkItNeeds(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		merges *bool
-		want   bool
-	}{
-		{name: "the join merges", merges: new(true)},
-		{name: "control: the check has no merge", want: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			work := mergePlanTask("work", "implementer", nil, nil)
-			plan := &Plan{Issue: "LEG-1", Tasks: []PlanTask{
-				work,
-				mergePlanTask("other", "implementer", new(false), nil),
-				mergePlanTask("outer", "joiner", tc.merges, []string{"work"}, "other"),
-			}}
-			if got := plan.SeparatelyMerges(work); got != tc.want {
-				t.Fatalf("work merges on its own = %t, want %t", got, tc.want)
-			}
-		})
-	}
-}
-
-// A join that attests another join holds the work of both, so an acceptance of the first input's
-// review that also waits for the last join's delivery is a cycle.
-func TestTheMergeOfAJoinHoldsTheWorkOfAJoinItAttests(t *testing.T) {
-	t.Parallel()
-	inner := mergePlanTask("inner", "joiner", new(false), nil, "runner")
-	outer := mergePlanTask("outer", "joiner", new(true), nil, "inner")
-	plan := &Plan{Issue: "LEG-1", Tasks: []PlanTask{
-		mergePlanTask("runner", "implementer", new(false), nil),
-		mergePlanTask("runner-review", "reviewer", nil, nil, "runner"),
-		inner,
-		outer,
-	}}
-	work, checks := mergePlanTasks(plan, outer)
-	if got := planTaskIDs(work); !slices.Equal(got, []string{"runner", "inner", "outer"}) {
-		t.Errorf("the merge of outer holds work %v, want the work of both joins", got)
-	}
-	if got := planTaskIDs(checks); !slices.Equal(got, []string{"runner-review", "inner"}) {
-		t.Errorf("the merge of outer has checks %v, want the runner's review and the inner join's check", got)
-	}
-}
-
 // The merge of a join holds the work the join reaches by attests alone, as MergeContributors holds
 // the attempts, and so the checks of that work: its review and an acceptance that needs the review.
 // Controls: work that merges separately stays out of the join's merge, and a merging review holds

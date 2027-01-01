@@ -13,7 +13,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/fanout/logread",
         "//packages/envoy/internal/fanout/look",
         "//packages/envoy/internal/fanout/route",

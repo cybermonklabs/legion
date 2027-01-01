@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
-  A Dispatch server process that runs all roles now opens up to 142 Postgres connections in this release. This change adds 4 of them: two each for the search upkeep hold and the embedding queue hold.
+  A Dispatch server process that runs all roles now opens up to 144 Postgres connections, 4 more than before: two each for the search upkeep hold and the embedding queue hold.
   All four belong to the `worker` role, so a process that runs `api` or `rooms` alone opens as many as before.
-  The lease pool's default is 51 connections, and the Pulumi component's `dispatchConnectionsPerPod` is 142. If you set `connectionBudget`, raise it before you deploy this release: `roles.server` for a single app, or, with role entries, the budget of the entry that runs `worker` (its `DISPATCH_CONNECTION_BUDGET`), by 4 for each of its processes.
-  On the default database tier (500 connections, 497 usable) that still admits three app pods that run all roles holding connections at once (426), as 140 per pod did (420), and refuses four (568).
+  The lease pool's default is 52 connections, and the Pulumi component's `dispatchConnectionsPerPod` is 144. If you set `connectionBudget`, raise it before you deploy this release: `roles.server` for a single app, or, with role entries, the budget of the entry that runs `worker` (its `DISPATCH_CONNECTION_BUDGET`), by 4 for each of its processes.
+  On the default database tier (500 connections, 497 usable) that still admits three app pods that run all roles holding connections at once (432), as 140 per pod did (420), and refuses four (576).
   Once the search upkeep is active, the search coverage report in the worker's log reads the upkeep's counts, and no longer waits for a recount of the older ones.
 time: 2026-12-10T16:31:52Z
 custom:

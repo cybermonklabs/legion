@@ -107,7 +107,6 @@ type startupState struct {
 	identityCache          *identity.Cache
 	broker                 *events.Broker
 	stopCount              func()
-	sendLastStamps         func(by time.Time)
 	documentService        *docs.Service
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm

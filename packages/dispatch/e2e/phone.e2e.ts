@@ -648,42 +648,6 @@ test("on a phone, closing a thread gives the focus back to the card that opened 
   }
 });
 
-// SLOW(>=2s): a comment seeded, its thread opened, resolved and reopened.
-test("on a phone, Resolve and Reopen in a document's thread keep the focus in it @phone @phone-only", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: "The quick brown fox waits here.",
-    title: "Thread reopened on a phone",
-  });
-  const comment = await createComment(issue.key, {
-    anchor: { artifact: "spec", quote: "brown fox" },
-    body: "On the fox",
-  });
-  const alice = await asUser(browser, "alice");
-
-  try {
-    const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/spec`);
-    await page.getByRole("button", { name: /^Open review panel/ }).tap();
-    await marginCard(page, comment.id).getByRole("button", { expanded: false }).tap();
-    const thread = page.getByRole("dialog", { name: "Thread" });
-    const resolve = thread.getByRole("button", { exact: true, name: "Resolve" });
-    const reopen = thread.getByRole("button", { exact: true, name: "Reopen" });
-    const focused = thread.locator("button:focus");
-    await resolve.tap();
-    await expect(reopen).toBeVisible();
-    await expect(focused, "Resolve took the focus out of the thread").toHaveCount(1);
-    await reopen.tap();
-    await expect(resolve).toBeVisible();
-    await expect(focused, "Reopen took the focus out of the thread").toHaveCount(1);
-  } finally {
-    await alice.close();
-  }
-});
-
 // If this test fails because it is brittle, delete it.
 test("inline @ autocomplete lets a phone reader pick and send a live session mention @phone @phone-only", async ({
   browser,

@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { Schema } from "@legion/proof-editor/display";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { act } from "react";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DispatchReferenceRoute } from "../refs/routes";
@@ -265,14 +264,12 @@ test("destroying the view closes the full-size layer its picture opened", () => 
     noCaret,
     noWatch
   );
-  act(() => {
-    pictureOf(view.dom as HTMLElement).dispatchEvent(
-      new MouseEvent("click", { bubbles: true, button: 0, cancelable: true })
-    );
-  });
+  pictureOf(view.dom as HTMLElement).dispatchEvent(
+    new MouseEvent("click", { bubbles: true, button: 0, cancelable: true })
+  );
   expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
 
-  act(() => view.destroy?.());
+  view.destroy?.();
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });
 
@@ -281,15 +278,13 @@ test("only the picture that opened the full-size layer closes it", () => {
   const first = view("dispatch://CORE-1/artifact/shot-png@v1");
   const second = view("dispatch://CORE-1/artifact/shot-png@v2");
   const click = () => new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-  act(() => {
-    pictureOf(first.dom as HTMLElement).dispatchEvent(click());
-    pictureOf(second.dom as HTMLElement).dispatchEvent(click());
-  });
+  pictureOf(first.dom as HTMLElement).dispatchEvent(click());
+  pictureOf(second.dom as HTMLElement).dispatchEvent(click());
   expect(document.querySelectorAll('[data-testid="picture-lightbox"]')).toHaveLength(1);
 
-  act(() => second.destroy?.());
+  second.destroy?.();
   expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
-  act(() => first.destroy?.());
+  first.destroy?.();
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });
 
@@ -320,30 +315,21 @@ test("a replaced version's late load error leaves the newer picture, and a faile
 test("a plain click on a picture opens it at full size; a modified click does not", () => {
   const img = pictureOf(wrapper("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"));
 
-  act(() => {
-    img.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, ctrlKey: true }));
-  });
+  img.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, ctrlKey: true }));
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 
   const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-  act(() => {
-    img.dispatchEvent(click);
-  });
+  img.dispatchEvent(click);
   expect(click.defaultPrevented).toBe(true);
-  const lightbox = document.querySelector<HTMLElement>('[data-testid="picture-lightbox"]');
-  expect(lightbox?.getAttribute("role")).toBe("dialog");
-  expect(lightbox?.getAttribute("aria-modal")).toBe("true");
+  const lightbox = document.querySelector<HTMLDialogElement>('[data-testid="picture-lightbox"]');
+  expect(lightbox?.open).toBe(true);
   expect(lightbox?.getAttribute("aria-label")).toBe("shot.png");
   expect(lightbox?.querySelector("img")?.getAttribute("src")).toBe(
     "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
   );
-  act(() => {
-    img.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
-  });
+  img.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
   expect(document.querySelectorAll('[data-testid="picture-lightbox"]')).toHaveLength(1);
-  act(() => {
-    lightbox?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  });
+  lightbox?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });
 
@@ -516,12 +502,10 @@ test("a link no text link would draw draws no anchor: the picture is drawn as an
   expect(wrapper.tagName).toBe("SPAN");
   expect(wrapper.querySelector("a")).toBeNull();
   const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-  act(() => {
-    pictureOf(wrapper).dispatchEvent(click);
-  });
+  pictureOf(wrapper).dispatchEvent(click);
   expect(click.defaultPrevented).toBe(true);
   expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
-  act(() => dispatch.destroy?.());
+  dispatch.destroy?.();
 });
 
 test("an unlinked Dispatch picture of the editor's own schema keeps its full-size view and its caret", () => {
@@ -538,9 +522,7 @@ test("an unlinked Dispatch picture of the editor's own schema keeps its full-siz
   expect(wrapper.tagName).toBe("SPAN");
 
   const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-  act(() => {
-    pictureOf(wrapper).dispatchEvent(click);
-  });
+  pictureOf(wrapper).dispatchEvent(click);
   expect(click.defaultPrevented).toBe(true);
   expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
 
@@ -549,6 +531,6 @@ test("an unlinked Dispatch picture of the editor's own schema keeps its full-siz
   expect(link.getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png?v=1");
   link.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
   expect(caretPlaced).toBe(1);
-  act(() => view.destroy?.());
+  view.destroy?.();
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });

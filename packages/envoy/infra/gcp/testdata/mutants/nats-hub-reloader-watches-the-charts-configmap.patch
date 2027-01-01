@@ -4,7 +4,7 @@
 # must fail: TestHubFileAccounts
 --- a/packages/envoy/infra/gcp/clusteredhub_file.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_file.go
-@@ -86,6 +86,10 @@
+@@ -99,6 +99,10 @@
  					"name":  pulumi.String(s.fileConfigMap),
  					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubAuthConf), "path": pulumi.String(clusteredHubAuthConf)}},
  				}},
@@ -12,9 +12,9 @@
 +					"name":  pulumi.String(hubfile.SharedConfigMapName(s.name)),
 +					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubNatsConf), "path": pulumi.String("chart")}},
 +				}},
- 				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{
- 					annotationFile(clusteredHubNatsConf, clusteredHubNatsConfAnnotation),
- 					annotationFile(clusteredHubRecoveryConf, clusteredHubRecoveryConfAnnotation),
+ 				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{pulumi.Map{
+ 					"path":     pulumi.String(clusteredHubNatsConf),
+ 					"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.annotations['" + clusteredHubNatsConfAnnotation + "']")},
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
 @@ -487,6 +487,13 @@
@@ -31,7 +31,7 @@
  	maps.Copy(container, pulumi.Map{
  		"startupProbe": pulumi.Map{
  			"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(int(core.NATSStoreStartup / (10 * time.Second))),
-@@ -505,6 +512,7 @@
+@@ -504,6 +511,7 @@
  		"reloader": pulumi.Map{
  			"image": pulumi.Map{"fullImageName": pulumi.String(s.images.reloader)},
  			"merge": pulumi.Map{"resources": chartResources(clusteredHubReloaderCPU, clusteredHubReloaderMemory)},

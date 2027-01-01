@@ -188,7 +188,7 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
 	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
 	buckets := []string{topology.PresenceBucket, bus.PrivateProjectsBucket}
-	streams := []string{bus.Stream, "KV_" + native.FanoutBucket}
+	streams := []string{bus.Stream}
 	for _, bucket := range buckets {
 		streams = append(streams, "KV_"+bucket)
 	}
@@ -196,8 +196,7 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCapturableSubjects()...)
-	signs := "$KV." + native.FanoutBucket + ".sign.*"
-	stores := map[string]jetstream.Stream{signs: createIn(t, side.Conn, "KV_"+native.FanoutBucket, signs)}
+	stores := map[string]jetstream.Stream{}
 	for _, bucket := range buckets {
 		stores["$KV."+bucket+".>"] = createIn(t, side.Conn, "KV_"+bucket, "$KV."+bucket+".>")
 	}
@@ -421,8 +420,7 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	}
 	fixtures[reviewed.IdentityRoleStorage], fixtures[reviewed.IdentityFanout] = roleStorageFixture(), fanoutFixture()
 	intake := &rigStatic{name: "fixture-intake-receiver", account: natslayout.IntakeAccount, grant: natsgrant.IntakeReceiver()}
-	operator := &rigStatic{name: "fixture-operator", account: natslayout.ClientsAccount, grant: natsgrant.Operator(natsgrant.OperatorPhaseReleased)}
-	added = append(added, intake, operator, fixtures[reviewed.IdentityRoleStorage], fixtures[reviewed.IdentityFanout])
+	added = append(added, intake, fixtures[reviewed.IdentityRoleStorage], fixtures[reviewed.IdentityFanout])
 	r := startStepRig(t, step, &in, "held", added...)
 
 	conns := map[string]*rigClient{}
@@ -474,7 +472,6 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	writers[reviewed.IdentityDispatchListener] = clientsWriter(dispatch, natsgrant.KindDispatch)
 	writers[reviewed.IdentityDispatchOutbox] = clientsWriter(dispatch, natsgrant.KindDispatch)
 	writers[reviewed.IdentityEdgeListener] = clientsWriter(edge, natsgrant.KindEdgeListener)
-	writers[reviewed.IdentityOperator] = clientsWriter(connectStatic(t, r.s.url, operator), natsgrant.KindOperator)
 	writers[reviewed.IdentityDaemon] = clientsWriter(static(t, r.s.url, rigDaemon, r.hub.seeds[rigDaemon]), natsgrant.KindDaemon)
 	writers[reviewed.IdentityIntakeReceiver] = familyWriter{map[string]*rigClient{natslayout.IntakeAccount: connectStatic(t, r.s.url, intake)}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindIntakeReceiver})
@@ -1397,9 +1394,6 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 							get = rest
 							if strings.ContainsAny(rest, "*>") {
 								get = samples[stream]
-								if !natsserver.SubjectMatchesFilter(get, rest) {
-									get = instance(rest)
-								}
 							}
 						}
 						for _, token := range []string{consumer, get} {

@@ -14,7 +14,6 @@ var (
 	_ runtime.IssuePodMergedHeads       = (*Runtime)(nil)
 	_ runtime.IssuePodReviewCommits     = (*Runtime)(nil)
 	_ runtime.IssuePodSHA256ReviewHeads = (*Runtime)(nil)
-	_ runtime.IssuePodPrograms          = (*Runtime)(nil)
 )
 
 const contractAnnotation = "legion.dev/daemon-api-version"
@@ -158,17 +157,6 @@ func (r *Runtime) PodLacksSHA256ReviewHeads(issue string) (string, runtime.Drift
 		return "", runtime.DriftReason{}, false
 	}
 	return pod.Pod, reason, true
-}
-
-// PodLacksProgram reads what the claim's launcher said in its hello, since neither the pod's image nor its
-// contract says which programs its launcher runs.
-func (r *Runtime) PodLacksProgram(token claim.Token, program string) (string, bool) {
-	issue, _ := token.Issue()
-	pod, live := r.IssuePodContract(issue)
-	if !live || !r.launchers.LacksProgram(token, pod.Pod, program) {
-		return "", false
-	}
-	return pod.Pod, true
 }
 
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {

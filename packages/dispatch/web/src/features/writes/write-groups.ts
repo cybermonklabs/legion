@@ -1,6 +1,6 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 
-import type { Write } from "./write-rows";
+import type { Write } from "./write-store";
 
 const NO_WRITES: readonly Write[] = Object.freeze([]);
 

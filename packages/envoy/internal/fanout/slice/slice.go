@@ -137,10 +137,12 @@ type Dependencies struct {
 	// gives the new turn, so that what it gave before counts for nothing. It runs on the slice's own
 	// goroutine and must not block.
 	Marked func(session string, mark native.FanoutBehind, turn uint64)
+	// Stored tells of a session's newest copy once its row is stored. It must not block either.
+	Stored func(session string, row native.FanoutRow)
 	Wakes  *Wakes
-	// History is asked for the lists behind a handover that leads to a name of which the slice has read no list.
-	// Without one, such a handover leads nowhere until the log brings that name's next list.
-	History History
+	// ListChanged tells that an entry has changed the list of a session of the slice, or has made it the end of
+	// a replacement chain. It is called before the place can pass the entry, and must not block either.
+	ListChanged func(session string)
 }
 
 // Row is a stored row and its revision; revision zero is a session without one.
@@ -242,17 +244,12 @@ type Counts struct {
 	// message, so only the one whose number is the message's number modulo eight counts it: the sum over the
 	// slices is the number of messages.
 	Forged map[string]int64
-	// FormsRefused are the rows, marks and places that could not be written because their own form refused
-	// them, each time again.
-	FormsRefused int64
-	// NoBorder are the daemon instructions that no session got because no border of instructions is set.
-	NoBorder int64
 }
 
 type counters struct {
 	read, copies, covered, rows, olderRows, places, marks, marksEnded                      atomic.Int64
 	rowReads, rowsLost, passedNewer, looks, heldBack, missing, copyMissing, copyImpossible atomic.Int64
-	refused, ended, formsRefused, noBorder                                                 atomic.Int64
+	refused, ended                                                                         atomic.Int64
 	forged                                                                                 forgedCount
 }
 
@@ -270,21 +267,19 @@ type Runner struct {
 	count counters
 	holds holds
 	core  *core
-	done  chan struct{}
 }
 
 // New prepares a slice. It reads and writes nothing.
 func New(cfg Config, d Dependencies) *Runner {
-	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue(), done: make(chan struct{})}
+	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue()}
 	r.core = newCore(r)
 	return r
 }
 
-// Run runs the slice until ctx ends, the slice is given back (ErrGiven) or it cannot go on, and returns the reason: ErrClaimLost,
+// Run runs the slice until ctx ends or the slice cannot go on, and returns the reason: ErrClaimLost,
 // ErrStoreChanged, ErrRowContradicts, ErrReadOtherwise or state.ErrOwnerNumberLowered, each of which needs a new claim. It ends
 // at once: a copy that is under way can still land, and the next owner finds it. A Runner runs once.
 func (r *Runner) Run(ctx context.Context, start Start) error {
-	defer close(r.done)
 	return r.core.run(ctx, start)
 }
 
@@ -297,7 +292,6 @@ func (r *Runner) Counts() Counts {
 		RowReads: r.count.rowReads.Load(), RowsLost: r.count.rowsLost.Load(), PassedNewer: r.count.passedNewer.Load(), Looks: r.count.looks.Load(),
 		HeldBack: r.count.heldBack.Load(), CopiesMissing: r.count.copyMissing.Load(), CopiesImpossible: r.count.copyImpossible.Load(), MissingCopies: r.count.missing.Load(),
 		Refused: r.count.refused.Load(), Ended: r.count.ended.Load(), Forged: r.count.forged.all(),
-		FormsRefused: r.count.formsRefused.Load(), NoBorder: r.count.noBorder.Load(),
 	}
 }
 

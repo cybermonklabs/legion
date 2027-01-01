@@ -122,8 +122,6 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			}
 		} else if table.Unkeyed != (len(missing) > 0) && !early {
 			t.Errorf("%s: RowSecurityClasses says unkeyed=%t, and the table lacks the columns %v", name, table.Unkeyed, missing)
-		} else if table.Unkeyed && len(missing) != 0 && slices.Contains(relation.Columns, table.KeyColumn()) {
-			t.Errorf("%s has the columns of its keys before its rule, and lacks %v, which the rule also stores", name, missing)
 		}
 		for _, parent := range slices.Concat(table.Parents, table.Targets) {
 			if !RowSecurityClasses[parent.Table].Keyed() {

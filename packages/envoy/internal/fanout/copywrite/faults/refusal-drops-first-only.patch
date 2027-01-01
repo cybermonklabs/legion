@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -334,7 +334,7 @@
- 			if result.Answer.Outcome == Stored {
- 				result.Damaged, pos.damaged = pos.damaged, 0
- 			}
+@@ -306,7 +306,7 @@
+ 			w.mu.Unlock()
+ 			pos.read = pos.read.upTo(req)
+ 			result, pos = w.write(req, pos)
 -			pos.read = pos.read.pruned(req)
 +			pos.read = nil
  			w.mu.Lock()

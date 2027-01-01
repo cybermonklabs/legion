@@ -42,18 +42,6 @@ func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	return cluster
 }
 
-// StartStatefulSetCluster boots a hub whose members are named as the pods of the StatefulSet name.
-func StartStatefulSetCluster(t testing.TB, name string, n int, config string) *Cluster {
-	t.Helper()
-	names := make([]string, n)
-	for i := range names {
-		names[i] = fmt.Sprintf("%s-%d", name, i)
-	}
-	cluster := noFileStoreLimit.startClusterMembers(t, memoryDirectoryOrDisk(t), clusterName, names, n, config)
-	cluster.awaitInitial(t)
-	return cluster
-}
-
 func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Cluster {
 	t.Helper()
 	if seed == "" {
@@ -70,7 +58,7 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 // Start on a remaining member joins it through the routes it already has.
 func StartClusterPart(t testing.TB, n, running int) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startClusterMembers(t, "", clusterName, memberNames(n), running, "")
+	cluster := noFileStoreLimit.startClusterMembers(t, "", clusterName, n, running, "")
 	cluster.AwaitReady(t)
 	return cluster
 }
@@ -111,7 +99,7 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 func (l FileStoreLimit) StartNamedCluster(t testing.TB, name string, n int, config, seed string) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startClusterMembers(t, memoryDirectoryOrDisk(t), name, memberNames(n), n, config)
+	cluster := l.startClusterMembers(t, memoryDirectoryOrDisk(t), name, n, n, config)
 	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
@@ -126,12 +114,11 @@ func (l FileStoreLimit) require(t testing.TB) {
 
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
-	return l.startClusterMembers(t, parent, clusterName, memberNames(n), n, config)
+	return l.startClusterMembers(t, parent, clusterName, n, n, config)
 }
 
-func (l FileStoreLimit) startClusterMembers(t testing.TB, parent, name string, names []string, running int, config string) *Cluster {
+func (l FileStoreLimit) startClusterMembers(t testing.TB, parent, name string, n, running int, config string) *Cluster {
 	t.Helper()
-	n := len(names)
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
 	}
@@ -171,8 +158,8 @@ func (l FileStoreLimit) startClusterMembers(t testing.TB, parent, name string, n
 		if i < running {
 			hub = routes[:running]
 		}
-		server := newServerIn(t, parent, clusterConfig(name, names[i], i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
-		server.name = names[i]
+		server := newServerIn(t, parent, clusterConfig(name, i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
+		server.name = memberName(i)
 		if i < running {
 			server.launch(t).write(t, server.id)
 		}
@@ -192,7 +179,7 @@ func (l FileStoreLimit) startClusterMembers(t testing.TB, parent, name string, n
 	return cluster
 }
 
-func clusterConfig(name, member string, i int, routes []string, host string, limit FileStoreLimit) string {
+func clusterConfig(name string, i int, routes []string, host string, limit FileStoreLimit) string {
 	urls := make([]string, len(routes))
 	for j, route := range routes {
 		urls[j] = fmt.Sprintf("%q", "nats-route://"+route)
@@ -206,7 +193,7 @@ cluster {
   no_advertise: true
   routes: [ %s ]
 }
-`, member, limit.jetStreamConfig(), name, net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+`, memberName(i), limit.jetStreamConfig(), name, net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
 }
 
 func (l FileStoreLimit) jetStreamConfig() string {
@@ -217,14 +204,6 @@ func (l FileStoreLimit) jetStreamConfig() string {
 }
 
 func memberName(i int) string { return fmt.Sprintf("n%d", i+1) }
-
-func memberNames(n int) []string {
-	names := make([]string, n)
-	for i := range names {
-		names[i] = memberName(i)
-	}
-	return names
-}
 
 func (c *Cluster) Name(i int) string { return c.Servers[i].Name() }
 

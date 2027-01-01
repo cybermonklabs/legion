@@ -1,7 +1,6 @@
 /** @stack real anchored comments persist through live editor and comment writes */
 import { createIssue, createProject } from "./api";
 import { barAction, documentEditor, openSpec, placeCaret, selectEditorText } from "./editor";
-import { delayFrames } from "./frames";
 import { commentWithBody } from "./margin-helpers";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -102,6 +101,18 @@ async function expectCaretInDocument(page: Page, word: string, message: string):
  *  waits for one before it goes on without it (`FRAME_WAIT_MS` in
  *  `web/src/components/focus-place.ts`). */
 const LATE_FRAME_MS = 300;
+
+/** Runs every animation frame the page asks for from here on `ms` late. This is how a loaded
+ *  machine's late frame reaches the page: its timers run while its frames wait. */
+async function delayFrames(page: Page, ms: number): Promise<void> {
+  await page.evaluate((delay) => {
+    const frame = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) =>
+      frame((time) => {
+        window.setTimeout(() => callback(time), delay);
+      });
+  }, ms);
+}
 
 // SLOW(>=2s): the spec opened and connected, four comments started on it, and one of them sent.
 test("k-comment-focus: at 1440x900 each new comment puts the caret in the margin's box, with a box open and after the margin was hidden, and Escape and a send put it back in the commented word", async ({

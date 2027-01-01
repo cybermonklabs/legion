@@ -74,8 +74,7 @@ def bun_binary(case):
 
 
 def loaded_files(bun, words):
-    """The files of a new tree that `bun test WORDS` loads from pkg/, its exit code, and what it wrote to
-    its standard error (nothing where it timed out)."""
+    """The files of a new tree that `bun test WORDS` loads from pkg/, and its exit code."""
     with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as root:
         log = Path(root, "loaded")
         log.touch()
@@ -92,86 +91,31 @@ def loaded_files(bun, words):
         try:
             done = subprocess.run([bun, "test", *words], cwd=Path(root, "pkg"), env=env, capture_output=True,
                                   text=True, timeout=RUN_SECONDS, stdin=subprocess.DEVNULL)
-            code, stderr = done.returncode, done.stderr
+            code = done.returncode
         except subprocess.TimeoutExpired:
-            code, stderr = "timeout", ""
-        return code, frozenset(log.read_text().split()), stderr
-
-
-def bun_error(stderr):
-    """The line of Bun's standard error that gives its error: the first that starts with `error:`, else
-    the last."""
-    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
-    return next((line for line in lines if line.startswith("error:")), lines[-1] if lines else "")
-
-
-READERS = "both readers (bazel/casecap/bun_timeouts.py and bazel/bun/case-timeout.sh)"
-MOVE = f"move the flag to the table the pinned Bun reads it as, or change how {READERS} take a word that starts with -"
-# What Bun loads where it reads DASH as a flag.
-READ_AS_FLAG = TESTS - {"pkg/sub2/f.test.ts"}
-
-
-def advice(kind, want, code, loaded, stderr):
-    """What a wrong run of a case says to change, from the case's kind and `want` (see cases()), the run's
-    exit code, the files it loaded and its standard error. Where Bun takes DASH as a value, it loads every
-    test file, or exits with an error, which for most flags quotes DASH; where it reads DASH as a flag, it
-    loads READ_AS_FLAG."""
-    said = f" (Bun said: {bun_error(stderr)})" if stderr.strip() else ""
-    if code == "timeout":
-        return f"it did not end within {RUN_SECONDS} s, so the probe cannot tell how Bun reads the word: run it by hand"
-    if kind == "refuses":
-        if TESTS <= loaded:
-            return ("CHECKED_VALUES says it exits with an error, but Bun took the word as a value it does not "
-                    "check: take the flag out of CHECKED_VALUES in this file")
-        if loaded == READ_AS_FLAG:
-            return ("CHECKED_VALUES says it exits with an error, but Bun read the word as a flag: change how "
-                    f"{READERS} take a word that starts with -")
-        return ("CHECKED_VALUES says it exits with an error, and from these files the probe cannot tell how Bun read "
-                "the word: run it by hand")
-    if code == 0:
-        return f"the tables say it loads {sorted(want)}: {MOVE}"
-    if kind == "value":
-        return (f"Bun refused the run{said}. Where it refuses the probe's value, give the flag a value of its kind in "
-                "OTHER_VALUES in this file or in FilesRunTest.VALUE_WORDS in bazel/casecap/bun_timeouts_test.py; "
-                "where Bun no longer takes a value after the flag, move the flag to the table the pinned Bun reads "
-                "it as")
-    if kind == "dash" and DASH in stderr:
-        return (f"Bun took the word as the flag's value and refused it{said}: Bun checks the flag's value, so add "
-                "the flag to CHECKED_VALUES in this file")
-    if kind == "dash":
-        return (f"Bun exited with an error that does not quote the word{said}. Where that error refuses the word as "
-                "the flag's value, add the flag to CHECKED_VALUES in this file; otherwise Bun did not take the word "
-                f"as the flag's value: {MOVE}")
-    return (f"Bun refused the run{said}. Where it refuses 2 as the flag's value, the flag takes a value: move it to "
-            "VALUE_FLAGS, and to CHECKED_VALUES where Bun checks that value; otherwise run it by hand")
+            code = "timeout"
+        return code, frozenset(log.read_text().split())
 
 
 class BunFlagProbeTest(TestCase):
-    # Each wrong line names its own fix, so the failure shows them all.
-    maxDiff = None
-
     def cases(self):
-        """(name, words, want, kind) for each probed flag. `kind` is "value" for a flag of CHECKED_VALUES
-        before a value of its kind; "refuses" for that flag before DASH, where only an error exit is right
-        and `want` is not read; "dash" for another flag of VALUE_FLAGS before DASH; and "leaves" for a flag
-        of EQUALS_FLAGS or PLAIN_FLAGS before `2`. Elsewhere `want` holds the files Bun loads where the
-        tables are right."""
+        """(name, words, the files Bun loads where the tables are right, and whether only an error
+        exit is right) for each probed flag."""
         values = {**reader_tests.FilesRunTest.VALUE_WORDS, **OTHER_VALUES}
         self.assertEqual(set(values), VALUE_FLAGS)
         self.assertLessEqual(CHECKED_VALUES, VALUE_FLAGS)
         cases = []
         for flag in sorted(VALUE_FLAGS):
             *before, value = values[flag]
+            # Where the flag takes its value, Bun loads every test file (and a preload its setup
+            # file); --cwd's value names pkg/sub, where Bun runs sub/b.test.ts alone.
+            every = TESTS | {SETUP} if flag in PRELOAD_FLAGS else TESTS
             if flag in CHECKED_VALUES:
-                # Where the flag takes its value, Bun loads every test file (and a preload its setup
-                # file); --cwd's value names pkg/sub, where Bun runs sub/b.test.ts alone.
-                want = {"pkg/sub/b.test.ts"} if flag == "--cwd" else TESTS | {SETUP} if flag in PRELOAD_FLAGS else TESTS
-                cases.append((f"{flag} takes the next word", [*before, flag, value], want, "value"))
-                cases.append((f"{flag} takes a next word that starts with - and refuses it", [*before, flag, DASH],
-                              TESTS, "refuses"))
-            else:
-                # DASH names no setup file, so a preload that takes it loads the test files alone.
-                cases.append((f"{flag} takes a next word that starts with -", [*before, flag, DASH], TESTS, "dash"))
+                want = {"pkg/sub/b.test.ts"} if flag == "--cwd" else every
+                cases.append((f"{flag} takes the next word", [*before, flag, value], want, False))
+            dash = "takes a next word that starts with - and refuses it" if flag in CHECKED_VALUES else (
+                "takes a next word that starts with -")
+            cases.append((f"{flag} {dash}", [*before, flag, DASH], every, flag in CHECKED_VALUES))
         self.assertLessEqual(UNPROBED.keys(), EQUALS_FLAGS | PLAIN_FLAGS)
         self.assertEqual(UNPROBED.keys() & UNREAD_FLAGS, set())
         self.assertLessEqual(NEEDS.keys(), EQUALS_FLAGS | PLAIN_FLAGS)
@@ -179,7 +123,7 @@ class BunFlagProbeTest(TestCase):
             # `2` stays a filter, which only sub2/f.test.ts holds; a number, as a flag that took a
             # number alone would take it.
             cases.append((f"{flag} leaves the next word", [*NEEDS.get(flag, []), flag, "2"],
-                          {"pkg/sub2/f.test.ts"}, "leaves"))
+                          {"pkg/sub2/f.test.ts"}, False))
         return cases
 
     def test_each_flag_takes_the_next_word_as_its_table_says(self):
@@ -189,11 +133,13 @@ class BunFlagProbeTest(TestCase):
                          - len((EQUALS_FLAGS | PLAIN_FLAGS) & UNREAD_FLAGS) - len(UNPROBED))
         with ThreadPoolExecutor(max_workers=4) as pool:
             runs = list(pool.map(lambda case: loaded_files(bun, case[1]), cases))
-        wrong = [f"{name}: `bun test {' '.join(words)}` exited {code} and loaded {sorted(loaded)}; "
-                 + advice(kind, want, code, loaded, stderr)
-                 for (name, words, want, kind), (code, loaded, stderr) in zip(cases, runs, strict=True)
-                 if not (code not in (0, "timeout") if kind == "refuses" else code == 0 and loaded == want)]
-        self.assertEqual(wrong, [], "each line ends with what to change")
+        wrong = [f"{name}: `bun test {' '.join(words)}` exited {code} and loaded {sorted(loaded)}, "
+                 f"where the tables say it {'exits with an error' if error else f'loads {sorted(want)}'}"
+                 for (name, words, want, error), (code, loaded) in zip(cases, runs, strict=True)
+                 if not (code not in (0, "timeout") if error else code == 0 and loaded == want)]
+        self.assertEqual(wrong, [], "move each flag to the table the pinned Bun reads it as, or change how "
+                         "both readers take a word that starts with -, in bazel/casecap/bun_timeouts.py and "
+                         "bazel/bun/case-timeout.sh")
 
 
 if __name__ == "__main__":

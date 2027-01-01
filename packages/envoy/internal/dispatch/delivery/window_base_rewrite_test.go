@@ -386,11 +386,9 @@ func TestARepairKeepsABaseTipPushedAgainDuringItsComparison(t *testing.T) {
 // A push moves the base as a confirmed rewrite where its event says it was forced, or where it
 // creates or deletes the branch. Only a changed tip whose push names no force flag is a move the
 // window cannot judge, and an ordinary push that names its flag moves no base. A push of a tag moves
-// no branch. A flag other than "true" or "false" names no flag.
+// no branch.
 //
-// Fails where a push that creates or deletes the branch with no force flag counts as uncertain, or
-// where a flag of "unknown" counts as a flag (windowPushMovesBase reading the field as it is): that
-// push then moves no base.
+// Fails where a push that creates or deletes the branch with no force flag counts as uncertain.
 func TestABaseMoveIsUncertainOnlyWhereItsPushNamesNoForceFlag(t *testing.T) {
 	t.Parallel()
 	zero := strings.Repeat("0", 40)
@@ -401,12 +399,9 @@ func TestABaseMoveIsUncertainOnlyWhereItsPushNamesNoForceFlag(t *testing.T) {
 		{name: "a force push", before: "base", after: "base-2", forced: "true", moved: true},
 		{name: "an ordinary push", before: "base", after: "base-2", forced: "false"},
 		{name: "a changed tip with no force flag", before: "base", after: "base-2", moved: true, uncertain: true},
-		{name: "a changed tip whose force flag is neither true nor false", before: "base", after: "base-2", forced: "unknown", moved: true, uncertain: true},
 		{name: "a branch created with no force flag", before: zero, after: "base-2", moved: true},
 		{name: "a branch deleted with no force flag", before: "base", after: zero, moved: true},
 		{name: "a branch created by a push that says it was not forced", before: zero, after: "base-2", forced: "false", moved: true},
-		{name: "a branch created by a push whose force flag is neither true nor false", before: zero, after: "base-2", forced: "unknown", moved: true},
-		{name: "a branch deleted by a push whose force flag is neither true nor false", before: "base", after: zero, forced: "unknown", moved: true},
 		{name: "a tag moved with no force flag", ref: "refs/tags/v1", before: "tag-1", after: "tag-2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

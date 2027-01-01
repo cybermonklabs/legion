@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
 --- a/packages/envoy/internal/fanout/fanouttest/harness.go
 +++ b/packages/envoy/internal/fanout/fanouttest/harness.go
-@@ -453,6 +453,13 @@
+@@ -444,6 +444,13 @@
  			}
  		}
  		for _, c := range verdict.Copies {

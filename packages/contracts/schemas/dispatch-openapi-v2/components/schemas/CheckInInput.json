@@ -12,7 +12,7 @@
       "type": "integer"
     },
     "prompt": {
-      "description": "The prompt, 1 to 4000 characters: an empty one is 400 INVALID_INPUT, a longer one 400 CAP_EXCEEDED. A check-in turned on without one takes the default prompt.",
+      "description": "The prompt, 1 to 4000 characters. A check-in turned on without one takes the default prompt.",
       "maxLength": 4000,
       "minLength": 1,
       "type": "string"

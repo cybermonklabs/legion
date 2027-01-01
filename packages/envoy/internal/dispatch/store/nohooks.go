@@ -38,8 +38,6 @@ func observeViewedBatch(context.Context, string) ([]*pgx.QueuedQuery, func(pgx.B
 	return nil, func(results pgx.BatchResults) (pgx.BatchResults, error) { return results, nil }
 }
 
-func observedSteps(_ context.Context, steps BeforeCommit) BeforeCommit { return steps }
-
 type openHooks struct{}
 
 func (*openHooks) check(failed error) error { return failed }
@@ -75,8 +73,6 @@ func (*storeHooks) afterFailedOwedBuild(context.Context, IndexName) {}
 func (*storeHooks) beforeRetirementCheck(context.Context, string) {}
 
 func (*storeHooks) afterRetirementDrop(context.Context, string) {}
-
-func (*storeHooks) beforeRetirementCommit(context.Context, string) {}
 
 func (*storeHooks) afterSearchIndexStatement(_ context.Context, _ string, failed error) error {
 	return failed

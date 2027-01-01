@@ -51,7 +51,7 @@ export interface RoleClaimRow {
 export interface ListenerHold {
   readonly reached: Promise<Arrival>;
   readonly release: () => void;
-  readonly fail: (status: number, body?: unknown) => void;
+  readonly fail: (status: number) => void;
   readonly drop: () => void;
 }
 
@@ -61,7 +61,7 @@ export interface CaughtHold {
   readonly waits: () => boolean;
   readonly appliedWithinMs: number;
   readonly release: () => void;
-  readonly fail: (status: number, body?: unknown) => void;
+  readonly fail: (status: number) => void;
   readonly drop: () => void;
 }
 
@@ -178,7 +178,7 @@ type StoredRow = {
 
 type Ending =
   | { readonly kind: "release" }
-  | { readonly kind: "fail"; readonly status: number; readonly body?: unknown }
+  | { readonly kind: "fail"; readonly status: number }
   | { readonly kind: "drop" }
   | { readonly kind: "abort"; readonly reason: unknown };
 
@@ -623,7 +623,7 @@ export function createListenerModel({
     if (ending.kind === "release") released();
     if (ending.kind === "fail") {
       arrival.status = ending.status;
-      arrival.body = ending.body ?? failureBody(ending.status);
+      arrival.body = failureBody(ending.status);
     }
     hold.ended.resolve(ending);
   };
@@ -637,11 +637,11 @@ export function createListenerModel({
     };
     return {
       release: () => act({ kind: "release" }),
-      fail: (status, body) => {
+      fail: (status) => {
         if (!Number.isInteger(status) || status < 400 || status > 599) {
           throw new RangeError(`a hold fails its call with a 4xx or 5xx status, not ${status}`);
         }
-        act({ kind: "fail", status, body });
+        act({ kind: "fail", status });
       },
       drop: () => act({ kind: "drop" }),
     };

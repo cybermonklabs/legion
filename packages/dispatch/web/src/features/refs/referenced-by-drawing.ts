@@ -1,4 +1,4 @@
-import type { FetchStatus, InfiniteData } from "@tanstack/react-query";
+import type { InfiniteData } from "@tanstack/react-query";
 
 import { standsFailed } from "./reference-target";
 import {
@@ -6,12 +6,11 @@ import {
   type ReferencedByListState,
   type ReferencedByPage,
   referencedByView,
-  stopsShort,
 } from "./referenced-by-pages";
 
 export interface ReferencedByPagesRead {
   readonly errorUpdateCount: number;
-  readonly fetchStatus: FetchStatus;
+  readonly isFetching: boolean;
   readonly isPending: boolean;
 }
 
@@ -27,7 +26,6 @@ export type ReferencedByFooter =
   | { readonly kind: "more"; readonly left: number | undefined; readonly disabled: boolean };
 
 export interface ReferencedByDrawing {
-  readonly filling: boolean;
   readonly loading: boolean;
   readonly empty: boolean;
   readonly rows: number;
@@ -46,7 +44,7 @@ export function referencedByDrawing({
   const unavailable =
     !view.failed &&
     (standsFailed({ data: pages, errorUpdateCount: read.errorUpdateCount }) || view.refreshFailed)
-      ? { retrying: read.fetchStatus === "fetching" }
+      ? { retrying: read.isFetching }
       : undefined;
   const footer: ReferencedByFooter | undefined = view.failed
     ? { busy: pressing, kind: "retry" }
@@ -55,10 +53,6 @@ export function referencedByDrawing({
       : undefined;
   return {
     empty: view.empty,
-    filling:
-      pages === undefined
-        ? read.isPending
-        : read.fetchStatus !== "idle" && stopsShort(pages, window),
     footer,
     loading: read.isPending && !view.failed && unavailable === undefined,
     rows: view.rows,

@@ -4,7 +4,9 @@ const FRAMES_TO_GIVE_THE_FOCUS_BACK = 2;
 
 export function aDialogIsOpen(): boolean {
   return (
-    innermostModal() !== null || document.activeElement?.closest('[aria-modal="true"]') != null
+    innermostModal() !== null ||
+    document.querySelector("dialog[open]") !== null ||
+    document.activeElement?.closest('[aria-modal="true"]') != null
   );
 }
 
@@ -18,8 +20,10 @@ export function afterTheLastDialog(then: () => void): () => void {
     if (innermostModal() === null) wait(FRAMES_TO_GIVE_THE_FOCUS_BACK);
   };
   const unwatch = watchModals(changed);
+  window.addEventListener("close", changed, true);
   return () => {
     cancelAnimationFrame(frame);
     unwatch();
+    window.removeEventListener("close", changed, true);
   };
 }

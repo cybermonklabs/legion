@@ -105,7 +105,7 @@ func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return err
 	})
-	walk, viewerArgument := TextsForViewer(ctx, issueMapWalkStatement, issueMapWalkStatementLimited)
+	walk, viewerArgument := textsForViewer(ctx, issueMapWalkStatement, issueMapWalkStatementLimited)
 	first.Queue(walk, append([]any{key, s.IssueMapWalkLimit + 1}, viewerArgument...)...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var node issueMapNode

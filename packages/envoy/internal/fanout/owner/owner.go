@@ -102,7 +102,7 @@ type ask struct {
 // Process is one start of a program that owns slices: its id is never used again.
 type Process struct {
 	id                     string
-	liveness               Liveness
+	liveness               bus.KeyValue
 	owners                 Owners
 	work                   Work
 	beat, look, idle, hold time.Duration
@@ -126,7 +126,7 @@ type Process struct {
 
 // Open draws a process id and reads the liveness bucket's age at its leader. It writes nothing. The
 // age must hold three beats, so that one unanswered beat ends no claim.
-func Open(ctx context.Context, liveness Liveness, owners Owners, work Work, cfg Config) (*Process, error) {
+func Open(ctx context.Context, liveness bus.KeyValue, owners Owners, work Work, cfg Config) (*Process, error) {
 	if cfg.Beat == 0 {
 		cfg.Beat = DefaultBeat
 	}

@@ -186,10 +186,7 @@ func (w *wakes) recorded(ctx context.Context, session string) (Recorded, error) 
 func (w *wakes) holdsUnread(ctx context.Context, newest, handled uint64, isReplaced bool) (bool, error) {
 	for seq := newest; seq > handled; {
 		raw, err := w.c.entries.at(ctx, seq)
-		switch {
-		case errors.Is(err, errDamaged):
-			return true, nil
-		case errors.Is(err, nats.ErrMsgNotFound):
+		if errors.Is(err, nats.ErrMsgNotFound) {
 			return false, nil
 		}
 		if err != nil {
@@ -204,10 +201,6 @@ func (w *wakes) holdsUnread(ctx context.Context, newest, handled uint64, isRepla
 			if err != nil || !isInput || !isReplaced {
 				return err == nil, err
 			}
-		}
-		if header.MailboxBefore >= seq {
-			slog.ErrorContext(ctx, "fanout: an entry of a mailbox names no earlier one before it, so the mail under it counts as unread", "slice", w.c.cfg.Slice, "copy", seq, "before", header.MailboxBefore)
-			return true, nil
 		}
 		seq = header.MailboxBefore
 	}

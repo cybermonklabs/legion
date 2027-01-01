@@ -446,28 +446,6 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable coldReadTimeout.
-func TestAnEditThatGetsNoConnectionBeforeItsLockIsServiceUnavailable(t *testing.T) {
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "Alpha paragraph.\n")
-	versioned := NewPgVersioned(database)
-	service := newReadCacheService(t, database, versioned)
-	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
-	usual := coldReadTimeout
-	testcleanup.Add(t, func() { coldReadTimeout = usual })
-	coldReadTimeout = 300 * time.Millisecond
-	release := holdRoomsPool(t, versioned)
-	testcleanup.Add(t, release)
-	if _, err := loadEdit(testwait.Context(t), service, artifactID); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("an edit's preparation with every connection held = %v, want ErrServiceUnavailable and not the deadline of its wait", err)
-	}
-	release()
-	coldReadTimeout = usual
-	if _, err := loadEdit(testwait.Context(t), service, artifactID); err != nil {
-		t.Fatalf("the preparation once a connection is free: %v", err)
-	}
-}
-
 type statementEnd struct {
 	*storetest.StatementGate
 	mu        sync.Mutex

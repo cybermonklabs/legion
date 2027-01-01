@@ -260,8 +260,8 @@ func TestTaskCutoverRecapturesOtherProjectBeforeRepack(t *testing.T) {
 		t.Fatalf("second project kept the stale capture: %v", got)
 	}
 	if got := rowsAsText(t, st, `select i.legacy->'runs'->0->'declared_wait'->>'id' from task_workflow_imports i
-		join outbox o on o.issue = i.issue and o.kind = 'supervise' and o.first_reading is null and o.task_check_failure is null
-		where i.issue = 'OTHER-1' and i.legacy->'outbox' @> jsonb_build_array(to_jsonb(o) - array['first_reading', 'task_check_failure'])`); !slices.Equal(got, []string{"new-wait"}) {
+		join outbox o on o.issue = i.issue and o.kind = 'supervise' and o.first_reading is null
+		where i.issue = 'OTHER-1' and i.legacy->'outbox' @> jsonb_build_array(to_jsonb(o) - 'first_reading')`); !slices.Equal(got, []string{"new-wait"}) {
 		t.Fatalf("the final capture did not include the other writer's wait and exact owed start: %v", got)
 	}
 }

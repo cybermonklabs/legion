@@ -128,7 +128,7 @@ func NewSearchPlanTree(t testing.TB, plan json.RawMessage) SearchPlanTree {
 func (tree SearchPlanTree) RelationOf(t *testing.T, at int, catalog *PlanIndexCatalog) string {
 	t.Helper()
 	node := tree.Nodes[at]
-	if ComparesTexts(node) {
+	if node.FunctionName == SearchTextsNearest {
 		return "embeddings"
 	}
 	if node.Relation == "" && node.Index != "" {
@@ -177,18 +177,9 @@ func (tree SearchPlanTree) kindsArms() ([]int, bool) {
 	return nil, false
 }
 
-const (
-	SearchTextsNearest = "search_texts_nearest"
-	SearchTextsCopied  = "search_texts_copied"
-)
+const SearchTextsNearest = "search_texts_nearest"
 
-// ComparesTexts tells whether node calls a function that compares the texts of a kind with the query, by their
-// full vectors or by their copies.
-func ComparesTexts(node explaintest.Node) bool {
-	return node.FunctionName == SearchTextsNearest || node.FunctionName == SearchTextsCopied
-}
-
-var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?(?:` + SearchTextsNearest + `|` + SearchTextsCopied + `)\(.*?)'([a-z_]+)'`)
+var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + SearchTextsNearest + `\(.*?)'([a-z_]+)'`)
 
 func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) (map[string][]int, bool) {
 	t.Helper()

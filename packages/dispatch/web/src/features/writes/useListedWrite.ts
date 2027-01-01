@@ -7,8 +7,14 @@ import { endAfterRead, readWithinBound } from "../../api/read-bound";
 import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { retryCanHelp } from "./keyed-write";
 import { type KeyedWriteKind, useKeyedWrite } from "./useKeyedWrite";
-import { useWriteSelection, useWrites } from "./useWrites";
-import { isLive, isRefused, type RefusedWrite, type Write } from "./write-rows";
+import {
+  isLive,
+  isRefused,
+  type RefusedWrite,
+  useWriteSelection,
+  useWrites,
+  type Write,
+} from "./write-store";
 
 export type ListedWriteOptions<TList, D, K> = KeyedWriteKind<ListedPress<TList>, D, K> & {
   readonly label: (press: ListedPress<TList>) => string;

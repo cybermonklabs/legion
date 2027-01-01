@@ -164,6 +164,7 @@
 ["TestALegionRegistryRecordThatDoesNotDecodeIsAServerError"]	270
 ["TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag"]	270
 ["TestAListenerStartsAndServesWithTheKnownSessionBucketMissing"]	270
+["TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart"]	270
 ["TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete"]	270
 ["TestAListenerThatRequiresABrokerTokenRefusesEveryOtherCredential"]	270
 ["TestAListenerWarnsWhenTheBucketAgeIsShort"]	270
@@ -394,6 +395,7 @@
 ["TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored"]	270
 ["TestARouteBoundIsExactAtProductionsBudgetAndScalesWithATestBuildsBudget"]	270
 ["TestARunningCopyFollowsTheBucketItsLoopReads"]	270
+["TestASIGTERMDuringAStartBindTheServerDoesNotAnswerStopsTheListener"]	270
 ["TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal"]	270
 ["TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheHoldersClaimIsRenewed"]	270
 ["TestASecondProcessOfOneSessionIdTakesTheRoleOnceTheClaimsRenewalIsOlderThanTheWindow"]	270
@@ -483,6 +485,7 @@
 ["TestAWakeReportTheGrantRefusesIsGivenUpAtOnce"]	270
 ["TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket"]	270
 ["TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt"]	270
+["TestAWebhookListenerUnderTheListenerGrantEndsItsStartNamingTheRefusal"]	270
 ["TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame"]	270
 ["TestAWithheldEventIsAcknowledgedOnlyOnceItsGapMarkIsStored"]	270
 ["TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted"]	270
@@ -557,7 +560,12 @@
 ["TestAnsweredConsumerOperationsKeepTheGrantAnswer"]	270
 ["TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt"]	270
 ["TestAuditAPublishToALegionRoleWithNoEntryIsStillKeptForItsNextHolder"]	270
+["TestBindListenerDurableBindsWithinOneIntervalOfRelease"]	270
+["TestBindListenerDurableEndsAtTheGrantsRefusal"]	270
+["TestBindListenerDurablePassesARefusalThrough"]	270
+["TestBindListenerDurableStopsWhenTheContextEnds"]	270
 ["TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFiveThousandOtherSessionsClaims"]	270
+["TestBoundDurableConsumerIsNotStolen"]	270
 ["TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames"]	270
 ["TestCausesInOneIntervalCostOneList"]	270
 ["TestCheckSelfHealth_HealthyReturnsNil"]	270
@@ -636,6 +644,7 @@
 ["TestListenerProxyPortPreservesCloseWrite"]	270
 ["TestListenerProxyPortRejectsMissingHeaderBeforeHTTP"]	270
 ["TestListenerProxyPortUsesInheritedHostAndSharesAPI"]	270
+["TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles"]	270
 ["TestListenerRecordsEverySendAndPublishRequest"]	270
 ["TestListenerRefusesAListenFDThatIsNotASocketAndBindsNothing"]	270
 ["TestListenerRefusesInvalidOrOccupiedProxyPort"]	270
@@ -712,6 +721,7 @@
 ["TestRunSelfHealthMonitor_RebuildsTerminalWatcher"]	270
 ["TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing"]	270
 ["TestRunSelfHealthMonitor_TakesNoTickOnceStopped"]	270
+["TestSIGTERMStopsSelfHealthRebuildDuringUnansweredBind"]	270
 ["TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected"]	270
 ["TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable"]	270
 ["TestSendHandlerRefusesAModeThatIsNotADeliveryMode"]	270
@@ -776,6 +786,8 @@
 ["TestTaskSubagentDirectSend"]	270
 ["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270
 ["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270
+["TestTheCILaneStartEndsAtItsHangGuard"]	270
+["TestTheCILaneStartEndsAtOnceOnARefusedRead"]	270
 ["TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared"]	270
 ["TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference"]	270
 ["TestTheCILaneStartReadsAgainAfterAReadThatFailed"]	270
@@ -840,6 +852,7 @@
 ["TestTheRoleReadAnswersItsProjectsAnsweringFlagWithOrWithoutAnEntry"]	270
 ["TestTheRoleReaperWhoseSessionCacheTrailsTheBucketKeepsAFreshClaim"]	270
 ["TestTheRouteRaisesOneExceptionWhereItRefusesARoleSend"]	270
+["TestTheSelfHealthMonitorRebindsARecreatedDurable"]	270
 ["TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack"]	270
 ["TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane"]	270
 ["TestTheSendRouteTakesDispatchsSourceFromDispatchAlone"]	270
@@ -853,6 +866,7 @@
 ["TestTheSessionsQueryRefusesMoreIdsThanItsBound"]	270
 ["TestTheSessionsRouteAndItsGaugeKeepASessionLiveAtTheStaleEpisodesStart"]	270
 ["TestTheSharedTokenAndTheOpenPathWarnOnceAMinute"]	270
+["TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld"]	270
 ["TestTheSuccessorsRouteFollowsAChainOfAnyLength"]	270
 ["TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession"]	270
 ["TestTheSweepDeletesNothingWhileAnotherTaskHoldsTheDurableBinding"]	270

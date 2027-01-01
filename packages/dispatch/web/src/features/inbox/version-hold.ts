@@ -1,4 +1,4 @@
-import type { AskApproval } from "@legion/contracts";
+import type { AskApproval } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { approvalDocuments } from "../doc/approval-documents";
 

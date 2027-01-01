@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/fanouttest/leads.go
 +++ b/packages/envoy/internal/fanout/fanouttest/leads.go
-@@ -207,7 +207,7 @@
+@@ -192,7 +192,7 @@
  const leadWithin = 2 * time.Second
  
  func askLeader(ctx context.Context, ask func(context.Context) error) error {

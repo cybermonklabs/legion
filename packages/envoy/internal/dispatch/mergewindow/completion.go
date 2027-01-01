@@ -53,7 +53,7 @@ func (w *window) stackFact(i int) bool {
 }
 
 func (w *window) settledDraft(i int) bool {
-	return w.draft(i) && !StateUnread(w.prs[i])
+	return w.draft(i) && !slices.Contains(w.prs[i].Unread, UnreadState)
 }
 
 func (w *window) unstable(i int) bool {
@@ -162,7 +162,7 @@ func (w *window) indexCompletions() completionIndex {
 		for _, layer := range w.chain[i] {
 			for q, p := range w.prs {
 				if !moves && !mutable[q] || p.Head == "" || !w.pairs(i, layer, q) || !w.mayLandOnDefault(q) ||
-					w.inFlight(i) && !w.inFlight(q) || p.Draft && !StateUnread(p) {
+					w.inFlight(i) && !w.inFlight(q) || p.Draft && !slices.Contains(p.Unread, UnreadState) {
 					continue
 				}
 				if !w.peer[q] && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
@@ -1075,19 +1075,17 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				asked := original.asked
 				if len(worlds) > 0 {
 					asked = w.replayAsked(x, i, inputs, worlds, held[:len(worlds)])
-				}
-				// A fact the replay did not try stays named, also where it tried nothing at all
-				// (more inputs than maxCompletionFacts).
-				for _, name := range original.unread.names {
-					number, possible := original.asked[name]
-					if q := w.byNumber(number); possible && q >= 0 && w.untried(q, name) &&
-						!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
-						asked = recordAsked(asked, number, name)
-						note := original.unread.notes[name]
-						unread.add(name, note.cause, note.pull)
+					for _, name := range original.unread.names {
+						number, possible := original.asked[name]
+						if q := w.byNumber(number); possible && q >= 0 && w.untried(q, name) &&
+							!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
+							asked = recordAsked(asked, number, name)
+							note := original.unread.notes[name]
+							unread.add(name, note.cause, note.pull)
+						}
 					}
+					slices.SortFunc(unread.names, compareFacts)
 				}
-				slices.SortFunc(unread.names, compareFacts)
 				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: asked,
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
@@ -1164,5 +1162,5 @@ func sameCompletionWait(a, b judgement, exact bool) bool {
 func (w *window) untried(q int, fact string) bool {
 	p := &w.prs[q]
 	return p.Head == "" || fact == queueFact(p.Number) && p.QueueHead != "" && p.QueueHead != p.Head ||
-		(w.draftUnread(q) || w.memberDraftUnread(q)) && fact == w.unreadLayer[q].Unread
+		w.draftUnread(q) && fact == w.unreadLayer[q].Unread
 }

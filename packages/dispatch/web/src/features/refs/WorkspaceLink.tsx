@@ -6,8 +6,9 @@ import {
   useEffect,
 } from "react";
 import { Link, type LinkProps } from "react-router-dom";
-import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
+
 import { parseAgentLivePath } from "./page-routes";
+import { isPlainClick, opensInThisTab } from "./picture-lightbox";
 
 export interface AgentWorkspaceLinkState {
   activeSession: string | null;

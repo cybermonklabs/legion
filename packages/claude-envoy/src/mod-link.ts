@@ -75,7 +75,6 @@ export class ModRequestNotSentError extends Error {
 
 interface ModRequestOptions {
   readonly timeoutMs?: number
-  readonly isStillAtWork?: () => Promise<boolean>
   readonly taken?: (olderEnds: number) => void
   readonly takenBy?: (holder: ModHolder) => void
 }
@@ -719,24 +718,18 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       const id = randomUUID()
       const settle = Promise.withResolvers<ModResultValue>()
       const request = { id, call, args } as ModRequest
-      const reachesLimit = async (): Promise<void> => {
+      const timer = setTimeout(() => {
+        pending.delete(id)
         const waiting = queued.indexOf(request)
-        if (waiting !== -1) {
-          queued.splice(waiting, 1)
-          pending.delete(id)
-          settle.reject(
-            new ModRequestNotSentError(
-              `the mod request ${call} was not sent before its ${timeoutMs} ms timeout`,
-            ),
-          )
-          return
-        }
-        if ((await requestOptions.isStillAtWork?.()) === true || !pending.delete(id)) return
+        if (waiting !== -1) queued.splice(waiting, 1)
         settle.reject(
-          new ModRequestLateError(`the mod did not answer ${call} within ${timeoutMs} ms`),
+          waiting !== -1
+            ? new ModRequestNotSentError(
+                `the mod request ${call} was not sent before its ${timeoutMs} ms timeout`,
+              )
+            : new ModRequestLateError(`the mod did not answer ${call} within ${timeoutMs} ms`),
         )
-      }
-      const timer = setTimeout(() => void reachesLimit(), timeoutMs)
+      }, timeoutMs)
       timer.unref()
       pending.set(id, { call, settle, options: requestOptions, timer })
       queued.push(request)

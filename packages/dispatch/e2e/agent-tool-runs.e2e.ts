@@ -6,7 +6,6 @@ import {
   type AgentStreamFrame,
   type AgentStreamMessage,
   type AgentStreamPart,
-  type AgentStreamToolStatus,
   DELIVERY_CAPABILITIES,
 } from "@legion/contracts";
 
@@ -39,17 +38,12 @@ function ended(at: number, id: string, seq: number, failed = false): AgentStream
   };
 }
 
-function call(
-  at: number,
-  id: (typeof COMMANDS)[number],
-  index: number,
-  status: AgentStreamToolStatus = "in_progress"
-): AgentStreamPart {
+function call(at: number, id: (typeof COMMANDS)[number], index: number): AgentStreamPart {
   return {
     argsText: JSON.stringify({ command: `make ${id}` }),
     kind: "execute",
     startedAt: at - 49_000 + index * 1_000,
-    status,
+    status: "in_progress",
     title: `Run ${id}`,
     toolCallId: id,
     toolName: "bash",
@@ -321,78 +315,6 @@ test("by touch, each fold in a session, of tool calls, a reasoning, notices, a c
         expect(besideFold, "px of each line beside its fold").toEqual(Array(lines).fill(0));
       }
     }
-  } finally {
-    await context.close();
-  }
-});
-
-test("a command whose turn ended with no result reads incomplete, a notice between two commands of one reply ends neither, and the plugin's own end reaches the row live", async ({
-  browser,
-}) => {
-  const session: FakeSession = {
-    capabilities: [...DELIVERY_CAPABILITIES],
-    dir: "/workspaces/importer",
-    last_seen: Date.now() - 5_000,
-    machine_id: "importer-host",
-    roles: [],
-    session_id: crypto.randomUUID(),
-    title: "Importer",
-  };
-  await setLiveSessions([session]);
-  const now = Date.now();
-  const said = (at: number, id: string, seq: number, text: string): AgentStreamFrame => ({
-    kind: "message",
-    message: { at, id, parts: [{ text, type: "text" }], role: "user", streaming: false },
-    seq,
-    v: 1,
-  });
-  await publishAgentStreamFrame(
-    session.session_id,
-    {
-      frames: [
-        said(now - 60_000, "u1", 1, "Check the importer before the release."),
-        reply(now - 50_000, "a1", 2, [call(now, "lint", 0)]),
-        said(now - 40_000, "u2", 3, "Skip lint and build it."),
-        reply(now - 30_000, "a2", 4, [call(now, "build", 1)]),
-        {
-          kind: "message",
-          message: {
-            at: now - 29_000,
-            eventKind: "notice",
-            id: "e:notice-build",
-            parts: [{ text: "Hook output:", type: "text" }],
-            role: "user",
-            streaming: false,
-          },
-          seq: 5,
-          v: 1,
-        },
-        reply(now - 28_000, "a3", 6, [call(now, "test", 2)]),
-      ],
-      session_id: session.session_id,
-      v: 1,
-    },
-    "replay"
-  );
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
-  try {
-    await page.goto(`/agents/${session.session_id}/live`);
-    const view = frontLiveView(page);
-    const row = (id: string) =>
-      view.locator(`[data-message-id="${id}"]`).getByTestId("agent-tool-call");
-    await expect(row("a1")).toHaveAttribute("data-status", "incomplete");
-    await expect(row("a2")).toHaveAttribute("data-status", "in_progress");
-    await expect(row("a3")).toHaveAttribute("data-status", "in_progress");
-
-    await publishAgentStreamFrame(session.session_id, {
-      ...reply(now - 28_000, "a3", 7, [call(now, "test", 2, "incomplete")]),
-    });
-    await expect(row("a3")).toHaveAttribute("data-status", "incomplete");
-    await expect(row("a2")).toHaveAttribute("data-status", "in_progress");
-    expect(errors, "uncaught errors on the page").toEqual([]);
   } finally {
     await context.close();
   }

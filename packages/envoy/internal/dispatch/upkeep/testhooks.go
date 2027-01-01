@@ -6,24 +6,15 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
-
-type configHooks struct {
-	enqueued func(ctx context.Context, tx pgx.Tx, key string, action QueueAction) error
-}
-
-func (h configHooks) runEnqueued(ctx context.Context, tx pgx.Tx, key string, action QueueAction) error {
-	if h.enqueued == nil {
-		return nil
-	}
-	return h.enqueued(ctx, tx, key, action)
-}
 
 type runnerHooks struct {
 	afterIssueMarks      func(context.Context) error
 	beforeBatchCommit    func(context.Context) error
 	beforeActivationFill func(context.Context, pgx.Tx) error
-	beforeWindowsDrop    func(context.Context) error
+	beforeReconcileWrite func(context.Context) error
+	afterPendingBatch    func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
 	beforeHeldRetry      func()
 }
 
@@ -48,11 +39,18 @@ func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx, err
 	return h.beforeActivationFill(ctx, tx)
 }
 
-func (h runnerHooks) runBeforeWindowsDrop(ctx context.Context) error {
-	if h.beforeWindowsDrop == nil {
-		return nil
+func (h runnerHooks) runBeforeReconcileWrite(ctx context.Context, err error) error {
+	if err != nil || h.beforeReconcileWrite == nil {
+		return err
 	}
-	return h.beforeWindowsDrop(ctx)
+	return h.beforeReconcileWrite(ctx)
+}
+
+func (h runnerHooks) runAfterPendingBatch(ctx context.Context, last pendingKey, page []item, err error) error {
+	if err != nil || len(page) == 0 || h.afterPendingBatch == nil {
+		return err
+	}
+	return h.afterPendingBatch(ctx, last.at, last.kind, last.id)
 }
 
 func (h runnerHooks) runBeforeHeldRetry() {

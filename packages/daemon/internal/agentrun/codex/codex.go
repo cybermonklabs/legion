@@ -212,9 +212,6 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 // was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
-// Keeps is false: Codex forgets what a stop left unread.
-func (c *Codex) Keeps() bool { return false }
-
 // Busy is false: Background gives each job of Codex that runs.
 func (c *Codex) Busy() bool { return false }
 

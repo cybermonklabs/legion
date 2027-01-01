@@ -64,7 +64,7 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // ComputeTextVersionsReach computes the keyword table's reach: T0, the database's time, and Tm, T0
 // less the margin; then A, the oldest xact_start it can read of another backend that can update
 // events, and whether such a backend is in a transaction whose start it cannot read
-// (oldestOpenWriter with UPDATE); the bound H is 1 µs less than the lesser of A and
+// (textVersionsOpenWritersQuery with UPDATE); the bound H is 1 µs less than the lesser of A and
 // Tm, and none is computed while a start is hidden. A publish writes published_at = now(), its
 // transaction's start, so every event published before H was committed before the batches begin.
 //
@@ -95,11 +95,10 @@ func (s *Store) CatchUpRecipients(ctx context.Context, personWordsTypesSQL strin
 		return pass, fmt.Errorf("catch up the recipients: read the database's time: %w", err)
 	}
 	tm := t0.Add(-RecipientsCatchUpMargin)
-	oldest, hidden, err := oldestOpenWriter(ctx, s.Pool, "UPDATE")
-	if err != nil {
-		return pass, fmt.Errorf("catch up the recipients: %w", err)
+	var oldest *time.Time
+	if err := s.Pool.QueryRow(ctx, textVersionsOpenWritersQuery, "UPDATE").Scan(&oldest, &pass.Hidden); err != nil {
+		return pass, fmt.Errorf("catch up the recipients: read the open transactions: %w", err)
 	}
-	pass.Hidden = hidden
 	end := tm
 	if oldest != nil && oldest.Before(end) {
 		end = *oldest

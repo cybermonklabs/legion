@@ -190,7 +190,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			awaitHorizon(t)
-			if _, err := r.service.readEventsAfterCursor(ctx, &BlockIndexTick{}); err != nil {
+			if _, _, err := r.service.readEventsAfterCursor(ctx, &BlockIndexTick{}); err != nil {
 				t.Fatalf("read the events before the run's: %v", err)
 			}
 			slug := r.fresh("lock-steps-unseen")
@@ -222,7 +222,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 				},
 				write: func() error {
 					var tick BlockIndexTick
-					if _, err := r.service.readEventsAfterCursor(ctx, &tick); err != nil {
+					if _, _, err := r.service.readEventsAfterCursor(ctx, &tick); err != nil {
 						return err
 					}
 					if tick.Marked != 1 || tick.Comments != 1 {
@@ -759,6 +759,14 @@ func (r *docsWriterRig) awaitDurable(t *testing.T, document string) {
 
 func (r *docsWriterRig) settle(ctx context.Context, document string) error {
 	return settleAtOnce(ctx, r.service, document).err
+}
+
+func settleAtOnce(ctx context.Context, service *Service, document string) settleOutcome {
+	state := service.room(document)
+	state.mu.Lock()
+	generation := state.roomGeneration
+	state.mu.Unlock()
+	return service.settleRoomWithin(ctx, document, generation, false)
 }
 
 func (r *docsWriterRig) recordEvent(t *testing.T, ctx context.Context, kind string, payload map[string]any) int64 {

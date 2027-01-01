@@ -101,7 +101,7 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 		{"$JS.API.STREAM.SNAPSHOT." + kvBucket(sessionConsumers), map[string]any{"deliver_subject": operator.NewRespInbox()}},
 		{"$JS.API.CONSUMER.CREATE." + bus.Stream + ".x", map[string]any{"stream_name": bus.Stream, "config": map[string]any{"name": "x"}}},
 		{"$JS.API.STREAM.PURGE." + bus.Stream, nil},
-		{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", map[string]any{"seq": 1}},
+		{"$JS.API.STREAM.MSG.GET." + bus.Stream, map[string]any{"seq": 1}},
 		{retiredHoldBucketKV, []byte("released")},
 	} {
 		operator.refused(t, request.subject, request.body)

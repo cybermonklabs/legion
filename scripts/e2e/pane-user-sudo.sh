@@ -291,14 +291,13 @@ EOF
   go_rows_failed=()
   the_go_row internal/runtime/tmux TestRealTmuxAPaneUnderThePaneUser || true
   the_go_row internal/runtime/tmux TestRealTmuxPaneUserCutoverReplacesADaemonUserPane || true
-  the_go_row internal/runtime/tmux TestRealTmuxALauncherPaneUnderThePaneUser || true
   the_go_row internal/daemon TestRealBootProbeThroughTheSudoRule || true
   the_go_row cmd/legion TestTheRealSwitchRoundTripsEachOpWithTheHost || true
   the_go_row cmd/legion TestTheRealSwitchEndsAHelperThatWillNotStop || true
   the_go_row cmd/legion TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails || true
   the_go_row cmd/legion TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline || true
   [ "${#go_rows_failed[@]}" -eq 0 ] ||
-    fail "${#go_rows_failed[@]} of the eight Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
+    fail "${#go_rows_failed[@]} of the seven Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
   pass
 }
 

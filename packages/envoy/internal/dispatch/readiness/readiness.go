@@ -4,21 +4,18 @@ package readiness
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
 	PassMovedPostWritersCopy        = "moved-post-writers-copy"
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
-	PassPersonNodesFill             = "person-nodes-fill"
 	PassParentStatusRepair          = "parent-status-repair"
 	PassProjectOwners               = "project-owners"
 	PassDashboardAssets             = "dashboard-assets"
@@ -36,7 +33,7 @@ type Build struct {
 	ParentStatusRepair bool
 }
 
-// Report lists every missing prerequisite: the migrations of the build, those that its baseline covers, then the passes.
+// Report lists every missing prerequisite in migration and pass order.
 type Report struct{ Missing []string }
 
 func (r Report) Ready() bool { return len(r.Missing) == 0 }
@@ -50,15 +47,6 @@ func RecordPassReceipt(ctx context.Context, pool *store.Pool, pass, build string
 		return fmt.Errorf("record completion of pass %s for build %s: %w", pass, build, err)
 	}
 	return nil
-}
-
-// PassEnded reports whether pass has ended for any release build, this one or an earlier one.
-func PassEnded(ctx context.Context, pool *store.Pool, pass string) (bool, error) {
-	var ended bool
-	if err := pool.QueryRow(ctx, `select exists (select from public.release_pass_receipts where pass = $1)`, pass).Scan(&ended); err != nil {
-		return false, fmt.Errorf("read whether pass %s has ended: %w", pass, err)
-	}
-	return ended, nil
 }
 
 // CheckAssets reports whether the dashboard build and all the requested links are stored.
@@ -120,13 +108,10 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	}
 	var report Report
 	for _, migration := range migrations {
-		if !recorded[migration.Version] {
+		if _, ok := recorded[migration.Version]; !ok {
 			// Name already includes the version, including the leading zeros of numbered files.
 			report.Missing = append(report.Missing, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 		}
-	}
-	for _, version := range pgmigrate.MissingCovers(migrations, recorded) {
-		report.Missing = append(report.Missing, "migration "+strconv.Itoa(version))
 	}
 
 	for _, pass := range [...]struct {
@@ -143,9 +128,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
 		{name: PassWorkflowTaskAttemptKeysFill, table: "workflow_task_attempt_keys_fill",
 			query: store.WorkflowTaskAttemptKeysReadySQL},
-		{name: PassPersonNodesFill, table: "release_pass_receipts",
-			query: releasePassReceiptQuery,
-			args:  []any{PassPersonNodesFill, build.ReleaseBuild}},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},
@@ -182,7 +164,7 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	return report, nil
 }
 
-func recordedVersions(ctx context.Context, q store.Queryer) (map[int]bool, error) {
+func recordedVersions(ctx context.Context, q store.Queryer) (map[int]struct{}, error) {
 	if exists, err := tableExists(ctx, q, "schema_migrations"); err != nil || !exists {
 		return nil, err
 	}
@@ -190,10 +172,10 @@ func recordedVersions(ctx context.Context, q store.Queryer) (map[int]bool, error
 	if err != nil {
 		return nil, fmt.Errorf("read recorded migration versions: %w", err)
 	}
-	recorded := make(map[int]bool)
+	recorded := make(map[int]struct{})
 	var version int
 	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
-		recorded[version] = true
+		recorded[version] = struct{}{}
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read recorded migration versions: %w", err)

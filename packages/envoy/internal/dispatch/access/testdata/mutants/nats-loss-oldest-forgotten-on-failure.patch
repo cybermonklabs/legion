@@ -3,11 +3,11 @@
 # must fail: TestEachLossIsSentUntilItsYes
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -110,6 +110,7 @@
- 	batchSize := min(len(losses), cipherwire.MaxAccessLosses)
- 	batch := losses[:batchSize:batchSize]
- 	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: batch}); err != nil {
-+		s.oldest.Store(nil)
+@@ -103,6 +103,7 @@
+ 	if err != nil || len(losses) == 0 {
  		return false, err
  	}
- 	s.setOldestWaiting(losses[batchSize:])
++	defer s.since.Store(&readAt)
+ 	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: losses}); err != nil {
+ 		return false, err
+ 	}

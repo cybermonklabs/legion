@@ -1,1 +1,1 @@
-POST /api/v2/deliveries/{id}/attempts
+PATCH /api/v2/deliveries/{id}

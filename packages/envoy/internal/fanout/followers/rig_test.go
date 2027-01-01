@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -105,13 +104,13 @@ func (s *sliceMemory) apply(subject string, body []byte) error {
 type memory struct {
 	mu      sync.Mutex
 	slices  map[int]*sliceMemory
-	private visible.PrivateList
+	private PrivateList
 	wide    []Follower
 	onRead  func(slice int)
 }
 
 func newMemory(owned ...int) *memory {
-	m := &memory{slices: map[int]*sliceMemory{}, private: visible.PrivateList{State: visible.ListWhole}}
+	m := &memory{slices: map[int]*sliceMemory{}, private: PrivateList{Readable: true, Synced: true, ReadStart: Now()}}
 	for _, slice := range owned {
 		m.slices[slice] = newSliceMemory(slice)
 	}
@@ -152,7 +151,7 @@ func (m *memory) Read(slice int, topic string) Reading {
 	return Reading{LogID: rigLog, LogSeq: seq, Followers: append(followers, m.wide...), Unresolved: len(s.unknown) > 0}
 }
 
-func (m *memory) PrivateList() visible.PrivateList {
+func (m *memory) PrivateList() PrivateList {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.private
@@ -202,7 +201,7 @@ authorization { users = [
 		t.Fatal(err)
 	}
 	for _, m := range memories {
-		server, err := Serve(r.connect("answering"), m)
+		server, err := Serve(r.connect("answering"), m, Now)
 		if err != nil {
 			t.Fatal(err)
 		}

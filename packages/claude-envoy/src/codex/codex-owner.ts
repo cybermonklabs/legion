@@ -5,14 +5,12 @@ import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { procStarted } from "../session-identity"
 import { processStarted, processStartedLater } from "./codex-process-reads"
-import { type CodexServerReceived, codexServerReceived } from "./codex-standby"
 
 export interface CodexServerEntry {
   readonly seq: number
   readonly pid: number
   readonly started: string | null
   readonly standby?: true
-  readonly received?: CodexServerReceived
 }
 
 export function codexServersDirectory(stateDirectory: string, codexPid: number): string {
@@ -39,7 +37,7 @@ export async function registerServer(
   const temporary = join(directory, `.${pid}.${process.hrtime.bigint()}.tmp`)
   const server: Omit<CodexServerEntry, "seq"> = standby
     ? { pid, started, standby: true }
-    : { pid, started, received: codexServerReceived(process.env) }
+    : { pid, started }
   const text = JSON.stringify(server)
   try {
     await writeFile(temporary, text, { mode: 0o600 })
@@ -154,10 +152,10 @@ function numbered(names: readonly string[]): { seq: number; name: string }[] {
   })
 }
 
-function serverOf(text: string): Omit<CodexServerEntry, "seq"> | undefined {
-  let parsed: Partial<Record<keyof CodexServerEntry, unknown>> | undefined
+function serverOf(text: string): Pick<CodexServerEntry, "pid" | "started" | "standby"> | undefined {
+  let parsed: { pid?: unknown; started?: unknown; standby?: unknown } | undefined
   try {
-    parsed = JSON.parse(text) as typeof parsed
+    parsed = JSON.parse(text) as { pid?: unknown; started?: unknown; standby?: unknown }
   } catch {
     return undefined
   }
@@ -166,20 +164,7 @@ function serverOf(text: string): Omit<CodexServerEntry, "seq"> | undefined {
     pid: parsed.pid,
     started: typeof parsed.started === "string" ? parsed.started : null,
   }
-  if (parsed.standby === true) return { ...server, standby: true }
-  return typeof parsed.received === "object" && parsed.received !== null
-    ? { ...server, received: parsed.received as CodexServerReceived }
-    : server
-}
-
-export async function serverDefaults(
-  directory: string,
-  settings: string,
-): Promise<Readonly<Record<string, string>> | undefined> {
-  const seen = await readEntries(directory, SYSTEM_PROBE)
-  return seen?.entries.find(
-    (entry) => entry.received?.settings === settings && serverAlive(entry, SYSTEM_PROBE),
-  )?.received?.defaults
+  return parsed.standby === true ? { ...server, standby: true } : server
 }
 
 const UNREADABLE_ENTRY_MS = 5_000

@@ -710,7 +710,7 @@ step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub \
   ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ \
   ./internal/dispatch/api/tests/github/ \
   ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/issuestate/ \
-  ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/workflow/ \
+  ./internal/dispatch/api/tests/legion/ \
   ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/
 step go-api-read-class c-snippet "$envoy" go_tests -count=1 -v -run 'EveryRead|ReadClass' \
   ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ \

@@ -17,17 +17,17 @@ import (
 
 func TestUvCacheSharesNoInodeWithAVenv(t *testing.T) {
 	t.Parallel()
-	uv, python := testbin.UV(t), testbin.Python(t)
+	uv := testbin.UV(t)
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	linkMode := envOf(workerOf(t, r, workerSpec(t)))["UV_LINK_MODE"]
 	wheel := writeWheel(t)
-	if shared := uvSharedInodes(t, uv, python, wheel, linkMode); len(shared) != 0 {
+	if shared := uvSharedInodes(t, uv, wheel, linkMode); len(shared) != 0 {
 		t.Errorf("installed with the worker container's UV_LINK_MODE %q, these .venv files are inodes the cache holds: %v", linkMode, shared)
 	}
-	if shared := uvSharedInodes(t, uv, python, wheel, "hardlink"); len(shared) == 0 {
+	if shared := uvSharedInodes(t, uv, wheel, "hardlink"); len(shared) == 0 {
 		t.Fatal("installed with UV_LINK_MODE=hardlink, no .venv file is an inode the cache holds, so this check cannot see a shared cache")
 	}
 }
@@ -60,7 +60,7 @@ func writeWheel(t *testing.T) string {
 	return path
 }
 
-func uvSharedInodes(t *testing.T, uv, python, wheel, linkMode string) []string {
+func uvSharedInodes(t *testing.T, uv, wheel, linkMode string) []string {
 	t.Helper()
 	dir := t.TempDir()
 	cache, venv := filepath.Join(dir, "cache"), filepath.Join(dir, "venv")
@@ -74,7 +74,7 @@ func uvSharedInodes(t *testing.T, uv, python, wheel, linkMode string) []string {
 			t.Fatalf("uv %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
 	}
-	run("venv", "--quiet", "--no-config", "--offline", "--no-python-downloads", "--python", python, venv)
+	run("venv", "--quiet", "--no-config", "--offline", "--no-python-downloads", venv)
 	run("pip", "install", "--quiet", "--no-config", "--offline", "--python", filepath.Join(venv, "bin", "python"), wheel)
 	inodes := func(root string) map[[2]uint64]string {
 		found := map[[2]uint64]string{}

@@ -34,7 +34,6 @@ type taskLaunchSpec struct {
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
 	RepositoryRole      *stepplan.PlanRole
-	Way                 *agentWay
 }
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {

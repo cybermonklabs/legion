@@ -278,32 +278,6 @@ func TestSessionMail_R12_AnotherRolesMailGoesOnBesideTwoThatArePutOff(t *testing
 	}, reviewer)
 }
 
-func TestSessionMail_R12_TheSessionsMailGoesOnBesideARoleThatIsFull(t *testing.T) {
-	t.Parallel()
-	playsMail(t, "sixteen of the role's messages are open", func(t *testing.T, r *mailRig) {
-		r.host.host.answers = nil
-		for n := range 20 {
-			r.svc.roles.store(reviewer, fmt.Sprint("role ", n+1))
-		}
-		r.signedIn(topicOne)
-		after(time.Minute)
-		if n := len(r.host.host.texts(reviewer)); n != 16 {
-			t.Fatalf("the role has %d messages open, want 16", n)
-		}
-		var want []string
-		for n := range 20 {
-			want = append(want, fmt.Sprint("own ", n+1))
-			r.svc.stores(want[n])
-			after(20 * time.Second)
-		}
-		r.host.got(want...)
-		r.svc.placeIs(20)
-		if n := len(r.host.host.texts(reviewer)); n != 16 {
-			t.Errorf("the role got %d messages, want the 16 of before", n)
-		}
-	}, reviewer)
-}
-
 func TestSessionMail_R17_TheFirstIsPutOffJustBeforeTheThirdStartsAgain(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "and the library does not know it yet", func(t *testing.T, r *mailRig) {

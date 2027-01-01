@@ -432,10 +432,15 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		a.refusalWork()
 	}
 	a.send(msg, req, user, refused, serverXKey)
-	answered := a.clock.Now()
-	a.deps.Metrics.record(kind, refused, answered.Sub(received.at))
+	a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received.at))
 	if refused != nil {
-		a.refusals.add(refused.Label, func() string { return refused.detail(kind, req.Host, received.at, answered) })
+		a.refusals.add(refused.Label, func() string {
+			detail := refused.Reason + " (" + kind + " from " + req.Host + ")"
+			if refused.Cause != nil {
+				detail += ": " + refused.Cause.Error()
+			}
+			return detail
+		})
 		if refused.Session != "" {
 			a.sessions.add(refused.Session, refused.Label)
 		}

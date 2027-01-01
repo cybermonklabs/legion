@@ -131,11 +131,11 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 	if a.PassStands {
 		return false
 	}
-	if definition := w.TaskForAttempt(a); slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
+	if definition := PlanTask(a.Definition); slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
 		definition.Testing() && !definition.ProducesWork() && a.CheckSerial > 0 &&
 		w.byAttempt[a.ID].decision == report.TaskPass && !w.testingInputsMatchPlan(a) {
 		_, selected := w.MatchTask(slot.Key)
-		return selected != nil && selected.withRoleTypeFrom(a).Testing() && !selected.ProducesWork()
+		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
 	// Run again on the same inputs, the test would read the same closed pull requests and wait for ever.
 	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) && w.testReadsClosedPulls(a) {
@@ -158,7 +158,8 @@ func sameAttemptInputs(expected, saved []AttemptInput) bool {
 }
 
 // CheckInputRevisionMatches verifies the exact commit of each contribution on the bound pull request.
-func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement *report.Placement, task PlanTask) bool {
+func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement *report.Placement) bool {
+	task := PlanTask(attempt.Definition)
 	if !task.Checking() || task.ProducesWork() || placement.PullRequest == 0 {
 		return true
 	}
@@ -169,9 +170,10 @@ func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement
 			return true
 		}
 		seen[input.ID] = true
-		if pull := w.ReportedPull(input); pull != nil && w.suppliesPullOutput(input, pull) &&
-			pull.Number == placement.PullRequest && strings.EqualFold(pull.Repository, placement.Repository) {
-			return input.Report.Commit == placement.Revision
+		if input.Report != nil && PlanTask(input.Definition).ProducesWork() {
+			if pull := w.ReportedPull(input); pull != nil && pull.Number == placement.PullRequest && strings.EqualFold(pull.Repository, placement.Repository) {
+				return input.Report.Commit == placement.Revision
+			}
 		}
 		return !slices.ContainsFunc(input.Inputs, func(edge AttemptInput) bool {
 			return !matches(w.Attempt(edge.Attempt))

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,14 +17,11 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -104,44 +100,6 @@ func TestASettlementWithoutItsRepairsAnnouncesItsHead(t *testing.T) {
 		t.Fatal("the settlement stored no block id, so it has no head to announce")
 	}
 	waitFor(t, 30*time.Second, "the other process's room to hold the block id", func() bool { return !roomBehind(t, other, full.id) })
-}
-
-func TestASettlementWithoutItsRepairsTimesItsEventsAtItsCommit(t *testing.T) {
-	t.Parallel()
-	full := newLimitedDocument(t, testItemLimit, "Alpha beta.\n", "Outro.\n", 512)
-	settleNow(full.service, full.id)
-	full.requireOwed(false, "with room for its block ids")
-	anchorCommentOn(t, full.service, full.id, "beta")
-	if err := full.service.Evict(t.Context(), full.id); err != nil {
-		t.Fatal(err)
-	}
-	full.updateStored(func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[0].Children = tree.Children[0].Children[:1]
-		return appendUnidentifiedBlocks(t, "Typed one.\n")(tree)
-	})
-	full.fillStored(0)
-	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	var readings, atCommit atomic.Int64
-	delivery := events.NewLiveDelivery(metrics.New(), clocktest.WithNow(clocktest.New(start), func() time.Time {
-		return start.Add(time.Duration(readings.Add(1)) * time.Second)
-	}))
-	full.service.events.TimeDeliveries(delivery)
-	full.service.beforeSettleCommit = func(string) { atCommit.Store(readings.Load()) }
-
-	settleNow(full.service, full.id)
-
-	full.requireOwed(true, "after the settlement whose block id does not fit")
-	times := storetest.CommitTimes{}
-	delivery.SendLast(t.Context(), times)
-	if len(times) == 0 {
-		t.Fatal("the settlement sent no commit time, want the one of the event that its comment lost its text")
-	}
-	want := start.Add(time.Duration(atCommit.Load()+1) * time.Second)
-	for id, at := range times {
-		if !at.Equal(want) {
-			t.Errorf("event %d is timed at %v, want the first reading after its commit, %v", id, at, want)
-		}
-	}
 }
 
 func TestSettlingAnIssueTriesItsFullDocumentOnce(t *testing.T) {

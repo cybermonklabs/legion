@@ -28,14 +28,9 @@ func Read[Row any](path string, from int64, marks []string, visit func(Row) bool
 	if _, err := file.Seek(from, io.SeekStart); err != nil {
 		return from, err
 	}
-	return Scan(file, from, marks, visit)
-}
-
-// Scan is Read of the lines that reader gives, which begin at the byte from of the conversation.
-func Scan[Row any](reader io.Reader, from int64, marks []string, visit func(Row) bool) (int64, error) {
-	lines := bufio.NewReaderSize(reader, 1<<16)
+	reader := bufio.NewReaderSize(file, 1<<16)
 	for {
-		line, err := lines.ReadBytes('\n')
+		line, err := reader.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
 			return from, nil
 		}

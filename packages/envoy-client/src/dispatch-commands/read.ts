@@ -68,12 +68,13 @@ import {
 import {
   childrenSummary,
   edgesSetOnPurposeIn,
+  holdsSession,
   issueSummary,
   liveAgents,
   logSummary,
   olderServerWarnings,
   readIssueReferences,
-  sessionsNamedBy,
+  routeHeldBySession,
 } from "./render-issue";
 import {
   askSummary,
@@ -470,7 +471,7 @@ export async function readCommand(
       edgesSetOnPurposeIn(client, issueRef, cut),
       linksEndingInside(client, issueRef, cut),
       graphReferences(client, { from: issueRef }, cut),
-      liveAgents(client, sessionsNamedBy(read.issue), cut),
+      liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
       picturesOf([
         ...(read.issue.open_asks ?? []).flatMap((ask) => {
           const question: string | undefined = ask.question;

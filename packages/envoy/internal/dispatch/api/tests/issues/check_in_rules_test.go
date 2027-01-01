@@ -38,9 +38,10 @@ func TestAPausedCheckInRefusesItsDueReminderAndKeepsItsDueTime(t *testing.T) {
 	f.clock.Set(checkInStart.Add(2 * time.Hour))
 	first := f.recorded(t, "the first reminder", f.Issue, view.ID, apitest.AnswersSession)
 	target := checkInTarget(f.Issue)
-	requireStatus(t, "bob's change to 4 hours and a new prompt", f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"interval_hours": 4, "prompt": "Say what merged."}), "bob"), http.StatusOK, "")
+	requireStatus(t, "bob's change to 4 hours and a new prompt", f.send(t, http.MethodPut, target,
+		map[string]any{"interval_hours": 4, "prompt": "Say what merged."}, "bob"), http.StatusOK, "")
 	f.clock.Advance(time.Hour)
-	requireStatus(t, "bob's pause", f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"state": "paused"}), "bob"), http.StatusOK, "")
+	requireStatus(t, "bob's pause", f.send(t, http.MethodPut, target, map[string]any{"state": "paused"}, "bob"), http.StatusOK, "")
 	f.clock.Set(first.Reminder.RecordedAt.Add(4 * time.Hour))
 	requireStatus(t, "a record of the paused check-in at its due time", f.record(t, f.Issue, view.ID, apitest.AnswersSession), http.StatusConflict, "CHECK_IN_PAUSED")
 	if rows, anchor := f.reminderEvents(t, view.ID), f.anchorOf(t, view.ID); rows != 1 || !anchor.Equal(first.Reminder.RecordedAt) {
@@ -57,13 +58,13 @@ func TestAMoveThatNamesOnlyTheThreadKeepsEveryOtherSetting(t *testing.T) {
 	const prompt = "Say what merged, with links."
 	thread, other := f.thread(t, "Report here."), f.thread(t, "Report here from now on.")
 	target := checkInTarget(f.Issue)
-	turned := f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"thread_id": thread, "session_id": apitest.AnswersOther, "prompt": prompt, "interval_hours": 12}), "bob")
-	requireStatus(t, "bob turns on a 12-hour check-in", turned, http.StatusOK, "")
-	old := checkInOf(t, turned)
-	requireStatus(t, "bob's pause", f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"state": "paused"}), "bob"), http.StatusOK, "")
-	moved := f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"thread_id": other}), "bob")
-	requireStatus(t, "bob's move by thread_id alone", moved, http.StatusOK, "")
-	got := checkInOf(t, moved)
+	turned := f.send(t, http.MethodPut, target, map[string]any{"thread_id": thread, "session_id": apitest.AnswersOther, "prompt": prompt, "interval_hours": 12}, "bob")
+	requireStatus(t, "bob turns on a 12-hour check-in", turned, http.StatusCreated, "")
+	old := apitest.DecodeBody[checkInView](t, turned)
+	requireStatus(t, "bob's pause", f.send(t, http.MethodPut, target, map[string]any{"state": "paused"}, "bob"), http.StatusOK, "")
+	moved := f.send(t, http.MethodPut, target, map[string]any{"thread_id": other}, "bob")
+	requireStatus(t, "bob's move by thread_id alone", moved, http.StatusCreated, "")
+	got := apitest.DecodeBody[checkInView](t, moved)
 	if got.ID == old.ID || got.ThreadID != other || got.SessionID != apitest.AnswersOther || got.Prompt != prompt || got.IntervalHours != 12 ||
 		got.State != model.CheckInStatePaused || got.NextDueAt != nil {
 		t.Fatalf("the moved check-in reads %+v, want a new one in %s for %s, paused, every 12 hours with %q", got, other, apitest.AnswersOther, prompt)
@@ -124,12 +125,9 @@ func TestACheckInTakesTheFiveIntervalsAndAPromptOfOneTo4000Characters(t *testing
 	f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
 	put := func(step string, body map[string]any, status int, code string) checkInView {
 		t.Helper()
-		response := f.send(t, http.MethodPatch, checkInTarget(f.Issue), checkInBody(body), "bob")
+		response := f.send(t, http.MethodPut, checkInTarget(f.Issue), body, "bob")
 		requireStatus(t, step, response, status, code)
-		if status != http.StatusOK {
-			return checkInView{}
-		}
-		return checkInOf(t, response)
+		return apitest.DecodeBody[checkInView](t, response)
 	}
 	for _, hours := range []int{1, 2, 4, 12, 24} {
 		if got := put(fmt.Sprintf("every %d hours", hours), map[string]any{"interval_hours": hours}, http.StatusOK, ""); got.IntervalHours != hours {
@@ -137,15 +135,16 @@ func TestACheckInTakesTheFiveIntervalsAndAPromptOfOneTo4000Characters(t *testing
 		}
 	}
 	for _, hours := range []int{0, 3} {
-		put(fmt.Sprintf("every %d hours", hours), map[string]any{"interval_hours": hours}, http.StatusBadRequest, "INVALID_INPUT")
+		put(fmt.Sprintf("every %d hours", hours), map[string]any{"interval_hours": hours}, http.StatusBadRequest, "CHECK_IN_INPUT")
 	}
 	for _, prompt := range []string{"a", strings.Repeat("a", 4000)} {
 		if got := put(fmt.Sprintf("a prompt of %d characters", len(prompt)), map[string]any{"prompt": prompt}, http.StatusOK, ""); got.Prompt != prompt {
 			t.Fatalf("after a prompt of %d characters the check-in holds %d", len(prompt), len(got.Prompt))
 		}
 	}
-	put("a prompt of 0 characters", map[string]any{"prompt": ""}, http.StatusBadRequest, "INVALID_INPUT")
-	put("a prompt of 4001 characters", map[string]any{"prompt": strings.Repeat("a", 4001)}, http.StatusBadRequest, "CAP_EXCEEDED")
+	for _, prompt := range []string{"", strings.Repeat("a", 4001)} {
+		put(fmt.Sprintf("a prompt of %d characters", len(prompt)), map[string]any{"prompt": prompt}, http.StatusBadRequest, "CHECK_IN_INPUT")
+	}
 }
 
 // TestAFailedReminderWriteLeavesNoEventAndTheDueTime fails the anchor update after the event is
@@ -177,12 +176,12 @@ func TestAFailedMoveLeavesTheCheckInInItsThread(t *testing.T) {
 	apitest.SeedExec(t, f.Database, "refuse a check-in in the other thread",
 		`alter table check_ins add constraint refuse_other check (thread_id <> '`+other+`'::uuid) not valid`)
 	target := checkInTarget(f.Issue)
-	requireStatus(t, "a move whose new row fails", f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"thread_id": other}), "bob"), http.StatusInternalServerError, "")
+	requireStatus(t, "a move whose new row fails", f.send(t, http.MethodPut, target, map[string]any{"thread_id": other}, "bob"), http.StatusInternalServerError, "")
 	if got, changes := f.issueCheckIn(t, f.Issue, thread), f.changes(t); got.ID != view.ID || got.State != model.CheckInStateActive || len(changes) != 1 {
 		t.Fatalf("after the failed move the issue's check-in reads %+v with the changes %+v, want %s active in %s and only its start", got, changes, view.ID, thread)
 	}
 	apitest.SeedExec(t, f.Database, "take the other thread again", `alter table check_ins drop constraint refuse_other`)
-	requireStatus(t, "the retried move", f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"thread_id": other}), "bob"), http.StatusOK, "")
+	requireStatus(t, "the retried move", f.send(t, http.MethodPut, target, map[string]any{"thread_id": other}, "bob"), http.StatusCreated, "")
 }
 
 // TestAReminderLineKeepsTheTitleOfTheSessionItReminded: after the owner gives the check-in to
@@ -193,7 +192,7 @@ func TestAReminderLineKeepsTheTitleOfTheSessionItReminded(t *testing.T) {
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	f.clock.Set(checkInStart.Add(2 * time.Hour))
 	f.recorded(t, "the reminder", f.Issue, view.ID, apitest.AnswersSession)
-	requireStatus(t, "bob's agent change", f.send(t, http.MethodPatch, checkInTarget(f.Issue), checkInBody(map[string]any{"session_id": apitest.AnswersOther}), "bob"), http.StatusOK, "")
+	requireStatus(t, "bob's agent change", f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"session_id": apitest.AnswersOther}, "bob"), http.StatusOK, "")
 	for session, title := range map[string]string{apitest.AnswersSession: "The reminded agent", apitest.AnswersOther: "The new agent"} {
 		apitest.SeedExec(t, f.Database, "the title of "+session, `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
 			on conflict (session_id) do update set title = excluded.title`, session, title)
@@ -221,32 +220,6 @@ func TestASessionListsItsCheckInsOldestFirst(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the session lists its check-ins %v, want the oldest first %v", got, want)
-	}
-}
-
-func TestTheCheckInFilterKeepsTheOrderOfTheIssueList(t *testing.T) {
-	t.Parallel()
-	f := newCheckInFixture(t)
-	mine := map[string]bool{}
-	for _, title := range []string{"Paint the north fence", "Tune the grand piano", "Plant tomatoes in spring", "Recycle old batteries"} {
-		issue := f.secondIssue(t, title)
-		f.turnOn(t, f.threadOn(t, issue, "Report here."), apitest.AnswersSession, "bob")
-		mine[issue] = true
-		f.clock.Advance(time.Minute)
-	}
-	whole := f.send(t, http.MethodGet, "/api/v2/issues?include=check_in", nil, "alice")
-	requireStatus(t, "the whole list", whole, http.StatusOK, "")
-	var want, got []string
-	for _, item := range apitest.DecodeBody[checkInListPage](t, whole).Items {
-		if mine[item.Key] {
-			want = append(want, item.Key)
-		}
-	}
-	for _, listed := range f.filteredOf(t, apitest.AnswersSession).CheckIns {
-		got = append(got, listed.IssueKey)
-	}
-	if len(want) != len(mine) || !slices.Equal(got, want) {
-		t.Fatalf("the list with check_in holds %v, want %v in the order of the whole list", got, want)
 	}
 }
 

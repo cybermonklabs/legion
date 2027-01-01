@@ -30,7 +30,6 @@ type Store struct {
 	releasing          sync.Map
 	// plannedAgents holds, by issue, the slots of the open tasks of its selected plan (ExpectPlanAgents).
 	plannedAgents sync.Map
-	plannedRoles  sync.Map
 }
 
 type architectFailurePublication struct {

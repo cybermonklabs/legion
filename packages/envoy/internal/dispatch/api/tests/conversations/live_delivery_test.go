@@ -264,32 +264,37 @@ func TestTheFramesOfASlowSocketAreTimedHoweverTheyReachIt(t *testing.T) {
 
 func TestAnAcceptanceIsTimedBeforeItsPostCommitObserver(t *testing.T) {
 	t.Parallel()
-	live := true
-	var sent []map[string]any
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Relay: true, Metrics: metrics.New(), Tracer: testserver.CommitObservationTrace{},
-	})
-	response := apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "Ready?", "delivery": "aside"}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("send the message: %d %s", response.Code, response.Body.String())
-	}
-	message := apitest.DecodeBody[model.Message](t, response)
-	testserver.AwaitIntentsSettled(t, database, message.ID)
-	committed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	fake := clocktest.New(committed)
-	delivery := events.NewLiveDelivery(metrics.New(), fake)
-	api.ServerDepsForTest(served).Events.TimeDeliveries(delivery)
-	accept, observed := testserver.ObserveCommittedRequest(t, served, fake, 7*time.Second, http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept")
-	accepted := apitest.AcceptDelivery(t, accept, message.ID, 1, "s1")
-	if accepted.Code != http.StatusOK {
-		t.Fatalf("accept the message: %d %s", accepted.Code, accepted.Body.String())
-	}
-	testserver.RequireCommitBeforeObservation(t, database, delivery, observed, committed, "message.accepted")
-	before := len(apitest.AcceptedEvents(t, database, message.ID))
-	refused := apitest.AcceptDelivery(t, handler, message.ID, 1, "s1")
-	if refused.Code != http.StatusConflict || len(apitest.AcceptedEvents(t, database, message.ID)) != before {
-		t.Fatalf("repeat acceptance: %d %s; want a conflict with no new acceptance", refused.Code, refused.Body.String())
+	for _, delay := range []time.Duration{0, 7 * time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			t.Parallel()
+			live := true
+			var sent []map[string]any
+			listener := apitest.SessionListener(t, &live, &sent)
+			testcleanup.Add(t, listener.Close)
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				EnvoyURL: listener.URL, Relay: true, Metrics: metrics.New(), Tracer: testserver.CommitObservationTrace{},
+			})
+			response := apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "Ready?", "delivery": "aside"}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("send the message: %d %s", response.Code, response.Body.String())
+			}
+			message := apitest.DecodeBody[model.Message](t, response)
+			testserver.AwaitIntentsSettled(t, database, message.ID)
+			committed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+			fake := clocktest.New(committed)
+			delivery := events.NewLiveDelivery(metrics.New(), fake)
+			api.ServerDepsForTest(served).Events.TimeDeliveries(delivery)
+			accept, observed := testserver.ObserveCommittedRequest(t, served, fake, delay, http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept")
+			accepted := apitest.AcceptDelivery(t, accept, message.ID, 1, "s1")
+			if accepted.Code != http.StatusOK {
+				t.Fatalf("accept the message: %d %s", accepted.Code, accepted.Body.String())
+			}
+			testserver.RequireCommitBeforeObservation(t, database, delivery, observed, committed, "message.accepted")
+			before := len(apitest.AcceptedEvents(t, database, message.ID))
+			refused := apitest.AcceptDelivery(t, handler, message.ID, 1, "s1")
+			if refused.Code != http.StatusConflict || len(apitest.AcceptedEvents(t, database, message.ID)) != before {
+				t.Fatalf("repeat acceptance: %d %s; want a conflict with no new acceptance", refused.Code, refused.Body.String())
+			}
+		})
 	}
 }

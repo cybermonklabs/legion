@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -42,33 +41,31 @@ func agentStartCommand() shimwire.LauncherStart {
 		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "implementer", Directory: "/work", Conversation: "conv-1"}}
 }
 
-func launchersOfAnAgentPod(t *testing.T, runs AgentRuns, programs []string, sendsReports bool) (*Launchers, *Session) {
+func launchersOfAnAgentPod(t *testing.T, runs AgentRuns, programs []string) (*Launchers, *Session) {
 	t.Helper()
 	d := testLaunchers()
 	d.AgentRuns = runs
 	session := d.Accept(workerToken, testTree, time.Time{},
-		shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "launcher-1", AgentPrograms: programs, SendsReports: sendsReports, DispatchTaskStart: true})
+		shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "launcher-1", AgentPrograms: programs})
 	return d, session
 }
 
-func TestAnOrderOfTheNewWayIsRefusedWhereItsLauncherTakesNoRunOfTheProgram(t *testing.T) {
+func TestAnOrderOfTheNewWayIsRefusedWhereItsLauncherRunsNoSuchProgram(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		programs     []string
-		sendsReports bool
+		name     string
+		programs []string
 	}{
-		{name: "a launcher that names none", sendsReports: true},
-		{name: "a launcher that names another program", programs: []string{"some-other-program"}, sendsReports: true},
-		{name: "a launcher that gives the agent's reports to the daemon", programs: []string{shimwire.AgentProgramClaudeCode}},
+		{name: "a launcher that names none"},
+		{name: "a launcher that names another program", programs: []string{"some-other-program"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			runs := &recordingAgentRuns{}
-			d, session := launchersOfAnAgentPod(t, runs, tc.programs, tc.sendsReports)
+			d, session := launchersOfAnAgentPod(t, runs, tc.programs)
 			err := d.Start(t.Context(), workerToken, session, agentStartCommand())
-			if !errors.Is(err, runtime.ErrProgramMissing) || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
-				t.Fatalf("the start = %v, want %v that names %s", err, runtime.ErrProgramMissing, shimwire.AgentProgramClaudeCode)
+			if err == nil || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
+				t.Fatalf("the start = %v, want a refusal that names %s", err, shimwire.AgentProgramClaudeCode)
 			}
 			if len(runs.runs) != 0 {
 				t.Errorf("a refused start recorded the runs %+v", runs.runs)
@@ -81,7 +78,7 @@ func TestAnOrderOfTheNewWayIsNotSentBeforeItsRunIsRecorded(t *testing.T) {
 	t.Parallel()
 	unwritten := errors.New("the store did not take the run")
 	runs := &recordingAgentRuns{err: unwritten}
-	d, session := launchersOfAnAgentPod(t, runs, []string{shimwire.AgentProgramClaudeCode}, true)
+	d, session := launchersOfAnAgentPod(t, runs, []string{shimwire.AgentProgramClaudeCode})
 	err := d.Start(t.Context(), workerToken, session, agentStartCommand())
 	if !errors.Is(err, unwritten) {
 		t.Fatalf("the start of a run whose record was not written = %v, want %v", err, unwritten)
@@ -95,7 +92,7 @@ func TestAnOrderOfTheNewWayIsNotSentBeforeItsRunIsRecorded(t *testing.T) {
 func TestTheOrderOfAnAgentHasTheLimitsOfItsCalls(t *testing.T) {
 	t.Parallel()
 	limits := shimwire.LauncherCallLimits{ToolSeconds: 120, WaitSeconds: 240, ModelSeconds: 480}
-	d, session := launchersOfAnAgentPod(t, &recordingAgentRuns{limits: limits}, []string{shimwire.AgentProgramClaudeCode}, true)
+	d, session := launchersOfAnAgentPod(t, &recordingAgentRuns{limits: limits}, []string{shimwire.AgentProgramClaudeCode})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -118,7 +115,7 @@ func TestTheOrderOfAnAgentHasTheLimitsOfItsCalls(t *testing.T) {
 func TestAStartOfTodaysWayRecordsNoAgentRun(t *testing.T) {
 	t.Parallel()
 	runs := &recordingAgentRuns{}
-	d, session := launchersOfAnAgentPod(t, runs, []string{shimwire.AgentProgramClaudeCode}, true)
+	d, session := launchersOfAnAgentPod(t, runs, []string{shimwire.AgentProgramClaudeCode})
 	command := agentStartCommand()
 	command.Agent = nil
 	ctx, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)

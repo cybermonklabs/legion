@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareRefusesAHubThatHasAnotherFile
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -47,7 +47,7 @@
+@@ -42,7 +42,7 @@
  	if err != nil {
  		return nil, fmt.Errorf("the file of %s: %w", g.name(), err)
  	}
 -	if file != g.request.FileConfigMap {
 +	if file == "" {
- 		return nil, fmt.Errorf("%s %w: its pod template names the ConfigMap %q, and this deploy's is %q. "+refreshFirst, g.name(), errNotAsGiven, file, g.request.FileConfigMap)
+ 		return nil, fmt.Errorf("%s %w: its pod template names the ConfigMap %q, and this deploy's is %q. Run `pulumi refresh --target` with the URN of this StatefulSet, which `pulumi stack --show-urns` lists, and then deploy again", g.name(), errAnotherFile, file, g.request.FileConfigMap)
  	}
- 	if values := hub.Annotations[ChartValuesAnnotation]; values != g.request.ChartValues {
+ 	return hub, nil

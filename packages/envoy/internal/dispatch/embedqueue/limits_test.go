@@ -257,25 +257,6 @@ func (h recordHook) Handle(ctx context.Context, record slog.Record) error {
 	return h.Handler.Handle(ctx, record)
 }
 
-func passRecords(records *logtest.Recorder, level slog.Level, message string) []slog.Record {
-	var matched []slog.Record
-	for _, record := range records.Records() {
-		if record.Level == level && record.Message == message {
-			matched = append(matched, record)
-		}
-	}
-	return matched
-}
-
-func attrsOf(record slog.Record) map[string]slog.Value {
-	attrs := map[string]slog.Value{}
-	record.Attrs(func(attr slog.Attr) bool {
-		attrs[attr.Key] = attr.Value
-		return true
-	})
-	return attrs
-}
-
 //nolint:paralleltest // it reads the throttled-group warning through the default logger (logtest.SetDefault).
 func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	database := storetest.Open(t)

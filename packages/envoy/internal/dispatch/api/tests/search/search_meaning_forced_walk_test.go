@@ -286,8 +286,8 @@ func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 		}
 		steps := oneSearchRecord(t, w.database, `id = $1::uuid`, apitest.SearchIDOf(t, what, response)).Steps
 		at := slices.Index(searchStepNames(steps), searchkit.SearchStepStatementForTest)
-		if at < 0 || steps[at].Outcome != core.SearchOutcomeFailed {
-			t.Errorf("%s records the steps %+v, want its statement %s, since no bound ended it", what, steps, core.SearchOutcomeFailed)
+		if at < 0 || steps[at].Outcome != searchkit.SearchOutcomeFailed {
+			t.Errorf("%s records the steps %+v, want its statement %s, since no bound ended it", what, steps, searchkit.SearchOutcomeFailed)
 		}
 	}
 }
@@ -300,7 +300,7 @@ func TestALostTransactionIsAFailureThatKeywordsAnswer(t *testing.T) {
 	if !searchkit.AnswersByKeywordsForTest(t.Context(), lost) {
 		t.Error("the keyword fallback does not answer a search that lost its transaction")
 	}
-	if outcome := searchkit.SearchOutcomeForTest(t.Context(), searchkit.SearchFailed(t.Context(), lost)); outcome != core.SearchOutcomeFailed {
+	if outcome := searchkit.SearchOutcomeForTest(t.Context(), searchkit.SearchFailed(t.Context(), lost)); outcome != searchkit.SearchOutcomeFailed {
 		t.Errorf("a search that lost its transaction is recorded %s, want failed", outcome)
 	}
 }

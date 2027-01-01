@@ -43,31 +43,3 @@ func TestAnEditKeepsItsFirstObservationAndAddsUpTheTimesOfItsTransactions(t *tes
 		})
 	}
 }
-
-func TestTheEditLineNamesTheFirstCaseOfWorkMadeAgain(t *testing.T) {
-	for name, test := range map[string]struct {
-		cases []EditCase
-		want  any
-		twice any
-	}{
-		"no case":                     {nil, nil, nil},
-		"an edit that names no case":  {[]EditCase{""}, nil, nil},
-		"a case after one with none":  {[]EditCase{"", EditNewSchema}, "new_schema", true},
-		"two cases one after another": {[]EditCase{EditReplacedHistory, EditNewSchema}, "replaced_history", true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			logged := capture(t)
-			HandlerOn("/edit", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				edit := StartEdit(r.Context())
-				for _, why := range test.cases {
-					edit.WorkedAgain(why)
-					edit.LoadsUnderLock()
-				}
-			}), clocktest.New(time.Time{}), nil, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edit", nil))
-			got := members(t, line(t, logged))
-			if got["edit_again_under_lock"] != test.want || got["edit_loaded_twice"] != test.twice {
-				t.Errorf("the line names the case %v and a second load %v, want %v and %v", got["edit_again_under_lock"], got["edit_loaded_twice"], test.want, test.twice)
-			}
-		})
-	}
-}

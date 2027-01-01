@@ -105,11 +105,8 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 		start, pull, outcome := relays.restart(ctx, run)
 		if pull != nil {
 			pull.Stop()
-			relays.framesMu.Lock()
-			judged := run.relay.move
-			relays.framesMu.Unlock()
-			if start.Created || !judged.consumerCreated.Equal(replaced.Created) || judged.consumerDelivered != 1 {
-				t.Errorf("the next start = %+v, judged by %+v, want the created consumer kept, judged by what the one before, created at %s, had sent", start, judged, replaced.Created)
+			if start.Created || !start.PriorCreated.Equal(replaced.Created) || start.PriorSent != 1 {
+				t.Errorf("the next start = %+v, want the created consumer kept, with what the one before, created at %s, had sent", start, replaced.Created)
 			}
 			requireCounts(t, met, outcomeCounts{consumerRestartsMetric + `{reason="` + consumerRestartRedeliver + `"}`: 1})
 			if wrote := relayRecordsIn(lines.String(), relayEventConsumerRecreated, map[string]any{"session_id": sessionID}); len(wrote) != 1 {

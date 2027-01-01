@@ -148,9 +148,7 @@ When no sufficiently recent pass read the heads, both gauges are absent; that do
 `envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, and `0` when it owes none.
 A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.
 The delivery of a message deleted while in back-off counts until its next try.
-Each server that runs the outbox with NATS serves it, whether or not it holds the publisher hold, so take the highest value over all servers.
-While NATS is down no server holds the publisher hold, and the age still rises.
-Each server reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
+The process that holds the publisher hold alone serves it, and reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
 It has no sample before its first read ends, when its last read failed, or once that read is more than 30 s old.
 
 `envoy_dispatch_outbox_unsent` is the number of events the outbox still owes a destination, by the label `destination`, and `envoy_dispatch_outbox_unsent_age_seconds` is the age of the oldest of them.

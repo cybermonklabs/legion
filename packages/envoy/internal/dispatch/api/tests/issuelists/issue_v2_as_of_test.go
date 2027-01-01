@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -280,7 +280,6 @@ func listFormsRefusedAtACut(ancestor string) map[string]string {
 		"route_status=no_holder": "route_status", "claim=unclaimed": "claim=unclaimed",
 		"pinned=true": "pinned", "unread=true": "unread", "changed_after=0": "changed_after", "continuation=true": "continuation",
 		"include=steps": "include=steps", "include=plan_facts": "include=plan_facts", "include=billing_owner_email": "include=billing_owner_email",
-		"include=check_in": "include=check_in", "check_in=a-session": "check_in",
 		"q=issue": "q", "open_asks=true": "open_asks", "roots=true": "roots", "ancestor=" + ancestor: "ancestor",
 	}
 }
@@ -428,7 +427,7 @@ func TestEachFilterOfAV2ListIsAppliedOrRefusedAtACut(t *testing.T) {
 		name, _, _ := strings.Cut(form, "=")
 		known = append(known, name)
 	}
-	for _, name := range declaredQueryNames(reflect.TypeFor[lists.IssueFiltersV2]()) {
+	for _, name := range declaredQueryNames(reflect.TypeFor[issues.IssueFiltersV2]()) {
 		if !slices.Contains(known, name) {
 			t.Errorf("the /api/v2 issue lists take %s, and no test says whether a past time applies it or refuses it: apply it in the list's statement at a cut or refuse it in RefuseIssueListAtCut, then add it here", name)
 		}
@@ -592,8 +591,7 @@ func TestAV2IssueReadAtACutHidesAPrivateProjectsIssues(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	const seen = apitest.BrokerTestProject
-	goal := apitest.CreateTestPriority(t, rig.Handler, map[string]any{"title": "A goal of the private parent"}, apitest.BrokerTestPerson).ID
-	hiddenParent := rig.Issue(t, apitest.PrivateTestProject, "The concealed parent", map[string]any{"priority": 1, "advances": []string{goal}})
+	hiddenParent := rig.Issue(t, apitest.PrivateTestProject, "The concealed parent", map[string]any{"priority": 1})
 	hiddenBlocker := rig.Issue(t, apitest.PrivateTestProject, "The concealed blocker", nil)
 	shown := rig.Issue(t, seen, "An issue under a private one", map[string]any{"parent": hiddenParent, "blocked_by": []string{hiddenBlocker}})
 	rig.Issue(t, apitest.PrivateTestProject, "The concealed child", map[string]any{"parent": shown})
@@ -625,13 +623,9 @@ func TestAV2IssueReadAtACutHidesAPrivateProjectsIssues(t *testing.T) {
 		if !strings.Contains(whole, hiddenParent) || !strings.Contains(whole, hiddenBlocker) {
 			t.Fatalf("GET %s by a member at a cut %s names no private issue: %s", list, when, whole)
 		}
-		byGoal := "/api/v2/issues?advances=" + goal
-		if _, advancing := read(at(byGoal), apitest.BrokerTestPerson); !slices.Contains(pageOf(t, advancing).keys(), shown) {
-			t.Fatalf("GET %s by a member at a cut %s lists %v, want %s, which has the goal from its private parent", byGoal, when, pageOf(t, advancing).keys(), shown)
-		}
 		for _, target := range []string{
 			list, "/api/v2/issues?ref=" + hiddenParent, "/api/v2/issues?key=" + hiddenParent, "/api/v2/issues?parent=" + hiddenParent, "/api/v2/issues?priority=1",
-			byGoal, byGoal + "&own=true", "/api/v2/projects/" + seen + "/issues",
+			"/api/v2/projects/" + seen + "/issues",
 		} {
 			present, now := read(target, apitest.UnlistedPerson)
 			past, then := read(at(target), apitest.UnlistedPerson)

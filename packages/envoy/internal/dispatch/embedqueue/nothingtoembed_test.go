@@ -144,6 +144,7 @@ func TestCoverAddsNoRowForAnItemWithNothingToEmbed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	withTriggersOff(t, database, func(q querier) { seedNothingToEmbed(t, q, "BLNO") })
+	recountCounts(t, database)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
 

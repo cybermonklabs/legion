@@ -454,7 +454,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 	var delivered []TaskDependencyResult
 	if workflow.Plan.TaskForm() {
 		for _, task := range workflow.Plan.Tasks {
-			if !workflow.EffectiveSeparatelyMerges(task) {
+			if !workflow.Plan.SeparatelyMerges(task) {
 				continue
 			}
 			attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
@@ -493,7 +493,7 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 	reader.workflows[w.Issue] = w
 	for _, task := range w.Plan.Tasks {
 		slot := w.Slot(task.TaskKey())
-		if slot == nil || slot.Cancelled || !w.EffectiveSeparatelyMerges(task) {
+		if slot == nil || slot.Cancelled || !w.Plan.SeparatelyMerges(task) {
 			continue
 		}
 		slot.DeliveryReady = new(false)
@@ -642,7 +642,7 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}
-	if needsDelivery && workflow.sourceSeparatelyMerges(*task) {
+	if needsDelivery && workflow.Plan.SeparatelyMerges(*task) {
 		pull, err := r.taskDeliveryPull(ctx, workflow, attempt)
 		if err != nil || pull == nil {
 			return nil, err

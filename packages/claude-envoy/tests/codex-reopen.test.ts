@@ -4,18 +4,8 @@ import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { forgetShownLines } from "../src/codex/codex-hook-output"
-import {
-  codexInboxDirectory,
-  discardWaiting,
-  hookTakes,
-  noteHookTake,
-  putInbox,
-  takeInbox,
-} from "../src/codex/codex-inbox"
-import { processIdentity } from "../src/codex/codex-process-reads"
+import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { waitFor } from "./channel-session-harness"
 import { codexWrites, inputRows, writeRollout } from "./codex-record-fixture"
 import {
@@ -345,47 +335,3 @@ test(
   },
   ROW_TIMEOUT_MS,
 )
-
-const interrupted = temporaryDirectory("codex-github-interruption")
-
-test("a GitHub warning survives a restart while a hook holds it and is returned only after the hook exits", async () => {
-  const directory = codexInboxDirectory(interrupted, SESSION)
-  const content = "Check GitHub for updates"
-  const name = await putInbox(directory, { content, status: true, githubWithheld: true })
-  const ordinary = await putInbox(directory, { content: "Temporary status", status: true })
-  const shown = await putInbox(directory, {
-    content: "Already shown",
-    status: true,
-    githubWithheld: true,
-  })
-  const hook = Bun.spawn(["cat"], { stdin: "pipe", stdout: "ignore" })
-  try {
-    const taken = await takeInbox(directory, "hook")
-    expect(taken).toHaveLength(3)
-    const take = {
-      id: crypto.randomUUID(),
-      hook: processIdentity(hook.pid),
-      codex: processIdentity(process.pid),
-      turnId: null,
-      toolUseId: null,
-    }
-    for (const item of taken) await noteHookTake(directory, item.name, take)
-    forgetShownLines(
-      directory,
-      taken.filter((item) => item.name === shown),
-    )
-    await discardWaiting(directory)
-    expect(await hookTakes(directory, ordinary)).toHaveLength(0)
-    expect(await hookTakes(directory, shown)).toHaveLength(0)
-    expect(await hookTakes(directory, name)).toHaveLength(1)
-    expect(await takeInbox(directory, "prompt hook")).toEqual([])
-  } finally {
-    hook.stdin.end()
-    await hook.exited
-  }
-  await discardWaiting(directory)
-  expect(await takeInbox(directory, "server")).toEqual([])
-  const next = await takeInbox(directory, "prompt hook")
-  expect(next.map(({ item }) => item.content)).toEqual([content])
-  expect(await takeInbox(directory, "prompt hook")).toEqual([])
-})

@@ -13,5 +13,5 @@
 +	fatal(err)
 +	paths.lists.Pool, paths.lists.Schema = st.Pool, "public"
  	paths.log()
- 	watchPathPool(registry, pathPool, login.Pool)
  	provider, err := oauth.New(oauth.Config{
+ 		DeviceLifetime:  machineLoginPendingTTL,

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -197,7 +197,7 @@
+@@ -193,7 +193,7 @@
  	if err == nil {
  		return Answer{Outcome: Stored, Seq: ack.Sequence}, nil
  	}
@@ -10,14 +10,14 @@ diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/inte
  	s.mu.Lock()
  	s.pending[w.key] = true
  	if w.mark && !refused {
-@@ -206,10 +206,6 @@
- 	s.mu.Unlock()
+@@ -203,10 +203,6 @@
  	if !refused {
  		return Answer{Outcome: Unknown}, err
--	}
+ 	}
 -	if w.claimed && numbered && named < w.revision {
 -		s.lower(ctx, w, named)
 -		err = ErrOwnerNumberLowered
- 	}
+-	}
  	return Answer{Outcome: Refused, Seq: named}, err
  }
+ 

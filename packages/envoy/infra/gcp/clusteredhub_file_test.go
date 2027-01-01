@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"testing"
 
@@ -59,7 +57,8 @@ func TestHubFileWithAccountsStandsInAConfigMapOfItsOwn(t *testing.T) {
 
 	m, err := runClustered(t, "envoy-nats", args, nil)
 	require.NoError(t, err)
-	file := m.Named(t, configMapType, hubFileResource)
+	file := m.One(t, configMapType)
+	require.Equal(t, hubFileResource, file.Name)
 	require.Equal(t, map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap", "immutable": true,
 		"metadata": map[string]any{"name": name, "namespace": "envoy"},
@@ -117,19 +116,16 @@ func TestHubFileWithoutAccountsStaysInTheChartsConfigMap(t *testing.T) {
 	args.LoginLevel = &level
 	m, err := runClustered(t, "envoy-nats", args, nil)
 	require.NoError(t, err)
-	require.Equal(t, recoverySwitchName, m.One(t, configMapType).Name)
+	require.NotContains(t, m.Types(), configMapType)
 	m.One(t, kubernetesProviderType)
 	values := chartValues(t, m)
-	data := dig(t, values, "configMap", "merge", "data").(map[string]any)
-	require.ElementsMatch(t, []string{"auth.conf", "recovery.conf"}, slices.Collect(maps.Keys(data)))
-	require.Equal(t, resolvedAuthConf(t, args), data["auth.conf"])
-	require.Equal(t, []any{recoverySwitchVolume}, dig(t, values, "podTemplate", "patch"))
+	require.Equal(t, map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": resolvedAuthConf(t, args)}}}, values["configMap"])
+	require.NotContains(t, values["podTemplate"], "patch")
 	require.NotContains(t, values["container"], "patch")
 }
 
-// Kubernetes takes 1 MiB in one ConfigMap, over all its values together, so the recovery file counts with
-// the files it stands beside. One byte more fails while the component is built, so in a preview, and the
-// error names both sizes.
+// Kubernetes takes 1 MiB in one ConfigMap, over all its values together. One byte more fails while the
+// component is built, so in a preview, and the error names both sizes.
 func TestHubFileOverTheLimitIsRefused(t *testing.T) {
 	t.Parallel()
 	padded := func(text string, size int) string { return text + "#" + strings.Repeat("x", size-len(text)-1) }
@@ -148,7 +144,7 @@ func TestHubFileOverTheLimitIsRefused(t *testing.T) {
 	_, err = gcp.ResolveClusteredNatsHub(large)
 	require.ErrorContains(t, err, "at most 1048576", "the component asks before it makes anything")
 
-	const natsConf, recoveryConf = "server_name: $SERVER_NAME\ninclude auth.conf;\n", "port: 4322\n"
+	const natsConf = "server_name: $SERVER_NAME\ninclude auth.conf;\n"
 	transform := gcp.ClusteredHubChartTransform("envoy-nats")
 	for _, row := range []struct {
 		name string
@@ -160,8 +156,7 @@ func TestHubFileOverTheLimitIsRefused(t *testing.T) {
 				got := transform(context.Background(), &pulumi.ResourceTransformArgs{
 					Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config",
 					Props: pulumi.Map{"data": pulumi.Map{
-						"nats.conf": pulumi.String(natsConf), "recovery.conf": pulumi.String(recoveryConf),
-						"auth.conf": pulumi.String(padded("max_closed_clients: 10000\n", row.size-len(natsConf)-len(recoveryConf))),
+						"nats.conf": pulumi.String(natsConf), "auth.conf": pulumi.String(padded("max_closed_clients: 10000\n", row.size-len(natsConf))),
 					}},
 				})
 				_, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))

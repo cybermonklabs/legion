@@ -12,9 +12,7 @@ import {
   unseenUnderANewKey,
 } from "../writes/keyed-write";
 import { waitingToSend } from "../writes/shown-writes";
-import { useWrites } from "../writes/useWrites";
-import type { Write } from "../writes/write-rows";
-import { ofKind, type Writes } from "../writes/write-store";
+import { ofKind, useWrites, type Write, type Writes } from "../writes/write-store";
 import {
   fieldWritesOf,
   type IssueField,

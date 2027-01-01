@@ -132,14 +132,11 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	}
 	current := held.Pull(pull.Repository, pull.Number)
 	work := held.Attempt(source.ID)
-	if current == nil || !current.Protected || work == nil || work.Report == nil {
+	if !current.Protected || !workflowstore.PlanTask(work.Definition).ProducesWork() || work.Report == nil {
 		return core.ErrReportStale
 	}
 	if !held.JoinedDeliveryOwed(current, work.Report) {
 		return tx.Commit(ctx)
-	}
-	if held.OwedJoinedMergeSource(current) != work {
-		return core.ErrReportStale
 	}
 	rows, err := tx.Query(ctx, `
 		select c.base_sha, a.receipts, a.verification_basis, a.verification::text[], h.head_ref, factual.seq,

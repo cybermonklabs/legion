@@ -1177,25 +1177,12 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
-	var joined strings.Builder
-	joinedAt := -1
-	endJoin := func() {
-		if joinedAt >= 0 {
-			out[joinedAt].Text = joined.String()
-		}
-	}
 	appendText := func(text string, marks []Mark) {
 		if text == "" {
 			return
 		}
 		if last := len(out) - 1; last >= 0 && out[last].Type == "text" && marksEqual(out[last].Marks, marks) {
-			if joinedAt != last {
-				endJoin()
-				joined.Reset()
-				joined.WriteString(out[last].Text)
-				joinedAt = last
-			}
-			joined.WriteString(text)
+			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks}
 			return
 		}
 		out = append(out, &Node{Type: "text", Text: text, Marks: marks})
@@ -1236,6 +1223,5 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			out = append(out, node)
 		}
 	}
-	endJoin()
 	return out
 }

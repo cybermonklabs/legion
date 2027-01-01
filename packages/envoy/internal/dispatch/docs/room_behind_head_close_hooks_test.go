@@ -86,10 +86,11 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 
 // A close of a room whose stored history was replaced - a settlement's, or the catch-up's - closes
 // the instance it checked and no other, however that instance goes before the close reaches it.
-// Another close can retire it after the check, and a browser's or a read's load can replace it at
-// the head before ygo looks the room up by name. Closing the replacement would drop its browsers
-// and leave the reservation on the state it loaded onto, which refuses every write as reloading.
-// The replacement stays open and writable, and the document settles.
+// ygo's idle sweep retires a room without the close gate, so the room can be retired, and a
+// browser's or a read's load can replace it at the head, after the close checked it and before
+// ygo looks the room up by name: ygo's CloseRoom then closed the replacement, dropping its
+// browsers, and the reservation stayed on the state the replacement loaded onto, refusing every
+// write on it as reloading. The replacement stays open and writable, and the document settles.
 // If this test fails because it is brittle, delete it.
 func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
@@ -118,7 +119,7 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 					return
 				}
 				if err := pair.taskA.srv.Server.CloseRoom(room, true); err != nil {
-					t.Errorf("retire task A's room as another close does: %v", err)
+					t.Errorf("retire task A's room as the idle sweep does: %v", err)
 					return
 				}
 				if err := pair.taskA.warmLiveDocument(context.Background(), room); err != nil {
@@ -133,7 +134,7 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 				t.Fatal("the close never reserved task A's room")
 			}
 			if replacement == nil {
-				t.Fatal("no room replaced the one that was retired")
+				t.Fatal("no room replaced the one the sweep retired")
 			}
 			if live := pair.taskA.srv.GetDoc(pair.artifactID); live != replacement {
 				t.Fatal("the close of the retired room closed the room that replaced it")
@@ -347,11 +348,15 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 	}
 }
 
-// The close of a replaced room holds the room it checked until it has closed it, so the idle pass
-// cannot close it first and leave its name to another room. A browser keeps the room resident
-// until the close holds it; inside the hold the browser leaves, and a second document's room is
-// loaded after it. Once the pass has closed that sentinel it has passed the held room too, which
-// was idle for longer, and it is still the room the document holds when the close closes it.
+// The close of a replaced room holds the room it checked against ygo's idle sweep until it
+// has closed it: the sweep retires a room no peer is in once it has been idle for the room idle
+// timeout, and it takes no close gate, so a check of the instance ahead of the close would not
+// hold the instance ygo then looks up by name. The close runs inside a Server.Apply, which the
+// sweep never retires. A browser keeps the room resident until the close holds it, so nothing can
+// retire it sooner; inside the hold the browser leaves, which stamps the room idle, and a second
+// document's room is loaded and left idle after it. Once the sweep has retired that sentinel, a
+// sweep pass has run with the held room idle for longer than the timeout as well, and it is still
+// the room the document holds when the close closes it.
 func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -385,7 +390,7 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 			return
 		}
 		sweepIdleRoomsNow(service)
-		if holdErr = testwait.InHelper(t.Name(), "the idle pass to close the sentinel room", func() bool { return service.srv.GetDoc(sentinel) == nil }); holdErr != nil {
+		if holdErr = testwait.InHelper(t.Name(), "the idle sweep to retire the sentinel room", func() bool { return service.srv.GetDoc(sentinel) == nil }); holdErr != nil {
 			return
 		}
 		heldThrough = service.srv.GetDoc(room) == live
@@ -398,7 +403,7 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 		t.Fatal(holdErr)
 	}
 	if !heldThrough {
-		t.Fatal("the idle pass closed the room while the close held it")
+		t.Fatal("the idle sweep retired the room while the close held it")
 	}
 	if !closed {
 		t.Fatal("the close of the room it held closed nothing")

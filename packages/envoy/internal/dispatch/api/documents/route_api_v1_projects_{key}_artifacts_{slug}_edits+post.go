@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var RoutePostV1ProjectsKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
@@ -23,7 +22,6 @@ var RoutePostV1ProjectsKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
 		"refused room question returns 409 DOCUMENT_LIVE. These refusals give the cause and the next step " +
 		"and write nothing, as POST /api/v1/artifacts/{id}/edits answers them.",
 	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },
-	OwnerRules:    []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Successor:     core.DeletedFor(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    routing.ScopeProject,
 	WritesContent: true,

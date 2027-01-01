@@ -48,7 +48,6 @@ const (
 	IdentityRoleNonWriter       = "role-non-writer"
 	IdentityCatchupStore        = "catchup-store"
 	IdentityHeldOperator        = "held-operator"
-	IdentityOperator            = "operator"
 	IdentityJSAPIRequester      = "jsapi-requester"
 	IdentityStreamCreator       = "stream-creator"
 	IdentityConsumerCreator     = "consumer-creator"
@@ -341,7 +340,7 @@ var identities = []string{
 	IdentityListener, IdentityWebhookListener, IdentityDispatchListener, IdentityDispatchOutbox,
 	IdentityEdgeListener, IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
 	IdentityBrokerWake,
-	IdentityCatchupStore, IdentityHeldOperator, IdentityOperator, IdentityJSAPIRequester,
+	IdentityCatchupStore, IdentityHeldOperator, IdentityJSAPIRequester,
 	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,
 	IdentityRoleMove, IdentitySessionMove, IdentityTopology,

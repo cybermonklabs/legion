@@ -22,7 +22,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { createEditor, type EditorHandle } from "./editor";
 import { compiledBlockSchema } from "./schema";

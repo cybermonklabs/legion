@@ -1,4 +1,4 @@
-import type { Write } from "./write-rows";
+import type { Write } from "./write-store";
 
 export function waitingToSend(row: Write): boolean {
   return row.status === "queued" && !row.sent;

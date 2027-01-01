@@ -283,12 +283,12 @@ func (r *liveRig) leaderClock() time.Time {
 	return info.At
 }
 
-func (r *liveRig) risesWith(held uint64, why string) {
+func (r *liveRig) rises(why string) {
 	r.t.Helper()
+	_, first, _ := r.sample()
 	testwait.Span(r.t, 1200*time.Millisecond, "the value has to rise while "+why)
-	age := r.leaderClock().Sub(r.storedAt(held))
-	if lag, late, _ := r.sample(); late < age || lag < late {
-		r.t.Fatalf("while %s message %d has waited for %s, but the late value is %s, with a lag of %s", why, held, age, late, lag)
+	if lag, late, _ := r.sample(); late < first+1200*time.Millisecond || lag < late {
+		r.t.Fatalf("while %s the late value goes from %s to %s in 1.2 seconds, with a lag of %s", why, first, late, lag)
 	}
 }
 
@@ -334,7 +334,7 @@ func TestLateLiveIsTheAgeOfTheOldestCopyStillWaiting(t *testing.T) {
 
 	relay.Arm(1 << 20)
 	owed := r.mail(silent, "never answered")
-	r.risesWith(owed, "a copy gets no answer")
+	r.rises("a copy gets no answer")
 	last := owed
 	for range 6 {
 		last = r.mail(healthy, fmt.Sprintf("after %d, while the other session waits", last))
@@ -381,7 +381,7 @@ func TestLateLiveRisesWhileASliceStandsStillForASignOfLoss(t *testing.T) {
 	}
 	standsStill()
 	held := r.mail(session, "while the note stands")
-	r.risesWith(held, "another slice's note stands")
+	r.rises("another slice's note stands")
 	if answer, err := r.states.DeleteSign(r.ctx, liveSlice+1, noted.Seq); err != nil || answer.Outcome != state.Stored {
 		t.Fatalf("the end of the note: %+v %v", answer, err)
 	}
@@ -423,6 +423,6 @@ func TestLateLiveRisesWhileASliceStandsStillForASignOfLoss(t *testing.T) {
 	if _, late, _ := r.sample(); late != 0 {
 		t.Fatalf("the late value is %s while nothing is unread in the log that lost its end", late)
 	}
-	again := r.mail(session, "at a number that the log gives again")
-	r.risesWith(again, "the log that lost its end has unread mail")
+	r.mail(session, "at a number that the log gives again")
+	r.rises("the log that lost its end has unread mail")
 }

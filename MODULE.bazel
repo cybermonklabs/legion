@@ -671,6 +671,10 @@ dispatch_build_pins(name = "dispatch_build_pins")
 
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
+    name = "dispatch_base_release_source",
+    pin = "BASE_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_earlier_page_release_source",
     pin = "EARLIER_PAGE_COMMIT",
 )
@@ -687,12 +691,12 @@ dispatch_release_sources.release(
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
 dispatch_release_sources.release(
-    name = "dispatch_composed_source",
-    commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+    name = "dispatch_issue_create_source",
+    commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
 )
 dispatch_release_sources.release(
-    name = "dispatch_covered_migrations_source",
-    commit = "a2ce8e9a73cfafd1d0c033bc0190cd841fd06939",
+    name = "dispatch_composed_source",
+    commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
@@ -707,11 +711,16 @@ dispatch_release_sources.release(
     name = "dispatch_upgrade_newer_writer_source",
     commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
 )
+dispatch_release_sources.release(
+    name = "dispatch_upkeep_expanded_source",
+    commit = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf",
+)
 use_repo(
     dispatch_release_sources,
+    "dispatch_base_release_source",
     "dispatch_composed_source",
-    "dispatch_covered_migrations_source",
     "dispatch_earlier_page_release_source",
+    "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_recipient_order_previous_source",
@@ -719,6 +728,7 @@ use_repo(
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",
     "dispatch_upgrade_newer_writer_source",
+    "dispatch_upkeep_expanded_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")

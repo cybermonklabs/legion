@@ -1,1 +1,1 @@
-for programs: POST /api/internal/issues/{key}/notices
+POST /api/v2/comments

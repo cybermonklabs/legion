@@ -86,12 +86,10 @@ func seedStepReportForWorker(t *testing.T, rig *BrokerTokenRig, issue, body, ses
 }
 
 func (seed stepReportRead) Paths() map[string]string {
-	path := "/issues/" + seed.Issue + "/runs/" + seed.Run
-	run := "/api/v2" + path
+	run := "/api/v2/issues/" + seed.Issue + "/runs/" + seed.Run
 	return map[string]string{
-		apitest.InternalReportReadRow: core.InternalPrefix + path + "/reports/" + seed.ID,
-		apitest.LatestReportReadRow:   run + "/report",
-		apitest.ReceiptReportReadRow:  run + "/reports/" + seed.ID,
+		apitest.LatestReportReadRow:  run + "/report",
+		apitest.ReceiptReportReadRow: run + "/reports/" + seed.ID,
 	}
 }
 

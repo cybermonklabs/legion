@@ -17,10 +17,10 @@ import (
 )
 
 // No batch of the activation reads the whole of a table that grows with the windows: neither the
-// ages, which start empty, nor the queue. Each batch takes the plan that its connection keeps, so a
-// plan made for an empty table would read all of it in every batch, however large it grows. The
-// counts fill reads the queue once. Nor does a batch, or a later write of a window, look an age up
-// through the index that the coverage read has. PostgreSQL knows embeddings and not yet the ages
+// ages nor the queue, which both start empty. Each batch takes the plan that its connection keeps,
+// so a plan made for an empty table would read all of it in every batch, however large it grows.
+// The counts fill reads the queue once. Nor does a batch, or a later write of a window, look an age
+// up through the index that the coverage read has. PostgreSQL knows embeddings and not yet the ages
 // here, as it does in a deploy.
 func TestNoBatchOfTheActivationReadsAWholeTable(t *testing.T) {
 	t.Parallel()
@@ -32,8 +32,6 @@ func TestNoBatchOfTheActivationReadsAWholeTable(t *testing.T) {
 		select 'comment_block', 'READ-' || n || '#b1', 'Text ' || n, 'h', case when n % 2 = 0 then 'h' end, 'm',
 			case when n % 2 = 0 then ('[1' || repeat(',0', 1535) || ']')::vector end
 		from generate_series(1, $1::int) n`, 2*batches*upkeep.BatchSize)
-	exec(t, seed, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
-		select kind, id, text_snapshot, content_hash from embeddings where embedding is null`)
 	exec(t, seed, `analyze embeddings`)
 	exec(t, seed, `alter table search_upkeep_window_ages set (autovacuum_enabled = false)`)
 	must(t, seed.Commit(t.Context()))
@@ -83,10 +81,7 @@ func TestTheAgeFillComesBackToTheWindowAnotherWriterHolds(t *testing.T) {
 			ctx := t.Context()
 			f := openFixture(t, false)
 			f.api(t)
-			busy, free := f.create(t, "One issue of the page", ""), f.create(t, "Another issue of the page", "")
-			if busy.PrimaryArtifactID < free.PrimaryArtifactID {
-				busy, free = free, busy
-			}
+			busy, free := f.create(t, "An issue another writer holds", ""), f.create(t, "Another issue of the page", "")
 			for _, issue := range []model.Issue{busy, free} {
 				saveVector(t, f, issue.Key, currentText(t, f, issue.Key))
 				exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)

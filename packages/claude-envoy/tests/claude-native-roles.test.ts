@@ -295,7 +295,7 @@ test("a lost role that the session claims again names no holder until Envoy has 
 
 test("a role asked for just before a kill, which another session has now, is told in one line", async () => {
   const killed = await startWithRoles()
-  const { envoy, machine, service, during, reach } = killed
+  const { envoy, machine, service, reach } = killed
   service.isSilentTo = (text) => text.startsWith("claim ")
   tool(killed, "envoy_role_set", { role: ROLE }).catch(() => undefined)
   await reach("the claim to go out", () => service.asked.some(({ verb }) => verb === "claim"))
@@ -304,8 +304,7 @@ test("a role asked for just before a kill, which another session has now, is tol
   service.isSilentTo = () => false
 
   const libraries = envoy.libraries.length
-  const next = startSession({ envoy, machine, client: recordingClient([]) })
-  await during("the next session to start", next)
+  await startSession({ envoy, machine, client: recordingClient([]) })
   const told = async (): Promise<readonly string[]> =>
     (await machine.texts()).filter((text) => text.includes("reviewer"))
   await reach("the agent to read of the role", async () => (await told()).length > 0)

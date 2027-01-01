@@ -16,11 +16,10 @@ import (
 // OldBehind is how many newer entries make a copy old.
 const OldBehind = 100_000
 
-// RowWithin is how old a copy or a handover can be while only fan-out's own note of it is behind, since fan-out writes that
-// up to a second later.
-const RowWithin = 3 * time.Second
-
-const walkFor = 6 * time.Second
+const (
+	walkFor   = 6 * time.Second
+	rowWithin = 3 * time.Second
+)
 
 // Start is where one mailbox is read from. Began is when the call began: six seconds later the walk ends with what is
 // there. Reach is 0 but for the session's own mailbox. Copies and Bytes are the room that is left in the page. Copies is
@@ -148,7 +147,7 @@ func (w *Walker) walk(ctx context.Context, from leader, s Start) Run {
 	switch {
 	case why != "":
 		return Run{Stop: Waits, Why: why, At: at}
-	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < RowWithin:
+	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < rowWithin:
 		return Run{Stop: Waits, Why: ForRow, At: listed[c.fit]}
 	}
 	q.Whole, q.Misfit = whole, whole || ended.found != Here

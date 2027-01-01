@@ -113,7 +113,7 @@ func TestOutsideTaskCredentialAuthorityUsesTheOriginalLaunch(t *testing.T) {
 			if tc.change != nil {
 				tc.change(&snapshot)
 			}
-			got, err := originalTaskLease(snapshot, saved, team, "OTHER", role, "implementation")
+			got, err := originalTaskLease(snapshot, saved, team, "OTHER", role)
 			if tc.change != nil {
 				if got != nil || !errors.Is(err, store.ErrTaskCustodyChanged) {
 					t.Fatalf("retired or ambiguous authority returned %+v, %v", got, err)
@@ -127,27 +127,6 @@ func TestOutsideTaskCredentialAuthorityUsesTheOriginalLaunch(t *testing.T) {
 			if err != nil || got == nil || *got != want {
 				t.Fatalf("current original authority = %+v, %v, want %+v", got, err, want)
 			}
-			snapshot.Attempts[0].Definition.Attests = []string{"build"}
-			snapshot.Attempts[0].Launches[0].RoleType = taskBindingRoleType(snapshot.Attempts[0].Definition, "implementation")
-			got, err = originalTaskLease(snapshot, saved, team, "OTHER", role, "implementation")
-			want.Planned.Type = stepplan.TypeImplementation
-			if err != nil || got == nil || *got != want {
-				t.Fatalf("marked attester authority = %+v, %v, want the configured session role %+v", got, err, want)
-			}
-			t.Run("rollback renewal", func(t *testing.T) {
-				lease, err := originalTaskLease(snapshot, saved, team, "OTHER", role, "")
-				if err != nil || lease == nil || lease.BindingID != saved.BindingID || lease.Repository != source {
-					t.Fatalf("the rolled-back credential read lost the original binding or repository: %+v, %v", lease, err)
-				}
-				profile, err := lease.RepositoryRole()
-				if err != nil || profile.App != appauth.Review || profile.Profile != string(claim.RoleArchitect) {
-					t.Fatalf("the saved checker binding cannot renew its review credential: %+v, %v", profile, err)
-				}
-				lease.Planned.Type = "reviewing"
-				if _, err := lease.RepositoryRole(); !errors.Is(err, appauth.ErrUnknownRoleType) {
-					t.Fatalf("the unsupported spelling must fail credential renewal, got %v", err)
-				}
-			})
 		})
 	}
 	for _, tc := range []struct {
@@ -175,7 +154,7 @@ func TestOutsideTaskCredentialAuthorityUsesTheOriginalLaunch(t *testing.T) {
 					}},
 				}},
 			}
-			got, err := originalTaskLease(snapshot, saved, team, "OTHER", tc.role, "")
+			got, err := originalTaskLease(snapshot, saved, team, "OTHER", tc.role)
 			want := appauth.OutsideTaskLease{
 				Repository: source, Role: tc.role, Planned: appauth.Planned{Defines: true, Type: tc.kind},
 				BindingID: saved.BindingID,

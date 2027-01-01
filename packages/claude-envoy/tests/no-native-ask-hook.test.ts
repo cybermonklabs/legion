@@ -1,13 +1,10 @@
 import { expect, test } from "bun:test"
-import { generateKeyPairSync } from "node:crypto"
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import hooks from "../hooks/hooks.json" with { type: "json" }
-import { codexServerReceived } from "../src/codex/codex-standby"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -48,26 +45,11 @@ async function run(
 async function runHook(
   env: Record<string, string>,
   input: Record<string, unknown> | string = askCall,
-  hostArguments: readonly string[] = [],
-  server?: Record<string, string>,
 ): Promise<Ran> {
   const home = makeDirectory()
-  const hookEnv = { HOME: home, PLUGIN_ROOT: packageRoot, PLUGIN_DATA: home, ...env }
-  if (server !== undefined) {
-    const servers = join(home, "codex-servers", String(process.pid))
-    await mkdir(servers, { recursive: true })
-    await writeFile(
-      join(servers, "1.json"),
-      JSON.stringify({
-        pid: process.pid,
-        started: null,
-        received: codexServerReceived({ HOME: hookEnv.HOME, ...server }),
-      }),
-    )
-  }
   return await run(
-    [process.execPath, hookEntry, "no-native-ask", ...hostArguments],
-    hookEnv,
+    [process.execPath, hookEntry, "no-native-ask"],
+    { HOME: home, ...env },
     home,
     typeof input === "string" ? input : JSON.stringify({ cwd: home, ...input }),
   )
@@ -90,7 +72,7 @@ test("with Dispatch on, AskUserQuestion is denied with one line that sends the a
   })
   const reason: string = output.hookSpecificOutput.permissionDecisionReason
   expect(reason).toContain("ask the person with `dispatch ask` instead.")
-  expect(reason).toContain("If that cannot post the question, ask the person in your reply.")
+  expect(reason).toContain("If `dispatch ask` says Dispatch is off, ask the person in your reply.")
   expect(reason).not.toContain("\n")
 })
 
@@ -263,73 +245,4 @@ test("hooks.json runs the hook before AskUserQuestion alone, and nothing else be
   expect(hooks.hooks).toHaveProperty("PreToolUse", [
     expect.objectContaining({ matcher: "AskUserQuestion" }),
   ])
-})
-
-const CODEX_TOOLS = [
-  ["request_user_input", "ask the person in your reply."],
-  ["request_user_input_async", "ask the person in your reply."],
-  ["send_message_to_user_async", "give an update with `dispatch comment`."],
-] as const
-
-test.each(CODEX_TOOLS)(
-  "Codex's %s is denied while Dispatch is on for the plugin's server, and left to Codex while it is off there or no server says what it received",
-  async (tool_name, advice) => {
-    const call = { session_id: "s-1", hook_event_name: "PreToolUse", tool_name, tool_input: {} }
-    const codex = ["--host", "codex"]
-    const [on, off, inClaudeCode, offForServer, noServer] = await Promise.all([
-      runHook(withDispatch, call, codex, withDispatch),
-      runHook({}, call, codex, {}),
-      runHook(withDispatch, call),
-      runHook(withDispatch, call, codex, {}),
-      runHook(withDispatch, call, codex),
-    ])
-
-    expect(on.exitCode).toBe(0)
-    const { hookSpecificOutput } = JSON.parse(on.stdout)
-    expect(hookSpecificOutput).toMatchObject({
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-    })
-    const reason: string = hookSpecificOutput.permissionDecisionReason
-    expect(reason).toStartWith(`${tool_name} is off because Dispatch is on in this directory`)
-    expect(reason).toContain("ask the person with `dispatch ask` instead")
-    expect(reason).toContain(advice)
-    expect(off).toMatchObject({ exitCode: 0, stdout: "" })
-    expect(inClaudeCode).toMatchObject({ exitCode: 0, stdout: "" })
-    expect(offForServer).toMatchObject({ exitCode: 0, stdout: "" })
-    expect(noServer).toMatchObject({ exitCode: 0, stdout: "" })
-  },
-)
-
-test("Codex's question tool is denied where broker token files beside DISPATCH_URL sign Dispatch in, and left to Codex once a file is gone", async () => {
-  const files = makeDirectory()
-  const env = {
-    DISPATCH_URL: refusingOrigin(),
-    DISPATCH_BROKER_TOKEN_FILE: join(files, "token"),
-    DISPATCH_BROKER_DPOP_KEY_FILE: join(files, "dpop-key"),
-  }
-  const ask = () =>
-    runHook(env, { ...askCall, tool_name: "request_user_input_async" }, ["--host", "codex"], env)
-  await writeFile(env.DISPATCH_BROKER_TOKEN_FILE, "token")
-  await writeFile(
-    env.DISPATCH_BROKER_DPOP_KEY_FILE,
-    generateKeyPairSync("ec", { namedCurve: "P-256" })
-      .privateKey.export({ format: "pem", type: "pkcs8" })
-      .toString(),
-  )
-  const signedIn = await ask()
-  expect(signedIn.exitCode).toBe(0)
-  expect(JSON.parse(signedIn.stdout).hookSpecificOutput.permissionDecision).toBe("deny")
-
-  await rm(env.DISPATCH_BROKER_TOKEN_FILE)
-  expect(await ask()).toMatchObject({ exitCode: 0, stdout: "" })
-})
-
-test("Codex runs the hook before its own question tools alone", () => {
-  const [entry, ...others] = codexHooks.hooks.PreToolUse
-  expect(others).toEqual([])
-  const matcher = new RegExp(entry?.matcher ?? "")
-  for (const [name] of CODEX_TOOLS) expect(matcher.test(name)).toBe(true)
-  for (const name of ["Bash", "apply_patch", "mcp__envoy__dispatch", "request_user_input_later"])
-    expect(matcher.test(name)).toBe(false)
 })

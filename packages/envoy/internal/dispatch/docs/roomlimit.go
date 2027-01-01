@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 
@@ -28,7 +27,10 @@ const (
 	roomHeapPerTextByte = 3
 )
 
-const loadWait = 45 * time.Second
+const (
+	loadWait       = 20 * time.Second
+	admissionBound = 20 * time.Second
+)
 
 // OpenDocumentsShare is the part of the process's memory limit that open documents may take, as a
 // divisor. The Go heap grows to about twice what is live before a collection, and the caches need
@@ -64,89 +66,62 @@ func (s *Service) reserveRoom(ctx context.Context, room string) (charge int64, f
 }
 
 func (s *Service) takeSpace(ctx context.Context, room string, charge int64) (fits bool, err error) {
-	if fits, _, err := s.lookForSpace(ctx, room, charge); fits || err != nil {
-		return fits, err
+	if fits, _ := s.takeSocket(room, charge); fits {
+		return true, nil
 	}
 	search, end := s.clock.WithTimeout(ctx, loadWait)
 	defer end()
-	defer context.AfterFunc(s.spaceWaits, end)()
 	for {
 		last := search.Err() != nil
-		fits, loads, closes, err := s.makeSpace(ctx, search.Done(), room, charge)
-		if fits || err != nil || last || loads == nil && closes == nil {
-			return fits, err
+		fits, loads := s.makeSpace(ctx, search.Done(), room, charge)
+		switch {
+		case fits:
+			return true, nil
+		case ctx.Err() != nil:
+			return false, ctx.Err()
+		case last || loads == nil:
+			return false, nil
+		case s.stopping.Load():
+			return false, ErrServiceUnavailable
 		}
-		if loads != nil {
-			s.serviceSeams.runAwaitingLoads(room)
-		}
+		s.serviceSeams.runAwaitingLoads(room)
 		select {
 		case <-loads:
-		case <-closes:
 		case <-search.Done():
 		}
 	}
 }
 
-func (s *Service) makeSpace(ctx context.Context, ended <-chan struct{}, room string, charge int64) (fits bool, loads, closes <-chan struct{}, err error) {
+func (s *Service) makeSpace(ctx context.Context, ended <-chan struct{}, room string, charge int64) (fits bool, loads <-chan struct{}) {
 	select {
 	case s.limitTurn <- struct{}{}:
 	default:
 		select {
 		case s.limitTurn <- struct{}{}:
 		case <-ended:
-			fits, loads, err = s.lookForSpace(ctx, room, charge)
-			return fits, loads, nil, err
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			return s.takeSocket(room, charge)
 		}
 	}
 	defer func() { <-s.limitTurn }()
-	for {
-		if fits, _, err := s.lookForSpace(ctx, room, charge); fits || err != nil {
-			return fits, nil, nil, err
-		}
-		if !s.closeUnusedRoom() {
-			break
+	for ctx.Err() == nil {
+		fits, loads := s.takeSocket(room, charge)
+		if fits || !s.closeUnusedRoom() {
+			return fits, loads
 		}
 	}
-	closing, retiring := s.closingRoom()
-	fits, loads, err = s.lookForSpace(ctx, room, charge)
-	if fits || err != nil || retiring == nil {
-		return fits, loads, nil, err
-	}
-	s.serviceSeams.runAwaitingRetirement(closing)
-	return false, loads, retiring.done, nil
+	return false, nil
 }
 
-func (s *Service) lookForSpace(ctx context.Context, room string, charge int64) (fits bool, loads <-chan struct{}, err error) {
-	if ctx.Err() != nil {
-		return false, nil, ctx.Err()
-	}
-	if s.spaceWaits.Err() != nil {
-		return false, nil, ErrServiceUnavailable
-	}
-	fits, loads = s.takeSocket(room, charge)
-	return fits, loads, nil
-}
-
-func (s *Service) closingRoom() (room string, retiring *retirement) {
-	for _, room := range s.openRooms() {
-		if retiring := s.retirementOf(room); retiring != nil {
-			return room, retiring
-		}
-	}
-	return "", nil
-}
-
-func (s *Service) retirementOf(room string) *retirement {
+func (s *Service) awaitRoomRetirement(ctx context.Context, room string) error {
 	state := s.lockExistingState(room)
 	if state == nil {
 		return nil
 	}
-	defer s.unlockState(room, state)
-	return state.retiring
-}
-
-func (s *Service) awaitRoomRetirement(ctx context.Context, room string) error {
-	retiring := s.retirementOf(room)
+	retiring := state.retiring
+	s.unlockState(room, state)
 	if retiring == nil {
 		return nil
 	}
@@ -190,12 +165,12 @@ func (s *Service) closeUnusedRoom() bool {
 		if state == nil {
 			continue
 		}
-		unused, kept := s.unusedLocked(state), state.everKeptLocked()
+		unused := s.unusedLocked(state)
 		s.unlockState(room, state)
 		if !unused {
 			continue
 		}
-		closed, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool { return !s.isSettleTimerArmed(state.settle) }, retireOptions{leaveRows: kept})
+		closed, err := s.retireRoom(ctx, room, func(*roomState, *crdt.Doc) bool { return true })
 		if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 			s.log().Warn("dispatch: close an unused document for the limit on open documents", "room", room, "error", err)
 		}
@@ -211,14 +186,11 @@ func (s *Service) openRooms() []string {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	rooms := make([]string, 0, len(s.roomSlots.rooms))
-	used := make(map[string]time.Time, len(s.roomSlots.rooms))
 	for room, slot := range s.roomSlots.rooms {
 		if len(slot.loads) > 0 {
 			rooms = append(rooms, room)
-			used[room] = slot.loads[len(slot.loads)-1].used
 		}
 	}
-	slices.SortFunc(rooms, func(a, b string) int { return used[a].Compare(used[b]) })
 	return rooms
 }
 
@@ -268,7 +240,11 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	s.closeOverLimitLocked()
 }
 
-func (s *Service) EndWaitsForSpace() { s.endSpaceWaits() }
+func (s *Service) endWaitsForSpace() {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	s.roomSlots.wakeWaitingLocked()
+}
 
 func (s *Service) receivedByRoom(room string, load *residentLoad) (received, unstored int64) {
 	if state := s.lockExistingState(room); state != nil {

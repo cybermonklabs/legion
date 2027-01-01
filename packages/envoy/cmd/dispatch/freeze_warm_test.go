@@ -295,6 +295,14 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			owe:   `update ask_block_state set windows_owed_at = now() where ask_id = $1::uuid`,
 			clear: `update ask_block_state set windows_owed_at = null where ask_id = $1::uuid`,
 		},
+		{
+			name:      "coverage_deltas_after_the_switch",
+			id:        issue,
+			probe:     "refs_and_search_queues_empty",
+			owe:       oweCoverageDelta,
+			clear:     clearCoverageDelta,
+			wantReady: true,
+		},
 	} {
 		if !t.Run(row.name, func(t *testing.T) { requireFreezeWarmDebt(t, ctx, h, p, row) }) {
 			return

@@ -514,7 +514,7 @@ func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 }
 
 func DirectServer(deps core.Deps) *api.ServerForTest {
-	deps.Requests = cmp.Or(deps.Requests, deps.Store)
+	deps.System, deps.Requests = cmp.Or(deps.System, deps.Store), cmp.Or(deps.Requests, deps.Store)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun

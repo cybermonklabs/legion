@@ -87,35 +87,6 @@ func TestScriptedAgentsPushToTheBranchesOfTheirTaskIds(t *testing.T) {
 	})
 }
 
-func TestTaskBranchUsesTheAttemptAttestationAssignment(t *testing.T) {
-	t.Parallel()
-	run := newTaskBranchRun(t, "check")
-	attempt := run.snapshot.Attempts[0]
-	attempt.Definition.Attests = []string{"work"}
-	ctx := t.Context()
-	token, err := claim.AgentToken(run.r.project, run.snapshot.Issue, claim.Agent(attempt.Definition.Agent))
-	if err != nil {
-		t.Fatal(err)
-	}
-	launch, err := run.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{
-		Issue: run.snapshot.Issue, Task: attempt.TaskKey, Attempt: attempt.ID, Launch: 1,
-	}, attempt.TeamRun, token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	choice, err := run.w.taskLaunchBranch(ctx, run.snapshot, attempt, launch, run.placement)
-	if err != nil || choice != nil {
-		t.Fatalf("recorded attester overruled by latest producer definition: branch %+v, error %v", choice, err)
-	}
-
-	run.snapshot.Plan.Tasks[0].Attests = []string{"work"}
-	attempt.Definition.Attests = nil
-	choice, err = run.w.taskLaunchBranch(ctx, run.snapshot, attempt, launch, run.placement)
-	if err != nil || choice == nil || choice.Branch != "legion/LEGION-209.check" {
-		t.Fatalf("recorded producer overruled by latest attester definition: branch %+v, error %v", choice, err)
-	}
-}
-
 // taskBranchRun is one run on fresh daemon state: a store, a supervisor on the fake runtime, a
 // workflow runtime with a Dispatch stand-in, a real repository and a GitHub stand-in.
 type taskBranchRun struct {

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func refuseSessionPathSettings(paths config.NATSSessionPaths) error {
@@ -74,45 +72,24 @@ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSess
 	}
 }
 
-func (p sessionPaths) reading(ctx context.Context, read natscallout.Read) func(error) error {
-	counted, ended := p.metrics.Reading(ctx, read), sessionpath.Reading(ctx, clock.Real(), p.store.Pool)
-	return func(err error) error {
+func (p sessionPaths) reading(ctx context.Context) func(error) {
+	ended := p.metrics.Reading(ctx, natscallout.ReadPath)
+	return func(err error) {
 		if errors.Is(err, sessionpath.ErrUnknownPath) {
-			counted(natscallout.BadRow, nil)
-			return err
+			ended(natscallout.BadRow, nil)
+			return
 		}
-		counted(natscallout.ReadOK, err)
-		return ended(err)
+		ended(natscallout.ReadOK, err)
 	}
-}
-
-func watchPathPool(registry *metrics.Registry, pool, login *pgxpool.Pool) {
-	name := "paths"
-	if pool == login {
-		name = "login"
-	}
-	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
-		{Name: "broker_nats_path_pool_connections", Help: "Database connections of the pool that reads the sessions' mail paths, by pool (paths, login) and state (busy, idle, opening)."},
-		{Name: "broker_nats_path_pool_waits_total", Counter: true, Help: "Reads and writes over the pool that reads the sessions' mail paths that found no free connection, by pool and " +
-			"result: served (a connection came free or opened in time) and gave_up (the time ended or the caller left first)."},
-	}, func() [][]metrics.GaugeSample {
-		stat := pool.Stat()
-		sample := func(label, word string, value int64) metrics.GaugeSample {
-			return metrics.GaugeSample{Labels: [][2]string{{"pool", name}, {label, word}}, Value: value}
-		}
-		return [][]metrics.GaugeSample{
-			{sample("state", "busy", int64(stat.AcquiredConns())), sample("state", "idle", int64(stat.IdleConns())), sample("state", "opening", int64(stat.ConstructingConns()))},
-			{sample("result", "served", stat.EmptyAcquireCount()), sample("result", "gave_up", stat.CanceledAcquireCount())},
-		}
-	})
 }
 
 func (p sessionPaths) inTokens() oauth.PathSettings {
 	return oauth.PathSettings{
 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
-			reading := p.reading(ctx, natscallout.ReadPath)
+			reading := p.reading(ctx)
 			told, err := p.store.Tell(ctx, p.rules, r)
-			return told, reading(err)
+			reading(err)
+			return told, err
 		},
 		Stored:      p.standing(p.store.Stored),
 		Serves:      p.standing(p.store.Serves),
@@ -127,22 +104,25 @@ func (p sessionPaths) standing(ask func(context.Context, sessionpath.Rules, sess
 		if p.rules.Offer == sessionpath.Restoring {
 			return ask(ctx, p.rules, l)
 		}
-		reading := p.reading(ctx, natscallout.ReadPath)
+		reading := p.reading(ctx)
 		standing, err := ask(ctx, p.rules, l)
-		return standing, reading(err)
+		reading(err)
+		return standing, err
 	}
 }
 
 func (p sessionPaths) holdList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
-	reading := p.reading(ctx, natscallout.ReadProjectList)
+	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
 	id, differs, err := p.lists.Hold(ctx, session, list, lasts)
-	return id, differs, reading(err)
+	ended(natscallout.ReadOK, err)
+	return id, differs, err
 }
 
 func (p sessionPaths) listDiffers(ctx context.Context, session string, list sessionlist.List) ([]string, error) {
-	reading := p.reading(ctx, natscallout.ReadProjectList)
+	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
 	differs, err := p.lists.Differs(ctx, session, list)
-	return differs, reading(err)
+	ended(natscallout.ReadOK, err)
+	return differs, err
 }
 
 func (p sessionPaths) routes(cfg config.Config, tokens natscallout.PlatformTokens) api.SessionPaths {
@@ -157,9 +137,10 @@ func (p sessionPaths) atTheHub(ctx context.Context, login sessionpath.Login) (se
 	if p.rules.Offer == sessionpath.Restoring {
 		return p.store.Admit(ctx, p.rules, login)
 	}
-	reading := p.reading(ctx, natscallout.ReadPath)
+	reading := p.reading(ctx)
 	admission, refused, err := p.store.Admit(ctx, p.rules, login)
-	return admission, refused, reading(err)
+	reading(err)
+	return admission, refused, err
 }
 
 func (p sessionPaths) log() {

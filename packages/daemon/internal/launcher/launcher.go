@@ -474,7 +474,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true,
+		TaskWorktrees: m.namespaced, SendsReports: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -842,7 +842,6 @@ type child struct {
 	runEnded     chan struct{}
 	endRun       context.CancelFunc
 	runOrdered   <-chan struct{}
-	ends         time.Duration // how long the agent program may take to end before it is killed
 	forcedExit   *int
 	beside       *besidePrograms
 	waited       func() error
@@ -852,7 +851,6 @@ type child struct {
 	status       *os.File
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
-	sessions     string // the launcher's own URL of the session database through proxy
 	keeper       *claudeKeeper
 	newWorkspace time.Time
 	missedSince  time.Time
@@ -1247,7 +1245,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return abandon(err)
 		}
 		login = NewAgentLogin(m, command)
-		active := &child{generation: command.Generation, dir: dir, proxy: proxy, sessions: clientURL, keeper: keeper, taskScope: command.TaskScope,
+		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
 			login: login, newWorkspace: made,
 			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}

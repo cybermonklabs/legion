@@ -4,6 +4,7 @@
 ["TestAnAnswerIsPostedAsTheAgentsSession"]	300
 ["TestAnAskReadsWithItsAuthorAndReplies"]	300
 ["TestAnIssueReadWithADueDateDecodesAsWithoutIt"]	300
+["TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField"]	300
 ["TestApprovalNamesOnlyAnOpenRequest"]	300
 ["TestApprovalReturnsCurrentDocumentApproval"]	300
 ["TestApprovedVersionBeforeNamesADocumentDispatchNoLongerHolds"]	300
@@ -33,6 +34,7 @@
 ["TestHandOverWritesTheStatusAndTheLabelsInOnePatch"]	300
 ["TestHashGateApprovalReadsTheVerdict"]	300
 ["TestIssueRowKeepsItsLinks"]	300
+["TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt"]	300
 ["TestIssueRowReturnsWorkflowFields"]	300
 ["TestListAndDetailCarryTheIssuesOwnPriority"]	300
 ["TestListAndDetailCarryTheResolvedRepository"]	300

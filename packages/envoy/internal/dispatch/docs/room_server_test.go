@@ -158,7 +158,7 @@ func TestACloseThatWaitsForItsGateEndsWithItsContext(t *testing.T) {
 			return err
 		},
 		"of a retired instance": func(ctx context.Context) error {
-			_, err := service.srv.retireInstance(ctx, artifactID, doc, false, func() bool { return true })
+			_, err := service.srv.retireInstance(ctx, artifactID, doc, func() bool { return true })
 			return err
 		},
 	} {

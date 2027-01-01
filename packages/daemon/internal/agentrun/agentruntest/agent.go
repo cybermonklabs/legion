@@ -27,9 +27,7 @@ const Model = "claude-scripted-1"
 // Steering offers _session/steering, which puts a message into the turn of a prompt that runs, as
 // codex-acp 2.18.0 does. Steered can give the outcome of such a message in the agent's place. The message
 // is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
-// into the conversation. Keeps leaves it in that queue when its turn is stopped or fails, and takes
-// one during a turn that the agent started itself too, as Oh My Pi does.
-// Each message stands there under the ID that the client gave it. Unchanged is an
+// into the conversation. Each message stands there under the ID that the client gave it. Unchanged is an
 // adapter as its makers publish it: it takes no such ID, and does not say that it takes one.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
 // a setting, and the question for the list of the conversations, with an error.
@@ -44,7 +42,6 @@ type Agent struct {
 	Steering  bool
 	Steered   func(message string) (outcome string)
 	Unshown   bool
-	Keeps     bool
 	Commands  []string
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
@@ -449,7 +446,7 @@ func (l *live) steer(id json.RawMessage, message string, prompt []acp.ContentBlo
 	l.mu.Lock()
 	t := l.turn
 	l.mu.Unlock()
-	if t == nil || t.Prompt == nil && !l.agent.Keeps || t.ctx.Err() != nil {
+	if t == nil || t.Prompt == nil || t.ctx.Err() != nil {
 		l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired})
 		return
 	}
@@ -786,7 +783,7 @@ func (t *Turn) end(outcome Outcome) {
 	for _, text := range outcome.Late {
 		t.ShowSteered(text)
 	}
-	if !l.agent.Keeps && (outcome.Stop == acp.StopReasonCancelled || outcome.Error != nil && outcome.Then == nil) {
+	if outcome.Stop == acp.StopReasonCancelled || outcome.Error != nil && outcome.Then == nil {
 		l.mu.Lock()
 		l.steered = nil
 		l.mu.Unlock()

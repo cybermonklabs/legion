@@ -179,35 +179,14 @@ func TestAVerifiedCloseWaitsForTheReportedCommitsInclusion(t *testing.T) {
 	}
 	rig.requireDelivered(t, attempt, false)
 	rig.requireCompares(t, 1)
-	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, _, known := workflow.ReportMergeInclusion(workflow.Attempt(attempt))
-	if known || !key.CanCompare() || key.Head != apitest.NearHeadCommit {
-		t.Fatalf("the refused delivery has inclusion %+v, known %t, want the unread finalized head", key, known)
-	}
-	apitest.SeedExec(t, rig.Database, "record a pass for the earlier pull head",
-		`insert into workflow_merge_inclusions
-			(repo, reported_sha, head_sha, merge_sha, accepted_attempt, repository_id, pull_number, accepted_report, pull_request_id, included)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, true)`,
-		key.Repository, key.Reported, apitest.HeadCommit, key.Merge, key.AcceptedAttempt,
-		key.RepositoryID, key.PullNumber, key.AcceptedReport, key.PullRequestID)
-	for range 2 {
-		if replay := rig.Close(t, rig.Daemon, requestID, revision); !sameCloseRecord(replay, first) {
-			t.Fatalf("a pass for the earlier head changed the close to %d %s, want %d %s",
-				replay.Code, replay.Body, first.Code, first.Body)
-		}
-		rig.requireDelivered(t, attempt, false)
-	}
-	if moved := rig.Revision(t); moved != revision {
-		t.Fatalf("the issue moved from revision %d to %d before the repeat", revision, moved)
-	}
 	rig.answer.Store("behind")
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, requestID, revision), core.CloseOutcomeClosedForTest)
+	if replay := rig.Close(t, rig.Daemon, requestID, revision); !sameCloseRecord(replay, first) {
+		t.Fatalf("replayed close = %d %s, want %d %s", replay.Code, replay.Body, first.Code, first.Body)
+	}
+	rig.requireCompares(t, 1)
+	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 	rig.requireDelivered(t, attempt, true)
-	rig.requireCompares(t, 4)
-	t.Log("the two repeats with only the earlier-head receipt stayed refused; the same request closed with the finalized-head answer")
+	rig.requireCompares(t, 2)
 }
 
 //nolint:paralleltest // it swaps the default logger (CaptureLog).

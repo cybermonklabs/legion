@@ -253,16 +253,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 						if operation == "CONSUMER.MSG.NEXT" {
 							want = copiesOfAPull
 						}
-						body := store.body(t, operation, consumer, filter)
-						if kept, byKey := strings.CutPrefix(subject, "$JS.API.DIRECT.GET."+name+"."); byKey {
-							storeOn(t, store.admin.Conn, instance(kept), "kept")
-							subject, body = instance(subject), nil
-							testwait.Until(t, "the program's server has "+kept, func() (error, bool) {
-								found, err := store.near.Request(subject, nil, noAnswer)
-								return err, err == nil && string(found.Data) == "kept"
-							})
-						}
-						for i, answer := range ask(subject, body, want) {
+						for i, answer := range ask(subject, store.body(t, operation, consumer, filter), want) {
 							if got := namedStore(t, subject, answer); got != "" {
 								require.Equal(t, name, got, "%s was answered by another store", subject)
 							}

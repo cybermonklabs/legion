@@ -1,15 +1,16 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { Ask } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+
 import {
   BODY,
   endAsAReload,
   newQueryClient,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
+import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, thread } from "./ask-card-fixture";

@@ -39,13 +39,13 @@ func (w *liveWrite) newShadow() *roomShadow {
 	return w.shadow
 }
 
-func (sh *roomShadow) unsharedFork() bool {
-	if sh == nil {
+func (w *liveWrite) unsharedFork() bool {
+	if w.shadow == nil {
 		return true
 	}
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	return !sh.installed || (sh.released && !sh.rendered)
+	w.shadow.mu.Lock()
+	defer w.shadow.mu.Unlock()
+	return !w.shadow.installed
 }
 
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {

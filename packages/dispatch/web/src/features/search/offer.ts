@@ -3,8 +3,7 @@ import { useState } from "react";
 import type { WriteMethod } from "../../api/client";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
-import type { Attempt } from "../writes/write-entry";
-import { plainWrite, type Writes } from "../writes/write-store";
+import { type Attempt, plainWrite, type Writes } from "../writes/write-store";
 
 export interface OfferRow {
   readonly id: string;

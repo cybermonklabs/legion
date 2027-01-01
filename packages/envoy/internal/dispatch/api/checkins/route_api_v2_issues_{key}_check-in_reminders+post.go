@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of the issue that no issue owns (issue_key null, payload.issue), so it moves no unread mark and no update " +
 			"time of the issue, and writes no comment, so the owner's thread stays as it was. Answers 201 with the " +
 			"reminder (id, due_at, recorded_at and message, the whole text for the agent, which Dispatch composes and " +
-			"the session gives unchanged; GET /api/v2/issues/{key}?include=check_in_reminders gives the prompt alone as the reminder's text), next_due_at and now. Before the due time, 409 CHECK_IN_NOT_DUE, " +
+			"the session gives unchanged; GET at the same address answers the prompt alone as the reminder's text), next_due_at and now. Before the due time, 409 CHECK_IN_NOT_DUE, " +
 			"whose body has due_at and now as members: a second record at one due time is early. 409 CHECK_IN_REMOVED for " +
 			"a removed check-in, 409 ISSUE_CLOSED while its issue is closed, 409 CHECK_IN_PAUSED while it is paused. 404 " +
 			"CHECK_IN_NOT_FOUND for an id the issue does not have. 404 ISSUE_NOT_FOUND for an issue that does not exist " +

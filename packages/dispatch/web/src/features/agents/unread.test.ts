@@ -14,7 +14,7 @@ import type {
   UserAgentStateInput,
   UserAgentStates,
 } from "../../api/types";
-import { writesOf } from "../writes/useWrites";
+import { writesOf } from "../writes/write-store";
 import { storeAgentState, useMarkShownRepliesRead } from "./unread";
 
 test("a read asked before a mark answered does not put back the unread count the mark cleared", async () => {

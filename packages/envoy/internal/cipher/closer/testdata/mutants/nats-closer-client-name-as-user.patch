@@ -10,5 +10,5 @@
 -	User         string    `json:"authorized_user"`
 +	User         string    `json:"name"`
  	SignedInBy   string    `json:"issuer_key"`
- 	Tags         []string  `json:"tags"`
+ 	Labels       []string  `json:"tags"`
  	PendingBytes int       `json:"pending_bytes"`

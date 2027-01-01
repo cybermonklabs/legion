@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/route"
-	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -162,7 +161,7 @@ func TestEachSliceAnswersFortyQuestionsASecondWithinHalfASecond(t *testing.T) {
 	began := time.Now()
 	first, second := newMemory(0, 1, 2, 3), newMemory(4, 5, 6, 7)
 	loadLists(t, first, second)
-	private := visible.PrivateList{State: visible.ListWhole, Projects: []string{"P05", "P06", "P07"}}
+	private := PrivateList{Readable: true, Synced: true, ReadStart: Now(), Projects: map[string]bool{"P05": true, "P06": true, "P07": true}}
 	first.private, second.private = private, private
 	r := newRig(t, first, second)
 	questions := latencyQuestions(t)

@@ -5,14 +5,26 @@ import (
 
 	"fmt"
 	"log/slog"
+	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
+
+// refuseListingFilterAtCut refuses a listing at a cut that sends a filter the records at the cut
+// cannot evaluate (apiform.RefuseAtCut): route_status reads the route roster now, and pinned
+func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
+	return core.RefuseAtCut(w, r,
+		apiform.RefuseAtCut(r, "route_status", "the route roster keeps no history, so a listing at a past time cannot filter by route_status"),
+		apiform.RefuseAtCut(r, "pinned", "the pins of a person keeps no history, so a listing at a past time cannot filter by pinned"))
+}
 
 func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees bool) error {
 	asof.LeaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey, "/conversation_nodes")
@@ -29,7 +41,7 @@ func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees boo
 	if read.Components.Mode == "explicit" {
 		asof.LeaveOut(ctx, "/components/ids", "/components/unknown")
 	}
-	tasks, err := s.TasksAtTheCut(ctx, []string{read.Key})
+	tasks, err := s.tasksAtTheCut(ctx, []string{read.Key})
 	if err != nil {
 		return err
 	}
@@ -50,6 +62,31 @@ func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees boo
 	return s.AskReads().LeaveOut(ctx, asks, asof.ElementsOf("/open_asks"), trees)
 }
 
+func (s *Server) issueSummariesAtTheCut(ctx context.Context, issues []*displaymodel.IssueSummary, at func(index int) string) error {
+	keys := make([]string, len(issues))
+	for index, issue := range issues {
+		keys[index] = issue.Key
+	}
+	tasks, err := s.tasksAtTheCut(ctx, keys)
+	if err != nil {
+		return err
+	}
+	for index, issue := range issues {
+		place := at(index)
+		if counted, ok := tasks[issue.Key]; ok {
+			issue.Progress.Tasks = counted
+		}
+		asof.LeaveOutReach(ctx, issue.Route, place)
+		if IssueClaimSession(issue.Claim) != "" {
+			asof.LeaveOut(ctx, place+"/claim_liveness")
+		}
+		if issue.Components.Mode == "explicit" {
+			asof.LeaveOut(ctx, place+"/components/ids", place+"/components/unknown")
+		}
+	}
+	return nil
+}
+
 var tasksAtTheCutStatement = `
 		select i.key,
 		       coalesce((
@@ -60,7 +97,7 @@ var tasksAtTheCutStatement = `
 		from issues i
 		where i.key = any($1::text[]) and ` + docs.TaskProgressDrift
 
-func (s *Server) TasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
+func (s *Server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
 	tasks := map[string]*model.ProgressCount{}
 	if len(keys) == 0 {
 		return tasks, nil

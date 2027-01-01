@@ -7,7 +7,6 @@ import {
   Menu,
   MenuItem,
   MenuPopup,
-  MenuTrigger,
   Popover,
   PopoverPopup,
   PopoverTrigger,
@@ -64,21 +63,6 @@ function AnchoredMenu() {
         </MenuPopup>
       </Menu>
     </div>
-  );
-}
-
-const ITEMS = Array.from({ length: 30 }, (_, index) => `Item ${index + 1}`);
-
-function LongMenu() {
-  return (
-    <Menu>
-      <MenuTrigger>Long menu</MenuTrigger>
-      <MenuPopup align="start" aria-label="Long menu">
-        {ITEMS.map((item) => (
-          <MenuItem key={item}>{item}</MenuItem>
-        ))}
-      </MenuPopup>
-    </Menu>
   );
 }
 
@@ -190,10 +174,7 @@ export function Page() {
       <Marked />
       <Previewed />
       <Filters />
-      <div className="flex gap-2">
-        <Button>After the filters</Button>
-        <LongMenu />
-      </div>
+      <Button>After the filters</Button>
       <section aria-label="Box" className="h-64 w-full overflow-y-auto border border-border">
         <div className="h-40" />
         <Anchored />

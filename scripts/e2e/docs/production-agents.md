@@ -30,14 +30,14 @@ Where the agents of a project run in another cluster than its daemon, its name i
 
 It also prints how many pods of the agents run from which release of Legion.
 A project's own worker image has labels that say from which image of Legion it was built, and the script reads the release from that image.
-A pod cannot run an agent the new way if its launcher does not send the agents' reports to Dispatch itself, or if its image has no `dispatch task start`, by which such an agent gets its task.
+A pod whose launcher does not send the agents' reports to Dispatch itself cannot run an agent the new way.
 The agents in such a pod keep the older way until the pod is replaced, while the same role moves in the project's other pods.
-So before a role moves, give `--sends-reports` the first release whose launcher has `dispatchTaskStart` in its first message to the daemon; each such launcher also sends the reports itself.
+So before a role moves, give `--sends-reports` the first release whose launcher has `sendsReports` in its first message to the daemon.
 The script then prints for each project how many pods are older.
 That release is the first `legion-v…` tag for which this command prints a count:
 
 ```sh
-git grep -c dispatchTaskStart <tag> -- packages/daemon/internal/shimwire
+git grep -c sendsReports <tag> -- packages/daemon/internal/shimwire
 ```
 
 ## The result of both

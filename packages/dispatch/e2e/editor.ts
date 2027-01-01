@@ -107,11 +107,8 @@ export function authorships(blocks: Locator): Promise<[string, string | null][][
   return blocks.evaluateAll(authorshipIn);
 }
 
-export function connectedDot(
-  scope: Page | Locator,
-  { behindDialog = false }: PageReading = {}
-): Locator {
-  return scope.getByRole("status", { includeHidden: behindDialog, name: "connected" });
+export function connectedDot(scope: Page | Locator): Locator {
+  return scope.getByRole("status", { name: "connected" });
 }
 
 export async function openSpec(

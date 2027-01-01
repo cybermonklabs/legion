@@ -1150,7 +1150,7 @@ describe("DispatchClient's writes", () => {
       ],
       [
         (dispatch: DispatchClient) => dispatch.related("DSP", { title: "Retry webhooks" }),
-        "http://dispatch.test/api/v2/projects/DSP/related-searches?include=other_projects",
+        "http://dispatch.test/api/v1/projects/DSP/related",
         checked,
         checked,
       ],

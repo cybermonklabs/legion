@@ -185,7 +185,6 @@ filegroup(
         "//packages/envoy/internal/bus:nats.go",
         "//packages/envoy/internal/cipher/proxyrules:manifest_paths",
         "//packages/envoy/internal/dispatch/api/core:status_change.go",
-        "//packages/envoy/internal/dispatch/api/core/wirekit:status_change.go",
         "//packages/envoy/internal/dispatch/api/issues:status_change.go",
         "//packages/envoy/internal/dispatch/api/issues/issuekit:status_change.go",
         "//packages/envoy/internal/dispatch/githubapp:client.go",

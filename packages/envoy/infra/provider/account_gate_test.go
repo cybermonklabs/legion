@@ -67,7 +67,7 @@ func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 	hub, server := accountgatetest.Start(t), censusServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	digest := hub.Digest(text)
-	checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub.Kubeconfig, digest, hub.FileConfigMap(text)).Set("chartValuesHash", property.New(hub.ChartValues(text)))})
+	checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub.Kubeconfig, digest, hub.FileConfigMap(text))})
 	require.NoError(t, err)
 	require.Empty(t, checked.Failures)
 	inputs := checked.Inputs
@@ -147,7 +147,7 @@ func TestAccountGateReadersOfAStoreToComeFailTheUpdate(t *testing.T) {
 	hub, server := accountgatetest.Start(t), censusServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	hub.AddReader("example-reader-of-project-7", "example-kept.machine-9")
-	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text)).Set("chartValuesHash", property.New(hub.ChartValues(text)))
+	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text))
 	created, err := server.Create(p.CreateRequest{Urn: accountGateURN, Properties: inputs})
 	require.NoError(t, err)
 	inputs = inputs.Set("storesJob", accountGateStores(property.New("example")))
@@ -163,7 +163,7 @@ func TestAccountGateReadersAreLookedForAfterAStateWithoutTheImage(t *testing.T) 
 	hub, server := accountgatetest.Start(t), censusServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	hub.MakeStores(accountgatetest.StoresJob("example"), batchv1.JobComplete)
-	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text)).Set("chartValuesHash", property.New(hub.ChartValues(text))).Set("storesJob", accountGateStores(property.New("example")))
+	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text)).Set("storesJob", accountGateStores(property.New("example")))
 	created, err := server.Create(p.CreateRequest{Urn: accountGateURN, Properties: inputs})
 	require.NoError(t, err)
 	hub.Jobs()
@@ -184,8 +184,7 @@ func TestAccountGateReadersAreLookedForAfterAStateWithoutTheImage(t *testing.T) 
 }
 
 // A value that a preview does not know yet passes the check. An input of another form does not, and neither does
-// a part that is wrong or missing beside one that is not known yet. The failure names the input in its reason, and
-// no property, since Pulumi prints the value of one. The schema keeps the kubeconfig secret.
+// a part that is wrong or missing beside one that is not known yet. The schema keeps the kubeconfig secret.
 func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 	t.Parallel()
 	kube, server := accountgatetest.NewKube(t), censusServer(t)
@@ -199,8 +198,6 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 		{"accounts", property.New("example"), true},
 		{"fileConfigMapName", property.New(property.Computed), false},
 		{"fileConfigMapName", property.New(""), true},
-		{"chartValuesHash", property.New(property.Computed), false},
-		{"chartValuesHash", property.New("example").WithSecret(true), true},
 		{"rollPartition", property.New(-1.0), true},
 		{"storesJob", accountGateStores(property.New("example")), false},
 		{"storesJob", accountGateStores(property.New(property.Computed)), false},
@@ -221,8 +218,7 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 			continue
 		}
 		require.Len(t, checked.Failures, 1)
-		require.Empty(t, checked.Failures[0].Property)
-		require.Contains(t, checked.Failures[0].Reason, row.input)
+		require.Equal(t, row.input, checked.Failures[0].Property)
 	}
 	require.Empty(t, kube.Requests())
 	gate, found := servedSchema(t).Resources["envoy-infra:index:AccountGate"]

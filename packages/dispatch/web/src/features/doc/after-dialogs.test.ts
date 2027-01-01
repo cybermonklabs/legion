@@ -5,7 +5,7 @@ import { aDialogIsOpen } from "./after-dialogs";
 
 afterEach(() => document.body.replaceChildren());
 
-test("a dialog of the page counts as open while it is held or has the focus", () => {
+test("a dialog of the page counts as open while it is held or has the focus, and one of the browser while it is open", () => {
   expect(aDialogIsOpen()).toBe(false);
 
   const layer = document.body.appendChild(document.createElement("div"));
@@ -19,4 +19,7 @@ test("a dialog of the page counts as open while it is held or has the focus", ()
   expect(aDialogIsOpen(), "focused before it is held").toBe(true);
   layer.remove();
   expect(aDialogIsOpen()).toBe(false);
+
+  document.body.appendChild(document.createElement("dialog")).setAttribute("open", "");
+  expect(aDialogIsOpen(), "the browser's own").toBe(true);
 });

@@ -350,10 +350,7 @@ func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pg
 	}
 	g.mu.Unlock()
 	if ended {
-		select {
-		case g.rolledBack <- data.Err:
-		default:
-		}
+		g.rolledBack <- data.Err
 	}
 }
 

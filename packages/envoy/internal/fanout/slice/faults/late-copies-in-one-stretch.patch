@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -536,6 +536,15 @@
+@@ -530,6 +530,15 @@
  	if err := s.readCopies(ctx, cfg.Slice, d); err != nil {
  		return nil, err
  	}

@@ -3,21 +3,19 @@
 `Take(ctx, cfg, takeover)` claims a slice and reads what its new owner starts from.
 `New(cfg, dependencies).Run(ctx, start)` runs that slice for that one claim.
 It reads the log in order, asks `route` who gets each message, sends each copy through `copywrite`, stores each session's row and moves the slice's place through `state`.
-`Run` returns when `ctx` ends, with `ErrGiven` once `StorePlace` has given the slice back, or with `ErrClaimLost`, `ErrStoreChanged`, `ErrRowContradicts` or `state.ErrOwnerNumberLowered`.
-After each of the last four the slice needs a new claim and a new `Start`.
+`Run` returns when `ctx` ends, or with `ErrClaimLost`, `ErrStoreChanged`, `ErrRowContradicts` or `state.ErrOwnerNumberLowered`.
+After each of these errors the slice needs a new claim and a new `Start`.
 
 ## Boundaries
 
 `Take` writes only the loss values, the place after a recovery, a note of a loss sign and why it waits.
 `Start` names everything that it read.
-The package needs inputs of the session records.
-`records` gives `Entries`, `ListOrigin` and `Wakes.Records` in the program.
+The package needs inputs of the session records, `Entries`, `ListOrigin` and, for wakes, `Wakes.Records`, and has stand-ins for them only in its tests.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
-It also has to hold each name to which a handover of the slice's own sessions leads, since a chain that leads nowhere leaves the mail with the session that handed over.
-A handover that the loop itself reads can lead to a name whose list lies below the start.
-The loop then asks `History` for that name before it routes the next message, and waits at that message while the lists cannot be read.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
+`Dependencies.Stored` hands on each session's newest copy once its row is stored.
+`Dependencies.ListChanged` tells of each session of the slice whose list an entry changed, or whose chain an entry now ends in.
 `Dependencies.Renew` is the owning process's own renewal of the claim.
 The log reader is the provisioned durable of the slice, since fan-out makes no consumer.
 When another reading sets that durable back, the slice reads its claim before it opens the durable again.
@@ -40,8 +38,6 @@ While a note of a loss sign stands, it waits, and the place says `sign_note`.
 It goes on by itself, and `ErrLossSign` or `ErrLogSettings` says only what it waited for when its context ended.
 A row can name a list that `Entries` does not give: then `Take` looks for it at its number in the log.
 If it stands nowhere, that is a sign of loss like one at the place, unless it ended by its age or the row names another log or other session records.
-If it is a handover, `Take` also asks `History` for the lists of the names to which it leads.
-A session record from before the session records came back can name an older list than the log, so `records` takes the newest one that the log or the row names instead.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
 A slice without a place starts where `look` says, and its place gets a new `began`.
 Each owner logs the number at which it begins with the log's last number, and its own number once it has first read to the log's end.
@@ -52,7 +48,7 @@ A copy of the former owner can land as late as 1,180 seconds after the claim, in
 So for `Config.Hold` the slice reads the mailbox stream onward from the place, by single reads at its leader.
 The slice reads the mailboxes through `copywrite.Mailboxes`, as the copy writer does: an entry that a read does not find is gone only where the stream's leader says so.
 Until the hold ends, the mailbox place never passes what the slice has read there.
-A copy found this way is compared with the log and gets its row.
+A copy found this way is compared with the log, gets its row, and `Dependencies.Stored` hears of it.
 The log place does not wait for the hold.
 
 ## The first copy and the first row of a session
@@ -196,7 +192,6 @@ A mark write or end without an answer is repeated only after the claim is renewe
 `Dependencies.Wakes` lets the slice wake absent sessions through `notice`, which has the rules for when and on which lane.
 The slice tells it each newest copy of a mailbox whose row is stored, and at the start the newest copy of each mailbox that is younger than the mailboxes' 72 hours.
 Mail is unread while an entry stands above what the session or its successors have handled, by the session records at their leader.
-An entry above it that the leader never gives out counts as unread, and so does one that names no earlier entry before it, because nobody can say what stands below.
 A gap wakes nobody, and a daemon's instruction wakes only a session that no other one has replaced.
 The session to wake is the end of the chain by the newest records, since the slice's own lists can be behind.
 From the first try of a wake until its lanes have accepted it, the message of its copy holds the log place, if the place has not passed it yet.
@@ -236,24 +231,6 @@ Where a gap with the same id stands and does not spare the session, the new one 
 While the place's own message or the start shows a sign, or a gap is owed for an old place, the place says nothing, since each write would make it look young.
 The place says once why it stands and since when, and the next write that moves it takes the reason away.
 `sign_note` stands for a note of any slice under the present identities, and `loss_look` for a look that has no answer, a hole that is not settled, or a copy number above the mailboxes.
-
-## The next connections, a stand and the end
-
-`Move` has the claim renewed before the next write of a place, a mark or a sign, since a write of the old connections can still land.
-A copy that waits over `Move` was judged on connections that the slice no longer has, so its message is judged again when its turn comes.
-The list and the chain stay those of the message's place in the log, and the private list is the one that the new connections have read.
-The message then goes out whole or cut, is left out, or waits for that list, as a new message does.
-No `project_removed` word comes of it, since only a list takes a project away.
-A gap and a `project_removed` word go out as they are, and waiting mail of the old log is asked of its pass again.
-`Stand` stores the given stop once at the stored positions, and then the slice sends nothing until the next `Move`.
-It reads on meanwhile, up to its look-ahead.
-`Stand`, `Move` and a sign of loss take back what waits in the copy writer's queue.
-A copy that the writer is already writing stays there until it has its result.
-`Settle` ends both readings and returns when no write is open, or when its context ends.
-`StorePlace` then looks once more and stores the place, and the log place covers only what is stored.
-A look that takes more than half of the given time is not waited for: the older place stays, and the next owner reads more.
-The mailbox place keeps the hold for a former owner's late copies.
-A `StorePlace` without an answer lets the slice read on, and what an older reading still brings is dropped.
 
 ## Identities
 
@@ -303,7 +280,6 @@ A read of the mailboxes without an answer is repeated, and the owner waits.
 An entry that the leader does not give out in twenty tries, a tenth of a second apart, counts as missing, also where the leader lists it.
 An entry whose header cannot be parsed counts as missing at once, since another read gives the same header.
 The slice logs it as an error, counts it in `Counts.MissingCopies` and goes on.
-A number above the leader's last one is no answer, since a leader that is behind can still get that entry, and the slice asks again.
 
 Until the place has reached the last number that the log's loss value has proved, each takeover compares that number too, and the first one before it writes the place.
 
@@ -355,5 +331,5 @@ An entry that is gone and not damaged stays with the rule of `copy_missing`.
 
 ## Hold points
 
-`hold_natslive.go` gives the live tests a stop before a copy write, after a copy write, after a passed list, before the read of a newest copy, before each message of the mailbox reading, after the count of a new session's waiting mail, before the comparison with it and before each message of the log is handed to the slice.
+`hold_natslive.go` gives the live tests a stop before a copy write, after a copy write, after a passed list, before the read of a newest copy, before each message of the mailbox reading, after the count of a new session's waiting mail and before the comparison with it.
 Only builds with the tag `natslive` contain them.

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/followers/server.go
 +++ b/packages/envoy/internal/fanout/followers/server.go
-@@ -70,9 +70,6 @@
+@@ -71,9 +71,6 @@
  		if limit := s.conn.MaxPayload(); int64(len(body)) > limit {
  			body, err = refusal(native.FanoutRefusedAnswerTooLarge, "the answer of slice %d has %d bytes, and the server takes %d", slice, len(body), limit).Encode()
  		}

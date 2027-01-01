@@ -1,0 +1,5 @@
+-- replaces: 20261103205041_artifact_versions_refs_grammar_trigger.up.sql sha256:ff49af666d5ac32a959cdbf0c970751340066cc4f3391794cc1c150bc6b4bd28
+-- replaces: 20261103205041_artifact_versions_refs_grammar_trigger.up.sql sha256:9557a80cebd0237736d7721600c4f91508313eb44f5a345ff51b4ce7f02b5f52
+-- replaces: 20261103205041_artifact_versions_refs_grammar_trigger.up.sql sha256:6caedef47c91e37af6d40785d5e96cc1a181da9ac5b67f314a255fb5e19ffe25
+create trigger artifact_versions_refs_grammar_owed after insert on artifact_versions
+  for each row when (new.markdown is not null) execute function refs_grammar_owe_version();

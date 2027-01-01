@@ -11,5 +11,5 @@
 +	_, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))
 +	stored.Problem = sessionpath.Problem(answer.Path.Problem)
  	if err != nil && ctx.Err() == nil {
- 		slog.Error("broker: an introspection could not read the list of projects that its session holds", append([]any{"session", answer.Session, "error", err}, unreadFields(ctx, err)...)...)
+ 		slog.Error("broker: an introspection could not read the list of projects that its session holds", "session", answer.Session, "error", err)
  	}

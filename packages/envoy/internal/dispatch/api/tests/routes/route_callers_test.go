@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -198,7 +199,23 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	}
 	for _, plant := range rowPlants {
 		t.Run(plant.why, func(t *testing.T) {
-			refusal := changedRowRefusal(t, plant.row, plant.change)
+			registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+			planted := slices.Clone((*core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))))
+			index := slices.IndexFunc(planted, func(build func(*core.Server) core.RouteRowForTest) bool {
+				built := build(&core.Server{})
+				return built.Method+" "+built.Pattern == plant.row
+			})
+			if index < 0 {
+				t.Fatalf("no row file declares %s", plant.row)
+			}
+			build := planted[index]
+			planted[index] = func(s *core.Server) core.RouteRowForTest {
+				built := build(s)
+				plant.change(&built)
+				return built
+			}
+			(*core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))) = planted
+			refusal := testserver.RegisterRefusalOf(t, registries)
 			method, pattern, _ := strings.Cut(plant.row, " ")
 			for _, version := range plant.versions {
 				refused(t, refusal, method+" "+version+pattern)
@@ -602,7 +619,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{callerfixture.ReportWriteRow, reportCases(false)},
 		{apitest.LatestReportReadRow, reportCases(false)},
 		{apitest.ReceiptReportReadRow, reportCases(false)},
-		{apitest.InternalReportReadRow, reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.NotAuthor},
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.NotAuthor},
