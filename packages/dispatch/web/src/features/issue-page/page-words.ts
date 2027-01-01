@@ -368,13 +368,20 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   change_not_sent: "Could not send the change.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
   no_level_above: "This list has no level above this row.",
+  saving_accept: "Accepting…",
   saving_close: "Closing…",
   saving_components: "Saving components…",
   saving_field: "Saving…",
   saving_labels: "Saving labels…",
+  saving_pin: "Pinning…",
+  saving_pin_issue: "Pinning issue…",
   saving_priorities: "Saving priorities…",
+  saving_reject: "Rejecting…",
   saving_release: "Releasing…",
   saving_reopen: "Reopening…",
+  saving_resolve: "Resolving…",
+  saving_unpin: "Unpinning…",
+  saving_unpin_issue: "Unpinning issue…",
 } as const);
 
 export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", CHECK_WHEN_TEXT);

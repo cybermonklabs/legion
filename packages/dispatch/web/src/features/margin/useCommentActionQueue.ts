@@ -16,6 +16,13 @@ import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
+export const ACTING_WORDS: Readonly<Record<CommentAction, string>> = {
+  accept: "Accepting…",
+  reject: "Rejecting…",
+  reopen: "Reopening…",
+  resolve: "Resolving…",
+};
+
 export interface CommentActionInput {
   id: string;
   kind: CommentAction;
@@ -125,12 +132,13 @@ export function useCommentActionQueue<TContext = undefined>({
   const actionGuard = useSubmitGuard();
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
   const queued = useRef(new Map<string, QueuedAction>());
-  const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [waiting, setWaiting] = useState<ReadonlyMap<string, CommentAction>>(() => new Map());
   const [lostIds, setLostIds] = useState<ReadonlySet<string>>(() => new Set());
-  const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
+  const syncWaiting = () =>
+    setWaiting(new Map([...queued.current].map(([id, { kind }]) => [id, kind])));
   useEffect(() => {
-    const waiting = queued.current;
-    return () => releasePresses(waiting);
+    const presses = queued.current;
+    return () => releasePresses(presses);
   }, []);
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
     inline: true,
@@ -149,7 +157,7 @@ export function useCommentActionQueue<TContext = undefined>({
         inFlight.current = undefined;
         releasePresses(queued.current);
         queued.current.clear();
-        syncQueuedIds();
+        syncWaiting();
         return;
       }
       const reading = onSuccess?.(input);
@@ -160,7 +168,7 @@ export function useCommentActionQueue<TContext = undefined>({
       if (next.done) return;
       const [id, { kind, releasePress }] = next.value;
       queued.current.delete(id);
-      syncQueuedIds();
+      syncWaiting();
       start({ id, kind });
       releasePress();
     },
@@ -172,9 +180,9 @@ export function useCommentActionQueue<TContext = undefined>({
     });
   }
 
-  const activeId = action.isPending ? action.variables?.id : undefined;
-  const pendingActionIds =
-    activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
+  const active = action.isPending ? action.variables : undefined;
+  const pendingActions: ReadonlyMap<string, CommentAction> =
+    active === undefined ? waiting : new Map([...waiting, [active.id, active.kind]]);
   const stands = useRefusalOfSubject(action, ({ id, kind }) => {
     if (alreadyDecided(action.error)) return true;
     const comment = comments?.find((one) => one.id === id);
@@ -207,9 +215,9 @@ export function useCommentActionQueue<TContext = undefined>({
         releasePress: pressWriteOut(pressOfWrite()),
       });
       replaced?.releasePress();
-      syncQueuedIds();
+      syncWaiting();
     },
-    pendingActionIds,
+    pendingActions,
     retryItem: () => {
       clearLost();
       if (action.variables !== undefined) start(action.variables, action.retry);

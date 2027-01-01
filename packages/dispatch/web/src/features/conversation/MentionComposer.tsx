@@ -512,7 +512,7 @@ function OutlineRefusal({
         ? undefined
         : () => errorGoes(control, withheld.current ? line.current : null),
     start: () => onRetry?.(),
-    words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
+    words: { busy: RETRYING, idle: retryLabel },
   });
   return (
     <div

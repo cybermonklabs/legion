@@ -22,6 +22,8 @@ export const DONE_WORDS = {
   anAgent: "An agent",
   agree: "Agree",
   agreed: "Agreed",
+  agreeing: "Agreeing…",
+  agreeOff: "Taking Agree off…",
   agreeWaiting: "Still saving the Agree mark on the earlier answer",
   change: "Change answer",
   unchangeable: {

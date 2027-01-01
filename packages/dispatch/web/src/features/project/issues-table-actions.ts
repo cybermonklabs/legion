@@ -52,6 +52,7 @@ export function useIssueTableActions({
   const client = useQueryClient();
   const writes = useWrites();
   const [busy, setBusy] = useState(false);
+  const [startedOn, setStartedOn] = useState<string | null>();
   const [notice, setNotice] = useState<Notice>();
   const [unsettled, holdThrough] = useReadBound(issueListingQuery(listing).queryKey);
   const [moved, setMoved] = useState<ReadonlySet<string>>(new Set());
@@ -168,7 +169,7 @@ export function useIssueTableActions({
     }
     return recovery.active(record.id);
   };
-  const runQueued = (queued: readonly string[]) => {
+  const runQueued = (queued: readonly string[], row: string | null) => {
     if (!queued.length) {
       setNotice({
         kind: "error",
@@ -184,6 +185,7 @@ export function useIssueTableActions({
       return;
     }
     const record = recovery.begin(queued);
+    setStartedOn(row);
     void perform(
       `${named(queued)} now ${queued.length === 1 ? "starts" : "start"} next.`,
       queued,
@@ -199,7 +201,7 @@ export function useIssueTableActions({
       }
     );
   };
-  const startNext = (keys: readonly string[], confirmFirst = false) => {
+  const startNext = (keys: readonly string[], confirmFirst = false, row: string | null = null) => {
     if (recovery.current.current) {
       setNotice({
         kind: "error",
@@ -209,14 +211,15 @@ export function useIssueTableActions({
     }
     const queued = queuedInOrder(items, keys);
     if (confirmFirst && queued.length) {
-      setConfirming({ count: queued.length, run: () => runQueued(queued) });
+      setConfirming({ count: queued.length, run: () => runQueued(queued, row) });
       return;
     }
-    runQueued(queued);
+    runQueued(queued, row);
   };
   const finish = () => {
     const interrupted = recovery.current.current;
     if (!interrupted) return;
+    setStartedOn(undefined);
     const steps = stepsByWriteKey(interrupted.writes);
     const stepOfRow = new Map(
       writes.rows().flatMap((row) => {
@@ -261,6 +264,7 @@ export function useIssueTableActions({
     },
     finish,
     dismiss: recovery.dismiss,
+    starting: busy ? startedOn : undefined,
     startNext,
   };
 }

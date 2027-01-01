@@ -90,7 +90,7 @@ export function IssueClaimControl({
     <div className="contents" ref={claimLeft}>
       <ClaimChip author claim={issue.claim} inRow liveness={issue} />
       <PageButton
-        aria-label={`Release the claim on ${issue.key}`}
+        aria-label={`${releaseClaim.isPending ? "Releasing" : "Release"} the claim on ${issue.key}`}
         onClick={(event) => {
           armHeldClick(event);
           release();

@@ -38,6 +38,7 @@ interface HeaderFormProps {
   onSaved: () => void;
   ref?: Ref<HTMLFormElement>;
   saving: boolean;
+  writing: boolean;
 }
 
 function useFocusOnOpen() {
@@ -88,6 +89,7 @@ export function IssueRouteForm({
   onSaved,
   ref,
   saving,
+  writing,
 }: HeaderFormProps): ReactNode {
   const input = useFocusOnOpen();
   const save = (event: FormEvent<HTMLFormElement>) => {
@@ -119,7 +121,7 @@ export function IssueRouteForm({
       {}
       <span className="inline-flex shrink-0 items-center gap-2">
         <Button pending={saving} {...refusedFor(refusal)} type="submit">
-          Save route
+          {writing ? "Saving route…" : "Save route"}
         </Button>
         <Button onClick={onCancel} variant="ghost">
           Cancel
@@ -143,6 +145,7 @@ export function IssueParentForm({
   project,
   ref,
   saving,
+  writing,
 }: HeaderFormProps & { project: string }): ReactNode {
   const input = useFocusOnOpen();
   const save = (event: FormEvent<HTMLFormElement>) => {
@@ -169,7 +172,7 @@ export function IssueParentForm({
       </div>
       <span className="inline-flex shrink-0 items-center gap-2">
         <Button pending={saving} {...refusedFor(refusal)} type="submit">
-          Save parent
+          {writing ? "Saving parent…" : "Save parent"}
         </Button>
         <Button onClick={onCancel} variant="ghost">
           Cancel

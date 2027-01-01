@@ -93,6 +93,11 @@ const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
 
+function OpenedOn({ children }: { children: (openedOn: Element | null) => ReactNode }): ReactNode {
+  const [openedOn] = useState(() => document.activeElement);
+  return children(openedOn);
+}
+
 export function IssuePage(): ReactNode {
   const { hash, pathname, search } = useLocation();
   const threadsRuledOut = useThreadsRuledOut(search);
@@ -690,14 +695,19 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           conversationTree === undefined ? (
             <p className={textMutedOnCanvas}>Loading conversation…</p>
           ) : conversationTree ? (
-            <React.Suspense fallback={null}>
-              <ConversationTreeTab
-                isClosed={isClosed}
-                issueKey={issueKey}
-                target={treeRowOf(search)}
-                visible={activeTab === "conversation"}
-              />
-            </React.Suspense>
+            <OpenedOn>
+              {(openedOn) => (
+                <React.Suspense fallback={null}>
+                  <ConversationTreeTab
+                    isClosed={isClosed}
+                    issueKey={issueKey}
+                    openedOn={openedOn}
+                    target={treeRowOf(search)}
+                    visible={activeTab === "conversation"}
+                  />
+                </React.Suspense>
+              )}
+            </OpenedOn>
           ) : (
             <ConversationTab
               issueArtifacts={issueArtifacts}

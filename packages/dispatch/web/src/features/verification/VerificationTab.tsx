@@ -15,6 +15,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { SectionError } from "../../components/SectionError";
+import { readOut } from "../../hooks/read-button";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
@@ -404,6 +405,7 @@ function CheckResults({
     ? history.data?.checks?.find((row) => row.block_id === check.block_id)
     : undefined;
   const results = opened?.results ?? kept;
+  const retrying = open && history.isError && readOut(history);
   const unproved =
     check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
       <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
@@ -438,8 +440,9 @@ function CheckResults({
             if (open && history.isError) void history.refetch();
             else setOpen(!open);
           }}
+          pending={retrying}
         >
-          {open && history.isPending
+          {retrying || (open && history.isPending)
             ? "Loading earlier results…"
             : open && history.isError
               ? "Retry earlier results"

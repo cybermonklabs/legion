@@ -122,6 +122,7 @@ interface TreeTabProps {
   readonly isClosed: boolean;
   readonly visible?: boolean;
   readonly target?: string | null;
+  readonly openedOn?: Element | null;
 }
 
 export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
@@ -134,10 +135,11 @@ function ReadersTree({
   isClosed,
   visible = true,
   target = null,
+  openedOn,
   reader,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useTreeAfterAsks(issueKey, visible);
-  const first = useReaderFirst(read.first !== undefined, scrollerOf);
+  const first = useReaderFirst(read.first !== undefined, scrollerOf, openedOn);
   const titles = useTreeTitles(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
   const mayWrite = !isClosed && read.first?.may_write === true;

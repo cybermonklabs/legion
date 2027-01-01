@@ -10,6 +10,11 @@ export const PIN_CONTROL = '[data-issue-action="pin"]';
 
 export const CLOSE_CONTROL = '[data-issue-action="close"]';
 
+const PINNING = {
+  pin: { name: ANSWER_LINES.saving_pin_issue, words: ANSWER_LINES.saving_pin },
+  unpin: { name: ANSWER_LINES.saving_unpin_issue, words: ANSWER_LINES.saving_unpin },
+} as const;
+
 export function HeaderActs({
   closing,
   isClosed,
@@ -23,10 +28,15 @@ export function HeaderActs({
   readonly onClose: () => void;
   readonly onPin: () => void;
   readonly pinned: boolean;
-  readonly pinning: boolean;
+  readonly pinning: keyof typeof PINNING | undefined;
 }): ReactNode {
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
-  const pinName = pinned ? CONTROL_LABELS.unpin_issue : CONTROL_LABELS.pin_issue;
+  const pin =
+    pinning !== undefined
+      ? PINNING[pinning]
+      : pinned
+        ? { name: CONTROL_LABELS.unpin_issue, words: CONTROL_LABELS.unpin }
+        : { name: CONTROL_LABELS.pin_issue, words: CONTROL_LABELS.pin };
   const closeWords = closing ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue;
   return (
     <PaletteScope name="page">
@@ -38,21 +48,21 @@ export function HeaderActs({
           <IconButton
             data-issue-action="pin"
             icon="pin"
-            label={pinName}
+            label={pin.name}
             onClick={onPin}
-            pending={pinning}
+            pending={pinning !== undefined}
             {...pageChrome}
           />
         ) : (
           <Button
-            aria-label={pinName}
+            aria-label={pin.name}
             data-issue-action="pin"
             onClick={onPin}
-            pending={pinning}
+            pending={pinning !== undefined}
             variant="ghost"
             {...pageChrome}
           >
-            {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
+            {pin.words}
           </Button>
         )}
         {isClosed ? null : phone ? (

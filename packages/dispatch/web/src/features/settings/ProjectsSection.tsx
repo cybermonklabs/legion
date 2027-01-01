@@ -223,7 +223,7 @@ export function ProjectsSection(): ReactNode {
               type="submit"
               variant="primary"
             >
-              New project
+              {createProject.isPending ? "Creating project…" : "New project"}
             </Button>
           </form>
           {createProject.unanswered === undefined ? null : (
@@ -473,10 +473,13 @@ function DefaultRepositoryCell({
   const repo = write.shown === undefined ? stored : write.shown.value;
   const [draft, setDraft] = useState<string | null>(null);
   const [refused, setRefused] = useState(false);
+  const [savedHere, setSavedHere] = useState(false);
   const refusalId = useId();
-  const submit = (value: string | null) => {
+  const saveHeld = write.pending && draft === null;
+  const submit = (value: string | null, saved: boolean) => {
     setDraft(null);
     setRefused(false);
+    setSavedHere(saved);
     if (value !== repo) {
       write.submit(value);
     }
@@ -491,7 +494,7 @@ function DefaultRepositoryCell({
       setRefused(true);
       return;
     }
-    submit(typed === "" ? null : typed);
+    submit(typed === "" ? null : typed, true);
   };
   return (
     <>
@@ -522,17 +525,18 @@ function DefaultRepositoryCell({
           </Field>
         </div>
         <Button
-          aria-label={`Save the default repository of ${project}`}
+          aria-label={`${saveHeld && savedHere ? "Saving" : "Save"} the default repository of ${project}`}
           onClick={armHeldClick}
+          pending={saveHeld}
           type="submit"
           variant="link"
         >
-          Save
+          {saveHeld && savedHere ? "Saving…" : "Save"}
         </Button>
         {repo === null ? null : (
           <Button
             aria-label={`Clear the default repository of ${project}`}
-            onClick={heldPress(write.pending, () => submit(null)).onClick}
+            onClick={heldPress(write.pending, () => submit(null, false)).onClick}
             pending={write.pending}
             variant="link-danger"
           >

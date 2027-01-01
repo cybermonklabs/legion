@@ -529,7 +529,7 @@ function AgentMessageList({
               pending={clear.isPending}
               variant="ghost"
             >
-              Clear conversation
+              {clear.isPending ? "Clearing conversation…" : "Clear conversation"}
             </Button>
           </div>
         )}

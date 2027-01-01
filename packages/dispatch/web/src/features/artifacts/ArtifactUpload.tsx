@@ -728,7 +728,7 @@ export function ArtifactUploadStaging({
         pending={upload.isPending}
         variant="secondary-compact"
       >
-        Upload
+        {upload.isPending ? "Uploading…" : "Upload"}
       </Button>
       <Button
         onClick={heldPress(upload.isPending, upload.cancel).onClick}

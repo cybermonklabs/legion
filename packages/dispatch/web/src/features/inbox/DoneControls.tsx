@@ -146,7 +146,8 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
   );
   const refused = useRefusalOfSubject(write, (sent) => standingOf(sent) === "here");
   const out = write.isPending ? write.variables : undefined;
-  const agreed = out !== undefined && pressedHere(out) ? out.agreed : stood;
+  const own = out !== undefined && pressedHere(out) ? out : undefined;
+  const agreed = own?.agreed ?? stood;
   const earlierOut = out !== undefined && !pressedHere(out);
   const waitingId = useId();
   const held = write.isPending || view?.marks.known === false;
@@ -164,7 +165,13 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
         onClick={press.onClick}
         pending={held}
       >
-        {agreed ? DONE_WORDS.agreed : DONE_WORDS.agree}
+        {own === undefined
+          ? agreed
+            ? DONE_WORDS.agreed
+            : DONE_WORDS.agree
+          : own.agreed
+            ? DONE_WORDS.agreeing
+            : DONE_WORDS.agreeOff}
       </Button>
       {earlierOut ? (
         <span className={`text-xs ${textSecondaryOnCanvas}`} id={waitingId}>
