@@ -14,6 +14,8 @@ import {
   epochOf,
   held,
   heldWithOpen,
+  holdOf,
+  idle,
   isFree,
   isKept,
   newBench,
@@ -646,6 +648,29 @@ describe("the end", () => {
       await bench.run(20);
       expect(bench.asked("read")).toHaveLength(reads);
       expect(endedAt - from).toBeLessThan(1);
+    });
+  }
+
+  for (const within of [1, 5, 60]) {
+    test(`rule 15: a look has settled the claim that was told to wait, the next one wins and its answer is lost, and the end needs one look, with ${within} seconds`, async () => {
+      const bench = await idle();
+      bench.service.plan("claim", told(1), { answer: "lost" });
+      bench.program.mail.want(REVIEWER);
+      await bench.run(0.2);
+      void bench.program.mail.holder(REVIEWER);
+      await bench.run(1.1);
+      expect(holdOf(bench)?.session).toBe(SESSION);
+      bench.forgetAsked();
+      void bench.program.mail.release(REVIEWER, "release");
+      const from = bench.now;
+      let endedAt = Number.POSITIVE_INFINITY;
+      void bench.program.mail.close(within * 1_000).then(() => {
+        endedAt = bench.now;
+      });
+      await bench.run(20);
+      expect(bench.asked("read")).toHaveLength(1);
+      expect(endedAt - from).toBeLessThan(0.5);
+      expect(isFree(bench)).toBe(true);
     });
   }
 

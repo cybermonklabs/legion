@@ -21,6 +21,7 @@ const ENDS_SOON_MS = 1_000;
 const ENDS_MS = 10_000;
 
 const LAST_SESSION = "s0";
+const HIDDEN_SESSION = "s4";
 
 const VERBS = ["claim", "read", "release", "receipt"] as const;
 const FATES = ["arrives", "served", "newest served", "lost", "told to wait"] as const;
@@ -44,6 +45,7 @@ const OTHER_EVENTS = [
   "other releases",
   "other hands back",
   "other goes away",
+  "hidden session holds",
   "last session holds",
   "leases are lost",
   "an old lease comes back",
@@ -128,6 +130,7 @@ export class OrderWorld {
 
   constructor(library: OrderLibrary) {
     this.#library = library;
+    this.service.hidden.add(HIDDEN_SESSION);
     const host: MailHost = {
       give: (item) => this.#given(item),
       tell: (_role, notice) => this.#told(notice),
@@ -333,6 +336,7 @@ export class OrderWorld {
         return true;
       case "take":
         if (isEnding || hold === undefined || service.ours !== undefined) return false;
+        if (service.hidden.has(hold.session)) return false;
         this.#says("take", hold.epoch);
         return true;
       case "take what it holds": {
@@ -403,6 +407,11 @@ export class OrderWorld {
       case "last session holds":
         if (hold?.session === LAST_SESSION || service.ours !== undefined) return false;
         service.grant(LAST_SESSION, ME.process, this.#now);
+        if (word !== undefined) word.mustWin = false;
+        return true;
+      case "hidden session holds":
+        if (hold?.session === HIDDEN_SESSION) return false;
+        service.grant(HIDDEN_SESSION, "x", this.#now);
         if (word !== undefined) word.mustWin = false;
         return true;
       case "leases are lost":
@@ -614,6 +623,8 @@ export class OrderWorld {
         isHeldOpen: false,
         wasGranted: false,
         goesOn: false,
+        isForced: false,
+        mustLook: false,
         claims: 0,
         looks: 0,
         freeEpoch: undefined,
@@ -766,6 +777,7 @@ export class OrderWorld {
       refusedAt: refusedAt === undefined,
       readMoves: sinceReads,
       lastRead: undefined,
+      unnamed: undefined,
       askedAfter: askedAfter !== undefined && reads.map(({ id }) => id > askedAfter),
     };
     const facts = { ...judge, ...counts, faults: undefined, look: isStill, handedOver: goesBy };
