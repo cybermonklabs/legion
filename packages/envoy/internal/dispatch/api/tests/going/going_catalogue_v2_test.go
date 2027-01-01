@@ -204,7 +204,6 @@ func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) 
 
 func TestACallSendsOnlyTheArgumentsItsRouteReads(t *testing.T) {
 	t.Parallel()
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
 	catalogue := goingCatalogue(t)
 	for _, call := range []struct {
 		name      string
