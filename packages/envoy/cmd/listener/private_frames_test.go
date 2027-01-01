@@ -334,6 +334,13 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 			t.Errorf("a Legion daemon, %s, a record on its project's private subject: action %d (%q), want %d (%q)", name, got.action, got.reason, frameDrop, withheldPrivateProject)
 		}
 	}
+	asksLogin := protectedBy(t, dispatchComment(t, "INFRA", "a comment", infraEvent, ""), `["login:INFRA"]`)
+	for name, copied := range map[string]*privateProjects{"no list read": nil, "nothing private": public} {
+		got := copied.handOffVerdict(storedScope(payloadSession, infraEvent, asksLogin))
+		if got.action != frameDrop || got.reason != withheldPrivateProject {
+			t.Errorf("a Legion daemon, %s, an event that asks for a login: action %d (%q), want %d (%q)", name, got.action, got.reason, frameDrop, withheldPrivateProject)
+		}
+	}
 
 	private := func(copied *privateProjects, session string) func(string, []byte) frameVerdict {
 		return func(subject string, data []byte) frameVerdict {

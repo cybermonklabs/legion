@@ -326,9 +326,6 @@ outbox_role_copy_expiries link content
 outbox_role_undelivered_notes server content
 people none issues
 person_answers open content
-person_node_hours open content
-person_node_notes server content
-person_nodes open content
 podview_metric_cache server content
 podview_metric_refreshes none content
 post_body_history link content

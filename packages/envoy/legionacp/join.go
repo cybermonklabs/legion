@@ -136,7 +136,8 @@ const (
 
 // CodeSessionNotFound is of ACP's draft for joining a session. The draft gives CodeNotAuthorized the number
 // -32002, which is "resource not found" in ACP itself, so a client would read it as a session that is gone.
-// ACP and the agents that Legion runs use -32003 and -32004 for other things.
+// ACP and the agents that Legion runs use -32003 and -32004 for other things. CodeAdmissionClosed is the one
+// exception: it is -32003, so a client knows it by its reason.
 const (
 	CodeSessionNotFound = -32001
 	CodeNotAuthorized   = -32005
