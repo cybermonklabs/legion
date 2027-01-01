@@ -583,19 +583,15 @@ func lockInboxReadOwners(
 	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
 	lock func(context.Context, pgx.Tx, ...store.Owner) error,
 ) error {
-	documents := make([]store.Owner, 0, len(read.documents))
+	owners := make([]store.Owner, 0, len(read.documents)+len(read.issues))
 	for _, document := range read.documents {
-		documents = append(documents, store.ArtifactOwner(document))
+		owners = append(owners, store.ArtifactOwner(document))
 	}
-	if err := lock(ctx, tx, documents...); err != nil {
-		return fmt.Errorf("lock the marked threads' documents: %w", err)
-	}
-	issues := make([]store.Owner, 0, len(read.issues))
 	for _, issue := range read.issues {
-		issues = append(issues, store.IssueOwner(issue))
+		owners = append(owners, store.IssueOwner(issue))
 	}
-	if err := lock(ctx, tx, issues...); err != nil {
-		return fmt.Errorf("lock the marked threads' issues: %w", err)
+	if err := lock(ctx, tx, owners...); err != nil {
+		return fmt.Errorf("lock the marked threads' documents and issues: %w", err)
 	}
 	return nil
 }

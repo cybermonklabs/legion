@@ -569,14 +569,45 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 		issue := apitest.CreateInteractionIssue(t, handler, project, "Unread in "+project, "A spec")
 		apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Read me in "+project+"?")
 	}
+	requireMarkAllLocksInKeyOrder(t, handler, database, store.ProjectOwner(named), store.ProjectOwner(sorted))
+}
 
+// TestAMarkAllOverADocumentAndAnIssueTakesTheirLocksInLockKeyOrder holds the lock of an issue, whose key is below the one of a
+// document: while the press waits for it, the press holds no lock of the document.
+func TestAMarkAllOverADocumentAndAnIssueTakesTheirLocksInLockKeyOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	issue := apitest.CreateInteractionIssue(t, handler, "PA", "Unread on an issue", "A spec").Key
+	var document string
+	for number := 0; document == ""; number++ {
+		if number == 64 {
+			t.Fatalf("none of %d documents has a lock key above the one of %s", number, issue)
+		}
+		id := testserver.CreateProjectDocument(t, handler, "PA", fmt.Sprintf("Notes %d", number), "# Notes\n\nStep one.\n").ID
+		var above bool
+		if err := database.Pool.QueryRow(t.Context(), `select hashtext($1) > hashtext($2)`,
+			store.ArtifactOwner(id).LockKey(), store.IssueOwner(issue).LockKey()).Scan(&above); err != nil {
+			t.Fatalf("order the lock keys: %v", err)
+		}
+		if above {
+			document = id
+		}
+	}
+	apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+issue+"/comments", "Read me on the issue?")
+	apitest.SeedUnreadThread(t, handler, "/api/v1/artifacts/"+document+"/comments", "Read me on the document?")
+	requireMarkAllLocksInKeyOrder(t, handler, database, store.ArtifactOwner(document), store.IssueOwner(issue))
+}
+
+func requireMarkAllLocksInKeyOrder(t *testing.T, handler http.Handler, database *store.Store, higher, lower store.Owner) {
+	t.Helper()
+	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the other writer: %v", err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if err := store.LockOwner(ctx, holder, store.ProjectOwner(sorted)); err != nil {
-		t.Fatalf("hold %s's owner lock: %v", sorted, err)
+	if err := store.LockOwner(ctx, holder, lower); err != nil {
+		t.Fatalf("hold %s's owner lock: %v", lower.Key, err)
 	}
 	through := testserver.DatabaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -584,11 +615,11 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 		answered <- apitest.PatchMarksV2(t, handler, "alice", map[string]any{"set": map[string]any{"read_through": through}})
 	}()
 	if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, "the Mark all read", answered); answeredEarly {
-		t.Fatalf("the press answered %d %s while this test held %s's owner lock", early.Code, early.Body.String(), sorted)
+		t.Fatalf("the press answered %d %s while this test held %s's owner lock", early.Code, early.Body.String(), lower.Key)
 	}
-	if err := store.LockOwner(ctx, holder, store.ProjectOwner(named)); err != nil {
+	if err := store.LockOwner(ctx, holder, higher); err != nil {
 		t.Fatalf("the other writer could not take %s's owner lock behind %s's: %v; the press held %s's lock while "+
-			"it waited for %s's, against the lock-key order", named, sorted, err, named, sorted)
+			"it waited for %s's, against the lock-key order", higher.Key, lower.Key, err, higher.Key, lower.Key)
 	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the other writer: %v", err)
