@@ -654,6 +654,21 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 			t.Fatalf("the reload recorded stop by %q at revision %d, want %s at revision %d", got.StoppedBy, got.StopSeq, reconcileRunning, park.Seq)
 		}
 	})
+	t.Run("a session status still needs its event", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		useStandingStatusWorker(t, rig)
+		session := dispatch.Actor{Kind: "session", ID: "another-session"}
+		event := rig.client.moveBy(t, reconcileRunning, "status", session, func(issue *dispatch.IssueSummary) {
+			issue.Status = "needs_review"
+		})
+		left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		got := readIssue(t, rig.w.pool, reconcileRunning)
+		if got.LastDispatchSeq >= event.Seq || got.DispatchStatus != "in_progress" || left.issues[reconcileRunning] {
+			t.Fatalf("a session's open status moved the record to revision %d and status %q, retry owed=%t",
+				got.LastDispatchSeq, got.DispatchStatus, left.issues[reconcileRunning])
+		}
+	})
 	t.Run("a link still needs its event", func(t *testing.T) {
 		t.Parallel()
 		rig := newIssueReconcileRig(t)
