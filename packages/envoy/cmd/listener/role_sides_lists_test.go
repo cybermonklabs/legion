@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,8 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -211,8 +214,75 @@ func TestAClaimWhoseAnswerIsLostEndsTheKeptListOfRoles(t *testing.T) {
 	t.Parallel()
 	rig := newSidesRig(t, onListener(sidesSmall), onService())
 	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
-	if before := rig.listedRoles(t, token, sidesHolder); len(before) != 0 {
-		t.Fatalf("before the claim the list names %v, want no role", before)
+	both := slices.Sorted(slices.Values([]string{sidesRole, sidesSmall}))
+	requireStatus(t, rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesSmall}), http.StatusOK, "the claim of a role of the listener")
+	if before := rig.listedRoles(t, token, sidesHolder); !slices.Equal(before, []string{sidesSmall}) {
+		t.Fatalf("before the claim the list names %v, want %s", before, sidesSmall)
+	}
+	service := rig.deps.sides.service
+	hears := service.conn
+	loses := func() {
+		t.Helper()
+		deaf := &atomic.Bool{}
+		conn, err := natsgo.Connect(rig.url, natsgo.SetCustomDialer(deafDialer{deaf}), natsgo.NoReconnect())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Close)
+		calls := rig.watchCalls(t)
+		service.conn = func() *natsgo.Conn { return conn }
+		rig.atCall(2, func() { deaf.Store(true) })
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			answered <- rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole})
+		}()
+		for _, call := range []string{"the read before the claim", "the claim"} {
+			testwait.Receive(t, call, calls)
+		}
+		rig.harness.sessionClock.Advance(listenerSendRequestBudget)
+		requireLostClaim(t, testwait.Receive(t, "the claim to end with its caller's time", answered), "a claim whose answer is lost")
+		service.conn = hears
+		for _, key := range roleKeys {
+			rig.looksAgain(t, key)
+		}
+		testwait.Eventually(t, "the service to grant the claim whose answer is lost", func() bool { return rig.lease(t, sidesRole).Holder != nil })
+	}
+	loses()
+	if after := rig.listedRoles(t, token, sidesHolder); !slices.Equal(after, both) {
+		t.Errorf("after the claim that the service granted the list names %v, want %v", after, both)
+	}
+	if got := rig.stampedRoles(t, token, sidesHolder, "before-the-second"); !slices.Equal(got, both) {
+		t.Errorf("by the list that was read the stamp names %v, want %v", got, both)
+	}
+	loses()
+	if got := rig.stampedRoles(t, token, sidesHolder, "after-the-second"); !slices.Equal(got, []string{sidesSmall}) {
+		t.Errorf("after a claim with no clear answer the stamp names %v, want the listener's own role alone", got)
+	}
+}
+
+func (r *sidesRig) stampedRoles(t *testing.T, token, session, key string) []string {
+	t.Helper()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- r.publish(t, token, session, sidesSmall, key) }()
+	answer := testwait.Receive(t, "the send to a role of the listener to be answered", answered)
+	requireStatus(t, answer, http.StatusOK, "a send to a role of the listener")
+	var sent contracts.Envelope
+	if err := json.Unmarshal(answer.Body.Bytes(), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Sender == nil || sent.Sender.SessionID != session {
+		t.Fatalf("the message is stamped with %+v, want its sender %s", sent.Sender, session)
+	}
+	return sent.Sender.Roles
+}
+
+func TestTheStampOfASenderNamesItsRolesOfBothSidesAndWaitsForNoList(t *testing.T) {
+	t.Parallel()
+	rig := newSidesRig(t, onListener(sidesSmall), onService())
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	both := slices.Sorted(slices.Values([]string{sidesRole, sidesSmall}))
+	for _, role := range both {
+		requireStatus(t, rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": role}), http.StatusOK, "the claim of "+role)
 	}
 	deaf := &atomic.Bool{}
 	conn, err := natsgo.Connect(rig.url, natsgo.SetCustomDialer(deafDialer{deaf}), natsgo.NoReconnect())
@@ -220,19 +290,42 @@ func TestAClaimWhoseAnswerIsLostEndsTheKeptListOfRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
+	deaf.Store(true)
 	service := rig.deps.sides.service
 	hears := service.conn
 	service.conn = func() *natsgo.Conn { return conn }
-	rig.atCall(2, func() { deaf.Store(true) })
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole})
-	}()
-	testwait.Eventually(t, "the service to grant the claim whose answer is lost", func() bool { return rig.lease(t, sidesRole).Holder != nil })
-	rig.harness.sessionClock.Advance(listenerSendRequestBudget)
-	requireLostClaim(t, testwait.Receive(t, "the claim to end with its caller's time", answered), "a claim whose answer is lost")
+	later := func() {
+		rig.harness.sessionClock.Advance(roleListServes)
+		for _, key := range roleKeys {
+			rig.looksAgain(t, key)
+		}
+	}
+	asked := rig.watchCalls(t)
+	if got := rig.stampedRoles(t, token, sidesHolder, "no-list-yet"); !slices.Equal(got, []string{sidesSmall}) {
+		t.Errorf("before any list was read the stamp names %v, want the listener's own role alone", got)
+	}
+	testwait.Receive(t, "the read of the list beside that send", asked)
+	if got := rig.stampedRoles(t, token, sidesHolder, "no-list-yet-again"); !slices.Equal(got, []string{sidesSmall}) {
+		t.Errorf("while the service gives no list the stamp names %v, want the listener's own role alone", got)
+	}
+	rig.heardNothing(t, "the second send within ten seconds", asked)
 	service.conn = hears
-	if after := rig.listedRoles(t, token, sidesHolder); !slices.Equal(after, []string{sidesRole}) {
-		t.Errorf("after the claim that the service granted the list names %v, want %s", after, sidesRole)
+	later()
+	testwait.Eventually(t, "the read beside a send to bring the list", func() bool {
+		return slices.Equal(rig.stampedRoles(t, token, sidesHolder, id.New()), both)
+	})
+	requireStatus(t, rig.release(t, token, sidesHolder, "epoch-1", sidesRole), http.StatusOK, "the release of the service's role")
+	if got := rig.stampedRoles(t, token, sidesHolder, "just-released"); !slices.Equal(got, []string{sidesSmall}) {
+		t.Errorf("right after the release the stamp names %v, want the listener's own role alone", got)
+	}
+	rig.takes(t, token, sidesHolder, sidesRole)
+	if got := rig.stampedRoles(t, token, sidesHolder, "just-claimed"); !slices.Equal(got, both) {
+		t.Errorf("right after the claim the stamp names %v, want %v", got, both)
+	}
+	rig.deps.lists.forget()
+	service.conn = func() *natsgo.Conn { return conn }
+	later()
+	if got := rig.stampedRoles(t, token, sidesHolder, "an-old-list"); !slices.Equal(got, both) {
+		t.Errorf("by the last list that was read the stamp names %v, want %v", got, both)
 	}
 }

@@ -75,15 +75,18 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 		}
 		switch {
 		case err != nil:
+			d.lists.passed(name, "")
 			return serviceGrant{}, d.sides.unsure(claim.role, err)
 		case answer.Result == native.RoleClaimResultUnavailable:
 			later := d.sides.later(claim.role, answer.RetryAfterMs, "it took no claim now")
 			later.maybeDone = !claim.conditional
+			d.lists.passed(name, "")
 			return serviceGrant{}, later
 		case answer.Result == native.RoleClaimResultHeld:
 			if former == claim.session {
 				former = ""
 			}
+			d.lists.passed(name, claim.session)
 			return serviceGrant{epoch: answer.HolderEpoch, former: former}, nil
 		case answer.Reason == native.RoleClaimRefusalNotAllowed:
 			return serviceGrant{}, errRoleNotAllowed
@@ -132,7 +135,6 @@ func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r
 		return false
 	}
 	granted, err := d.claimAtService(ctx, caller, claim)
-	d.lists.forget()
 	var held *roleHeldAtService
 	switch {
 	case errors.As(err, &held):
@@ -230,6 +232,7 @@ func (d *listenerDeps) releaseAtService(ctx context.Context, caller roleCaller, 
 		ask.Mode = native.RoleReleaseModeHandBack
 	}
 	answer, err := d.sides.service.release(ctx, caller, ask)
+	d.lists.passed(name, "")
 	switch {
 	case err != nil:
 		return false, d.sides.unsure(role, err)
