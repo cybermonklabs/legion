@@ -6,6 +6,7 @@ import {
 import type { DispatchDelivery } from "../delivery";
 import { messageFor } from "../errors";
 import { dispatchAnswer } from "./dispatch-answer";
+import { type HostRecordsProofOperation, hostRecordsProof } from "./host-records-proof";
 import { digestOfWords, type HandledIdentity } from "./identity";
 import {
   createDeliveryCoordinator,
@@ -36,6 +37,8 @@ import type { RecordsOutage } from "./records-outage";
 import { createFollowWriter, type FollowWriter, type Removal } from "./removals";
 import { relayPosition, savedFollows } from "./saved-follows";
 import { answeredByListener } from "./session-mail-news";
+
+export { provenRecords } from "./host-records-proof";
 
 const ROW_WAIT_FIRST_MS = 25;
 const ROW_WAIT_MS = 1_000;
@@ -104,6 +107,11 @@ export interface RecordRuntime {
   untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<ConfirmedOutcome | ImportedOutcome>;
   takeBack(work: DeliveryWork<unknown>): boolean;
+  reach(
+    step: HostRecordsProofOperation,
+    identity: HandledIdentity,
+    row?: RowReference
+  ): Promise<void>;
   shown(identity: HandledIdentity): Promise<ConfirmedOutcome | undefined>;
   written(identity: HandledIdentity): Promise<ConfirmedOutcome>;
   took(identity: HandledIdentity): void;
@@ -203,12 +211,20 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const complete = (identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void> =>
     save("completion", { identity, confirmation: store.capability, outcome } as CompletionPayload);
 
+  const reach: RecordRuntime["reach"] = async (step, identity, row) => {
+    await settled(
+      async () =>
+        (await hostRecordsProof(step, { binding, identity, row })) ?? { kind: "found" as const }
+    );
+  };
+
   const shown = async (identity: HandledIdentity): Promise<ConfirmedOutcome | undefined> => {
     for (;;) {
       const row = await settled(() => store.findRow(binding, identity));
       if (row.kind !== "found") return undefined;
       const listed = await settled(() => journal.effectOf(row.value));
       if (listed.kind === "found") {
+        await reach("after-confirmRow", identity, row.value);
         return { kind: "conversation", shown: true, effect: listed.value };
       }
       await pause(STORE_RETRY_MS);
@@ -310,6 +326,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       return coordinator.deliver({ ...request, binding, signal: closing });
     },
     takeBack: (work) => coordinator.takeBack(work),
+    reach,
     shown,
     async saveEntry(customType, data) {
       let isWritten = false;
