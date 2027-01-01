@@ -228,9 +228,6 @@ func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg
 // consumer: on a connection to such a server CreateDefinitely sends nothing, and its error matches
 // ErrNoDefiniteAnswer.
 func CreateDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
-	if version := nc.ConnectedServerVersion(); !natsServerMinVersion(version, 2, 10, 0) {
-		return nil, fmt.Errorf("%w: %w, and the server is %q", errNoDefiniteAnswer, errCreateActionUnread, version)
-	}
 	return AskDefinitely(ctx, nc, msg)
 }
 
