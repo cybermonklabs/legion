@@ -177,7 +177,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 
-- Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
+- Controls: a page draws search, sort and filter controls, tables, panels, radio or check menus and radio groups with the shared components of `components/`, and chips with `Chip`, `ChipText` and `ChoiceChips` of `packages/design`.
 
 - The frame of a dialog that the design package draws: `features/shell/AppDialog.tsx`.
   The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.

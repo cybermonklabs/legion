@@ -54,6 +54,13 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 	})
 }
 
+// RefuseGuardedForTest refuses the waiting edits of room from each of items on, as a room whose check
+// refuses them does, and returns the items that it refused.
+func (p *PgVersioned) RefuseGuardedForTest(ctx context.Context, room string, items []crdt.ID, cause error) (won []crdt.ID, err error) {
+	stored, err := p.refuseDecided(ctx, room, refusalDecision{items: items, cause: cause})
+	return stored.won, err
+}
+
 // HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
 func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release func(), err error) {
 	if err := s.warmLiveDocument(ctx, room); err != nil {

@@ -99,7 +99,6 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 			}
 			edit.loaded = loaded
 			s.readPreloaded(edit)
-			edit.takeStoredReading()
 			return nil
 		},
 		Forget: func() {
@@ -199,6 +198,7 @@ func (s *Service) readPreloaded(edit *preloadedEdit) {
 	}
 	edit.read = read
 	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
+		rendered.Layout = rendered.Layout.WithReading(edit.loaded.reading.Of(rendered.Markdown))
 		edit.rendered = rendered
 	}
 }
@@ -258,12 +258,6 @@ func (m markedTree) blocksOf(fragment *crdt.YXmlFragment) map[crdt.SharedType]*p
 		blocks[block] = tree.Children[index]
 	}
 	return blocks
-}
-
-func (e *preloadedEdit) takeStoredReading() {
-	if e.rendered != nil {
-		e.rendered.Layout = e.rendered.Layout.WithReading(e.loaded.reading.Of(e.rendered.Markdown))
-	}
 }
 
 func (e *preloadedEdit) prepared() (markedTree, *pmdoc.RenderedDocument) {

@@ -60,7 +60,6 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
 		"itemBlockRowsQueries(comment)": conversations.ItemBlockRowsQueriesForTest[refs.ItemComment],
 		"asks.ThreadPageStatements":     asks.ThreadPageStatements[asks.StateAll],
-		"issueHeldQuery":                core.IssueHeldQueryForTest,
 		"asks.SnapshotTime":             asks.SnapshotTime,
 		"myRepliesCountQuery":           inbox.MyRepliesCountQueryForTest, "myRepliesPageQuery": inbox.MyRepliesPageQueryForTest,
 		"myAgentPageQuery": inbox.MyAgentPageQueryForTest(inbox.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
@@ -74,6 +73,8 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"pastWaitingOnStatement":                       core.PastWaitingOnStatementForTest,
 		"seenAskStatement":                             core.SeenAskStatementForTest,
 		"sightIssueStatement":                          core.SightIssueStatementForTest,
+		"sightIssueNowStatement":                       core.SightIssueNowStatementForTest,
+		"sightArtifactNowStatement":                    core.SightArtifactNowStatementForTest,
 	} {
 		add(name, sql)
 	}

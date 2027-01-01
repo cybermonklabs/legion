@@ -78,7 +78,6 @@ type testHooks struct {
 	compactionPauses map[compactionPauseKey]*livePause
 	taskProgress     *taskProgressWorker
 	answers          map[string]*answerLog
-	outageRenewalOff bool
 }
 
 type persistenceHold struct {
