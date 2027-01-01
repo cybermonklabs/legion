@@ -1964,11 +1964,12 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 // it prints that line, so a file with fewer such names than lines lost names on the way: the run says
 // UNKNOWN for that package's file, once, with that package's label, however many other names the file
 // holds, template names with the other package's prefix among them, and whatever the other package's
-// file holds. With every file full, the run reads every name cleanly. When each binary's file ends with
-// a line that testdb.RandomName does not draw, the run returns that parse error, also when the file
-// holds its template's name. When the file holds only clone names before that line, the run returns the
-// parse error and no UNKNOWN: runReplayPackage judges a names file only when it reads the whole file
-// cleanly, so it does not judge the missing template names.
+// file holds. With every file full and every line a drawn name, the run reads every name cleanly.
+// When each binary's file ends with a line that testdb.RandomName does not draw, the run returns
+// that parse error, also when the file holds its template's name. When the file holds only clone
+// names before that line, the run returns the parse error and no UNKNOWN: runReplayPackage judges a
+// names file only when it reads the whole file cleanly, so it does not judge the missing template
+// names.
 func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	t.Parallel()
 	unknown := func(drawn int, pkg, schema string) string {
