@@ -381,6 +381,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		TaskWorktrees: m.namespaced,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -741,6 +742,7 @@ type child struct {
 	endRun       context.CancelFunc
 	runOrdered   <-chan struct{}
 	forcedExit   *int
+	beside       *besidePrograms
 	waited       func() error
 	cmd          *exec.Cmd
 	process      *os.Process
@@ -858,7 +860,6 @@ type manager struct {
 	roleCommands       map[*roleCommandHold]bool
 	commandsEnded      map[uint64]bool
 	commandsLeft       atomic.Int64
-	declaredWaits      bool
 	paneState          string // Where the agent of a tmux pane keeps its files, as its last order says.
 	agentCalls         *agentCalls
 
@@ -880,7 +881,7 @@ func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire
 	m.agentCalls = &agentCalls{conn: conn, waits: map[string]chan shimwire.Frame{}}
 	m.volumeTrimSettings = ack.VolumeTrim
 	m.volumeTrimRuns = ack.VolumeTrim != nil && len(refusedTrimSettings(*ack.VolumeTrim)) == 0
-	m.agentRuns, m.declaredWaits = ack.AgentRuns, ack.DeclaredWaits
+	m.agentRuns = ack.AgentRuns
 	if !m.applied {
 		m.applied = true
 		close(m.acknowledged)
@@ -954,7 +955,7 @@ func (m *manager) state() error {
 	if m.told.unknown != "" {
 		m.logf("launcher: nobody knows how many reports of role %s wait on the disk: %s", m.role, m.told.unknown)
 	}
-	state.UnsentReports, state.UnsentReportsUnknown = m.told.unsent, m.told.unknown != ""
+	state.UnsentReports, state.UnansweredReports, state.UnsentReportsUnknown = m.told.unsent, m.told.unanswered, m.told.unknown != ""
 	if writer == nil {
 		return nil
 	}
@@ -971,6 +972,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	body, _ := json.Marshal(command)
 	refuse := func(cause error) shimwire.LauncherStartResult {
 		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
+		if ended, ok := commandEnded(cause); ok && shimwire.EnvValue(command.Env, workspace.TaskWorktreeNameVariable) != "" {
+			exitStatus := ended.Code
+			result.CheckoutUnavailable = exitStatus == shimwire.LauncherExitMissingCheckout
+		}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
 			if errors.Is(cause, kind) {
 				result.Session = kind

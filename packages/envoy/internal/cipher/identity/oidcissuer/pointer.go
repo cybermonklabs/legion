@@ -69,9 +69,9 @@ func unescape(raw string) (string, bool) {
 func (p Pointer) String() string { return p.text }
 
 // Resolve is the string the pointer names in claims, a verified token's claims as JSON decodes
-// them, and false where it names nothing, something other than a string, or a string no account
-// or instance is (claimValue). An object's member is named by its key, an array's element by its
-// decimal index.
+// them, and "" and false where it names nothing, something other than a string, or a string no
+// account or instance is (claimValue), so a caller that reads only the string reads none. An
+// object's member is named by its key, an array's element by its decimal index.
 func (p Pointer) Resolve(claims map[string]any) (string, bool) {
 	var value any = claims
 	for _, token := range p.tokens {
@@ -93,7 +93,10 @@ func (p Pointer) Resolve(claims map[string]any) (string, bool) {
 		}
 	}
 	text, ok := value.(string)
-	return text, ok && claimValue(text)
+	if !ok || !claimValue(text) {
+		return "", false
+	}
+	return text, true
 }
 
 // claimValue reports whether text is a value an account or an instance may be: non-empty, at most

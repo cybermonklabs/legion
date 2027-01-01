@@ -63,7 +63,7 @@ func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":1,"roles":["ACME.reviewer"]}`
 		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":1}`
 	)
-	service, listener := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}
+	service, listener := roleservice.Group{Side: roleservice.SideService, Number: 1}, roleservice.Group{Side: roleservice.SideListener, Number: 1}
 	inSmall := map[string]bool{"ACME.reviewer": true}
 	for name, c := range map[string]struct {
 		small, rest string

@@ -126,6 +126,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/person-signins/{id}/revoke":                   "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/access-losses":                                "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/person-subjects/revoke":                       "401 ACCOUNT_TOKEN_INVALID",
+		"PUT /v1/groups":                                        "401 ACCOUNT_TOKEN_INVALID",
 		"PUT /v1/nats-hold":                                     "403 not_operator",
 		"PUT /v1/nats-hold/cutover":                             "403 not_operator",
 		"PUT /v1/nats-hold/records":                             "403 not_operator",

@@ -81,7 +81,7 @@ type podSessionResponse struct {
 // POD_REGISTRAR_NOT_LISTED); the caller's own pod (403 POD_CALLER_IS_THE_POD); the thumbprint
 // (400 THUMBPRINT_INVALID, then 400 THUMBPRINT_REQUIRED for an OIDC workload's token); the
 // generation (400 GENERATION_INVALID); the policy's; and then the store's (409
-// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR).
+// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, then 409 GENERATION_SUPERSEDED).
 //
 // The body's token is verified at two audiences (podSessionToken): the broker's own, with the
 // verifier an enrolling pod's token is verified with (Deps.Enroll.Pod), which the serviceAuth
@@ -166,10 +166,19 @@ type podSessionResponse struct {
 // being its provider's (oauth.Provider.RegisterPodSession), and its evidence names the URL its
 // exact iss gave. Such a registration must name the thumbprint of the key the session proves, or
 // it is 400 THUMBPRINT_REQUIRED: the token names the workload and no session, so the key is the
-// one thing that tells two sessions of one instance apart. Its applied write also releases the
-// session's registrations for every other instance, and the tokens they were issued
-// (oauthstore.Store.RegisterPodSession), so the instance the session moved away from is refused
-// before the new one can trade.
+// one thing that tells two sessions of one instance apart.
+//
+// A registration moves its session when its account or the account the name's last registration
+// verified is an OIDC workload's: a move from one workload to another, and between a Kubernetes
+// pod and a workload both ways (oauthstore.Store.RegisterPodSession). Such a write takes the
+// name's binding first, so registrations and releases of one session take turns. While the
+// registrar's live registration of the session for another instance has a later generation, it
+// is 409 GENERATION_SUPERSEDED and writes nothing, so a late write of the instance the session
+// left does not move it back; it logs a line at Warn naming both generations. An applied move
+// releases the session's registrations for every other instance and ends every token those
+// registrations admitted, whoever released them, with the ended right that cuts their
+// connections, so the instance the session moved away from is refused before the new one can
+// trade.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
 	var body podSessionBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
@@ -226,6 +235,7 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	}
 	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
 	var held *oauthstore.PodSessionHeldError
+	var superseded *oauthstore.PodSessionSupersededError
 	switch {
 	case errors.Is(err, exchange.ErrNoPodBinding):
 		writeError(w, http.StatusBadRequest, "POD_NOT_BOUND", err.Error())
@@ -241,6 +251,12 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 			"account", claims.Subject, "pod", claims.PodUID, "session", body.Session)
 		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
 			fmt.Sprintf("the session name %s is bound to another registrar, %s, which registered it first and holds it for good", held.Session, held.Holder))
+	case errors.As(err, &superseded):
+		slog.Warn("broker: a pod's session registration was refused: the session's registration for another instance has a later generation",
+			"service", registrar.Service, "registrar", registrar.Subject, "account", claims.Subject, "pod", claims.PodUID,
+			"session", body.Session, "sent_generation", body.Generation, "later_generation", superseded.Later)
+		writeError(w, http.StatusConflict, "GENERATION_SUPERSEDED",
+			fmt.Sprintf("the session %s is registered for another instance at generation %d, later than this write's %d, so the session moved on from %s", superseded.Session, superseded.Later, superseded.Generation, superseded.Instance))
 	case err != nil:
 		writeInternal(w, "register the pod's session name", err)
 	default:
