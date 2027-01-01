@@ -2394,7 +2394,7 @@ func (e *QueryEmbedding) finish() {
 	<-e.done
 	e.record()
 	if e.reason != "" && (ended || e.search.Err() != nil) {
-		e.trace.noteUncollectedEmbedding(e.us, e.reason)
+		e.trace.noteUncollectedEmbedding(e.reason)
 	}
 }
 
