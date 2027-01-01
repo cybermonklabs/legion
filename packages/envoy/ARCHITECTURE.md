@@ -1773,6 +1773,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
   Once the body is gone, the reference stands for the message without its body, unless the session's record says that its follows also take the receipt, which then stands for both.
+  A follow of the receipt counts there only where it was made before the receipt was stored.
+  Only the session's record says since when it follows the receipt, so while the listener holds no record of the session, as where its known-session store is not open, the receipt does not stand: the session can then get both, and never neither.
   The webhook stores the receipt first, so no reference stands in the stream without it (`githubOptions.tellCIFollowers`).
   Other messages can come between the two, and a delivery that GitHub sends again can store its reference hours after its receipt, so the reference names the receipt's place in the notification stream (`receipt_sequence`).
   The server answers a receipt that it holds already with the place of the first one.

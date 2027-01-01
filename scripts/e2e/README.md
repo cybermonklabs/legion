@@ -26,4 +26,5 @@ Each caller's exit cleanup ignores INT and TERM, so a command of it that hung wo
 So every Docker, kubectl and `sudo` command that an exit cleanup runs, before or after the teardown, runs under `kind_sandbox_deadline`, directly or through `kind_sandbox_capture`, `kind_k_within` or `kind_k_capture`.
 No script runs a call of `lib/kind-sandbox.sh` or of `lib/kind-broker.sh` under a deadline in a command substitution, a pipeline or a `( … )` subshell:
 each reads `kind_sandbox_captured`, `kind_sandbox_image` and `kind_broker_registration_count` in its own shell after the call.
+The one call that runs outside the script's shell is the token loop of `lib/kind-broker.sh`, a background shell of its own that waits for each of its calls the same way.
 `kind_sandbox_capture` sets that one variable, `kind_sandbox_captured`, not one its caller names, so the source scan of `lib/start-settings.test.ts` still knows which names each call binds; the caller copies the output before its next capture.
