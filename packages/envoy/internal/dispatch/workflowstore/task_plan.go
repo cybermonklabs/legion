@@ -535,21 +535,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		delete(old, key)
 	}
-	_, err = tx.Exec(ctx, `
-		insert into workflow_task_slots as slot (issue_key, task_key, task_id, fixes_defect, merges)
-		select $1, t.key, t.slug, nullif(t.defect, '')::uuid, t.merges
-		from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) t(key, slug, defect, merges)
-		on conflict (issue_key, task_key) do update
-		set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect, merges = excluded.merges,
-		    cancelled = false,
-		    attempt = case when slot.cancelled then null else slot.attempt end,
-		    result_attempt = case when slot.cancelled then null else slot.result_attempt end,
-		    closed_at = case when slot.cancelled then null else slot.closed_at end,
-		    release_id = case when slot.cancelled then null else slot.release_id end
-		where slot.cancelled or slot.task_id <> excluded.task_id
-			or slot.fixes_defect is distinct from excluded.fixes_defect or slot.merges is distinct from excluded.merges
-	`, issue, keys, slugs, defects, merges)
-	if err != nil {
+	if err := upsertTaskPlanSlots(ctx, tx, issue, keys, slugs, defects, merges); err != nil {
 		return err
 	}
 	if len(old) > 0 {
@@ -578,6 +564,49 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 	}
 	return TaskReadinessChanged(ctx, tx, selected, changed)
+}
+
+// SyncLegacyProducerSlots adds missing merge duties when an older daemon's producer report is accepted.
+func (w *TaskWorkflow) SyncLegacyProducerSlots(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt) error {
+	launch := reportingTaskLaunch(attempt)
+	if launch == nil || !report.IsLegacyProducerLaunch(attempt.Definition.Role, launch.RoleType) {
+		return nil
+	}
+	task := w.Plan.TaskByKey(attempt.TaskKey)
+	if task == nil || !defaultMergeNeedsAttempt(*task) || w.TaskResultAttempt(w.Slot(attempt.TaskKey)) != attempt ||
+		!w.sourceSeparatelyMerges(*task) {
+		return nil
+	}
+	keys, slugs, defects, merges := []string{attempt.TaskKey}, []string{task.ID}, []string{task.FixesDefect}, []bool{true}
+	for _, duty := range w.generatedTasks() {
+		if duty.serves != attempt.TaskKey || w.Slot(duty.key()) != nil {
+			continue
+		}
+		key := duty.key()
+		keys, slugs, defects, merges = append(keys, key), append(slugs, key), append(defects, ""), append(merges, false)
+	}
+	if len(keys) == 1 {
+		return nil
+	}
+	return upsertTaskPlanSlots(ctx, tx, w.Issue, keys, slugs, defects, merges)
+}
+
+func upsertTaskPlanSlots(ctx context.Context, tx pgx.Tx, issue string, keys, slugs, defects []string, merges []bool) error {
+	_, err := tx.Exec(ctx, `
+		insert into workflow_task_slots as slot (issue_key, task_key, task_id, fixes_defect, merges)
+		select $1, t.key, t.slug, nullif(t.defect, '')::uuid, t.merges
+		from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) t(key, slug, defect, merges)
+		on conflict (issue_key, task_key) do update
+		set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect, merges = excluded.merges,
+		    cancelled = false,
+		    attempt = case when slot.cancelled then null else slot.attempt end,
+		    result_attempt = case when slot.cancelled then null else slot.result_attempt end,
+		    closed_at = case when slot.cancelled then null else slot.closed_at end,
+		    release_id = case when slot.cancelled then null else slot.release_id end
+		where slot.cancelled or slot.task_id <> excluded.task_id
+			or slot.fixes_defect is distinct from excluded.fixes_defect or slot.merges is distinct from excluded.merges
+	`, issue, keys, slugs, defects, merges)
+	return err
 }
 
 // A plan edit is not proof that a worker has stopped. An exact launch end (or

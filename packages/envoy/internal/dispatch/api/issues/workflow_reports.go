@@ -1040,6 +1040,11 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.Decision, taskReport.Serial, taskReport.Failed, taskReport.Tested); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
+		if taskReport.Decision == report.TaskPass && taskReport.attempt.RoleType == "" {
+			if err := taskReport.workflow.SyncLegacyProducerSlots(ctx, write.tx, taskReport.attempt); err != nil {
+				return nil, err
+			}
+		}
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
