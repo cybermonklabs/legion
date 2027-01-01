@@ -58,17 +58,22 @@ const isOfOwnStart = ({ ownStart }: ListRow, { debts }: ListCall): boolean =>
   ownStart !== undefined && debts.start === ownStart;
 
 /** @internal A list that only asks for the list that a heartbeat has named. */
-export const isQuestion = ({ changes, debts, notices }: ListCall): boolean =>
+export const isQuestion = ({ changes, debts, notices, replaces }: ListCall): boolean =>
   debts.start === undefined &&
   debts.rights === undefined &&
   changes.length === 0 &&
-  notices.size === 0;
+  notices.size === 0 &&
+  replaces === undefined;
+
+/** @internal A list that only names replaced sessions once more. The service has named its time, so it belongs to no row. */
+const isOfNames = ({ changes, notices, replaces, start }: ListCall): boolean =>
+  !start && changes.length === 0 && notices.size === 0 && replaces !== undefined;
 
 /** @internal The pause that holds this list back, if one does. A question follows on a heartbeat and on no answer. */
 export function rowPause(row: ListRow, call: ListCall): Pace | undefined {
   const { answered, gone, pace, rested } = row;
   if (answered === undefined || isQuestion(call) || isOwn(row, call)) return undefined;
-  if (isOfOwnStart(row, call)) return undefined;
+  if (isOfOwnStart(row, call) || isOfNames(call)) return undefined;
   const step = stepOf(row, call);
   return !gone.has(step) || (rested !== undefined && rested !== step) ? undefined : pace;
 }
@@ -80,7 +85,7 @@ export const withOwnStart = (row: ListRow, before: ListDebts, { start }: ListDeb
 /** @internal A list that no answer has asked for takes no step: the first one, a retry without an answer, and one with a new change.
  * What follows on the first answers to a new change may go at once again. */
 export function rowSent(row: ListRow, call: ListCall, now: number): ListRow {
-  if (isOfOwnStart(row, call)) return row;
+  if (isOfOwnStart(row, call) || isOfNames(call)) return row;
   const { answered, pace, owesRepeat = false, ...kept } = row;
   const rest = { ...kept, owesRepeat: owesRepeat && isSignIn(call) };
   const { rested, ...unrested } = rest;
@@ -114,6 +119,7 @@ export function rowAnswered(
   result: SessionListResult,
   { now, random }: { readonly now: number; readonly random: () => number }
 ): ListRow {
+  if (isOfNames(list)) return row;
   const isFirst = isSignIn(list);
   const { ownStart, ...rest } = row;
   if (isOfOwnStart(row, list) && result.status === "stored") return rest;

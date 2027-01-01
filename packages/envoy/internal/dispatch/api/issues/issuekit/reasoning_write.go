@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,9 +39,7 @@ type ReasoningWrite struct {
 }
 
 func LockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) {
-	var project string
-	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), `select project_key from issues where key = $1`, []any{key}, &project)
-	return project, err
+	return issues.LockedProjectOf(ctx, tx, key, store.IssueOwner(key))
 }
 
 // UnlockedDocuments are the ref_keys of the documents a write names and does not hold the owners of.

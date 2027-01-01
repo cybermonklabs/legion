@@ -92,9 +92,7 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 			reads.observed = make(map[report.ResultPullRequest]*delivery.PullRequestHead)
 		}
 		reads.observed[ref] = nil
-		var boundIssue, boundTask string
-		err := pool.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
-			ref.Repository, ref.Number).Scan(&boundIssue, &boundTask)
+		boundIssue, boundTask, err := workflowstore.TaskPullBinding(ctx, pool, ref.Repository, ref.Number)
 		if err == nil {
 			if err := reads.checkTaskPullBinding(ctx, pool, issue, task, boundIssue, boundTask); err != nil {
 				return reads, err
@@ -184,9 +182,7 @@ func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker,
 
 func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, task workflowstore.PlanTask, observed *delivery.PullRequestHead) ([]model.Event, error) {
 	repository := task.Repository
-	var boundIssue, boundTask string
-	err := tx.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
-		repository, task.PullRequest).Scan(&boundIssue, &boundTask)
+	boundIssue, boundTask, err := workflowstore.TaskPullBinding(ctx, tx, repository, task.PullRequest)
 	if err == nil {
 		return nil, reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask)
 	}
@@ -242,8 +238,7 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		repository, task.PullRequest, issue, task.TaskKey(), current.Author, current.Branch, current.RepositoryID, current.PullRequestID); err != nil {
 		return nil, err
 	}
-	if err := tx.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
-		repository, task.PullRequest).Scan(&boundIssue, &boundTask); err != nil {
+	if boundIssue, boundTask, err = workflowstore.TaskPullBinding(ctx, tx, repository, task.PullRequest); err != nil {
 		return nil, err
 	}
 	if err := reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask); err != nil {
