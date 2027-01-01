@@ -107,12 +107,14 @@ func (s *sender) send(ctx context.Context) (full bool, err error) {
 	if err != nil || len(losses) == 0 {
 		return false, err
 	}
-	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: losses}); err != nil {
+	batchSize := min(len(losses), cipherwire.MaxAccessLosses)
+	batch := losses[:batchSize:batchSize]
+	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: batch}); err != nil {
 		return false, err
 	}
-	s.oldest.Store(nil)
-	sent := make([]string, len(losses))
-	for i, loss := range losses {
+	s.setOldestWaiting(losses[batchSize:])
+	sent := make([]string, batchSize)
+	for i, loss := range batch {
 		sent[i] = loss.ID
 	}
 	deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
@@ -129,32 +131,42 @@ func (s *sender) send(ctx context.Context) (full bool, err error) {
 	for _, id := range sent {
 		delete(s.acknowledged, id)
 	}
-	return len(losses) == cipherwire.MaxAccessLosses, nil
+	return batchSize == cipherwire.MaxAccessLosses, nil
 }
 
 func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, err error) {
 	reading, end := s.clock.WithTimeout(ctx, statementTimeout)
 	defer end()
+	readLimit := cipherwire.MaxAccessLosses + len(s.acknowledged) + 1
 	rows, err := s.pool.Query(reading, `
 		select id::text, person, project, limited, recorded_at from access_losses order by recorded_at, id limit $1
-	`, cipherwire.MaxAccessLosses)
+	`, readLimit)
 	if err == nil {
 		losses, err = pgx.CollectRows(rows, pgx.RowToStructByPos[cipherwire.AccessLoss])
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the notes of lost access: %w", err)
 	}
-	var oldest *time.Time
+	if len(losses) < readLimit && len(s.acknowledged) > 0 {
+		remaining := make(map[string]struct{})
+		for _, loss := range losses {
+			if _, acknowledged := s.acknowledged[loss.ID]; acknowledged {
+				remaining[loss.ID] = struct{}{}
+			}
+		}
+		s.acknowledged = remaining
+	}
+	s.setOldestWaiting(losses)
+	return losses, nil
+}
+
+func (s *sender) setOldestWaiting(losses []cipherwire.AccessLoss) {
 	for _, loss := range losses {
 		if _, acknowledged := s.acknowledged[loss.ID]; !acknowledged {
 			recordedAt := loss.RecordedAt
-			oldest = &recordedAt
-			break
+			s.oldest.Store(&recordedAt)
+			return
 		}
 	}
-	s.oldest.Store(oldest)
-	if len(losses) == 0 {
-		s.acknowledged = nil
-	}
-	return losses, nil
+	s.oldest.Store(nil)
 }
