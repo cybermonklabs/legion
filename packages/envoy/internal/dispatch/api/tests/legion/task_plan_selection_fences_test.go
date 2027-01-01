@@ -632,6 +632,74 @@ func TestStoredRepositoryImplementationKeepsItsOwnCheckedDelivery(t *testing.T) 
 	}
 }
 
+func TestARepositoryAttesterKeepsItsCheckAcrossLaunchReplay(t *testing.T) {
+	t.Parallel()
+	const head = apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "build", "role": "implementer", "merges": false},
+		map[string]any{"id": "check", "role": "repo-builder", "type": "implementation", "attests": []string{"build"}})
+	build := f.Take(t, "build", f.Team)
+	writer := f.Worker(t, "session-build")
+	buildBinding := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), AgentKey: writer.Token, Session: writer.Token,
+		Repository: apitest.SettlementRepo, Revision: head, ReadinessRevision: f.LaunchRevision(t, build)}
+	apitest.WantStatus(t, "bind the implementation launch", f.Call(t, http.MethodPut,
+		"/runs/"+build+"/launches/1"+apitest.DurableReportBind, f.Daemon, buildBinding), http.StatusOK)
+	f.ReportFor(t, build, buildBinding.BindingID, writer, report.Facts{Summary: "Built the change", Commit: head, Body: "{}"})
+
+	check := f.Take(t, "check", f.Team)
+	worker := f.Worker(t, "session-check")
+	path := "/runs/" + check + "/launches/"
+	body := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), AgentKey: worker.Token,
+		Repository: apitest.SettlementRepo, Revision: head, ReadinessRevision: f.LaunchRevision(t, check)}
+	bind := func(number, roleType, message string) {
+		t.Helper()
+		body.RoleType = roleType
+		apitest.WantStatus(t, message, f.Call(t, http.MethodPut, path+number+apitest.DurableReportBind, f.Daemon, body), http.StatusOK)
+	}
+	requireLaunches := func(sessions ...string) {
+		t.Helper()
+		attempt := apitest.TaskAttemptIn(t, f.Workflow(t), check)
+		if len(attempt.Launches) != len(sessions) {
+			t.Fatalf("check launch history = %+v, want sessions %v", attempt.Launches, sessions)
+		}
+		for i, session := range sessions {
+			l := attempt.Launches[i]
+			if l.Number != int64(i+1) || l.Session != session || l.RoleType != "review" {
+				t.Fatalf("check launch %d = %+v, want session %q with review type", i+1, l, session)
+			}
+		}
+	}
+	bind("1", "implementation", "store the 51.0.0 launch reservation whose reply is lost")
+	bind("1", "review", "replay the same launch after upgrading")
+	requireLaunches("")
+
+	retire := f.RequestFor(t, http.MethodDelete, path+"1?result=checkout_mismatch", f.Daemon, nil)
+	retire.Header.Set("X-Dispatch-Task-Binding", body.BindingID)
+	apitest.WantStatus(t, "retire the first launch on the same attempt", f.Serve(retire), http.StatusOK)
+	body.BindingID = uuid.NewString()
+	body.Session = worker.Token
+	body.ReadinessRevision = f.LaunchRevision(t, check)
+	bind("2", "review", "start the next launch after upgrading")
+	bind("2", "implementation", "resume the same session after rolling back")
+	requireLaunches("", worker.Token)
+
+	pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+	request := f.ReportRequest(t, check, worker, report.Submission{Launch: 2, BindingID: body.BindingID, Facts: report.Facts{
+		Summary: "The implementation passes", Commit: head, Verdict: "pass", PullRequest: pull,
+	}}, uuid.NewString())
+	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the report that names an unrelated pull", f.Serve(request), http.StatusOK))
+	w, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := w.Attempt(check)
+	if checked.Report == nil || checked.Report.ID != receipt.ID || !slices.Contains(checked.Independent, w.Attempt(build).TaskKey) ||
+		w.TaskForAttempt(checked).ProducesWork() || w.MergeProducer(pull.Repository, pull.Number) != nil ||
+		slices.ContainsFunc(w.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Serves != nil && *slot.Serves == checked.TaskKey }) {
+		t.Fatalf("the pass must count for build without creating work or duties for check: %+v", checked)
+	}
+}
+
 func TestNativePlanSizeEditKeepsTheRunningAttempt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)

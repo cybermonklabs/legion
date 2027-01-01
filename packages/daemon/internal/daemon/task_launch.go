@@ -1095,7 +1095,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if readyProcess && replaceSession == "" && !restartReview {
 		binding.Session = c.Session
 		if attests || !claim.IsBuiltin(role) && d.RolePrompt == nil {
-			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
+			binding.RoleType = taskBindingRoleType(d, cmp.Or(reuseRoleType, c.SessionRun.RoleType))
 		}
 	}
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
@@ -1284,7 +1284,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
-		actual.RoleType = roleType
+		actual.RoleType = taskBindingRoleType(d, roleType)
 		current, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, actual)
 		if err != nil {
 			return err
@@ -1767,6 +1767,13 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), "", nil
 	}
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
+}
+
+func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
+	if len(task.Attests) != 0 && report.IsProducerTask(task.Role, roleType, nil) {
+		return "review"
+	}
+	return roleType
 }
 
 func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) (report.Binding, error) {

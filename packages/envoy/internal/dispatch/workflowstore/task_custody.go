@@ -1062,7 +1062,15 @@ func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attemp
 		return nil
 	}
 	if recorded != "" {
-		return ErrTaskStale
+		if len(attempt.Definition.Attests) == 0 {
+			return ErrTaskStale
+		}
+		if recorded == "review" && report.IsProducerTask("", roleType, nil) {
+			return nil
+		}
+		if attempt.Report != nil || roleType != "review" || !report.IsProducerTask("", recorded, nil) {
+			return ErrTaskStale
+		}
 	}
 	_, err := tx.Exec(ctx, `update workflow_task_attempts
 		set task = jsonb_set(task, '{launch_role_types}', coalesce(task->'launch_role_types', '{}'::jsonb)
