@@ -702,11 +702,8 @@ def holds(path, packages, modules, closure):
     package clause and imports of each: one it cannot parse makes go list fail, and the closure is unknown."""
     if path in closure.files:
         return True
-    above = path
-    while above:
-        if above in closure.reads:
-            return True
-        above = posixpath.dirname(above)
+    if path in closure.reads:
+        return True
     name = posixpath.basename(path)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
