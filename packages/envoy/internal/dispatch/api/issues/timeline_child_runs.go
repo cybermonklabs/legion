@@ -57,23 +57,37 @@ func timelineChildrenPastTheLimit(read map[string]firstStepRecords) []string {
 }
 
 // readTimelineNewestChildRuns reads, for each child of past, its newest timelineChildRunLimit
-// historical runs, whose attempts the database numbers over all of them, and keeps, of those and
-// the native runs that the first read gave the child, the newest timelineChildRunLimit.
-func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []string, first map[string]firstStepRecords) (map[string]firstStepRecords, error) {
+// historical runs, whose attempts the database numbers over all of them, and its visible native
+// runs, and keeps the newest timelineChildRunLimit of them.
+func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []string, plans map[string]workflowstore.IssuePlans, first map[string]firstStepRecords) (map[string]firstStepRecords, error) {
 	seen := core.SeenProjects(ctx, nil)
+	nativeReader := workflowstore.NewListedNativeStepRead(plans, seen)
+	counts, err := nativeReader.Counts(ctx, q, past)
+	if err != nil {
+		return nil, err
+	}
+	budgets := make(map[string]map[string]int, len(counts))
+	for key, held := range counts {
+		if held.Total != 0 {
+			budgets[key] = held.ByTask
+		}
+	}
+	native, err := nativeReader.Steps(ctx, q, budgets)
+	if err != nil {
+		return nil, err
+	}
 	newest := make(map[string]firstStepRecords, len(past))
 	for _, key := range past {
 		history, err := workflowstore.IssueNewestStepReads(ctx, q, key, timelineChildRunLimit, seen)
 		if err != nil {
 			return nil, err
 		}
-		held := first[key]
-		records := make([]model.StepRecord, 0, len(history)+len(held.native))
+		records := make([]model.StepRecord, 0, len(history)+len(native[key]))
 		for _, read := range history {
 			records = append(records, read.Record())
 		}
-		records = append(records, held.native...)
-		newest[key] = firstStepRecords{records: newestStepRecords(records, timelineChildRunLimit), runs: held.runs, native: held.native}
+		records = append(records, native[key]...)
+		newest[key] = firstStepRecords{records: newestStepRecords(records, timelineChildRunLimit), runs: first[key].runs}
 	}
 	return newest, nil
 }

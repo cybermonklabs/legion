@@ -702,7 +702,6 @@ func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []
 type firstStepRecords struct {
 	records []model.StepRecord
 	runs    int
-	native  []model.StepRecord
 }
 
 func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string, limit int, visibleProjects []string) (map[string]firstStepRecords, error) {
@@ -765,7 +764,7 @@ func firstStepRecordsOf(ctx context.Context, q store.Queryer, keys []string, pla
 				break
 			}
 		}
-		read[key] = firstStepRecords{records: records, runs: total, native: native[key]}
+		read[key] = firstStepRecords{records: records, runs: total}
 	}
 	return read, nil
 }

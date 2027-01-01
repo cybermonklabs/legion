@@ -67,7 +67,7 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"The runs of every child are read first in plan order, and then the newest of a child past %[3]d: where that second read "+
 	"fails or runs out of the budget, such a child keeps its first %[3]d in plan order and signs_incomplete is true. "+
 	"The estimate history, the children's spans and the children's runs share one read budget of %[5]s: "+
-	"signs_incomplete is true where the estimate history or the children's runs failed or ran out of it, with null runs and "+
+	"signs_incomplete is true where the estimate history or the first read of the children's runs failed or ran out of it, the latter with null runs and "+
 	"omitted_runs on every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
 	"Completion comes from Legion's recorded pass or completed planned steps with every "+
 	"associated pull request settled and at least one merged when any are associated. Hidden pull requests affect the "+
@@ -191,7 +191,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 		var newest map[string]firstStepRecords
 		if complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 			var err error
-			newest, err = readTimelineNewestChildRuns(ctx, q, past, runs)
+			newest, err = readTimelineNewestChildRuns(ctx, q, past, answer.childPlans, runs)
 			return err
 		}); err != nil || !complete {
 			return err
