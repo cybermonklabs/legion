@@ -110,11 +110,14 @@ export function useSearchFocusAcrossLayouts(
 ): void {
   const heldFocus = useRef(false);
   const layoutWas = useRef(phonePage);
-  if (layoutWas.current !== phonePage) {
-    layoutWas.current = phonePage;
-    heldFocus.current = search.current !== null && document.activeElement === search.current;
-  }
+  const searchWas = useRef<HTMLInputElement | null>(null);
+  const focused = document.activeElement;
   useLayoutEffect(() => {
+    if (layoutWas.current !== phonePage) {
+      layoutWas.current = phonePage;
+      heldFocus.current = searchWas.current !== null && focused === searchWas.current;
+    }
+    searchWas.current = search.current;
     if (!heldFocus.current) return;
     if (fallbackFocus !== undefined) {
       const stop = fallbackFocus();
