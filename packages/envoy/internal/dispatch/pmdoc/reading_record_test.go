@@ -20,7 +20,7 @@ func TestAReadingRecordIsTheReadingOfItsTextAlone(t *testing.T) {
 			continue
 		}
 		stored, held := read.Layout.ReadingRecord(read.Markdown)
-		if want := read.Layout.reading.Known() && len(doc.Children) > 1 && !footnoted(doc); held != want {
+		if want := read.Layout.reading.Known() && !definesALabelTwice(doc); held != want {
 			t.Errorf("%s: the layout has a reading to store: %t, want %t", corpus.name, held, want)
 		}
 		if !held {
@@ -47,13 +47,16 @@ func TestAReadingRecordIsTheReadingOfItsTextAlone(t *testing.T) {
 	}
 }
 
-func footnoted(doc *Node) bool {
-	found := false
+func definesALabelTwice(doc *Node) bool {
+	keys, twice := map[string]bool{}, false
 	Walk(doc, func(node *Node) bool {
-		found = node.Type == "footnote_reference" || node.Type == "footnote_definition"
-		return !found
+		if node.Type == "footnote_definition" {
+			key := FootnoteLabelKey(attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value())
+			twice, keys[key] = twice || keys[key], true
+		}
+		return !twice
 	})
-	return found
+	return twice
 }
 
 func TestAReadingRecordPastTheReadersLimitsSaysNothing(t *testing.T) {
