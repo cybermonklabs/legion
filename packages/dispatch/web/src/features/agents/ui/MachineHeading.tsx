@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { ChevronIcon } from "../../../components/DisclosureToggle";
 import { LabelPill } from "../../../components/Pill";
+import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
   disclosureButtonText,
@@ -34,14 +35,14 @@ export function MachineHeading({
   return (
     <div data-agent-fold={section} data-testid="agents-machine-heading">
       <div
-        className={`flex w-fit max-w-full flex-wrap items-center gap-x-3 text-sm font-medium ${textSecondaryOnCanvas}`}
+        className={`flex max-w-full flex-col text-sm font-medium md:w-fit md:flex-row md:gap-x-3 ${textSecondaryOnCanvas}`}
       >
         <Link
-          className={`inline-flex min-h-11 min-w-0 max-w-full items-center font-semibold ${linkText} ${linkHoverText}`}
+          className={`flex min-h-11 max-w-[calc(100%-2.75rem)] items-end self-start font-semibold md:max-w-80 md:items-center ${linkText} ${linkHoverText}`}
           id={nameId}
           to={buildMachinePath(machine.machine)}
         >
-          <span className="min-w-0 wrap-anywhere">{machine.machine}</span>
+          <TruncatedText title={machine.machine}>{machine.machine}</TruncatedText>
         </Link>
         <TextButton
           aria-expanded={expanded}
@@ -50,8 +51,8 @@ export function MachineHeading({
           tone="inherit"
           wrap
         >
-          <span className="flex min-h-11 items-center gap-1">
-            <span className="flex flex-wrap items-center gap-1" id={countsId}>
+          <span className="flex min-h-11 items-start gap-1 md:items-center">
+            <span className="flex min-h-6 flex-wrap items-center gap-1" id={countsId}>
               <span className={`tabular-nums ${textMutedOnCanvas}`}>
                 {sessionCountSentence(machine)}
                 {matching === undefined ? "" : ` · ${matching} matching`}
@@ -62,7 +63,9 @@ export function MachineHeading({
                 </LabelPill>
               )}
             </span>
-            <span className={disclosureButtonText}>
+            <span
+              className={`absolute end-0 bottom-full flex size-11 items-end justify-end pb-0.5 md:static md:size-auto md:p-0 ${disclosureButtonText}`}
+            >
               <ChevronIcon expanded={expanded} />
             </span>
           </span>

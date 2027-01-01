@@ -131,6 +131,7 @@ import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
 import {
+  AGENT_FOLD_SELECTOR,
   AGENT_LIST_ITEM_SELECTOR,
   AGENT_LIST_SELECTOR,
   AGENT_ROW_SELECTOR,
@@ -1788,7 +1789,9 @@ export function AgentsPage(): ReactNode {
   useLayoutEffect(() => {
     if (focusAsked === null) return;
     const node = listItemNode(listRef.current, focusAsked.key);
-    if (node !== null) placeInView(node, { block: "nearest" });
+    if (node !== null) {
+      placeInView(closestMatching(node, AGENT_FOLD_SELECTOR) ?? node, { block: "nearest" });
+    }
     node?.focus();
   }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.

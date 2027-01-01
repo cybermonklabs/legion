@@ -17,6 +17,7 @@ export const ISSUE_LIST_MARKS: ListMarks = {
   trigger: { [ISSUE_PICKER_ATTRIBUTE]: "" },
 };
 const AGENT_FOLD_ATTRIBUTE = "data-agent-fold";
+export const AGENT_FOLD_SELECTOR = `[${AGENT_FOLD_ATTRIBUTE}]`;
 export const AGENT_LIST_SELECTOR = "[data-agents-list]";
 export const AGENT_LIST_ITEM_SELECTOR = "[data-row-key]";
 
@@ -55,8 +56,7 @@ export function listItemKey(node: Element | null): string | undefined {
 export function listItemNode(list: HTMLElement | null, key: string): HTMLElement | null {
   const item = list?.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
   return (
-    item?.querySelector<HTMLElement>(`${AGENT_ROW_SELECTOR}, [${AGENT_FOLD_ATTRIBUTE}] button`) ??
-    null
+    item?.querySelector<HTMLElement>(`${AGENT_ROW_SELECTOR}, ${AGENT_FOLD_SELECTOR} button`) ?? null
   );
 }
 
