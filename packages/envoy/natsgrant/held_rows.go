@@ -10,24 +10,11 @@ import (
 )
 
 func operatorHeldRows() []string {
-<<<<<<< 616ba38d3b96766bd8a7cc5d02dbac222d4d765f
-	return []string{
-		bus.NotificationsHoldBarrier,
-		bus.MailboxHoldBarrier,
-		bus.RoleMailboxHoldBarrier,
-		native.AgentInputCutSubject,
-		bus.RoleLeaseAccountsMovedKey,
-=======
 	rows := append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, RoleMailBarriers()...)
 	for n := range topology.RoleMailStreams {
 		rows = append(rows, jsAPI+"STREAM.PURGE."+n.Name())
->>>>>>> 482b7d13d1daee8dc0b627815267e551cb4dc0b3
 	}
-	return append(rows,
-		native.AgentInputCutSubject,
-		jsAPI+"STREAM.MSG.GET."+bus.Stream,
-		bus.RoleLeaseAccountsMovedKey,
-	)
+	return append(rows, native.AgentInputCutSubject, bus.RoleLeaseAccountsMovedKey)
 }
 
 // RoleMailBarriers is the barrier of each stream of role mail, which the held operator alone publishes.
