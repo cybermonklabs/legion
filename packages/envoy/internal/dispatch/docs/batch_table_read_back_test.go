@@ -11,7 +11,7 @@ import (
 
 type comparedBatch struct {
 	name         string
-	backs, whole blockReadBacks
+	backs, whole *blockReadBacks
 	first, last  *pmdoc.Node
 	refused      int
 }
@@ -22,7 +22,7 @@ func compareBatch(name string, tables ...*pmdoc.Node) *comparedBatch {
 		Children: []*pmdoc.Node{{Type: "text", Text: "Before the tables."}},
 	}
 	doc := &pmdoc.Node{Type: "doc", Children: append([]*pmdoc.Node{intro}, tables...)}
-	return &comparedBatch{name: name, backs: blockReadBacks{}, whole: blockReadBacks{}, first: doc, last: doc}
+	return &comparedBatch{name: name, backs: newBlockReadBacks(), whole: newBlockReadBacks(), first: doc, last: doc}
 }
 
 func (b *comparedBatch) table(at int) *pmdoc.Node { return b.last.Children[1+at] }

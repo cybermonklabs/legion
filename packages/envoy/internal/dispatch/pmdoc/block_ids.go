@@ -66,6 +66,9 @@ func EnsureBlockIDs(tree *Node) bool {
 }
 
 func RepeatedBlockID(live, next, named *Node) error {
+	if len(blockIDCounts(named)) == 0 {
+		return nil
+	}
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)
 	var repeated error
