@@ -160,7 +160,9 @@ type executeBuildFixture struct {
 	req    Request
 }
 
-func newExecuteBuildFixture(t *testing.T, job, origin, commit, tree, reportedTree string) executeBuildFixture {
+// newExecuteBuildFixture serves a release whose engine seals tree and reports reportedTree, or the
+// sealed manifest when reportedTree is empty. Each edit rewrites the engine's script in turn.
+func newExecuteBuildFixture(t *testing.T, job, origin, commit, tree, reportedTree string, edits ...func(string) string) executeBuildFixture {
 	t.Helper()
 	bundlePath := filepath.Join(t.TempDir(), "source.bundle")
 	sourceFixtureGit(t, origin, "bundle", "create", bundlePath, "refs/heads/requested")
@@ -177,7 +179,11 @@ func newExecuteBuildFixture(t *testing.T, job, origin, commit, tree, reportedTre
 	if reportedTree != "" {
 		report = manifestNaming(reportedTree)
 	}
-	archive := writeReleaseFixtureWithRuntime(t, "", replacementEngine(engine.Hash, manifestNaming(tree), report))
+	runtime := replacementEngine(engine.Hash, manifestNaming(tree), report)
+	for _, edit := range edits {
+		runtime = edit(runtime)
+	}
+	archive := writeReleaseFixtureWithRuntime(t, "", runtime)
 	release := engineFixtureInputs(t, archive, fmt.Sprintf("%x", sha256.Sum256(archive)))
 	engine.Release = release.Release
 	buckets := codegraphbases.BucketPair{"us-west1": publicationWest, "us-central1": publicationCentral}
