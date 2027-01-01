@@ -99,8 +99,8 @@ func markWithRows(ctx context.Context, db batchSender, eventID int64, personWord
 	batch.Queue(`insert into event_recipients_written (event_id) values ($1)`, eventID)
 	for _, row := range rows {
 		batch.Queue(`
-			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
-			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+personWordsTypesSQL+`, $7, created_at, $6
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, first_try_unknown, follows_thread)
+			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+personWordsTypesSQL+`, $7, created_at, false, $6
 			from events where id = $1
 		`, eventID, row.Kind, row.Addressee, row.Reason, row.Place, row.FollowsThread, atCommit)
 	}
