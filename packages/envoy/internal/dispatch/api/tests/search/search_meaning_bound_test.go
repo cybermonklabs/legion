@@ -1049,7 +1049,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransactionOnTheOneKeywordList(
 	everySearchStatementRunsInsideItsBoundedTransaction(t, oneList)
 }
 
-func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists core.SearchKeywordListsForTest) {
+func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	const degradedQuery, anyWordQuery = "lighthouse keeper", "lighthouse zzzabsent"
 	embedder := apitest.RefusingQueryEmbedder{FakeEmbedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{anyWordQuery: apitest.QueryVector()}}, Refused: degradedQuery}
