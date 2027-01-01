@@ -368,7 +368,7 @@ func requireIssueTreeFootnoteRevision(t *testing.T, handler http.Handler, issue 
 	}
 }
 
-func TestIssueTreeRefusesDeferredFootnoteContextUntilTheDocumentIsIndexed(t *testing.T) {
+func TestIssueTreeReadsADeferredDocumentAtItsLastIndexedVersionAndRefusesOneWithNoIndex(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "TRFN", "Deferred footnote definitions",
@@ -386,6 +386,16 @@ func TestIssueTreeRefusesDeferredFootnoteContextUntilTheDocumentIsIndexed(t *tes
 		t.Fatalf("deferred upload left old block text %q, want the indexed footnote call", text)
 	}
 	path := "/api/v2/issues/" + issue.Key + "/tree"
+	if plain := apitest.TreesRequest(t, handler, path, false); bytes.Contains(plain.Body.Bytes(), []byte(`"text_tree"`)) {
+		t.Error("the read of a deferred document carries trees without the header")
+	}
+	requireIssueTreeFootnoteRevision(t, handler, issue.Key, true)
+	testserver.ReconcileBlockIndexPass(t, deps)
+	apitest.RequireIndexedAt(t, database, issue.PrimaryArtifactID, uploaded.Version.Number)
+	requireIssueTreeFootnoteRevision(t, handler, issue.Key, false)
+
+	apitest.SeedExec(t, database, "take the document out of the block index",
+		`delete from document_block_versions where artifact_id=$1::uuid`, issue.PrimaryArtifactID)
 	for _, trees := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.Header.Set("X-Dispatch-User", "alice")
@@ -394,15 +404,12 @@ func TestIssueTreeRefusesDeferredFootnoteContextUntilTheDocumentIsIndexed(t *tes
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		apitest.RequireRefusedNaming(t, fmt.Sprintf("deferred footnote context, trees=%v", trees), response,
+		apitest.RequireRefusedNaming(t, fmt.Sprintf("a document with no index, trees=%v", trees), response,
 			http.StatusConflict, "BLOCK_INDEX_OWED")
 		if got, want := response.Header().Get("Retry-After"), strconv.Itoa(core.BlockIndexOwedRetryAfter); got != want {
-			t.Errorf("deferred footnote context, trees=%v: Retry-After = %q, want %q", trees, got, want)
+			t.Errorf("a document with no index, trees=%v: Retry-After = %q, want %q", trees, got, want)
 		}
 	}
-	testserver.ReconcileBlockIndexPass(t, deps)
-	apitest.RequireIndexedAt(t, database, issue.PrimaryArtifactID, uploaded.Version.Number)
-	requireIssueTreeFootnoteRevision(t, handler, issue.Key, false)
 }
 
 func TestIssueTreeFootnotesUseTheIndexedDocumentRevision(t *testing.T) {
@@ -458,7 +465,14 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 	path := "/api/v2/issues/" + issue.Key + "/tree?" + url.Values{
 		"branch": {documentRef + "#" + holder},
 	}.Encode()
-	for _, trees := range []bool{false, true} {
+	for _, read := range []struct{ owed, trees bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		trees := read.trees
+		if read.owed {
+			apitest.SeedExec(t, database, "owe the index to a pass that wrote the container alone", `
+				with written as (update document_blocks set changed_version=2 where artifact_id=$1::uuid and block_id=$2)
+				update document_block_versions set version=null where artifact_id=$1::uuid`,
+				issue.PrimaryArtifactID, holder)
+		}
 		response := apitest.TreesRequest(t, handler, path, trees)
 		answer := apitest.DecodeBody[displaymodel.IssueTreeRead](t, response)
 		seen := false
@@ -467,8 +481,8 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 		for _, node := range answer.Nodes {
 			if node.ID == lens.ID {
 				if node.ChildCount != 51 || node.ChildrenCursor == nil {
-					t.Fatalf("trees=%v: quoted requirement's lens has count=%d cursor=%v, want 51 risks and continuation",
-						trees, node.ChildCount, node.ChildrenCursor)
+					t.Fatalf("%+v: quoted requirement's lens has count=%d cursor=%v, want 51 risks and continuation",
+						read, node.ChildCount, node.ChildrenCursor)
 				}
 				continuation = node.ChildrenCursor
 			}
@@ -480,10 +494,10 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 			}
 			seen = true
 			if node.ChildCount != 1 {
-				t.Errorf("trees=%v: quoted requirement has %d children, want its lens", trees, node.ChildCount)
+				t.Errorf("%+v: quoted requirement has %d children, want its lens", read, node.ChildCount)
 			}
 			if node.Text != whole {
-				t.Errorf("trees=%v: quoted requirement text = %q, want indexed text %q", trees, node.Text, whole)
+				t.Errorf("%+v: quoted requirement text = %q, want indexed text %q", read, node.Text, whole)
 			}
 			if trees {
 				apitest.RequireTreeOf(t, "the quoted requirement at its indexed placement", json.RawMessage(node.TextTree),
@@ -493,10 +507,10 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 			}
 		}
 		if !seen {
-			t.Errorf("trees=%v: tree omits the quoted requirement", trees)
+			t.Errorf("%+v: tree omits the quoted requirement", read)
 		}
 		if !slices.Equal(gotRisks, wantRisks[:50]) || continuation == nil {
-			t.Fatalf("trees=%v: container branch risks=%v cursor=%v, want first 50 risks and continuation", trees, gotRisks, continuation)
+			t.Fatalf("%+v: container branch risks=%v cursor=%v, want first 50 risks and continuation", read, gotRisks, continuation)
 		}
 		tailPath := "/api/v2/issues/" + issue.Key + "/tree?" + url.Values{
 			"branch": {lens.ID}, "cursor": {*continuation},
@@ -504,7 +518,7 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 		tail := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, tailPath, trees))
 		if len(tail.Nodes) != 1 || tail.Nodes[0].ID != wantRisks[50] || tail.Nodes[0].Kind != "risk" ||
 			tail.Nodes[0].Parent == nil || tail.Nodes[0].Parent.ID != lens.ID || tail.Cursor != nil || tail.Remaining != nil {
-			t.Fatalf("trees=%v: container descendant cursor returns %+v, want only the last risk", trees, tail)
+			t.Fatalf("%+v: container descendant cursor returns %+v, want only the last risk", read, tail)
 		}
 		if trees {
 			for field, words := range map[string]string{

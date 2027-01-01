@@ -220,7 +220,7 @@ func HoldBlockTextReads(t *testing.T, database *store.Store, documents []SeededD
 	}
 	writeSeededVersions(t, database, documents, SeededEdit, SeededEdit)
 	holdAnswers(t, database, "after a later edit", reads(SeededEdit), false)
-	shortenEveryPastText(t, database)
+	ShortenEveryPastText(t, database)
 	holdAnswers(t, database, "with its past texts shortened", reads(SeededEdit), false)
 	restored := storetest.Restore(t, database)
 	holdAnswers(t, restored, "from a restore", reads(SeededEdit), false)
@@ -322,7 +322,8 @@ func requireReadThroughItsKey(t testing.TB, keys *explaintest.IndexKeys, plan js
 	}
 }
 
-func shortenEveryPastText(t *testing.T, database *store.Store) {
+// ShortenEveryPastText leaves each text that a later row of its block follows in its version alone, where it stands there.
+func ShortenEveryPastText(t *testing.T, database *store.Store) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `with found as (
 			select b.artifact_id, b.block_id, b.version,
