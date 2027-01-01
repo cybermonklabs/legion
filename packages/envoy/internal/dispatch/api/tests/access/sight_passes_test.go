@@ -242,6 +242,7 @@ var sightEchoes = map[string]string{
 	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}":                                      sightRefusedKey,
 	"PUT /api/v1/issues/{key}/plans/{id}":                                                                               sightRefusedKey,
 	"PUT /api/v2/issues/{key}/plans/{id}":                                                                               sightRefusedKey,
+	"PUT /api/internal/issues/{key}/plan":                                                                               sightRefusedKey,
 	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": sightRefusedKey,
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": sightRefusedKey,
 	"PUT /api/v1/issues/{key}/role-holders":                                                                             sightRefusedKey,

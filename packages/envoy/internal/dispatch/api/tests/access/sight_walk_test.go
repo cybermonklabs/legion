@@ -74,7 +74,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label: numbers and heads of pull requests, no issue and no title",
-	"GET /api/internal/openapi":                                "the description of the server's internal calls, no project's row",
 	"GET /api/v2/openapi":                                      "the description of the server's routes, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 	"GET /api/v2/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
@@ -254,7 +253,8 @@ const sightWorkflowRow = "GET /api/v2/issues/{key}/workflow"
 
 func sightRunReportRow(route core.ApiRouteForTest) bool {
 	const run = "/api/v2/issues/{key}/runs/{run}"
-	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}"}, route.Pattern)
+	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}",
+		"/api/internal/issues/{key}/runs/{run}/reports/{receipt}"}, route.Pattern)
 }
 
 func holdSightWalkPart(t *testing.T) {
@@ -293,10 +293,6 @@ func holdSightWalkPart(t *testing.T) {
 	logRowSecurity(t, tour)
 	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := api.ServerMountedRoutesForTest(f.Rig.Served)
-	if len(routes) != mounted {
-		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
-	}
-	routes = slices.DeleteFunc(routes, core.ApiRouteForTest.AtSecondAddress)
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = sightRouteName(route)
@@ -306,10 +302,13 @@ func holdSightWalkPart(t *testing.T) {
 	w.mine = mine
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		name := apptest.RouteName(route)
-		return !route.AtSecondAddress() && (mine[name] || !slices.Contains(names, name)) &&
+		return (mine[name] || !slices.Contains(names, name)) &&
 			(route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||
 				sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true))
 	})
+	if len(routes) != mounted {
+		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
+	}
 	dealt := sightWalkDeal(names, routes)
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
 		t.Fatalf("the deal of the %d rows the server lists to the %d parts: %s", len(names), sightWalkParts, strings.Join(problems, "; "))
@@ -343,8 +342,8 @@ func holdSightWalkPart(t *testing.T) {
 			workflowRowsHere++
 		}
 	}
-	if runReportRows != 3 {
-		t.Errorf("the server lists %d run report GET rows, want the launch, standing report and exact receipt", runReportRows)
+	if runReportRows != 4 {
+		t.Errorf("the server lists %d run report GET rows, want the launch, standing report and exact receipt, and the internal read of a receipt", runReportRows)
 	}
 	if !slices.Contains(names, sightWorkflowRow) {
 		t.Errorf("the server lists no %s row, so no part reads HIDDEN's workflow", sightWorkflowRow)

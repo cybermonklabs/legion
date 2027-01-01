@@ -34,6 +34,7 @@ var callerDaemonMounts = []string{
 }
 
 var callerIssuePlanMounts = []string{
+	"PUT /api/internal/issues/{key}/plan",
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v2/issues/{key}/plans/{id}",
 }
@@ -73,9 +74,7 @@ func callerMounts(t *testing.T) []callerMount {
 		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 		mount.hook = !deployed[mount.Name()]
 		listed[mount.Name()] = true
-		if !route.AtSecondAddress() {
-			mounts = append(mounts, mount)
-		}
+		mounts = append(mounts, mount)
 	}
 	var beside []string
 	for _, mounted := range mux.Mounts {
