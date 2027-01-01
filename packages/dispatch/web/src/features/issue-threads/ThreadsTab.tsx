@@ -306,13 +306,15 @@ const ThreadsListRow = memo(function ThreadsListRow({
   const id = threadsRowId(row);
   const near = useCardNear(cards, id, first, undefined, () => {
     const drawn = drawnRow(list, id);
-    if (drawn instanceof HTMLElement) heights.set(id, drawn.getBoundingClientRect().height);
+    if (drawn instanceof HTMLElement && drawn.getClientRects().length > 0) {
+      heights.set(id, drawn.getBoundingClientRect().height);
+    }
   });
   const held = !near && !always;
   const heightOf = held ? use(HeldHeightOf) : undefined;
   useLayoutEffect(() => {
     const drawn = drawnRow(list, id);
-    if (drawn == null) return;
+    if (drawn == null || drawn.getClientRects().length === 0) return;
     const box = drawn.getBoundingClientRect();
     if (!held) heights.set(id, box.height);
     else if (onScreen(list, box)) cards.show(id);
@@ -585,7 +587,7 @@ function ThreadsOfIssue({
     if (listElement === null || typeof ResizeObserver !== "function") return;
     let width = listElement.clientWidth;
     const resized = new ResizeObserver(() => {
-      if (listElement.clientWidth === width) return;
+      if (listElement.getClientRects().length === 0 || listElement.clientWidth === width) return;
       width = listElement.clientWidth;
       heights.clear();
       for (const row of listElement.children) {
