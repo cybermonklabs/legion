@@ -46,12 +46,13 @@ func TestAKeptFirstLineIsItsReadersAsARunIsItsAskers(t *testing.T) {
 		return model.Actor{Kind: "user", ID: login, Act: &model.ActorAct{TokenID: id}, Credential: credential}
 	}
 	signedIn := model.Actor{Kind: "user", ID: "ana@example.com", Credential: PersonCredential}
+	const unmarked = "an agent that no mark names"
 	readers := map[string]model.Actor{
 		"ana at her sign-in":          signedIn,
 		"ana's first personal token":  token("ana@example.com", "11111111-1111-1111-1111-111111111111"),
 		"ana's second personal token": token("ana@example.com", "22222222-2222-2222-2222-222222222222"),
 		"bo at his sign-in":           {Kind: "user", ID: "bo@example.com", Credential: PersonCredential},
-		"an agent that no mark names": {Kind: "user", ID: "ana@example.com", Act: &model.ActorAct{}, Credential: &model.Credential{Scopes: model.Scopes}},
+		unmarked:                      {Kind: "user", ID: "ana@example.com", Act: &model.ActorAct{}, Credential: &model.Credential{Scopes: model.Scopes}},
 	}
 	runs := map[string]model.Actor{
 		"ana's run at her sign-in":     GoingBarCaller(signedIn, true, "run-1").Actor,
@@ -74,7 +75,7 @@ func TestAKeptFirstLineIsItsReadersAsARunIsItsAskers(t *testing.T) {
 		}
 		for other, asker := range readers {
 			got := kept.Held(asker, words, page, now.Add(time.Minute))
-			if want := other == reader && takes[reader] != ""; (got != nil) != want {
+			if want := other == reader && reader != unmarked; (got != nil) != want {
 				t.Errorf("a line read by %s holds %v for %s; want it held: %t", reader, got, other, want)
 			}
 		}
