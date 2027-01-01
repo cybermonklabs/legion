@@ -235,9 +235,15 @@ export function useRowWindow({
   });
   const latest = useRef(after);
   latest.current = after;
-  const committed = useRef<{ drawn: boolean; cursor: string | undefined; of: string | undefined }>({
+  const committed = useRef<{
+    drawn: boolean;
+    cursor: string | undefined;
+    key: string | undefined;
+    of: string | undefined;
+  }>({
     cursor: undefined,
     drawn: false,
+    key: undefined,
     of: undefined,
   });
   const send = useCallback(function send(event: PagingEvent, continues = false): void {
@@ -309,9 +315,9 @@ export function useRowWindow({
     if (after === undefined) return;
     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
     const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
-    const { cursor, of } = committed.current;
-    committed.current = { cursor: after.cursor, drawn, of: after.population };
-    observe(of !== undefined && (of !== after.population || cursor !== after.cursor));
+    const { cursor, key, of } = committed.current;
+    committed.current = { cursor: after.cursor, drawn, key: after.live.key, of: after.population };
+    observe(key === after.live.key && (of !== after.population || cursor !== after.cursor));
   });
 
   const first = items[0];
