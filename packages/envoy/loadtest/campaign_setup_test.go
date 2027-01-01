@@ -80,6 +80,13 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		{"an older main commit as the base", func(c *testCampaign) {
 			c.start[slices.Index(c.start, "-base-commit")+1] = testOlderMainCommit
 		}, testBaseCommit},
+		{"shapes whose servers take out the rows of files", func(c *testCampaign) {
+			table := testShapeTable()
+			delete(testTableShapeAt(table, 1)["dispatch_env"].(map[string]any), campaignFileSearchEnv)
+			testTableShapeAt(table, 3)["dispatch_env"].(map[string]any)[campaignFileSearchEnv] = "uploads"
+			testTableShapeAt(table, 5)["restarts"] = []any{"restart:" + campaignFileSearchEnv + "=off"}
+			c.start[slices.Index(c.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+		}, "the shape table's large-48, n4-48, ep-32-cache do not set DISPATCH_FILE_SEARCH to all"},
 		{"a table with no rule", func(c *testCampaign) { c.tools.unruled = []string{"example_unruled"} }, "example_unruled"},
 		{"no storage quota and no cap", func(c *testCampaign) { c.cluster.storage = 0 }, "-campaign-storage-cap"},
 		{"a cap with no source", func(c *testCampaign) { c.start = append(c.start, "-campaign-storage-cap", "2052Gi") }, "-campaign-storage-cap-source"},
@@ -644,7 +651,7 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 		if got := pairs(args, "--production-env"); !maps.Equal(got, tc.want) {
 			t.Errorf("%s's run starts its servers with production's settings %v, want %v", tc.shape, got, tc.want)
 		}
-		if got, want := pairs(args, "--dispatch-env"), map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": "on"}; !maps.Equal(got, want) {
+		if got, want := pairs(args, "--dispatch-env"), map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": "on", "DISPATCH_FILE_SEARCH": "all"}; !maps.Equal(got, want) {
 			t.Errorf("%s's run takes --dispatch-env %v, want its table entry's %v", tc.shape, got, want)
 		}
 		if len(restarts) == 0 {
@@ -660,8 +667,8 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := pairs(args, "--production-env"), map[string]string{"DISPATCH_VERSION_PASS": "off"}; !maps.Equal(got, want) {
-		t.Errorf("the base's control takes --production-env %v, want %v alone: its build runs the version pass too, and no other setting of the head's shape is its own", got, want)
+	if got, want := pairs(args, "--production-env"), map[string]string{"DISPATCH_VERSION_PASS": "off", "DISPATCH_FILE_SEARCH": "all"}; !maps.Equal(got, want) {
+		t.Errorf("the base's control takes --production-env %v, want %v alone: its build runs the version pass and holds the copy's rows of files too, and no other setting of the head's shape is its own", got, want)
 	}
 	if slices.Contains(args, "--dispatch-env") {
 		t.Errorf("the base's control takes settings of the head's build: %v", args)
