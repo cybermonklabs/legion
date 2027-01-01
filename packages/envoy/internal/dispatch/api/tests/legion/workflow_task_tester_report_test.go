@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -51,7 +52,7 @@ func TestAnExplicitPostMergeWorkersReportAndCheckPermitOneVerifiedClose(t *testi
 	}
 	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
 	serveVerificationCommit(f, merge, func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
 	})
 	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the explicit worker's result at its merge",
 		f.Call(t, http.MethodPost, "/results", worker, apitest.ResultBody("k1", "pass", merge, map[string]any{"role": ""})), http.StatusCreated)).Result

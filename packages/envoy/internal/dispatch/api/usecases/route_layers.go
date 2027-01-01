@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -48,7 +49,7 @@ func (s *Server) JudgeDelegatedWrite(ctx context.Context, q core.Queryer, caller
 		return requestkit.LayerJudgement{}, nil
 	}
 	switch route.Body.Kind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 	default:
 		return requestkit.LayerJudgement{}, nil
 	}
@@ -73,7 +74,7 @@ func (*Server) JudgeV2Body(_ context.Context, _ core.Queryer, _ core.RuleCaller,
 	}
 	step.Decoded = &core.V2Request{}
 	switch step.Route.Body.Kind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 		decoded, err := MustV2Decoder(*step.Route).decodeBody(step.Path, body)
 		if err != nil {
 			return requestkit.LayerJudgement{InputRefusal: err}, nil
@@ -95,7 +96,7 @@ func (s *Server) JudgeV2Authorities(ctx context.Context, q core.Queryer, caller 
 	if err != nil {
 		return requestkit.LayerJudgement{}, err
 	}
-	for _, name := range core.PatternWildcards(step.Route.Pattern) {
+	for _, name := range routing.PatternWildcards(step.Route.Pattern) {
 		request.SetPathValue(name, step.Path.PathValue(name))
 	}
 	_, err = s.authorityRefusal(ctx, q, caller.Actor, caller.Session, step.Route, request, step.Decoded)
@@ -103,7 +104,7 @@ func (s *Server) JudgeV2Authorities(ctx context.Context, q core.Queryer, caller 
 }
 
 func (*Server) JudgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
-	if step.Route.Body.Kind != core.BodyUploadForAPI {
+	if step.Route.Body.Kind != routing.BodyUpload {
 		return requestkit.LayerJudgement{}, nil
 	}
 	if step.File {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -350,11 +351,11 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		workflow.Github.Answer(http.MethodGet, comparePrefix+reason802PullHead+"..."+reportedCommit,
 			func(w http.ResponseWriter, _ *http.Request) {
 				compares.Add(1)
-				core.WriteJSON(w, http.StatusOK, map[string]string{"status": comparison})
+				routing.WriteJSON(w, http.StatusOK, map[string]string{"status": comparison})
 			})
 		workflow.Github.Answer(http.MethodGet, comparePrefix+"main..."+reason802Squash,
 			func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]string{"status": "behind"})
+				routing.WriteJSON(w, http.StatusOK, map[string]string{"status": "behind"})
 			})
 		rig := importReason802Rig(t, workflow, dir, "newest-delivered", false, func(loaded *reason802Import) {
 			anchorReason802Delivery(t, loaded)
@@ -427,13 +428,13 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		testserver.SetDefaultRepository(t, workflow.Handler, core.LegionProjectOfForTest(workflow.Issue.Key), reason802Repository)
 		repoPath := "/repos/" + reason802Repository
 		workflow.Github.Answer(http.MethodGet, repoPath+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": reason802Squash}})
+			routing.WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": reason802Squash}})
 		})
 		workflow.Github.Answer(http.MethodGet, repoPath+"/compare/main..."+reason802Squash, func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusOK, map[string]string{"status": "identical"})
+			routing.WriteJSON(w, http.StatusOK, map[string]string{"status": "identical"})
 		})
 		workflow.Github.Answer(http.MethodGet, repoPath+"/compare/"+reason802PullHead+"..."+reportedCommit, func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusOK, map[string]string{"status": "behind"})
+			routing.WriteJSON(w, http.StatusOK, map[string]string{"status": "behind"})
 		})
 		importWorkflow := importReason802RigWithoutMerge
 		if protected {

@@ -12,10 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -137,7 +138,7 @@ func (r *discoveryRig) startClaimDiscovery(t *testing.T, ctx context.Context, ca
 			http.Error(answer, err.Error(), http.StatusInternalServerError)
 		} else {
 			issues.AnswerCompatibilityCurrencyForTest(body.Checks, checkkit.NoCommitNamed)
-			core.WriteJSON(answer, http.StatusOK, body)
+			routing.WriteJSON(answer, http.StatusOK, body)
 		}
 		response <- answer
 	}()

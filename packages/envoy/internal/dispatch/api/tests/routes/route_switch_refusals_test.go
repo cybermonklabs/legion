@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -39,11 +40,11 @@ func TestAServiceAccountReachesTheCaseWhoseListNamesItAlone(t *testing.T) {
 		AccessAccounts:           []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
 	})
 	access, repositories := faultEntry(http.MethodGet, "/issues/{key}/made-up-access", nil), faultEntry(http.MethodGet, "/issues/{key}/made-up-repositories", nil)
-	access.Caller.Kind, repositories.Caller.Kind = core.CallerAccessAccountForAPI, core.CallerProjectRepositoryReaderForAPI
+	access.Caller.Kind, repositories.Caller.Kind = routing.CallerAccessAccount, routing.CallerProjectRepositoryReader
 	access.Handler, repositories.Handler = echoed, echoed
 	ofIssue := map[string]string{"key": "issue"}
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, access, repositories, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-accounts", Versions: core.OnlyV2ForAPI, Query: accountsQuery{}, Shape: access.Shape, By: core.CaseChoice{Value: "kind"},
+		Method: http.MethodGet, Pattern: "/made-up-accounts", Versions: routing.OnlyV2, Query: accountsQuery{}, Shape: access.Shape, By: core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{"access": {Entry: access, Path: ofIssue}, "repositories": {Entry: repositories, Path: ofIssue}},
 	})
 	for subject, own := range map[string]string{apitest.ServiceTokenSubject: "access", apitest.ProjectRepositoryReader: "repositories"} {
@@ -98,11 +99,11 @@ func TestARefusalBehindASwitchNamesTheAddressThatWasCalled(t *testing.T) {
 		changeCase(&list, name, func(held *core.Case) { held.Entry.Read = core.ReadNoHistory })
 	}
 	changeCase(&posts, "vote", func(held *core.Case) {
-		held.Entry.Scope, held.Entry.ProjectOf = core.ScopeDeploymentForAPI, core.ProjectPathNone
+		held.Entry.Scope, held.Entry.ProjectOf = routing.ScopeDeployment, routing.ProjectPathNone
 	})
 	files := testserver.ServedRow(t, rig.Served, http.MethodPost, "/agents/{session_id}/artifacts")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, list, posts, core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-files/{holder}", Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/made-up-files/{holder}", Versions: routing.OnlyV2,
 		Query: files.Query, Body: files.Body, Shape: files.Shape, NoSession: files.NoSession,
 		Cases: core.Cases{"agent": {Entry: files, Path: map[string]string{"session_id": "holder"}}},
 	})
@@ -138,7 +139,7 @@ func TestASwitchAnswersAtTheAddressOfAProgram(t *testing.T) {
 	}
 	registries := testserver.RegistriesWithRows(func(s *core.Server) core.RouteRow {
 		row := results(s)
-		row.Pattern, row.Versions, row.Internal = "/made-up-calls", core.OnlyInternal, core.InternalAddress{Programs: []core.Program{core.AnyProgram}}
+		row.Pattern, row.Versions, row.Internal = "/made-up-calls", routing.OnlyInternal, core.InternalAddress{Programs: []core.Program{core.AnyProgram}}
 		return row
 	}, func(s *core.Server) core.RouteRow {
 		row := results(s)

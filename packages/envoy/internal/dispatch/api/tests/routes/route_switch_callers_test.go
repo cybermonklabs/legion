@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type switchedQuery struct {
@@ -64,16 +65,16 @@ func switchedResultsRow(t *testing.T, served *api.ServerForTest) core.RouteRowFo
 
 func resultsRowOf(entry func(pattern string) core.RouteRowForTest) core.RouteRowForTest {
 	row := core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/results", Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/results", Versions: routing.OnlyV2,
 		Description: "Record one result of one check.",
-		Resource:    "results", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource:    "results", Kind: routing.KindCollection, Key: "{id}",
 		By: core.CaseChoice{Value: "kind"}, Cases: core.Cases{}, DryRun: core.Cases{},
 		Query: switchedQuery{},
-		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
+		Body: routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{
 			"check": reflect.TypeFor[switchedCheckResult](), "carry": reflect.TypeFor[switchedCarry](), "spec_check": reflect.TypeFor[switchedSpecResult](),
 		}},
 		Shape:       core.RouteShape{Status: http.StatusCreated, Response: model.SpecCheckResult{}},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 	for _, result := range switchedResults {
 		stated := core.Case{Entry: entry(result.entry), Path: map[string]string{"key": result.owner}}

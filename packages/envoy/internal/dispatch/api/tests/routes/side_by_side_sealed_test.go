@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -285,7 +286,7 @@ func TestTheRecorderKeepsAQuestionMapTagsCapturedAssociatedData(t *testing.T) {
 				return
 			}
 			w.Header().Set("ETag", tag)
-			core.WriteJSON(w, http.StatusOK, map[string]any{"questions": []any{}})
+			routing.WriteJSON(w, http.StatusOK, map[string]any{"questions": []any{}})
 		}
 	}, func(_ *testing.T, rec *sideBySideRecording, send func(string, string, io.Reader)) {
 		rec.tags = captured

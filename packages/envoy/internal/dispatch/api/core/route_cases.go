@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // Cases are the entries of one address, each under the name that the route's By answers.
@@ -249,11 +250,11 @@ func (route *ApiRoute) MountCases() {
 			held := cases[name]
 			entry := CaseEntry{Name: name, DryRun: len(route.Entries) >= len(route.Cases), Path: map[string]string{}, Takes: held.Takes}
 			entry.Route = ApiRoute{RouteRow: held.Entry, Version: ApiV2, Columns: true, Ref: RouteRef{Entry: true}, Called: RowAddress{Method: route.Method, Pattern: route.Pattern}}
-			entry.Route.Versions = OnlyV2
+			entry.Route.Versions = routing.OnlyV2
 			entry.Route.ProjectOf = ProjectPathOf(held.Entry.ProjectOf, held.Entry.Pattern)
 			entry.Route.Pattern = VersionPrefix(ApiV2) + held.Entry.Pattern
 			entry.Route.BodyLimit = held.Entry.BodyLimitForAPI()
-			for _, wildcard := range PatternWildcards(held.Entry.Pattern) {
+			for _, wildcard := range routing.PatternWildcards(held.Entry.Pattern) {
 				entry.Path[wildcard] = cmp.Or(held.Path[wildcard], wildcard)
 			}
 			if !stated && entry.Route.BodyLimit.Bytes > route.BodyLimit.Bytes {
@@ -269,7 +270,7 @@ func (route *ApiRoute) MountCases() {
 
 func (route *ApiRoute) switchReads() string {
 	switch route.Body.Kind {
-	case BodyNone, BodyUpload:
+	case routing.BodyNone, routing.BodyUpload:
 	default:
 		return ""
 	}
@@ -282,7 +283,7 @@ func (route *ApiRoute) switchReads() string {
 	for _, field := range slices.Compact(fields) {
 		switch {
 		case slices.Contains(route.By.Finds, field):
-		case PatternNames(route.Pattern, field):
+		case routing.PatternNames(route.Pattern, field):
 			reads = append(reads, field+"=path")
 		default:
 			reads = append(reads, field+"=query")
