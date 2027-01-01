@@ -7,7 +7,6 @@ import {
   test,
 } from "@playwright/test";
 
-import { CONTROL } from "../web/src/components/control-names";
 import {
   CONTROL_LABELS,
   PRESET_NAMES,
@@ -79,30 +78,32 @@ export function presetRow(page: Page): Locator {
   return page.getByTestId("issue-presets");
 }
 
-export function presetToolbar(page: Page): Locator {
-  return page.getByRole("toolbar", { exact: true, name: CONTROL_LABELS.presets });
+export function presetTabs(page: Page): Locator {
+  return presetRow(page).getByRole("tablist", { exact: true, name: CONTROL_LABELS.presets });
 }
 
-export function presetToggles(page: Page): Locator {
-  return presetRow(page).locator("button[aria-pressed]");
+export function presetTabList(page: Page): Locator {
+  return presetTabs(page).getByRole("tab");
 }
 
-export function presetToggle(page: Page, preset: Preset): Locator {
-  return presetRow(page).getByRole("button", { exact: true, name: PRESET_NAMES[preset] });
+export function presetTab(page: Page, preset: Preset): Locator {
+  return presetTabs(page).getByRole("tab", {
+    name: new RegExp(`^${PRESET_NAMES[preset]}( \\d+)?$`),
+  });
 }
 
-export function presetCount(page: Page, preset: Preset): Locator {
-  return presetRow(page).locator(`[data-signal-count="${preset}"]`);
+export async function presetCount(page: Page, preset: Preset): Promise<number | undefined> {
+  const name = (await presetTab(page, preset).getAttribute("aria-label")) ?? "";
+  const count = name.slice(PRESET_NAMES[preset].length).trim();
+  return count === "" ? undefined : Number(count);
 }
-
-export const PRESET_CHOOSER = `button[data-control="${CONTROL.displayMenu}"]`;
 
 export function presetChooser(page: Page): Locator {
-  return presetRow(page).locator(PRESET_CHOOSER);
+  return presetRow(page).getByRole("combobox", { exact: true, name: CONTROL_LABELS.presets });
 }
 
 export function presetMenu(page: Page): Locator {
-  return page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.presets });
+  return page.getByRole("listbox", { exact: true, name: CONTROL_LABELS.presets });
 }
 
 export function openMenu(page: Page): Locator {
@@ -110,9 +111,18 @@ export function openMenu(page: Page): Locator {
 }
 
 export function presetMenuItem(page: Page, preset: Preset): Locator {
-  return presetMenu(page).getByRole("radio", {
-    name: new RegExp(`^${PRESET_NAMES[preset]}( |$)`),
+  return presetMenu(page).getByRole("option", {
+    name: new RegExp(`^${PRESET_NAMES[preset]}( \\d+)?$`),
   });
+}
+
+export async function openPreset(page: Page, preset: Preset): Promise<void> {
+  if (await presetChooser(page).isVisible()) {
+    await presetChooser(page).click();
+    await presetMenuItem(page, preset).click();
+    return;
+  }
+  await presetTab(page, preset).click();
 }
 
 export function iconRail(page: Page): Locator {

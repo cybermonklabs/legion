@@ -6,20 +6,20 @@ import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder } from "../../../theme/shell-classes";
-import type { TreeViewsDrawn } from "../../conversation-tree/tree-here";
 import { type TreeCounts, treeCountsOf } from "../../conversation-tree/tree-counts";
+import type { TreeViewsDrawn } from "../../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../../conversation-tree/useConversationTree";
+import { useThreadsWaitingRead } from "../../issue-threads/waiting";
 import { parseIssuePath } from "../../refs/page-routes";
 import { PAGE_INSET } from "../contents-frame";
 import { standingDetailsControl } from "../DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "../focus-keeper";
-import { IssuePresets } from "../IssuePresets";
+import { IssuePresets, type PresetCounts } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useFollowing } from "./following";
 import { useIssueConversationPage } from "./tree-view";
@@ -64,11 +64,12 @@ const ViewRowCounts = memo(function ViewRowCounts({
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const { views } = useIssueConversationPage(issue);
-  const tree = useQuery({
+  const treeRead = useQuery({
     ...conversationTreeQuery(issue.key),
     enabled: views === "tree" || views === "both",
     select: treeCountsOf,
-  }).data;
+  });
+  const tree = treeRead.data;
   const written = useMemo(
     () =>
       readsHeld && viewer !== undefined && (namesHeld || filter === "")
@@ -77,17 +78,33 @@ const ViewRowCounts = memo(function ViewRowCounts({
     [filter, namesHeld, readsHeld, root, viewer]
   );
   const signals = useMemo(() => viewSignals(views, tree, written), [tree, views, written]);
-  const waiting = useWaitingCount(issue.key, issue.project);
-  return <ViewRowControls issue={issue} signals={signals} threads={threadsSignal(waiting)} />;
+  const threads = useThreadsWaitingRead(issue.key, true);
+  const counts = useMemo<PresetCounts>(
+    () => ({
+      artifacts: issue.artifact_count ?? issue.artifacts?.length,
+      decisions: signals?.decisions?.count,
+      plan: signals?.plan?.count,
+      spec: signals?.spec?.count,
+      threads,
+      verification: signals?.verification?.count,
+    }),
+    [issue.artifact_count, issue.artifacts?.length, signals, threads]
+  );
+  const counted =
+    views !== "wait" &&
+    written !== undefined &&
+    (views === "today" || tree !== undefined || treeRead.isError) &&
+    threads !== undefined;
+  return <ViewRowControls counted={counted} counts={counts} issue={issue} />;
 });
 
 function ViewRowControls({
+  counted,
+  counts,
   issue,
-  signals,
-  threads,
 }: Pick<SlotProps, "issue"> & {
-  readonly signals: Signals | undefined;
-  readonly threads: PresetSignal | undefined;
+  readonly counted: boolean;
+  readonly counts: PresetCounts;
 }): ReactNode {
   const { hash, pathname, search } = useLocation();
   const following = useFollowing();
@@ -108,17 +125,13 @@ function ViewRowControls({
     >
       <IssuePresets
         active={active}
+        counted={counted}
+        counts={counts}
         issueKey={issue.key}
-        signals={signals}
         takePress={takePress}
-        threads={threads}
       />
     </div>
   );
-}
-
-function threadsSignal(count: number | undefined): PresetSignal | undefined {
-  return count === undefined || count === 0 ? undefined : { count, unit: "new_replies" };
 }
 
 const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";

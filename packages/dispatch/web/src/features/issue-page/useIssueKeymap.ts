@@ -1,12 +1,11 @@
-import { useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
 import { useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
-import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
-import { issueAddress, presetPath } from "./issue-address";
+import { presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
 import { FAILED_READ_RETRY } from "./tree-focus";
 
@@ -61,88 +60,33 @@ function keepPartOnScreen(found: HTMLElement, takes: HTMLElement, left: number):
   });
 }
 
-function toggled(key: string, view: Preset, active: Preset): string {
-  return presetPath(key, view === active ? "conversation" : view);
-}
-
 export const CHORDS: readonly {
   keys: KeyBinding["keys"];
-  label: string;
-  path: (key: string, active: Preset) => string;
   part?: keyof typeof PARTS;
-  tab: IssueTab | "threads";
+  tab: Preset;
 }[] = [
-  {
-    keys: "t w",
-    label: `Turn ${PRESET_NAMES.dashboard} on or off`,
-    path: (key, active) => toggled(key, "dashboard", active),
-    tab: "dashboard",
-  },
-  {
-    keys: "t t",
-    label: `Turn ${PRESET_NAMES.threads} on or off`,
-    path: (key, active) => toggled(key, "threads", active),
-    tab: "threads",
-  },
-  {
-    keys: "t s",
-    label: `Turn the ${PRESET_NAMES.spec} filter on or off`,
-    part: "tree",
-    path: (key, active) => toggled(key, "spec", active),
-    tab: "spec",
-  },
-  {
-    keys: "t k",
-    label: `Turn the ${PRESET_NAMES.verification} filter on or off`,
-    part: "tree",
-    path: (key, active) => toggled(key, "verification", active),
-    tab: "verification",
-  },
-  {
-    keys: ["t p", "t e"],
-    label: `Turn the ${PRESET_NAMES.plan} filter on or off`,
-    part: "tree",
-    path: (key, active) => toggled(key, "plan", active),
-    tab: "plan",
-  },
-  {
-    keys: "t d",
-    label: `Turn the ${PRESET_NAMES.decisions} filter on or off`,
-    part: "tree",
-    path: (key, active) => toggled(key, "decisions", active),
-    tab: "decisions",
-  },
-  {
-    keys: "t a",
-    label: `Turn ${PRESET_NAMES.artifacts} on or off`,
-    path: (key, active) => toggled(key, "artifacts", active),
-    tab: "artifacts",
-  },
-  {
-    keys: "t c",
-    label: `${PRESET_NAMES.conversation}: turn every filter off`,
-    part: "tree",
-    path: (key) => presetPath(key, "conversation"),
-    tab: "conversation",
-  },
+  { keys: "t w", tab: "dashboard" },
+  { keys: "t c", part: "tree", tab: "conversation" },
+  { keys: "t s", part: "tree", tab: "spec" },
+  { keys: "t k", part: "tree", tab: "verification" },
+  { keys: "t d", part: "tree", tab: "decisions" },
+  { keys: ["t p", "t e"], part: "tree", tab: "plan" },
+  { keys: "t t", tab: "threads" },
+  { keys: "t a", tab: "artifacts" },
 ];
 
 export function useIssueKeymap(issueKey: string): void {
   const navigate = useNavigate();
   const watch = useDelayedFocus();
-  const { hash, pathname, search } = useLocation();
-  const route = parseIssuePath(pathname);
-  const active =
-    route === undefined ? "conversation" : issueAddress(route, search, hash, undefined).preset;
   useKeymapScope("issue");
   useSelectionBarKeys("issue");
   useKeymap(
     "issue",
-    CHORDS.map(({ keys, label, part, path, tab }) => ({
+    CHORDS.map(({ keys, part, tab }) => ({
       effect: "moves the reader" as const,
       id: `tab-${tab}`,
       keys,
-      label,
+      label: `${PRESET_NAMES[tab]} ${CONTROL_LABELS.tab}`,
       run: () => {
         const landing =
           part === undefined
@@ -154,7 +98,7 @@ export function useIssueKeymap(issueKey: string): void {
                     into.closest(PARTS[part]) !== null ||
                     into.matches(FAILED_READ_RETRY))
               );
-        navigate(path(issueKey, active));
+        navigate(presetPath(issueKey, tab));
         if (part !== undefined && landing !== undefined)
           requestAnimationFrame(() => reachPart(part, landing));
       },
