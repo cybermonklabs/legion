@@ -80,6 +80,22 @@ func TestAPersonsEditDoesNotKeepItsDocumentOpen(t *testing.T) {
 	}
 }
 
+func TestASaveThatOpensItsDocumentGivesItNoNewMinutes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	id := createDocuments(t, database, 1)[0]
+	service, idle := newIdleClockService(t, database)
+	appendAs(t, service, id, editingAgent)
+	requireClosed(t, service, id, "after the edit of a closed document")
+	idle.Advance(10 * time.Minute)
+	settleCurrentGeneration(t, service, id)
+	requireOpen(t, service, id, "after its save")
+	idle.Advance(19 * time.Minute)
+	requireOpen(t, service, id, "29 minutes after the edit")
+	idle.Advance(2 * time.Minute)
+	requireClosed(t, service, id, "31 minutes after the edit")
+}
+
 func TestADocumentThatFailsStaysOpenForTheRestOfItsTime(t *testing.T) {
 	t.Parallel()
 	for name, beforeItsPublish := range map[string]bool{
