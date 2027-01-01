@@ -81,7 +81,7 @@ func collectReranker(env settingValues, problems *settingProblems) core.SearchRe
 	if err != nil || timeout <= 0 || timeout >= searchkit.SearchStatementBound {
 		problems.invalid(rerankerTimeoutSetting, fmt.Errorf("DISPATCH_RERANK_TIMEOUT must be a positive Go duration below %s, the bound on a search statement, when DISPATCH_RERANKER is set", searchkit.SearchStatementBound))
 	}
-	everySearch, err := rerankEverySearch(every)
+	everySearch, err := settingOn(env, rerankEverySearchSetting)
 	problems.invalid(rerankEverySearchSetting, err)
 	if kind == "reverse" {
 		return core.SearchReranking{Client: testReranker(), Timeout: timeout, EverySearch: everySearch}
@@ -111,15 +111,4 @@ func collectReranker(env settingValues, problems *settingProblems) core.SearchRe
 		return cfg
 	}
 	return core.SearchReranking{Client: client, Timeout: timeout, EverySearch: everySearch}
-}
-
-func rerankEverySearch(value string) (bool, error) {
-	switch value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on or off)", rerankEverySearchSetting, value)
-	}
 }

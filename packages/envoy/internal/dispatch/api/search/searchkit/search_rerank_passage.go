@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const SearchRerankPassageCharacters = 1600
@@ -84,10 +86,10 @@ func rerankOpening(passages []string) string {
 		length += utf8.RuneCountInString(passages[n]) + 1
 		n++
 	}
-	return runePrefix(strings.Join(passages[:n], " "), SearchRerankCharacters)
+	return text.HeadRunes(strings.Join(passages[:n], " "), SearchRerankCharacters)
 }
 
-func rerankPassages(text string) []string {
+func rerankPassages(indexed string) []string {
 	var passages []string
 	var held, paragraph strings.Builder
 	heldCharacters := 0
@@ -102,7 +104,7 @@ func rerankPassages(text string) []string {
 		rest := paragraph.String()
 		paragraph.Reset()
 		for {
-			whole := runePrefix(rest, SearchRerankPassageCharacters)
+			whole := text.HeadRunes(rest, SearchRerankPassageCharacters)
 			if len(whole) == len(rest) {
 				break
 			}
@@ -128,7 +130,7 @@ func rerankPassages(text string) []string {
 		held.WriteString(rest)
 		heldCharacters += characters
 	}
-	for line := range strings.SplitSeq(text, "\n") {
+	for line := range strings.SplitSeq(indexed, "\n") {
 		blank := true
 		for word := range strings.FieldsSeq(line) {
 			blank = false
@@ -147,14 +149,4 @@ func rerankPassages(text string) []string {
 		return []string{""}
 	}
 	return passages
-}
-
-func runePrefix(text string, n int) string {
-	for i := range text {
-		if n == 0 {
-			return text[:i]
-		}
-		n--
-	}
-	return text
 }
