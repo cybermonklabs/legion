@@ -21,9 +21,7 @@ type Bench struct {
 	Runs    int
 	Restart func(context.Context) error
 
-	idle   map[string]bool
-	still  []Sent
-	others map[string]bool
+	idle map[string]bool
 }
 
 const (
@@ -31,28 +29,23 @@ const (
 	settledRuns  = 6
 	restarts     = 6
 	idleWindow   = 65 * time.Second
+	calmFor      = 200 * time.Millisecond
+	calmTries    = 10
 	keptInMemory = "the server answered from its memory after each restart"
 )
 
-// Listen watches what the server sends while nobody asks it for anything. It keeps the last transaction
-// with each statement whole and in its order, since a statement can read a setting that an earlier one of
-// its transaction made.
+// Listen watches what the server sends while nobody asks it for anything.
 func (b *Bench) Listen(ctx context.Context, window time.Duration) error {
 	return b.listen(func() error { return pause(ctx, window) })
 }
 
 func (b *Bench) listen(during func() error) error {
-	type turn struct{ line, turn int }
 	var err error
-	sent, last, kept := b.Tap.During(func() { err = during() }), map[string]turn{}, map[turn]bool{}
+	sent := b.Tap.During(func() { err = during() })
+	b.idle = map[string]bool{}
 	for _, one := range sent {
-		last[one.text] = turn{one.line, one.turn}
+		b.idle[one.text] = true
 	}
-	b.idle, b.others = map[string]bool{}, nil
-	for text, of := range last {
-		b.idle[text], kept[of] = true, true
-	}
-	b.still = slices.DeleteFunc(sent, func(one Sent) bool { return !kept[turn{one.line, one.turn}] })
 	return err
 }
 
@@ -179,68 +172,82 @@ func (n Node) mostRows(table string) (most float64) {
 	return most
 }
 
-// Takes makes as many requests as an item has runs and gives what one of them takes, by what PostgreSQL
-// counts for every statement of the database: a trigger that waits for the end of a transaction runs
-// statements that no server sent. What the server sends without a request, and what the program reads
-// these counts with, is no part of it.
-func (b *Bench) Takes(ctx context.Context, do func(context.Context) error) (Taken, error) {
-	if b.others == nil {
-		quiet, err := b.quiet(ctx)
-		if err != nil {
-			return Taken{}, err
-		}
-		if _, err := everyCount(ctx, b.DB); err != nil {
-			return Taken{}, err
-		}
-		own, err := column(ctx, b.DB, `select queryid::text from pg_stat_statements where query like '%pg_stat_statements%' and queryid is not null`)
-		if err != nil {
-			return Taken{}, Fail("the program's own statements", err)
-		}
-		b.others = map[string]bool{}
-		for id := range quiet {
-			b.others[id] = true
-		}
-		for _, id := range own {
-			b.others[id] = true
-		}
-	}
+// Takes makes as many requests as an item has runs and gives what one of them takes: the middle of the
+// runs for each statement of plans, which the server sends up to its answer, for the commits, and for
+// each statement that no server ever sent: a trigger that waits for the end of its transaction runs those.
+// So what the server does by itself, or only after an answer, is no part of it.
+func (b *Bench) Takes(ctx context.Context, plans map[string]Plan, do func(context.Context) error) (Taken, error) {
 	before, err := everyCount(ctx, b.DB)
 	if err != nil {
 		return Taken{}, err
 	}
 	var times []float64
+	var runs []map[string]Use
 	for range b.Runs {
 		began := time.Now()
 		if err := do(ctx); err != nil {
 			return Taken{}, err
 		}
 		times = append(times, milliseconds(time.Since(began)))
+		now, err := everyCount(ctx, b.DB)
+		if err != nil {
+			return Taken{}, err
+		}
+		runs, before = append(runs, gained(before, now)), now
 	}
-	after, err := everyCount(ctx, b.DB)
+	texts, err := textsOf(ctx, b.DB)
 	if err != nil {
 		return Taken{}, err
 	}
-	commits, err := column(ctx, b.DB, `select queryid::text from pg_stat_statements where toplevel and query ~* '^[[:space:]]*(commit|end)([[:space:];]|$)'`)
-	if err != nil {
-		return Taken{}, Fail("the commits that the database counts", err)
-	}
 	taken := Taken{Calls: map[string]float64{}, Alone: map[string]Cost{}, RequestMs: Median(times)}
-	for id, use := range gained(before, after) {
-		if b.others[id] {
+	for id, use := range middleUse(runs) {
+		text, commit := texts[id], commits.MatchString(texts[id])
+		if _, own := plans[id]; !own && !commit && (strings.Contains(text, "pg_stat_statements") || b.Tap.sends(text)) {
 			continue
 		}
-		taken.Calls[id], taken.Alone[id] = use.Calls/float64(b.Runs), Cost{use.pagesEach(), use.workEach()}
-		if slices.Contains(commits, id) {
+		taken.Calls[id], taken.Alone[id] = use.Calls, Cost{use.pagesEach(), use.workEach()}
+		if commit {
 			taken.Commits = append(taken.Commits, id)
 		}
 	}
 	return taken, nil
 }
 
+func middleUse(runs []map[string]Use) map[string]Use {
+	all := map[string]Use{}
+	for _, run := range runs {
+		maps.Copy(all, run)
+	}
+	for id := range all {
+		middle := func(part func(Use) float64) float64 {
+			values := make([]float64, 0, len(runs))
+			for _, run := range runs {
+				values = append(values, part(run[id]))
+			}
+			return Median(values)
+		}
+		all[id] = Use{
+			Calls: middle(func(u Use) float64 { return u.Calls }), ExecMs: middle(func(u Use) float64 { return u.ExecMs }),
+			ReadMs: middle(func(u Use) float64 { return u.ReadMs }), Pages: middle(func(u Use) float64 { return u.Pages }),
+		}
+		if all[id].Calls == 0 {
+			delete(all, id)
+		}
+	}
+	return all
+}
+
+func (t Taken) pages() (pages float64) {
+	for id, calls := range t.Calls {
+		pages += calls * t.Alone[id].Pages
+	}
+	return pages
+}
+
 // TakesRead is Takes for a list. What its first request sends counts, since a later one can be answered
 // from the server's memory, and a statement that only the first one sent counts with its plan.
 func (b *Bench) TakesRead(ctx context.Context, one Asked, seen Seen) (Taken, error) {
-	later, err := b.Takes(ctx, func(ctx context.Context) error { _, _, err := b.ask(ctx, one); return err })
+	later, err := b.Takes(ctx, seen.Plans, func(ctx context.Context) error { _, _, err := b.ask(ctx, one); return err })
 	if err != nil {
 		return Taken{}, Fail(one.List.Name, err)
 	}
@@ -265,30 +272,45 @@ func (s Seen) takes() Taken {
 	return taken
 }
 
-func (b *Bench) quiet(ctx context.Context) (map[string]Plan, error) {
-	quiet, err := b.Tap.Explain(ctx, b.still)
-	if err != nil {
-		return nil, Fail("the plans of what the server sends without a request", err)
+func (b *Bench) calm(ctx context.Context) error {
+	for range calmTries {
+		var err error
+		sent := b.own(b.Tap.During(func() { err = pause(ctx, calmFor) }))
+		if err != nil || len(sent) == 0 {
+			return err
+		}
 	}
-	return byID(quiet), nil
+	return nil
 }
 
 // SeeWrite makes the write with each of the calls and gives what the server sent for the last one,
-// with its plans.
+// with the plans of what it sent for most of them. Before each call it waits until the server has done
+// what the one before it left to do.
 func (b *Bench) SeeWrite(ctx context.Context, shop *Shop, write Write, calls []Call) (sent []Sent, explained []Explained, err error) {
+	seen := map[string]int{}
 	for _, call := range calls {
+		if err := b.calm(ctx); err != nil {
+			return nil, nil, Fail("waiting for the server before "+write.Name, err)
+		}
 		var answer Answer
 		sent = b.own(b.Tap.During(func() { answer, err = b.Client.Do(ctx, call) }))
 		if err != nil {
 			return nil, nil, Fail(write.Name, err)
 		}
 		shop.Made(call, answer)
+		texts := map[string]bool{}
+		for _, one := range sent {
+			texts[one.text] = true
+		}
+		for text := range texts {
+			seen[text]++
+		}
 	}
 	sent = naming(sent, write.Table)
 	if explained, err = b.Tap.Explain(ctx, sent); err != nil {
 		return nil, nil, Fail("the plans of "+write.Name, err)
 	}
-	return sent, explained, nil
+	return sent, slices.DeleteFunc(explained, func(one Explained) bool { return 2*seen[one.text] <= len(calls) }), nil
 }
 
 func naming(sent []Sent, table string) []Sent {
@@ -431,10 +453,8 @@ func Counted(ctx context.Context, db *pgx.Conn, ids []int64) (map[string]Use, er
 	return out, nil
 }
 
-// Writes measures each write for one issue. Each is timed as a request, up to its answer, which
-// comes after its commit. Its pages come from what PostgreSQL counts for every statement of the
-// database, since explain leaves out what a trigger reads at the end of a transaction. What the server
-// sends without a request does not count, and the median leaves a burst out.
+// Writes measures each write for one issue, as Takes does. Each is timed as a request, up to its answer,
+// which comes after its commit.
 func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, item string, largest bool) ([]Item, error) {
 	type ready struct {
 		write Write
@@ -453,61 +473,27 @@ func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, item str
 		}
 		all = append(all, ready{write, calls[warmRuns+1:], byID(explained)})
 	}
-	idle, err := b.quiet(ctx)
-	if err != nil {
-		return nil, err
-	}
-	before, err := b.counted(ctx)
-	if err != nil {
-		return nil, err
-	}
 	var items []Item
 	for _, one := range all {
-		var times, pages []float64
-		for _, call := range one.calls {
-			answer, err := b.Client.Do(ctx, call)
-			if err != nil {
-				return nil, Fail(one.write.Name, err)
-			}
-			shop.Made(call, answer)
-			now, err := b.counted(ctx)
-			if err != nil {
-				return nil, err
-			}
-			times, pages, before = append(times, milliseconds(answer.Took)), append(pages, pagesSince(before, now, idle)), now
+		taken, err := b.takesWrite(ctx, shop, one.calls, one.plans)
+		if err != nil {
+			return nil, Fail(one.write.Name, err)
 		}
-		median := Median(times)
 		items = append(items, Item{
-			Subject: string(one.write.Name), Item: item, Largest: largest, Write: true, Runs: len(times), Limit: writeLimits.P95, Median: median, Request: median,
-			Pages: Median(pages), Plans: one.plans,
+			Subject: string(one.write.Name), Item: item, Largest: largest, Write: true, Runs: len(one.calls), Limit: writeLimits.P95,
+			Median: taken.RequestMs, Request: taken.RequestMs, Pages: taken.pages(), Plans: one.plans,
 		})
 	}
 	return items, nil
 }
 
-func (b *Bench) counted(ctx context.Context) (map[string]Use, error) {
-	rows, err := b.DB.Query(ctx, `select queryid::text, sum(calls)::float8, sum(shared_blks_hit + shared_blks_read)::float8
-		from pg_stat_statements(false) where toplevel and queryid is not null and dbid = (select oid from pg_database where datname = current_database()) group by 1`)
-	if err != nil {
-		return nil, Fail("pg_stat_statements", err)
-	}
-	all := map[string]Use{}
-	var id string
-	var use Use
-	if _, err := pgx.ForEachRow(rows, []any{&id, &use.Calls, &use.Pages}, func() error {
-		all[id] = use
-		return nil
-	}); err != nil {
-		return nil, Fail("pg_stat_statements", err)
-	}
-	return all, nil
-}
-
-func pagesSince(before, now map[string]Use, idle map[string]Plan) (pages float64) {
-	for id, use := range gained(before, now) {
-		if _, without := idle[id]; !without {
-			pages += use.Pages
+func (b *Bench) takesWrite(ctx context.Context, shop *Shop, calls []Call, plans map[string]Plan) (Taken, error) {
+	return b.Takes(ctx, plans, func(ctx context.Context) error {
+		answer, err := b.Client.Do(ctx, calls[0])
+		if err == nil {
+			shop.Made(calls[0], answer)
+			calls = calls[1:]
 		}
-	}
-	return pages
+		return err
+	})
 }

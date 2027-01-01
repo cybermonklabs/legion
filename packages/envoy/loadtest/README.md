@@ -991,8 +991,11 @@ Where such a place has under nine tenths of the comments and questions of the la
 
 While a later build migrates, somebody writes beside it, and the result names the longest wait beside each migration.
 
-The pages of a write are those that `pg_stat_statements` counted for every statement from the request to its answer, since `explain` leaves out what a trigger reads at the end of a transaction.
-What the server sends without a request does not count, and the median of the calls leaves a burst out.
+The pages of a write are those that `pg_stat_statements` counted for three kinds of statements: those that the server sent up to its answer, the commits, and those that no server ever sent.
+A trigger that waits for the end of its transaction runs the last kind, and `explain` leaves them out.
+Each statement counts with the median of its runs.
+What the server does by itself, or only after its answer, does not count: it meets whichever request comes next, and would make a write look dearer that is not.
+The time of the database's processors holds all of it.
 
 Before anybody measures or reads, each build gives each old question, comment and message the index of its blocks.
 The program waits for that, and stops once the rows that wait have not fallen for ten minutes, or after four hours.

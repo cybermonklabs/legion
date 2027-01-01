@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -27,7 +27,9 @@ type keeper struct {
 	starts int
 	stale  int
 	posts  int
-	bursts int
+	bursts []int
+	after  time.Duration
+	left   sync.WaitGroup
 }
 
 func (k *keeper) start(ctx context.Context) error {
@@ -76,6 +78,11 @@ func (k *keeper) tick(ctx context.Context) error {
 	return err
 }
 
+func (k *keeper) burst(ctx context.Context) error {
+	_, err := k.conn.Exec(ctx, `select count(filler) from notes`)
+	return err
+}
+
 func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(err error) {
 		if err != nil {
@@ -89,11 +96,19 @@ func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if r.Method == http.MethodPost {
-		if k.posts++; k.posts == k.bursts {
-			if _, err := k.conn.Exec(r.Context(), `select count(filler) from notes`); err != nil {
+		if k.posts++; slices.Contains(k.bursts, k.posts) {
+			if err := k.burst(r.Context()); err != nil {
 				fail(err)
 				return
 			}
+		}
+		if k.after > 0 {
+			k.left.Go(func() {
+				time.Sleep(k.after)
+				k.mu.Lock()
+				defer k.mu.Unlock()
+				_ = k.burst(context.WithoutCancel(r.Context()))
+			})
 		}
 		_, err := k.conn.Exec(r.Context(), `insert into `+strings.TrimPrefix(r.URL.Path, "/")+` values (1)`)
 		fail(err)
@@ -195,12 +210,39 @@ func TestAListIsMeasuredByWhatItsFirstRequestReads(t *testing.T) {
 	}
 }
 
-func TestTheRequestsPagesAreThoseOfAllItsStatements(t *testing.T) {
+func TestEachStatementCountsWithTheMiddleOfItsRuns(t *testing.T) {
 	t.Parallel()
-	before := map[string]onesource.Use{"1": {Calls: 4, Pages: 10}, "2": {Calls: 1, Pages: 5}, "not asked": {Calls: 9, Pages: 90}, "a look": {Calls: 1, Pages: 1}}
-	now := map[string]onesource.Use{"1": {Calls: 5, Pages: 30}, "2": {Calls: 3, Pages: 12}, "new": {Calls: 1, Pages: 3}, "not asked": {Calls: 9, Pages: 90}, "a look": {Calls: 2, Pages: 999}}
-	if pages := onesource.PagesSince(before, now, map[string]onesource.Plan{"a look": {}}); pages != 30 {
-		t.Errorf("the request read %v pages; want 20 and 7 and 3", pages)
+	got := onesource.MiddleUse([]map[string]onesource.Use{
+		{"its own": {Calls: 2, ExecMs: 4, ReadMs: 1, Pages: 20}, "once": {Calls: 1, Pages: 9999}},
+		{"its own": {Calls: 2, ExecMs: 6, ReadMs: 3, Pages: 9999}, "twice": {Calls: 1, Pages: 7}},
+		{"its own": {Calls: 9, ExecMs: 99, ReadMs: 2, Pages: 22}, "twice": {Calls: 3, Pages: 8}},
+	})
+	want := map[string]onesource.Use{"its own": {Calls: 2, ExecMs: 6, ReadMs: 2, Pages: 22}, "twice": {Calls: 1, Pages: 7}}
+	if !maps.Equal(got, want) {
+		t.Errorf("the middle of the runs is %+v; want %+v", got, want)
+	}
+}
+
+func TestAStatementIsKnownByTheTextInWhichTheDatabaseCountsIt(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		sent, counted string
+		same          bool
+	}{
+		{`select id from notes where holder = $1`, `select id from notes where holder = $1`, true},
+		{"  -- a note\n/* and one more */ select 5, 'five' from notes ;\n", `select $1, $2 from notes`, true},
+		{`select id from notes where id in (1, 2, 3) limit 4`, `select id from notes where id in ($1 /*, ... */) limit $2`, true},
+		{`update t1 set at = now() - interval '1 hour', on_it = true where n = -2.5`, `update t1 set at = now() - interval $1, on_it = $2 where n = -$3`, true},
+		{`commit`, `commit`, true},
+		{`select id from notes where holder = $1 limit 1`, `select id from notes where holder = $1`, false},
+		{`select id from notes where holder = 'a' order by id`, `select id from notes where holder = $1`, false},
+		{`with n as (select 1) select id from notes`, `select id from notes`, false},
+		{`select id from notes where id = 1 and holder = 'a'`, `select id from notes where id = $1 and n = $2 and holder = $3`, false},
+		{`select count(filler) from notes`, `SELECT count(filler) from notes`, false},
+	} {
+		if same := onesource.SaysTheSame(c.sent, c.counted); same != c.same {
+			t.Errorf("%q counted as %q: %v; want %v", c.sent, c.counted, same, c.same)
+		}
 	}
 }
 
@@ -280,36 +322,67 @@ func TestAListThatIsNoRouteIsReadAsTheServerReads(t *testing.T) {
 	}
 }
 
-func TestAStatementThatTheServerSendsByItselfFindsTheSettingsOfItsTransaction(t *testing.T) {
+func rowFor(table string) onesource.Write {
+	return onesource.Write{Name: onesource.Word("a row for " + table), Make: func(_ context.Context, _ *onesource.Shop, n int) ([]onesource.Call, error) {
+		return slices.Repeat([]onesource.Call{{Method: http.MethodPost, Path: "/" + table}}, n), nil
+	}}
+}
+
+func lightRow(t *testing.T, bench *onesource.Bench) onesource.Taken {
+	t.Helper()
+	ctx := context.Background()
+	write := rowFor("light")
+	calls, err := write.Make(ctx, nil, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, explained, err := bench.SeeWrite(ctx, &onesource.Shop{}, write, calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := map[string]onesource.Plan{}
+	for _, one := range explained {
+		plans[onesource.IDOf(one.Plan)] = one.Plan
+	}
+	taken, err := bench.Takes(ctx, plans, func(ctx context.Context) error {
+		_, err := bench.Client.Do(ctx, calls[0])
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return taken
+}
+
+func TestWhatTheServerDoesAfterAnAnswerIsNoPartOfTheNextWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	bench, server := opened(t, 0)
-	const many = 6
-	turns := func(whole bool) error {
-		server.mu.Lock()
-		defer server.mu.Unlock()
-		return pgx.BeginFunc(ctx, server.conn, func(tx pgx.Tx) error {
-			for n := range many {
-				if _, err := tx.Exec(ctx, fmt.Sprintf(`select set_config('measured.before_%d', current_setting('statement_timeout'), true)`, n)); err != nil {
-					return err
-				}
-				if !whole {
-					break
-				}
-				if _, err := tx.Exec(ctx, fmt.Sprintf(`select set_config('statement_timeout', current_setting('measured.before_%d'), true)`, n)); err != nil {
-					return err
-				}
-			}
-			_, err := tx.Exec(ctx, `select count(*) from notes where id < 7`)
-			return err
-		})
+	if err := onesource.Named(ctx, bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
 	}
-	if err := onesource.ListenWhile(bench, func() error { return errors.Join(turns(true), turns(false)) }); err != nil {
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	mustExec(t, bench.DB, `alter table notes drop constraint notes_pkey`)
+	if err := onesource.ListenWhile(bench, func() error { return server.tick(ctx) }); err != nil {
 		t.Fatal(err)
 	}
-	quiet, err := onesource.QuietOf(ctx, bench)
-	if err != nil || len(quiet) != 1 {
-		t.Errorf("%d plans, %v; want the one of the count", len(quiet), err)
+	server.after = time.Millisecond
+	t.Cleanup(server.left.Wait)
+	items, err := bench.Writes(ctx, &onesource.Shop{}, []onesource.Write{rowFor("light")}, "a place", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.left.Wait()
+	var pages, bursts float64
+	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8,
+		(select sum(calls) from pg_stat_statements where query = 'select count(filler) from notes' and dbid = (select oid from pg_database where datname = current_database()))::float8`).Scan(&pages, &bursts); err != nil {
+		t.Fatal(err)
+	}
+	if bursts != 6 {
+		t.Fatalf("the server worked after %v answers; want all six", bursts)
+	}
+	if items[0].Pages > pages/10 {
+		t.Errorf("a plain row takes %v pages, where the server reads the %v pages of the notes after each answer", items[0].Pages, pages)
 	}
 }
 
@@ -322,7 +395,7 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	}
 	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
 	mustExec(t, bench.DB, `alter table notes drop constraint notes_pkey`)
-	server.bursts = 5
+	server.bursts = []int{3, 5, 6}
 	mustExec(t, bench.DB, `create function read_once() returns trigger language plpgsql as $$ begin if (select count(*) from light) = 4 then perform count(filler) from notes; end if; return null; end $$`)
 	mustExec(t, bench.DB, `create trigger the_first_that_counts after insert on light for each row execute function read_once()`)
 	if err := onesource.ListenWhile(bench, func() error { return server.tick(ctx) }); err != nil {
@@ -332,16 +405,7 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8`).Scan(&pages); err != nil {
 		t.Fatal(err)
 	}
-	into := func(table string) onesource.Write {
-		return onesource.Write{Name: onesource.Word("a row for " + table), Make: func(_ context.Context, _ *onesource.Shop, n int) ([]onesource.Call, error) {
-			calls := make([]onesource.Call, n)
-			for i := range calls {
-				calls[i] = onesource.Call{Method: http.MethodPost, Path: "/" + table}
-			}
-			return calls, nil
-		}}
-	}
-	items, err := bench.Writes(ctx, &onesource.Shop{}, []onesource.Write{into("light"), into("heavy")}, "a place", true)
+	items, err := bench.Writes(ctx, &onesource.Shop{}, []onesource.Write{rowFor("light"), rowFor("heavy")}, "a place", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,13 +434,7 @@ func TestWhatTheServerSendsWhileNobodyAsksIsNoPartOfARequest(t *testing.T) {
 	if err := onesource.ListenWhile(bench, func() error { return server.tick(ctx) }); err != nil {
 		t.Fatal(err)
 	}
-	taken, err := bench.Takes(ctx, func(ctx context.Context) error {
-		_, err := bench.Client.Do(ctx, onesource.Call{Method: http.MethodPost, Path: "/light"})
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	taken := lightRow(t, bench)
 	var ticks, writes string
 	if err := bench.DB.QueryRow(ctx, `select max(queryid::text) filter (where query like 'select count(*) from notes where id < %'), max(queryid::text) filter (where query like 'insert into light %')
 		from pg_stat_statements where toplevel and dbid = (select oid from pg_database where datname = current_database())`).Scan(&ticks, &writes); err != nil {
@@ -400,13 +458,7 @@ func TestATriggerAtTheEndOfATransactionMakesARequestDearer(t *testing.T) {
 		t.Fatal(err)
 	}
 	hours := func() []onesource.Hour {
-		taken, err := bench.Takes(ctx, func(ctx context.Context) error {
-			_, err := bench.Client.Do(ctx, onesource.Call{Method: http.MethodPost, Path: "/light"})
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		taken := lightRow(t, bench)
 		if taken.RequestMs <= 0 {
 			t.Errorf("one request took %v ms", taken.RequestMs)
 		}

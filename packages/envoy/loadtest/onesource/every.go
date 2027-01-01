@@ -29,6 +29,22 @@ func everyCount(ctx context.Context, db *pgx.Conn) (map[string]Use, error) {
 	return all, nil
 }
 
+func textsOf(ctx context.Context, db *pgx.Conn) (map[string]string, error) {
+	rows, err := db.Query(ctx, `select queryid::text, min(query) from pg_stat_statements where toplevel and queryid is not null and dbid = (select oid from pg_database where datname = current_database()) group by 1`)
+	if err != nil {
+		return nil, Fail("the statements that the database counts", err)
+	}
+	texts := map[string]string{}
+	var id, text string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &text}, func() error {
+		texts[id] = text
+		return nil
+	}); err != nil {
+		return nil, Fail("the statements that the database counts", err)
+	}
+	return texts, nil
+}
+
 // GenericPlans gives the shape of the plan that PostgreSQL makes for each statement without its
 // values, as a fingerprint. A statement that has no plan, such as a commit, gets a word that says so.
 func GenericPlans(ctx context.Context, db *pgx.Conn, texts map[string]string) (map[string]string, error) {
@@ -56,18 +72,14 @@ func (b *Beside) everyStatement(ctx context.Context, db *pgx.Conn, before, after
 	for id, use := range gained(before, after) {
 		all[id] = Statement{Use: use.rounded()}
 	}
-	rows, err := db.Query(ctx, `select queryid::text, min(query) from pg_stat_statements where toplevel and queryid is not null and dbid = (select oid from pg_database where datname = current_database()) group by 1`)
+	counted, err := textsOf(ctx, db)
 	if err != nil {
-		return nil, Fail("every statement that the database counts", err)
+		return nil, err
 	}
-	var id, text string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &text}, func() error {
-		if _, ran := all[id]; ran {
+	for id := range all {
+		if text, known := counted[id]; known {
 			texts[id] = text
 		}
-		return nil
-	}); err != nil {
-		return nil, Fail("every statement that the database counts", err)
 	}
 	plans, err := GenericPlans(ctx, db, texts)
 	if err != nil {

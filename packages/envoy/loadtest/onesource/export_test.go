@@ -80,9 +80,6 @@ func PaceOf(s *Station, name Word, client *Client) Pace {
 	return all[slices.IndexFunc(all, func(p Pace) bool { return p.Name == name })]
 }
 
-// QuietOf gives the plans of what the server sends by itself.
-func QuietOf(ctx context.Context, b *Bench) (map[string]Plan, error) { return b.quiet(ctx) }
-
 // PicksOf gives the form in which a record keeps the items, and ChosenBy the items of a record.
 func PicksOf(c *Chosen) (*Picks, error) { return c.picks() }
 
@@ -124,8 +121,11 @@ func EachRow(r Request, before, after float64) Request { return r.each(before, a
 // WorkedIn is the time of PostgreSQL's own processes in these hours.
 var WorkedIn = workedIn
 
-// PagesSince are the pages that every statement of one request read, without what runs while nobody asks.
-var PagesSince = pagesSince
+// SaysTheSame says whether a server that sent this text sent the statement that the database counts.
+func SaysTheSame(sent, counted string) bool { return withoutValues(sent) == withoutValues(counted) }
+
+// MiddleUse gives for each statement the middle of what these runs took.
+var MiddleUse = middleUse
 
 // OfAnother gives the values of a statement of one run as the same statement of another run sends them.
 func OfAnother(was, id string, values ...[]byte) (names bool, others [][]byte) {

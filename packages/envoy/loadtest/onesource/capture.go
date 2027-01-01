@@ -36,6 +36,7 @@ type Tap struct {
 	edited int
 	on     bool
 	sent   []Sent
+	texts  map[string]bool
 	lines  map[int]*line
 	next   int
 }
@@ -76,6 +77,10 @@ var (
 	begins     = regexp.MustCompile(`(?is)\A\s*(?:begin|start\s+transaction)\b`)
 	ends       = regexp.MustCompile(`(?is)\A\s*(?:commit|end|rollback|abort)\b(?:\s+(?:work|transaction))?\s*;?\s*\z`)
 	settings   = regexp.MustCompile(`(?is)\A\s*(?:set|reset)\s|\A\s*select\s+(?:pg_catalog\.)?set_config\s*\(`)
+	commits    = regexp.MustCompile(`(?i)\A\s*(?:commit|end)(?:\s|;|\z)`)
+	leading    = regexp.MustCompile(`(?s)\A(?:\s|--[^\n]*\n|/\*.*?\*/)*`)
+	constants  = regexp.MustCompile(`'(?:[^']|'')*'|\$\d+(?: /\*, \.\.\. \*/)?|(?i)\b(?:\d+(?:\.\d+)?|true|false|null)\b`)
+	lists      = regexp.MustCompile(`\?(?:\s*,\s*\?)+`)
 	marks      = regexp.MustCompile(`(?is)\A\s*(?:savepoint|release|rollback\s+to)\b`)
 	setsByCall = regexp.MustCompile(`(?is)\A\s*select\s+(?:pg_catalog\.)?set_config\s*\(`)
 	shared     = regexp.MustCompile(`(?is)\A\s*(?:set\s+transaction\b|select\s+(?:pg_catalog\.)?pg_export_snapshot\s*\()`)
@@ -353,10 +358,27 @@ func (t *Tap) keep(own *line, sent Sent) {
 	case settings.MatchString(sent.text) && !own.inside && lasts(sent.text):
 		own.session = append(own.session, sent)
 	}
+	if !t.texts[sent.text] {
+		if t.texts == nil {
+			t.texts = map[string]bool{}
+		}
+		t.texts[sent.text], t.texts[withoutValues(sent.text)] = true, true
+	}
 	sent.turn = own.turn
 	if t.on {
 		t.sent = append(t.sent, sent)
 	}
+}
+
+func withoutValues(text string) string {
+	text = strings.TrimRight(text[len(leading.FindString(text)):], "; \t\r\n")
+	return lists.ReplaceAllString(constants.ReplaceAllString(text, "?"), "?")
+}
+
+func (t *Tap) sends(counted string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.texts[withoutValues(counted)]
 }
 
 func lasts(setting string) bool {
@@ -370,6 +392,7 @@ func lasts(setting string) bool {
 type Explained struct {
 	Plan  Plan
 	Write bool
+	text  string
 }
 
 // Explain runs what a server sent once more and gives the plans.
@@ -514,6 +537,7 @@ func (l *replayed) run(ctx context.Context, reading bool) ([]Explained, error) {
 			}
 			var one Explained
 			if one, err = l.explain(ctx, i, reading); err == nil {
+				one.text = text
 				out = append(out, one)
 			}
 		}
