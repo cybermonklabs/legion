@@ -205,6 +205,9 @@ type RequestSpawn struct {
 	Place                  *wakepace.Place
 }
 
+// RequestRegister records the session of the process that a launch started. Launcher says that the daemon
+// asks it itself, because the agent's launcher told the session. Such a request leaves a session that is
+// registered in this launch as it is, and its refusal is the claim's last start failure.
 type RequestRegister struct {
 	Claim          claim.Token
 	Generation     uint64
@@ -212,12 +215,17 @@ type RequestRegister struct {
 	SessionFile    string
 	CapabilityHash []byte
 	PluginContract int
+	Launcher       bool
+	Accepted       func(context.Context, Claim)
 }
 
+// RequestReady says that the registered session takes work. With Launcher it follows the daemon's own
+// registration, and it does nothing unless that session is registered and not ready yet.
 type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
+	Launcher   bool
 	Publish    func(context.Context, Claim) error
 	Accepted   func(context.Context, Claim)
 }
