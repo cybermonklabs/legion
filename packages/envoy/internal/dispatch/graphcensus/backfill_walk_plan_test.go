@@ -2,6 +2,7 @@ package graphcensus
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -152,6 +153,49 @@ func TestTheHeldBlockRefReadProbesEachRowsBlockNode(t *testing.T) {
 		} else {
 			t.Logf("the held read with its guard as it stood under %s reads %.0f rows of graph_nodes, as the control must", mode, stood.rows)
 		}
+	}
+}
+
+func TestTheWalkOfTheDocumentsReadsTheNodesOfItsStepAlone(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	pool := database.Pool
+	const documents, step = 12000, 2000
+	seedWalkedIssues(t, database, 1, nil)
+	for _, sql := range []string{`
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select 'WALK-10001', 'WALK', n::text, n::text, 'file', '{"kind":"user","id":"alice"}'
+		from generate_series(10001, 10000 + $1::int) n`, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+		select 'artifact', 'WALK-10001/' || n, 'artifact', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'WALK'
+		from generate_series(10001, 10000 + $1::int) n`,
+	} {
+		if _, err := pool.Exec(ctx, sql, documents); err != nil {
+			t.Fatalf("seed the documents and their nodes: %v", err)
+		}
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze artifacts, graph_nodes`); err != nil {
+		t.Fatalf("analyze the walked tables: %v", err)
+	}
+	read := objectKinds[slices.IndexFunc(objectKinds, func(kind objectKind) bool { return kind.kind == graphstore.KindArtifact })].read
+	unbounded := strings.Replace(read, documentStepNodes, "", 1)
+	if unbounded == read {
+		t.Fatal("the control is the statement itself: the bounds of the nodes were not found in it")
+	}
+	keys := explaintest.NewIndexKeys(pool)
+	nodesRead := func(sql, mode string) (float64, string) {
+		statement := explaintest.Statement{SQL: sql, Args: []any{fmt.Sprintf("WALK-10001/%d", 10000+documents-step), backfillBatch, fmt.Sprintf("WALK-10001/%d", 10000+documents)}}
+		return relationReads(t, keys, explaintest.ExplainAfter(t, ctx, pool, nil, statement, mode, "json"), "graph_nodes", "graph_nodes_pkey").rows,
+			string(explaintest.ExplainAfter(t, ctx, pool, nil, statement, mode, "text"))
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		if rows, plan := nodesRead(read, mode); rows > step {
+			t.Errorf("under %s a step of %d documents reads %.0f nodes, want those of its own documents:\n%s", mode, step, rows, plan)
+		}
+	}
+	if rows, plan := nodesRead(unbounded, "force_custom_plan"); rows < documents {
+		t.Errorf("without its bounds, the control, a step of %d documents reads %.0f nodes, want all %d, so this test cannot tell the two apart:\n%s", step, rows, documents, plan)
 	}
 }
 
