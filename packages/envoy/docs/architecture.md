@@ -215,6 +215,16 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   - Two listeners write the filter of one session at the same moment.
     One has found a topic on the consumer, the other takes it off with an older list, a pull passes a message on it, and the first puts it back with the list that it had already made.
     The first never saw the topic missing, and the other finds it back, so neither tells the session.
+    An earlier write of the same listener that got no answer does the same where it lands at that moment.
+
+  - The session was told of another gap before, and its client takes the gap of the lost topic for that notice.
+    After a registration's answer that told a gap, `consumer-delivery.ts` shows no gap without a key on the next frame, however late that frame comes (`gapTold`).
+    The first frame after a relay restart can also carry a key that the client has shown and not confirmed yet, and a client shows nothing for such a key.
+    The client answers `received` both times, and that settles the gap of the lost topic, also on a frame with a key, so nothing tells it later.
+
+  - A wildcard that is left on the consumer covers a topic as the session's row spells it, and not the other form of its subject.
+    `notifications.dispatch.*.INFRA-1.*.>` covers `notifications.dispatch.issue.INFRA-1.issue.updated`, and not `notifications.dispatch.issue.INFRA.INFRA-1.issue.updated`.
+    `LostTopics` compares the row's spelling alone, so it finds no topic lost.
 
   A restart that cannot write the record deletes nothing.
   The restart's write holds only over the record it read: where another writer's record came first, the restart reads the consumer again, and the record too unless the consumer is gone.
