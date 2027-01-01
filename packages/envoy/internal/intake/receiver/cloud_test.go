@@ -38,6 +38,13 @@ var receiverClouds = []cloudFixture{
 	}},
 }
 
+func (cloud cloudFixture) refusal(message string) error {
+	if cloud.name == "SQS" {
+		return queuetest.ErrSQSSendAccessDenied
+	}
+	return errors.New(message)
+}
+
 func cloudReceiver(t *testing.T, cloud cloudFixture, put func(context.Context, string) error, bound time.Duration) (*routeRig, queue.Queue, queue.Queue) {
 	t.Helper()
 	fixture := cloud.open(t, func(ctx context.Context, operation, resource string) error {
@@ -229,7 +236,7 @@ func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
 				var writes atomic.Int32
 				rig, _, _ := cloudReceiver(t, cloud, func(context.Context, string) error {
 					writes.Add(1)
-					return errors.New("deliberate write refusal")
+					return cloud.refusal("deliberate write refusal")
 				}, 300*time.Millisecond)
 				answer := rig.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "refused", []byte(`{}`), nil))
 				require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
@@ -240,14 +247,22 @@ func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
 				var writes atomic.Int32
 				rig, _, other := cloudReceiver(t, cloud, func(context.Context, string) error {
 					if writes.Add(1) == 1 {
-						return errors.New("deliberate first write refusal")
+						return cloud.refusal("deliberate first write refusal")
 					}
 					return nil
 				}, 0)
 				answer := rig.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "retried", []byte(`{}`), nil))
 				require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 				require.EqualValues(t, 2, writes.Load())
-				require.Equal(t, "retried", takeStored(t, other).ID())
+				ctx, cancel := context.WithTimeout(testwait.Context(t), 3*time.Second)
+				defer cancel()
+				messages, err := other.Take(ctx, 2)
+				require.NoError(t, err)
+				require.Len(t, messages, 1)
+				stored, err := delivery.Read(messages[0].Message())
+				require.NoError(t, err)
+				require.Equal(t, "retried", stored.ID())
+				require.NoError(t, messages[0].Confirm(ctx))
 			})
 			for _, row := range []struct {
 				route delivery.Route
