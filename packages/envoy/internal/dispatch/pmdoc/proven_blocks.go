@@ -12,8 +12,8 @@ import (
 // RefuseMisreadWrite and AgreeWithReadBack read only the blocks of their own document that changed
 // since the last one of the edit that is known to read back, and RenderedDocument.ReadChanges takes
 // what they have read. They read the whole document where those blocks do not read back as they were
-// written, and where ReadChanges would leave the edit to a read of the whole text if it ended there.
-// So they answer what they answer for an edit that knows nothing.
+// written or cannot decide, and where they hold half of start's text or more. So they answer what they
+// answer for an edit that knows nothing.
 func ReadBacksOf(start *Node, rendered *RenderedDocument) *WrittenReadBack {
 	return &WrittenReadBack{proven: &provenBlocks{start: start, rendered: rendered}}
 }
@@ -75,8 +75,6 @@ func (p *provenBlocks) prove(doc *Node) bool {
 	return true
 }
 
-// agree leaves a document to a read of the whole text where a paragraph with children has nothing in
-// the text, as one of line breaks alone: that read then pairs the blocks by a search, not by their place.
 func (p *provenBlocks) agree(before, out *Node, first, last int) bool {
 	if !p.begin() || slices.ContainsFunc(out.Children, isWrittenAsNothing) {
 		return false
