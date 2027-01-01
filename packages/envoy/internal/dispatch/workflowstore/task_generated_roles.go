@@ -510,7 +510,7 @@ func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
 		return false
 	}
 	for _, source := range w.Plan.Tasks {
-		if !w.SeparatelyMerges(source) {
+		if !w.EffectiveSeparatelyMerges(source) {
 			continue
 		}
 		work := w.TaskResultAttempt(w.Slot(source.TaskKey()))

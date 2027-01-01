@@ -263,7 +263,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 	}
 	var absent []string
 	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
@@ -737,7 +737,7 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 	var merges []closeCheckMerge
 	seen := make(map[[2]string]bool)
 	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())

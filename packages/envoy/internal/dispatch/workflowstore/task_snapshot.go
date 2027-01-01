@@ -2288,7 +2288,7 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 		case a != nil && (a.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady):
 		case a == nil || !a.PassStands:
 			held = true
-		case w.SeparatelyMerges(*task):
+		case w.EffectiveSeparatelyMerges(*task):
 			held, merging = true, append(merging, *task)
 		}
 	}
@@ -2490,6 +2490,16 @@ func (task PlanTask) withRoleTypeFrom(attempt *TaskAttempt) PlanTask {
 
 func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {
 	return w.Plan.SeparatelyMerges(task)
+}
+
+// EffectiveSeparatelyMerges reports the selected task's merge duty after applying its saved attestation result.
+func (w *TaskWorkflow) EffectiveSeparatelyMerges(task PlanTask) bool {
+	if len(task.Attests) != 0 {
+		if attempt := w.TaskResultAttempt(w.Slot(task.TaskKey())); attempt != nil && attempt.Report != nil {
+			return w.sourceSeparatelyMerges(task)
+		}
+	}
+	return w.SeparatelyMerges(task)
 }
 
 func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
