@@ -14,7 +14,6 @@
 ["TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose"]	300
 ["TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered"]	300
 ["TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved"]	300
-["TestADesignGateRowOfTheDecisionsStepIsIgnored"]	300
 ["TestADryRunWritesNothing"]	300
 ["TestAHoldOfAParentIsTakenAndChangesNoChild"]	300
 ["TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored"]	300

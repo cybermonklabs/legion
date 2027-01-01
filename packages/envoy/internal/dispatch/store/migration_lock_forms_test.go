@@ -47,15 +47,16 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 	return standing
 }
 
-// readRelationShapes gives each table and view in the current schema as its columns, its options, its policies and its
-// triggers. Rights are left out: a grant takes no lock on the relation.
+// readRelationShapes gives each table and view in the current schema as its columns, its options, its policies, its
+// triggers, its checks and its foreign keys. Rights are left out: a grant takes no lock on the relation.
 func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(ctx, `
 		select c.relname::text, concat_ws(' ', c.relrowsecurity, c.relforcerowsecurity, c.reloptions,
 			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
 			(select string_agg(p.polname, ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid),
-			(select string_agg(g.tgname, ', ' order by g.tgname) from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal))
+			(select string_agg(g.tgname, ', ' order by g.tgname) from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal),
+			(select string_agg(k.conname || ' ' || pg_get_constraintdef(k.oid), ', ' order by k.conname) from pg_constraint k where k.conrelid = c.oid and k.contype in ('c', 'f')))
 		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
 	if err != nil {
 		t.Fatal(err)
@@ -324,7 +325,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 	ctx := context.Background()
 	db := openEmptyTestStore(t)
 	if _, err := db.Pool.Exec(ctx, `
-		create table comments (a text); create table quiet (a text); create table quiet_too (a text); create table quiet_third (a text); create view seen as select a from quiet;
+		create table comments (a text constraint a_known check (a in ('x', 'y'))); create table quiet (a text); create table quiet_too (a text); create table quiet_third (a text); create view seen as select a from quiet;
 		create table meaning_vectors (a text) partition by list (a); create table meaning_vectors_default partition of meaning_vectors default;`); err != nil {
 		t.Fatal(err)
 	}
@@ -340,6 +341,8 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"no lock", `create table fresh (a text); alter table fresh add column b text`, ""},
 		{"one, 3 s", `set local lock_timeout = '3s'; alter table comments add column b text`, ""},
 		{"one, for a column that stands", `set local lock_timeout = '3s'; alter table comments add column if not exists a text`, "stops the reads of comments and leaves it as it was"},
+		{"one, for a check with another rule", `set local lock_timeout = '3s'; alter table comments drop constraint a_known; alter table comments add constraint a_known check (a in ('x')) not valid`, ""},
+		{"one, for a check with the same rule", `set local lock_timeout = '3s'; alter table comments drop constraint a_known; alter table comments add constraint a_known check (a in ('x', 'y'))`, "stops the reads of comments and leaves it as it was"},
 		{"a view, 3 s", `set local lock_timeout = '3s'; alter view seen set (security_invoker = on)`, ""},
 		{"one, the runner's 5 s", `alter table comments add column b text`, "asks for comments under a lock_timeout of 5s"},
 		{"one, bounded too late", `alter table comments add column b text; set local lock_timeout = '3s'; alter table comments add column c text`, "asks for comments under a lock_timeout of 5s"},

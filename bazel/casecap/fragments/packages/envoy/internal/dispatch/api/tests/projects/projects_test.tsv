@@ -20,7 +20,6 @@
 ["TestAProjectScopedTokenCreatesAnIssueInAnotherProject"]	300
 ["TestAProjectScopedTokenWritesAnotherProjectsObjects"]	300
 ["TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft"]	300
-["TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep"]	300
 ["TestAProjectsDefaultRepositoryIsSetAndCleared"]	300
 ["TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest"]	300
 ["TestARouteStatusPageInTheOneOrderAnswersAsTheListingWhileTheListenerIsDown"]	300
@@ -120,7 +119,6 @@
 ["TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove"]	300
 ["TestTheV2IssueListTakesOwnAsTheV1ListDoes"]	300
 ["TestTheV2PriorityRoutesAnswerExactnessAndTakeExpected"]	300
-["TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep"]	300
 ["TestWhoamiAnswersTheScopesEachCredentialHolds"]	300
 ["TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken"]	300
 ["TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken"]	300

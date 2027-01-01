@@ -160,7 +160,6 @@
 ["TestAskSnoozeSurfacesOnTheSnoozersInboxOnly"]	300
 ["TestBlockAskIndexedAfterEditKeepsTheWritingActor"]	300
 ["TestBlockRemovedFromTheDocumentRetractsAsTheSystemActorAndUndoRestores"]	300
-["TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments"]	300
 ["TestChangingBlockAskReplacesTheAnswerItsTextAnswers"]	300
 ["TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn"]	300
 ["TestCommentTurnRequiresAnAskReply"]	300
