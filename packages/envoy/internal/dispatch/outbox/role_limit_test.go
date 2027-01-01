@@ -561,6 +561,40 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		rig.requireEventTold(t, event, first, notDelivered, rig.failureWords())
 	})
 
+	for _, row := range []struct {
+		answer    rolesend.Answer
+		published bool
+	}{{rolesend.Answer{Outcome: rolesend.Stored}, false}, {rolesend.Answer{Outcome: rolesend.Delivered, Holder: "s-holder"}, true}} {
+		t.Run("the publisher hold goes to another process before the record of a copy, answered "+string(row.answer.Outcome), func(t *testing.T) {
+			t.Parallel()
+			rig := newTriedRig(t, true)
+			event := rig.event(t)
+			rig.told.tell(row.answer)
+			sender := rig.outbox.deps.RoleSender
+			rig.outbox.deps.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
+				holdRow(t, rig.database, uuid.New())
+				return sender.Send(t.Context(), request)
+			})
+			rig.pass(t)
+			if at := readEventRow(t, rig.database, event.ID).publishedAt; (at != nil) != row.published {
+				t.Fatalf("after the late record the event is published at %v, want published %t", at, row.published)
+			}
+			if row.published {
+				return
+			}
+			if tries := recordedTries(t, rig.database, event.ID, rig.route); tries.open == nil {
+				t.Error("the late record closed the try of a copy that it does not count")
+			}
+			rig.restart(t)
+			rig.outbox.deps.RoleSender = sender
+			rig.pass(t)
+			asked := rig.asked(fmt.Sprint(event.ID))
+			if len(asked) != 2 || asked[0].PublicationID != asked[1].PublicationID || readEventRow(t, rig.database, event.ID).publishedAt == nil {
+				t.Errorf("the next holder's pass made the sends %+v, want the copy again under its publication id, and the event published", asked)
+			}
+		})
+	}
+
 	for _, answer := range []rolesend.Answer{{Outcome: rolesend.NotSent}, {Outcome: rolesend.Refused, Reason: failure}} {
 		t.Run("the next holder opens its own try before a batch's late record, answered "+string(answer.Outcome), func(t *testing.T) {
 			t.Parallel()

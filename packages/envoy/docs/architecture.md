@@ -5262,6 +5262,8 @@ A batch that tries no role writes nothing there.
 A send that the batch never made is no try, such as one that the hold's deadline or a lost connection kept back, and neither is a wait for a silent holder, a mention or a controller, so the event's count of attempts says nothing about it, and the record takes its first try back.
 A try that is still open at a later read is one whose process stopped between its send and its record, so it counts as `maybe_stored`.
 A batch that lost the publisher hold records nothing of its events, and closes only those of its tries that certainly gave the role nothing (`closeMissedRoleTries`).
+A copy that the role service keeps is recorded only under the publisher hold, since a later holder passes over the notice of a kept copy whose event is still open.
+Where the hold is gone by then, the event and the copy's try stay open, and the next holder sends the copy again under the same publication id.
 A reason of `maybe_stored` stays whatever a later try hears, since a session that has gone may have the copy.
 At `listener` only a forward leaves that reason, a kept copy's handover among them: no session reads the outbox's own keep.
 The first expiry notice takes the first try and the doubt over into `outbox_role_copy_expiries`, and each keep-again leaves its reason on its own row there.
