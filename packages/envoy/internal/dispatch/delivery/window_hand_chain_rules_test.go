@@ -14,10 +14,12 @@ import (
 // TestAChainMadeByHandIsReadUnderItsTrunksRules reads the readiness of a pull request based on the
 // head branch of another open pull request, a layer of a chain made by hand that the merge bot
 // makes a GitHub stack before it merges it, under the trunk's rules, as a layer of a GitHub stack
-// is; a pull request based on any other branch is read under that branch's rules.
+// is; a pull request based on any other branch is read under that branch's rules. The trunk is the
+// default branch of the repository's row, which the window takes too.
 func TestAChainMadeByHandIsReadUnderItsTrunksRules(t *testing.T) {
 	ctx := t.Context()
 	r, _ := newReadinessTestReconcile(t)
+	seedWindowRepository(t, ctx, r.pool)
 	repo, err := settingRepo("acme/widgets")
 	if err != nil {
 		t.Fatal(err)
