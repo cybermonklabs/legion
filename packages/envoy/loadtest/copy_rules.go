@@ -606,6 +606,18 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "per-stream state of the CI intake: its receipts of GitHub's deliveries, each at its position in production's NATS stream, which the loss repair reads for the copies a lost stretch of that stream held (cievents/repair_loss.go); the copy's hub does not hold that stream",
 	},
+	"ci_repair_outbox": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue of the CI repair's answers from GitHub, each owed to production's NATS stream for a claim of the omitted ci_receipt_debts (cievents/repair_outbox.go)",
+	},
+	"ci_repair_passes": {
+		Table: copyRuleOmit,
+		Why:   "per-process state of the CI repair: the passes that sent production's GitHub a request, which hold its requests to their hourly bound (cievents/repair_passes.go)",
+	},
+	"ci_repair_turns": {
+		Table: copyRuleOmit,
+		Why:   "per-process state of the CI repair: whose turn each installation of production's GitHub App gives the next read (cievents/repair_turns.go)",
+	},
 	"ci_loss_recovery": {
 		Table: copyRuleOmit,
 		Why:   "per-stream state of the CI intake: the stretches of production's NATS stream proven lost and the loss repair's place in each (cievents/repair_loss.go), which the copy's hub does not hold",
