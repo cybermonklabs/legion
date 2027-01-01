@@ -168,7 +168,7 @@ func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 	})
 }
 
-func TestListItemsThatLeaveTheirListAndComeBackKeepEachMark(t *testing.T) {
+func TestACommentOnTwoListItemsThatLeaveTheirListAndComeBack(t *testing.T) {
 	t.Parallel()
 	moveBack := func(_ *testing.T, tree *pmdoc.Node) {
 		list := copyOfNode(tree.Children[1])
@@ -187,7 +187,12 @@ func TestListItemsThatLeaveTheirListAndComeBackKeepEachMark(t *testing.T) {
 		}
 		secondOut := tornStep{[]tornWrite{onPage(moveOutOfTheList(1))}, out(first, second, first)}
 		back := tornStep{[]tornWrite{onPage(moveBack)}, onePlaceWant{drawn: "Intro. | [" + first + "] | [" + second + "] | Tail.", quote: first + " " + second, names: "bullet_list"}}
+		firstOutByUpload := tornStep{[]tornWrite{byUpload("- "+first+"\n- "+second+"\n", "- "+second+"\n\nBetween.\n\n"+first+"\n")},
+			onePlaceWant{drawn: "Intro. | " + second + " | Between. | " + first + " | Tail.", quote: first + " " + second}}
 		rows = append(rows,
+			tornRow{first + ": never torn, the first out by an upload, and the comment is an orphan", markdown, "", []int{1, 2}, []tornStep{firstOutByUpload}, ""},
+			tornRow{first + ": the second out and back, the first out by an upload, and the comment is an orphan", markdown, "", []int{1, 2},
+				[]tornStep{secondOut, back, firstOutByUpload}, ""},
 			tornRow{first + ": the second out and back, then the first out", markdown, "", []int{1, 2}, []tornStep{secondOut, back,
 				{[]tornWrite{onPage(moveOutOfTheList(0))}, out(second, first, second)}}, ""},
 			tornRow{first + ": the second out, and back by an upload", markdown, "", []int{1, 2}, []tornStep{secondOut,
