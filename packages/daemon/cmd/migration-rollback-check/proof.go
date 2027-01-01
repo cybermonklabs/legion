@@ -297,10 +297,11 @@ var countedCatalogs = []string{
 	"pg_aggregate", "pg_am", "pg_amop", "pg_amproc", "pg_attrdef", "pg_auth_members", "pg_cast", "pg_collation",
 	"pg_conversion", "pg_default_acl", "pg_description", "pg_enum", "pg_event_trigger", "pg_extension",
 	"pg_foreign_data_wrapper", "pg_foreign_server", "pg_foreign_table", "pg_index", "pg_inherits",
-	"pg_init_privs", "pg_language", "pg_opclass", "pg_operator", "pg_opfamily", "pg_parameter_acl", "pg_policy",
-	"pg_publication", "pg_publication_namespace", "pg_publication_rel", "pg_range", "pg_rewrite", "pg_seclabel",
-	"pg_statistic_ext", "pg_tablespace", "pg_transform", "pg_trigger", "pg_ts_config", "pg_ts_config_map",
-	"pg_ts_dict", "pg_ts_parser", "pg_ts_template", "pg_user_mapping",
+	"pg_init_privs", "pg_language", "pg_largeobject_metadata", "pg_opclass", "pg_operator", "pg_opfamily",
+	"pg_parameter_acl", "pg_partitioned_table", "pg_policy", "pg_publication", "pg_publication_namespace",
+	"pg_publication_rel", "pg_range", "pg_rewrite", "pg_seclabel", "pg_sequence", "pg_statistic_ext",
+	"pg_tablespace", "pg_transform", "pg_trigger", "pg_ts_config", "pg_ts_config_map", "pg_ts_dict",
+	"pg_ts_parser", "pg_ts_template", "pg_user_mapping",
 }
 
 // countKind is the kind of catalogSchema's counts. A count's name is the catalog it counts and, where
@@ -311,24 +312,30 @@ const countKind = "count"
 // namespace, pg_catalog, information_schema and pg_toast among them. Each row kind reads the whole
 // catalog row of its object, as the MD5 of the row's jsonb less the columns named below, beside the
 // parts it reads by name:
-//   - each schema other than a session's temporary schema;
+//   - each schema, and each temporary schema (pg_temp_N, pg_toast_temp_N) whose owner is not the
+//     bootstrap superuser (OID 10) or that has privileges;
 //   - each relation other than an index or TOAST table, with its sequence parameters, partition key,
 //     parents, foreign table options, the column that owns a sequence, its system and dropped columns,
 //     its row type and that type's array type, and its TOAST table with the TOAST table's columns;
 //   - each column with its default;
-//   - each index with its pg_class row and its columns;
+//   - each index with its pg_class row, its columns and its parents;
 //   - each table and domain constraint, each trigger, internal or not, each policy, and each rule as the
 //     MD5 of its row;
 //   - each function as the MD5 of its pg_proc row, with pg_get_functiondef where the database made it,
 //     and with its pg_aggregate row where it is an aggregate;
 //   - each type other than a relation's row type or an array type, with its enum labels, range and
 //     array type;
-//   - each event trigger and extension; each comment, security label and initial privilege; each text
-//     search mapping; and the owner and privileges of each large object;
-//   - each dependency, by the names of both objects, and each dependency of an object of this database
-//     on a role or tablespace;
-//   - this database, each of its settings, each role's setting in every database, each subscription of
-//     this database, and each comment and security label on a role, a tablespace or this database;
+//   - each event trigger and extension; each comment, security label and initial privilege in
+//     pg_description, pg_seclabel and pg_init_privs; each text search mapping; and the owner and
+//     privileges of each large object;
+//   - each dependency, by the names of both objects; each shared dependency of an object of this
+//     database, of this database and of each of its subscriptions; and each other shared dependency
+//     (dbid 0) but those of role memberships, tablespaces, parameter privileges, other databases and
+//     their subscriptions;
+//   - this database, each of its settings, each role's setting in every database, and each
+//     subscription of this database;
+//   - each comment and security label on a shared object but those on other databases and their
+//     subscriptions;
 //   - each role through pg_roles, which holds no password, and each role membership, tablespace and
 //     privilege on a parameter;
 //   - every row of schemaCatalogs.
@@ -339,18 +346,29 @@ const countKind = "count"
 // clears after the last such object goes; relnatts and relchecks, which its columns and constraints
 // give; a database's datfrozenxid and datminmxid, and dathasloginevt, which a connection clears after
 // the last login event trigger goes; and a subscription's subskiplsn, which its apply worker clears.
-// It reads no other database, and no setting, comment, security label or dependency of one; no
-// statistic; no row of data, of a table or a large object; and no replication state. Of the session's
-// settings it reads only the search path, in readCatalogSchema: the static check refuses a SET and a
-// DO block, which only a record finding with its reviewed reason can accept. catalogReads and catalogExclusions in
-// rollback_test.go say, for each table of pg_catalog, how this read takes its rows or why it does not,
-// and TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot fails on a table in neither.
+// The rows it leaves out are these. A temporary schema as PostgreSQL makes it, owned by the bootstrap
+// superuser with no privileges: PostgreSQL makes one the first time a session makes a temporary
+// object, and keeps it, so a migration that makes and drops a temporary table adds one; the objects in
+// it are read. Other databases and their settings, subscriptions, comments, security labels and
+// dependencies. The shared dependencies of role memberships, tablespaces and parameter privileges,
+// which belong to the whole server and record the grantor, owner and grantees that the role
+// membership's, tablespace's and parameter privilege's own rows hold, which it reads. Statistics; data,
+// of a table or a large object; and replication state. A row that belongs to no object, which only a
+// direct write of a catalog makes, such as a column default of no column, is in no read that takes rows
+// with their objects, but it changes a count. Of the session's settings it reads only the search path,
+// in readCatalogSchema: the static check refuses a SET and a DO block, which only a record finding with
+// its reviewed reason can accept. catalogReads and catalogExclusions in rollback_test.go say, for each
+// table of pg_catalog, which rows this read takes and how, and which rows it leaves out and why, or why
+// it reads none; TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot fails on a table in neither, and
+// on a read table that the counts below do not count.
 //
-// Then it counts, as rows of countKind, the rows of each of countedCatalogs; the namespaces other than
-// temporary schemas; the rows of pg_class by relkind, pg_attribute's columns by dropped or not, and the
-// rows of pg_proc by prokind, pg_type by typtype, pg_constraint by contype and pg_depend by deptype;
-// this database's shared dependencies by deptype and its subscriptions; the roles; the settings that
-// it reads; and the comments and security labels on shared objects that it reads.
+// Then it counts, as rows of countKind, the rows of each table it reads, taking the rows that its
+// reads take and the rows that belong to no object: the rows of each of countedCatalogs and of this
+// database; the namespaces that it reads; the rows of pg_class by relkind, pg_attribute's columns by
+// system, dropped or neither, and the rows of pg_proc by prokind, pg_type by typtype, pg_constraint by
+// contype, and pg_depend and the shared dependencies that it reads by deptype; this database's
+// subscriptions; the roles; the settings that it reads; and the comments and security labels on shared
+// objects that it reads.
 //
 // The proof runs READ COMMITTED while the replay's other tests make, alter and drop other databases on
 // the same server, so a read of them could differ between its two reads; a migration cannot make or
@@ -360,10 +378,12 @@ with ns as (
   select oid, nspname from pg_namespace
 ), db as (
   select oid, datname from pg_database where datname = current_database()
+), subs as (
+  select s.oid from pg_subscription s join db on db.oid = s.subdbid
 )
 select 'schema'::text, format('%I', ns.nspname), row(pg_get_userbyid(n.nspowner), n.nspacl, md5(to_jsonb(n)::text))::text
   from ns join pg_namespace n on n.oid = ns.oid
- where ns.nspname !~ '^pg_(toast_)?temp_'
+ where ns.nspname !~ '^pg_(toast_)?temp_' or n.nspowner <> 10 or n.nspacl is not null
 union all
 select 'relation', format('%I.%I', ns.nspname, c.relname),
   row(c.relkind, c.relpersistence, pg_get_userbyid(c.relowner), c.relacl, c.reloptions,
@@ -416,7 +436,8 @@ select 'index', format('%I.%I', ns.nspname, c.relname),
       (select array_agg(a.attstattarget order by a.attnum) from pg_attribute a where a.attrelid = c.oid and a.attnum > 0),
       md5(to_jsonb(x)::text),
       md5((to_jsonb(c) - '{relfilenode,relpages,reltuples,relallvisible,relallfrozen,relfrozenxid,relminmxid,relhasindex,relhasrules,relhastriggers,relhassubclass,relnatts,relchecks}'::text[])::text),
-      md5((select string_agg(to_jsonb(a)::text, ',' order by a.attnum) from pg_attribute a where a.attrelid = c.oid)))::text
+      md5((select string_agg(to_jsonb(a)::text, ',' order by a.attnum) from pg_attribute a where a.attrelid = c.oid)),
+      (select string_agg(i::text, ',' order by i.inhseqno) from pg_inherits i where i.inhrelid = c.oid))::text
   from pg_index x join pg_class c on c.oid = x.indexrelid join ns on ns.oid = c.relnamespace
 union all
 select case when co.contypid <> 0 then 'domain constraint' else 'constraint' end,
@@ -469,8 +490,8 @@ union all
 select 'comment on', coalesce(pg_describe_object(d.classoid, d.objoid, 0), d.classoid || '/' || d.objoid),
   d.description
   from pg_shdescription d
- where d.classoid in ('pg_authid'::regclass, 'pg_tablespace'::regclass)
-    or d.classoid = 'pg_database'::regclass and d.objoid = (select oid from db)
+ where not (d.classoid = 'pg_database'::regclass and d.objoid <> (select oid from db))
+   and not (d.classoid = 'pg_subscription'::regclass and d.objoid not in (select oid from subs))
 union all
 select 'security label on',
   format('%s for provider %s', coalesce(pg_describe_object(l.classoid, l.objoid, l.objsubid), l.classoid || '/' || l.objoid || '/' || l.objsubid), l.provider),
@@ -481,8 +502,8 @@ select 'security label on',
   format('%s for provider %s', coalesce(pg_describe_object(l.classoid, l.objoid, 0), l.classoid || '/' || l.objoid), l.provider),
   l.label
   from pg_shseclabel l
- where l.classoid in ('pg_authid'::regclass, 'pg_tablespace'::regclass)
-    or l.classoid = 'pg_database'::regclass and l.objoid = (select oid from db)
+ where not (l.classoid = 'pg_database'::regclass and l.objoid <> (select oid from db))
+   and not (l.classoid = 'pg_subscription'::regclass and l.objoid not in (select oid from subs))
 union all
 select 'initial privileges on',
   coalesce(pg_describe_object(ip.classoid, ip.objoid, ip.objsubid), ip.classoid || '/' || ip.objoid || '/' || ip.objsubid),
@@ -539,14 +560,18 @@ select 'shared dependency',
   format('%s depends on %s', coalesce(pg_describe_object(d.classid, d.objid, d.objsubid), d.classid || '/' || d.objid || '/' || d.objsubid),
          coalesce(pg_describe_object(d.refclassid, d.refobjid, 0), d.refclassid || '/' || d.refobjid)),
   d.deptype::text
-  from pg_shdepend d join db on db.oid = d.dbid
+  from pg_shdepend d
+ where d.dbid = (select oid from db)
+    or d.dbid = 0 and d.classid not in ('pg_auth_members'::regclass, 'pg_tablespace'::regclass, 'pg_parameter_acl'::regclass)
+       and not (d.classid = 'pg_database'::regclass and d.objid <> (select oid from db))
+       and not (d.classid = 'pg_subscription'::regclass and d.objid not in (select oid from subs))
 ` + catalogRows() + catalogCounts() + `union all
-select 'count', 'pg_namespace', count(*)::text from pg_namespace where nspname !~ '^pg_(toast_)?temp_'
+select 'count', 'pg_namespace', count(*)::text from pg_namespace where nspname !~ '^pg_(toast_)?temp_' or nspowner <> 10 or nspacl is not null
 union all
 select 'count', 'pg_class relkind ' || relkind::text, count(*)::text from pg_class group by relkind
 union all
-select 'count', 'pg_attribute' || case when attisdropped then ' dropped' else '' end, count(*)::text
-  from pg_attribute where attnum > 0 group by attisdropped
+select 'count', 'pg_attribute' || case when attnum < 0 then ' system' when attisdropped then ' dropped' else '' end, count(*)::text
+  from pg_attribute group by 2
 union all
 select 'count', 'pg_proc prokind ' || prokind::text, count(*)::text from pg_proc group by prokind
 union all
@@ -556,7 +581,14 @@ select 'count', 'pg_constraint contype ' || contype::text, count(*)::text from p
 union all
 select 'count', 'pg_depend deptype ' || deptype::text, count(*)::text from pg_depend group by deptype
 union all
-select 'count', 'pg_shdepend deptype ' || deptype::text, count(*)::text from pg_shdepend where dbid = (select oid from db) group by deptype
+select 'count', 'pg_shdepend deptype ' || deptype::text, count(*)::text from pg_shdepend d
+ where d.dbid = (select oid from db)
+    or d.dbid = 0 and d.classid not in ('pg_auth_members'::regclass, 'pg_tablespace'::regclass, 'pg_parameter_acl'::regclass)
+       and not (d.classid = 'pg_database'::regclass and d.objid <> (select oid from db))
+       and not (d.classid = 'pg_subscription'::regclass and d.objid not in (select oid from subs))
+ group by deptype
+union all
+select 'count', 'pg_database', count(*)::text from pg_database d join db on db.oid = d.oid
 union all
 select 'count', 'pg_subscription', count(*)::text from pg_subscription where subdbid = (select oid from db)
 union all
@@ -565,12 +597,12 @@ union all
 select 'count', 'pg_db_role_setting', count(*)::text from pg_db_role_setting where setdatabase in (0, (select oid from db))
 union all
 select 'count', 'pg_shdescription', count(*)::text from pg_shdescription d
- where d.classoid in ('pg_authid'::regclass, 'pg_tablespace'::regclass)
-    or d.classoid = 'pg_database'::regclass and d.objoid = (select oid from db)
+ where not (d.classoid = 'pg_database'::regclass and d.objoid <> (select oid from db))
+   and not (d.classoid = 'pg_subscription'::regclass and d.objoid not in (select oid from subs))
 union all
 select 'count', 'pg_shseclabel', count(*)::text from pg_shseclabel l
- where l.classoid in ('pg_authid'::regclass, 'pg_tablespace'::regclass)
-    or l.classoid = 'pg_database'::regclass and l.objoid = (select oid from db)
+ where not (l.classoid = 'pg_database'::regclass and l.objoid <> (select oid from db))
+   and not (l.classoid = 'pg_subscription'::regclass and l.objoid not in (select oid from subs))
 `
 
 func catalogRows() string {

@@ -4039,18 +4039,18 @@ var catalogExclusions = map[string]string{
 }
 
 // catalogCoverageProblems names each table of tables, the tables of pg_catalog, that is in neither or
-// both of catalogReads and catalogExclusions; that catalogReads lists but query names in no FROM or
-// JOIN before its first count, or counts under no name that starts with the table's; or whose read
-// takes not every row and says not which rows it leaves out; and each table that the two list but
-// tables lacks.
-func catalogCoverageProblems(tables []string, query string) []string {
-	reads, counts := query, ""
+// both of reads, catalogReads in the test, and catalogExclusions; that reads lists but query names in
+// no FROM or JOIN before its first count, or counts under no name that starts with the table's; or
+// whose read takes not every row and says not which rows it leaves out; and each table that the two
+// list but tables lacks.
+func catalogCoverageProblems(reads map[string]catalogRead, tables []string, query string) []string {
+	named, counts := query, ""
 	if i := strings.Index(query, "select 'count'"); i >= 0 {
-		reads, counts = query[:i], query[i:]
+		named, counts = query[:i], query[i:]
 	}
 	var problems []string
 	for _, table := range tables {
-		read, isRead := catalogReads[table]
+		read, isRead := reads[table]
 		why, excluded := catalogExclusions[table]
 		from := cmp.Or(read.from, table)
 		switch {
@@ -4060,7 +4060,7 @@ func catalogCoverageProblems(tables []string, query string) []string {
 			problems = append(problems, "pg_catalog."+table+" is both read ("+read.how+") and excluded ("+why+")")
 		case excluded && why == "":
 			problems = append(problems, "pg_catalog."+table+" is excluded with no reason")
-		case isRead && !regexp.MustCompile(`\b(from|join) `+regexp.QuoteMeta(from)+`\b`).MatchString(reads):
+		case isRead && !regexp.MustCompile(`\b(from|join) `+regexp.QuoteMeta(from)+`\b`).MatchString(named):
 			problems = append(problems, "pg_catalog."+table+" is listed as read ("+read.how+"), but the record proof's query names "+from+" in no from or join before its counts")
 		case isRead && !regexp.MustCompile(`select 'count', '`+regexp.QuoteMeta(table)+`[ ']`).MatchString(counts):
 			problems = append(problems, "pg_catalog."+table+" is listed as read ("+read.how+"), but the record proof's query counts none of its rows, so a row that no read takes would change nothing")
@@ -4068,7 +4068,7 @@ func catalogCoverageProblems(tables []string, query string) []string {
 			problems = append(problems, "pg_catalog."+table+" is listed as read ("+read.how+"), which is not every row, with no word on the rows it leaves out")
 		}
 	}
-	for _, listed := range slices.Concat(slices.Collect(maps.Keys(catalogReads)), slices.Collect(maps.Keys(catalogExclusions))) {
+	for _, listed := range slices.Concat(slices.Collect(maps.Keys(reads)), slices.Collect(maps.Keys(catalogExclusions))) {
 		if !slices.Contains(tables, listed) {
 			problems = append(problems, "pg_catalog."+listed+" is listed, but it is not a table of pg_catalog on this server")
 		}
@@ -4100,9 +4100,10 @@ func pgCatalogTables(ctx context.Context, t *testing.T, db catalogQuerier) []str
 // TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot lists each table of pg_catalog on the test server
 // and requires each to be in exactly one of catalogReads and catalogExclusions, with a reason for each
 // exclusion, and the record proof's query to name each table that it reads before its counts and to
-// count it. Three controls show that the check fails: a table made in pg_catalog in a transaction that
-// rolls back, as a later PostgreSQL could add one, a query that no longer names pg_ts_config_map, and a
-// query that no longer counts pg_attrdef.
+// count it, and a read of not every row to say which rows it leaves out. Four controls show that the
+// check fails: a table made in pg_catalog in a transaction that rolls back, as a later PostgreSQL could
+// add one, a query that no longer names pg_ts_config_map, a query that no longer counts pg_attrdef, and
+// a read of pg_attrdef, which is not every row, that says not which rows it leaves out.
 func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
 	dsn := testdb.PlainDatabase(t, "rollback_check_catalogs")
@@ -4113,7 +4114,7 @@ func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
 	}
 	defer conn.Close(ctx)
 	tables := pgCatalogTables(ctx, t, conn)
-	if problems := catalogCoverageProblems(tables, catalogSchema); len(problems) > 0 {
+	if problems := catalogCoverageProblems(catalogReads, tables, catalogSchema); len(problems) > 0 {
 		t.Errorf("the record proof's read of the %d tables of pg_catalog:\n%s", len(tables), strings.Join(problems, "\n"))
 	}
 	t.Run("a table that a later PostgreSQL adds", func(t *testing.T) {
@@ -4127,14 +4128,14 @@ func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
 				t.Fatalf("%s: %v", statement, err)
 			}
 		}
-		got := catalogCoverageProblems(pgCatalogTables(ctx, t, tx), catalogSchema)
+		got := catalogCoverageProblems(catalogReads, pgCatalogTables(ctx, t, tx), catalogSchema)
 		want := []string{"pg_catalog.probe_new_catalog is neither read row by row by the record proof nor excluded with a reason"}
 		if !slices.Equal(got, want) {
 			t.Errorf("problems = %q, want %q", got, want)
 		}
 	})
 	t.Run("a read that the query no longer makes", func(t *testing.T) {
-		got := catalogCoverageProblems(tables, strings.ReplaceAll(catalogSchema, "pg_ts_config_map", "pg_ts_config_map_elsewhere"))
+		got := catalogCoverageProblems(catalogReads, tables, strings.ReplaceAll(catalogSchema, "pg_ts_config_map", "pg_ts_config_map_elsewhere"))
 		want := []string{"pg_catalog.pg_ts_config_map is listed as read (" + catalogReads["pg_ts_config_map"].how +
 			"), but the record proof's query names pg_ts_config_map in no from or join before its counts"}
 		if !slices.Equal(got, want) {
@@ -4142,9 +4143,20 @@ func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
 		}
 	})
 	t.Run("a count that the query no longer makes", func(t *testing.T) {
-		got := catalogCoverageProblems(tables, strings.ReplaceAll(catalogSchema, "select 'count', 'pg_attrdef'", "select 'count', 'pg_attrdef_elsewhere'"))
+		got := catalogCoverageProblems(catalogReads, tables, strings.ReplaceAll(catalogSchema, "select 'count', 'pg_attrdef'", "select 'count', 'pg_attrdef_elsewhere'"))
 		want := []string{"pg_catalog.pg_attrdef is listed as read (" + catalogReads["pg_attrdef"].how +
 			"), but the record proof's query counts none of its rows, so a row that no read takes would change nothing"}
+		if !slices.Equal(got, want) {
+			t.Errorf("problems = %q, want %q", got, want)
+		}
+	})
+	t.Run("a read of not every row that says not which rows it leaves out", func(t *testing.T) {
+		reads := maps.Clone(catalogReads)
+		read := reads["pg_attrdef"]
+		read.leaves = ""
+		reads["pg_attrdef"] = read
+		got := catalogCoverageProblems(reads, tables, catalogSchema)
+		want := []string{"pg_catalog.pg_attrdef is listed as read (" + read.how + "), which is not every row, with no word on the rows it leaves out"}
 		if !slices.Equal(got, want) {
 			t.Errorf("problems = %q, want %q", got, want)
 		}
