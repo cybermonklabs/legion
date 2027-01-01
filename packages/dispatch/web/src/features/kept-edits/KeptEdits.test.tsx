@@ -760,6 +760,36 @@ test("a refused edit and a whole copy of one client, which only this tab holds, 
   );
 });
 
+test("a panel says both that Dispatch is busy and that stored edits may be missing", async () => {
+  const artifactId = documentId();
+  written.push(artifactId);
+  quietConsoleError();
+  const server = serverWith("shared", 100);
+  const update = changeOf(browserDoc(8301, server), (doc) => typeInto(doc, " typed"));
+  await keepInMemory(
+    artifactId,
+    [{ key: newFormKey(artifactId, 8301, 1), unwritten: true, update }],
+    0,
+    alice
+  );
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const failing = failEveryTransaction();
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+
+    act(() => transport.connections[0]?.callbacks.onBusy(true));
+
+    expect(within(panel).getByText(DISPATCH_BUSY)).toBeVisible();
+    expect(within(panel).getByText(STORAGE_FAILED)).toBeVisible();
+  } finally {
+    failing.mockRestore();
+    getArtifactText.mockRestore();
+  }
+});
+
 test("a read-only admission of the current document offers no Apply", async () => {
   const artifactId = documentId();
   const server = serverWith("shared", 100);
