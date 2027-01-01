@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Bench, copy, list, page, read, start } from "../../test/native/session-judge/cases";
+import { atOf } from "../../test/native/session-judge/types";
 
 const signin = "follows: an owed sign-in waits for an unrelated save";
 const mailbox = "calls: disagreeing first-page and live mailboxes have no fresh unnumbered read";
@@ -7,6 +8,7 @@ const reach = "calls: a new reading omits the highest dropped copy from reach";
 
 test("a changed sign-in with no restored topic owes another list without a host save", () => {
   const b = new Bench();
+  b.host = { ...b.host, at: atOf({ ...list, list_seq: 0n }) };
   b.judge.connects();
   b.answer(b.send(start), { status: "changed", list });
   b.judge.rests(b.seen);
@@ -71,6 +73,7 @@ test("the first reset read names the highest copy received on the previous conne
 
 test("a marked wish written after an answer adds no save gate to that answer", () => {
   const b = new Bench();
+  b.host = { ...b.host, at: atOf({ ...list, list_seq: 0n }) };
   b.judge.connects();
   b.answer(b.send(start), { status: "changed", list });
   b.host = {

@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"context"
 	"io/fs"
 	"reflect"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestDeliveryStateLeavesCommittedEventsUnchanged(t *testing.T) {
@@ -23,7 +21,6 @@ func TestDeliveryStateLeavesCommittedEventsUnchanged(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	before := committedEvent(t, database, id)
 	delay := time.Hour
@@ -60,7 +57,6 @@ func TestDeliveryStateUnchangedOutcomeWritesNoRow(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	before := committedEvent(t, database, id)
 	version := deliveryVersion(t, database, id)
@@ -93,7 +89,6 @@ func TestDeliveryStateRetryTimerUsesStateOnlySchedule(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	if delay, waiting := box.nextRetry(t.Context(), false); waiting {
 		t.Fatalf("a fresh event has a retry timer: %v", delay)
@@ -116,105 +111,12 @@ func TestDeliveryStateRetryTimerUsesStateOnlySchedule(t *testing.T) {
 	}
 }
 
-func TestDeliveryStateBridgePreservesOldWriterAndRollback(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	ctx := t.Context()
-	statement := `update events set published_destinations = array['notifications.agent.first'], attempt_count = 2,
-		next_attempt_at = now() + interval '1 hour', publish_error = 'previous build', refused_destinations = '{"refused":"too large"}',
-		owed_keys = '{}', owed_seq = 3 where id = $1`
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, statement, id); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var attempts int
-	if err := database.Pool.QueryRow(ctx, `select attempt_count from event_delivery_state where id = $1`, id).Scan(&attempts); err != nil || attempts != 0 {
-		t.Fatalf("rolled back bridge attempts %d, %v", attempts, err)
-	}
-	if _, err := database.Pool.Exec(ctx, statement, id); err != nil {
-		t.Fatal(err)
-	}
-	var equal bool
-	if err := database.Pool.QueryRow(ctx, `select
-		(e.published_at, e.attempt_count, e.next_attempt_at, e.published_destinations, e.publish_error, e.refused_destinations, e.owed_keys, e.owed_seq)
-		is not distinct from
-		(s.published_at, s.attempt_count, s.next_attempt_at, s.published_destinations, s.publish_error, s.refused_destinations, s.owed_keys, s.owed_seq)
-		from events e join event_delivery_state s using (id) where id = $1`, id).Scan(&equal); err != nil || !equal {
-		t.Fatalf("previous build and state disagree: %t, %v", equal, err)
-	}
-}
-
-func TestDeliveryStateOldAndNewPublishersSerializeWithoutLosingAcks(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	box := holding(t, Deps{Store: database})
-	ctx := t.Context()
-	old := beginRecordHold(t, ctx, database, "the previous publisher's event")
-	if _, err := old.tx.Exec(ctx, `update events set
-		published_destinations = array['notifications.agent.old'], attempt_count = 1,
-		next_attempt_at = now() + interval '1 hour', publish_error = 'old retry',
-		owed_keys = array['notifications.agent.new'], owed_seq = 1 where id = $1`, id); err != nil {
-		t.Fatal(err)
-	}
-	finished := make(chan error, 1)
-	go func() {
-		_, _, err := recordBatch(ctx, box.deps, []outcome{{
-			id: id, state: published, reached: []string{"notifications.agent.new"},
-			owedKnown: true, owed: []string{}, owedSeq: 1,
-		}}, box.instance, graphWrite{})
-		finished <- err
-	}()
-	storetest.WaitForLockWaiters(t, old.tx, 1)
-	if err := old.tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	old.released = true
-	if err := testwait.Receive(t, "the new publisher to record after the previous publisher committed", finished); err != nil {
-		t.Fatal(err)
-	}
-	var equal, complete bool
-	var reached, owed []string
-	var attempts int
-	var next *time.Time
-	var failure *string
-	if err := database.Pool.QueryRow(ctx, `select
-		(e.published_at, e.attempt_count, e.next_attempt_at, e.published_destinations,
-		 e.publish_error, e.refused_destinations, e.owed_keys, e.owed_seq) is not distinct from
-		(s.published_at, s.attempt_count, s.next_attempt_at, s.published_destinations,
-		 s.publish_error, s.refused_destinations, s.owed_keys, s.owed_seq),
-		s.published_at is not null, s.published_destinations, s.owed_keys, s.attempt_count,
-		s.next_attempt_at, s.publish_error
-		from events e join event_delivery_state s using (id) where e.id = $1
-	`, id).Scan(&equal, &complete, &reached, &owed, &attempts, &next, &failure); err != nil {
-		t.Fatal(err)
-	}
-	if !equal || !complete || !reflect.DeepEqual(reached, []string{"notifications.agent.old", "notifications.agent.new"}) ||
-		owed == nil || len(owed) != 0 || attempts != 1 || next != nil || failure != nil {
-		t.Fatalf("overlap: equal %t, complete %t, reached %v, owed %#v, attempts %d, next %v, error %v",
-			equal, complete, reached, owed, attempts, next, failure)
-	}
-}
-
 func TestDeliveryStateLostTakeKeepsSingleAcksAndRefusals(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	activateStateOnly(t, database)
 	former := holding(t, Deps{Store: database})
 	current := holding(t, Deps{Store: database})
 	before := committedEvent(t, database, id)
@@ -262,7 +164,6 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 		IssueKey: new("T-1"), Type: "comment.created", Actor: author,
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, IssueKey: new("T-1"), Body: "atomic settlement"}},
 	})
-	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	before := committedEvent(t, database, event.ID)
 	result := outcome{
@@ -313,7 +214,6 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 func TestDeliveryStatePendingAndCompleteOnInsert(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	activateStateOnly(t, database)
 	var pending, complete int64
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (seq, type, actor, payload, notify)
 		values (1, 'subscription.remove_requested', '{"kind":"system","id":"test"}', '{"pending":true}', false) returning id`).Scan(&pending); err != nil {
@@ -343,31 +243,30 @@ func TestDeliveryStatePendingAndCompleteOnInsert(t *testing.T) {
 	}
 }
 
-func TestDeliveryStateControllerWakeInBothPhases(t *testing.T) {
+func TestDeliveryStateControllerWakeMovesTheStateAlone(t *testing.T) {
 	t.Parallel()
-	for _, stateOnly := range []bool{false, true} {
-		t.Run(map[bool]string{false: "bridge", true: "state-only"}[stateOnly], func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			seedIssue(t, database, "T-1", nil)
-			var id int64
-			if err := database.Pool.QueryRow(t.Context(), `insert into events (project_key, seq, type, actor, payload, notify, next_attempt_at)
-				values ('TT', 1, 'controller.feed', '{"kind":"system","id":"test"}', '{}', false, now() + interval '1 hour') returning id`).Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			if stateOnly {
-				activateStateOnly(t, database)
-			}
-			before := committedEvent(t, database, id)
-			New(Deps{Store: database}).makeControllerFeedsDue(t.Context(), []string{"TT"})
-			var due bool
-			if err := database.Pool.QueryRow(t.Context(), `select next_attempt_at <= now() from event_delivery_state where id = $1`, id).Scan(&due); err != nil || !due {
-				t.Fatalf("controller wake due %t: %v", due, err)
-			}
-			if stateOnly && committedEvent(t, database, id) != before {
-				t.Fatal("state-only wake changed the event")
-			}
-		})
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	var id int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		with written as (
+			insert into events (project_key, seq, type, actor, payload, notify)
+			values ('TT', 1, 'controller.feed', '{"kind":"system","id":"test"}', '{}', false)
+			returning id
+		), delivered as (
+			insert into event_delivery_state (id, next_attempt_at) select id, now() + interval '1 hour' from written
+		)
+		select id from written`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	before := committedEvent(t, database, id)
+	New(Deps{Store: database}).makeControllerFeedsDue(t.Context(), []string{"TT"})
+	var due bool
+	if err := database.Pool.QueryRow(t.Context(), `select next_attempt_at <= now() from event_delivery_state where id = $1`, id).Scan(&due); err != nil || !due {
+		t.Fatalf("controller wake due %t: %v", due, err)
+	}
+	if committedEvent(t, database, id) != before {
+		t.Fatal("the controller wake changed the event")
 	}
 }
 
@@ -377,7 +276,6 @@ func TestDeliveryStateRejectsLegacyChangesAfterStateOnlyActivation(t *testing.T)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	activateStateOnly(t, database)
 	before := committedEvent(t, database, id)
 	version := deliveryVersion(t, database, id)
 	_, err := database.Pool.Exec(t.Context(),
@@ -390,50 +288,31 @@ func TestDeliveryStateRejectsLegacyChangesAfterStateOnlyActivation(t *testing.T)
 	}
 }
 
-func TestDeliveryStateRollbackRefusesStateOnlyAndUnreconciledValues(t *testing.T) {
+func TestDeliveryStateRollbackRefusesUnreconciledValues(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	activateStateOnly(t, database)
-	down, err := fs.ReadFile(store.Migrations(), "migrations/20261229085819_event_delivery_state.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.RunScript(t.Context(), database.Pool, string(down)); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
-		t.Fatalf("state-only rollback returned %v, want SQLSTATE 55000", err)
-	}
 	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state
 		set published_destinations = array['notifications.agent.new'] where id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout set legacy_writes = true`); err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.RunScript(t.Context(), database.Pool, string(down)); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
-		t.Fatalf("unreconciled rollback returned %v, want SQLSTATE 55000", err)
-	}
-	var reached []string
-	if err := database.Pool.QueryRow(t.Context(), `select published_destinations
-		from event_delivery_state where id = $1`, id).Scan(&reached); err != nil ||
-		!reflect.DeepEqual(reached, []string{"notifications.agent.new"}) {
-		t.Fatalf("rejected rollback kept destinations %v, %v; want the authoritative state", reached, err)
-	}
-}
-
-func activateStateOnly(t *testing.T, database *store.Store) {
-	t.Helper()
-	horizon := events.NewHorizon(database.Pool)
-	if _, err := events.SeedDeliveryState(t.Context(), database, horizon, 32); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout set legacy_writes = false where seeded`); err != nil {
-		t.Fatal(err)
+	for _, file := range []string{deliveryStateOnlyDown, "20261229085819_event_delivery_state.down.sql"} {
+		down, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := storetest.RunScript(t.Context(), database.Pool, string(down)); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+			t.Fatalf("%s over an unreconciled event returned %v, want SQLSTATE 55000", file, err)
+		}
 	}
 	var legacy bool
-	if err := database.Pool.QueryRow(t.Context(), `select legacy_writes from event_delivery_rollout`).Scan(&legacy); err != nil || legacy {
-		t.Fatalf("state-only activation: legacy %t, %v", legacy, err)
+	var reached []string
+	if err := database.Pool.QueryRow(t.Context(), `select (select legacy_writes from event_delivery_rollout), published_destinations
+		from event_delivery_state where id = $1`, id).Scan(&legacy, &reached); err != nil || legacy ||
+		!reflect.DeepEqual(reached, []string{"notifications.agent.new"}) {
+		t.Fatalf("the refused rollbacks left legacy_writes %t and destinations %v, %v; want both as they stood", legacy, reached, err)
 	}
 }
 

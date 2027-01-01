@@ -98,7 +98,7 @@ func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerF
 	testserver.AwaitBackgroundWrites(t, served)
 
 	personalThreads, agentThreads := &apitest.DismissedScaleShape{Database: database, Issue: heavy}, 0
-	apitest.DismissedScaleCommentPairs(t, personalThreads, prefix+" personal", n-1, 2)
+	apitest.DismissedScaleCommentPairs(t, personalThreads, prefix+" personal", n, 2)
 	if n > 1 {
 		apitest.DismissedScaleMessagePairs(t, personalThreads, prefix+" direct", n, 2)
 		agentThreads = n
@@ -164,7 +164,7 @@ func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerF
 			kinds["reply"]++
 		}
 	}
-	apitest.RequireSeedCount(t, "personal reply threads", kinds["reply"], n)
+	apitest.RequireSeedCount(t, "personal reply threads including the answered ask", kinds["reply"], n+1)
 	apitest.RequireSeedCount(t, "personal agent threads", kinds["agent"], agentThreads)
 	return c
 }
