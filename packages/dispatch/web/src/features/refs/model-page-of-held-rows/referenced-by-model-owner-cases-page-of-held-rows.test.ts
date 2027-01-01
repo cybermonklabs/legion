@@ -1,4 +1,4 @@
 import { testNamedCases } from "../referenced-by-model-explore-fixture";
 import { OWNER } from "../referenced-by-model-owner-fixture";
 
-testNamedCases(OWNER, "read again, after the end");
+testNamedCases(OWNER, "page of held rows");
