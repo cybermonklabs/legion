@@ -107,7 +107,7 @@ func TestATaskByCommandHasATextForTheImplementerOnly(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"claude-mechanics.md", "implementer+pod+common.md", "pod+common.md"}; !slices.Equal(written, want) {
+	if want := []string{"claude-mechanics.md", "checker+pod+common.md", "implementer+pod+common.md", "pod+common.md"}; !slices.Equal(written, want) {
 		t.Errorf("the composer for tasks by command writes %q, want only %q", written, want)
 	}
 }

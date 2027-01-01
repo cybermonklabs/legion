@@ -121,3 +121,73 @@ func TestAttestingWithAnImplementationRolePreparesTheCheckedRevision(t *testing.
 		})
 	}
 }
+
+func TestProducerAttesterUsesTheCheckerPromptUnderARepositoryOverlay(t *testing.T) {
+	t.Parallel()
+	const project, issue = "s1", "WORK-1"
+	const repositoryText = "Inspect the output of the repository's trial build."
+	const checkerHeading = "# Check the assigned work"
+	for _, tc := range []struct {
+		name, roleFile string
+		wantChecker    bool
+	}{
+		{name: "no role file", wantChecker: true},
+		{name: "implicit overlay", roleFile: repositoryText, wantChecker: true},
+		{name: "explicit overlay", roleFile: "---\nmode: overlay\n---\n" + repositoryText, wantChecker: true},
+		{name: "replacement", roleFile: "---\nmode: replace\n---\n" + repositoryText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewComment})
+			if err != nil {
+				t.Fatal(err)
+			}
+			commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewComment, TaskByCommand: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, byCommand := range []bool{false, true} {
+				builder := specs{project: project, runtimeName: "kubernetes", prompts: composer,
+					commandPrompts: commandComposer,
+					backendFor:     func(claim.Role) runtime.Backend { return runtime.BackendClaude },
+					agentRole:      func(claim.Role) bool { return byCommand },
+					roleFile: func(context.Context, ghrepo.Repository, string, claim.Role) (prompts.RepositoryRole, error) {
+						return prompts.ParseRepositoryRole(tc.roleFile)
+					},
+				}
+				role := claim.RoleImplementer
+				worker, err := claim.NewToken(project, issue, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				definition := dispatch.WorkflowTask{Role: string(role), Attests: []string{"a"}}
+				ctx := withTaskLaunch(t.Context(), taskLaunchSpec{Definition: definition,
+					Placement: report.Placement{Repository: "acme/source", Revision: strings.Repeat("a", 40)}})
+				spec, err := builder.SpawnSpec(ctx, supervise.Claim{Token: worker, Issue: issue, Tree: issue, Role: role})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (spec.AgentProgram != "") != byCommand {
+					t.Fatalf("worker agent program = %q, command delivery = %t", spec.AgentProgram, byCommand)
+				}
+				text, err := runtime.ComposePrompt(spec.Prompt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				base, overlay := strings.Index(text, checkerHeading), strings.Index(text, repositoryText)
+				t.Logf("command delivery %t: checker base at %d, repository instructions at %d", byCommand, base, overlay)
+				if (base >= 0) != tc.wantChecker || (overlay >= 0) != (tc.roleFile != "") ||
+					(tc.wantChecker && overlay >= 0 && overlay < base) || strings.Contains(text, "# Implementer") {
+					t.Errorf("role file mode %q selected the wrong worker instructions", tc.name)
+				}
+				if !strings.Contains(text, "Do not pass work you wrote") {
+					t.Errorf("role file mode %q lost the prohibition on self-passes", tc.name)
+				}
+				if !strings.Contains(text, "independent subagent review") || !strings.Contains(text, "keep the tested revision") ||
+					!strings.Contains(text, "applicable manual checks") {
+					t.Errorf("role file mode %q lost the manual checks, independent cleanup review, or the tested-revision rule", tc.name)
+				}
+			}
+		})
+	}
+}

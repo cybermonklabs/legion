@@ -275,13 +275,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	promptRole, promptMode := resolved, repositoryRole.Mode
 	attestingProducerRole := attests && resolved.commits
-	if attestingProducerRole {
-		promptRole.def.Type = ""
-		promptMode = prompts.Replace
-	}
-	promptPaths, err := s.rolePromptPaths(c, promptRole, promptMode)
+	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode, attestingProducerRole)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -349,7 +344,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if attestingProducerRole {
-		addressing += " Check the assigned work at the revision in your task. Report the full revision and a pass or fail verdict. Do not pass work you wrote or push changes as part of this check."
+		addressing += " Check the assigned work at the revision in your task. Report the full revision and a pass or fail verdict."
+	}
+	if attests {
+		addressing += " Run the applicable manual checks at the assigned revision. Do not pass work you wrote. For text-only cleanup that leaves behavior unchanged, get an independent subagent review of the edit before approval. If you rerun a check solely for cleanup, keep the tested revision. Return behavior changes or uncertain or disputed edits to the implementer."
 	}
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
@@ -599,7 +597,7 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 	return composer.ControllerPromptPaths(headless)
 }
 
-func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
+func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode, attestingProducerRole bool) ([]string, error) {
 	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
 	if err != nil {
 		return nil, err
@@ -610,9 +608,15 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 			parts, err := composer.ComposeReplaced(c.Role)
 			return parts.RolePromptPaths, err
 		}
+		if attestingProducerRole {
+			return composer.ComposeChecker().RolePromptPaths, nil
+		}
 		parts, err := composer.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 		return parts.RolePromptPaths, err
 	case stepplan.SourcePlan:
+		if attestingProducerRole {
+			resolved.def.Type = ""
+		}
 		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
 		if err != nil {
 			return nil, err

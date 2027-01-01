@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   Legion prepares an implementation role assigned to attest work as a checker and records its configured role type at launch.
+  Repository overlays follow the built-in checker instructions, and replacements supply their own role text. Both keep the requirement for an independent subagent to review any behavior-neutral cleanup.
 time: 2027-01-01T09:27:00Z
 custom:
   Issue: INFRA-3570
