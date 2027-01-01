@@ -4,7 +4,7 @@ import type { ArtifactWithTrees, IssueDetails } from "../../api/types";
 
 type DesignGateStep = (typeof DESIGN_GATE_STEPS)[number];
 
-export const STEP_LABELS: Record<DesignGateStep, string> = {
+const STEP_LABELS: Record<DesignGateStep, string> = {
   criteria: "Verification",
   spec: "Spec",
 };

@@ -8,7 +8,6 @@ import { pageIssueQuery } from "../api/queries";
  */
 export const WholeIssueRead = createContext(false);
 
-/** {@link pageIssueQuery} for the page this part is drawn in. */
 export function usePageIssueQuery(key: string | undefined) {
   return pageIssueQuery(key, useContext(WholeIssueRead));
 }

@@ -281,11 +281,8 @@ export const issueQuery = (key: string | undefined, full = false) =>
 
 const documentViews = new WeakMap<IssueDetails, IssueDetails>();
 
-/**
- * The issue's documents as the read of documents alone answers them, taken from the read with
- * every file: files and images are left out, each document says how many versions it holds, and
- * the issue says how many artifacts it holds.
- */
+// The new page reads the issue once, with every file. Its parts that show documents alone see that
+// read in the shape of the smaller one.
 export function documentsRead(issue: IssueDetails): IssueDetails {
   const artifacts = issue.artifacts;
   if (artifacts === null || artifacts === undefined) return issue;
@@ -307,10 +304,6 @@ export function documentsRead(issue: IssueDetails): IssueDetails {
 
 const sameIssue = (issue: IssueDetails): IssueDetails => issue;
 
-/**
- * The read of the issue's documents, seen through `pick`: the page's one read seen through
- * {@link documentsRead} where `whole` is true, else the read of documents alone.
- */
 export function pageIssueRead<T>(
   key: string | undefined,
   whole: boolean,
@@ -322,7 +315,6 @@ export function pageIssueRead<T>(
   });
 }
 
-/** The read of the issue's documents: {@link pageIssueRead} seen whole. */
 export function pageIssueQuery(key: string | undefined, whole: boolean) {
   return pageIssueRead(key, whole, sameIssue);
 }
