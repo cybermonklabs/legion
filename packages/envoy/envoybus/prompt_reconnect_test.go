@@ -30,6 +30,6 @@ func TestABusConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		rooms, err := bus.ConnectRooms([]string{hub.URL()}, [][]byte{bytes.Repeat([]byte{7}, 32)}, options("dispatch-rooms", hub)...)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, rooms.Close()) })
-		hub.RequireBackAfterTwoCuts(t, "dispatch-rooms", rooms.Connected)
+		hub.RequireBackAfterTwoCuts(t, "dispatch-rooms", func() bool { return rooms.Connection() == RoomConnected })
 	})
 }

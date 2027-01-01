@@ -63,6 +63,12 @@
           {
             "type": "command",
             "command": "bun",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/dist/prompt-notice-hook.js"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bun",
             "args": ["${CLAUDE_PLUGIN_ROOT}/dist/session-title-hook.js"],
             "timeout": 5
           }

@@ -101,8 +101,8 @@ var removalRows = []traceCase{
 		if compares := r.gh.of("compare"); len(compares) != 0 {
 			t.Fatalf("compares %v with no base read", compares)
 		}
-		r.requireOutcome(missing, "guid-a", cancel.OutcomeHandedOff)
-		r.requireOutcome(failed, "guid-b", cancel.OutcomeHandedOff)
+		r.requireOutcome(missing, "guid-a", cancel.OutcomeFailed)
+		r.requireOutcome(failed, "guid-b", cancel.OutcomeFailed)
 		if second := r.outcome("guid-a")["second_snapshot"].(map[string]any); second["base"] != "unknown" {
 			t.Fatalf("the missing base's snapshot is %v, want its base unknown", second)
 		}
@@ -125,6 +125,17 @@ var removalRows = []traceCase{
 				}
 			}
 		}
+		// The base reads again. A replay of guid-b's own envelope, at the same issuance, reads the
+		// snapshots again and force-cancels the destroyed group's run.
+		r.gh.change(func(f *fakeGitHub) { f.refs["main"] = func(time.Time) string { return baseSHA } })
+		replayedAt := t0.Add(6 * time.Minute)
+		r.clock.Set(replayedAt)
+		if recorded := record(t, r.db.Pool, destroyedOf("guid-b", b, "dequeued"), replayedAt); recorded != cancel.EventReopened {
+			t.Fatalf("a replay of guid-b's envelope after its failed base reads was %s, want reopened", recorded)
+		}
+		r.drain(w)
+		r.requirePosts(b.ID)
+		r.requireOutcome(failed, "guid-b", cancel.OutcomeCancelled)
 	}},
 	{"reused-branch-other-head-kept", func(t *testing.T, r *rig) {
 		a := r.removal(1501)
