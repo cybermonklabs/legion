@@ -1937,17 +1937,19 @@ class ReplayClosureTest(unittest.TestCase):
     def test_a_gitattributes_below_a_closure_package_selects_the_template_replay(self):
         # Reviewer19718's cases (R2-M1 of round 2): git archive applies a .gitattributes to its own directory
         # and each one below, so one in store's testdata drops the file store's tests read, and one beside a
-        # file store embeds from another directory rewrites that file.
+        # file pg embeds from another directory rewrites that file. go embeds only from a package's directory
+        # and below it, and each file below store counts anyway (Reviewer19718's R3-L3 of round 3), so the
+        # embedding package is pg, whose tests the replay does not run.
         with self.subTest(case="store/testdata/.gitattributes"):
             reasons = self.assertSelects(self.base, {STORE + "testdata/.gitattributes": "golden.txt export-ignore\n"})
             self.assertIn(f"changes: {STORE}testdata/.gitattributes", reasons[-1])
             archived = subprocess.run(["git", "archive", "HEAD"], cwd=self.repo.root, stdout=subprocess.PIPE, check=True).stdout
             with tarfile.open(fileobj=io.BytesIO(archived)) as tar:
                 self.assertNotIn(STORE + "testdata/golden.txt", tar.getnames())
-        assets = STORE + "assets/"
+        assets = PG + "assets/"
         outside = {assets + "assets.go": "package assets\n", assets + "schema.sql": "-- $Format:%H$\n"}
-        with self.subTest(case="store/assets/.gitattributes beside an embedded file"):
-            embedded = self.tree_edit(outside | {STORE + "embed.go": 'package store\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'})
+        with self.subTest(case="pg/assets/.gitattributes beside an embedded file"):
+            embedded = self.tree_edit(outside | {PG + "embed.go": 'package pg\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'})
             self.assertIn(assets + "schema.sql", self.replay_build(embedded))
             reasons = self.assertSelects(embedded, {assets + ".gitattributes": "schema.sql export-subst\n"})
             self.assertIn(f"changes: {assets}.gitattributes", reasons[-1])
@@ -1957,21 +1959,27 @@ class ReplayClosureTest(unittest.TestCase):
     # Guards that only a file outside every closure package's directory reaches (Reviewer19718's L1).
 
     def test_a_file_a_closure_package_embeds_from_another_package_selects_the_template_replay(self):
-        assets = STORE + "assets/"
-        outside = {assets + "assets.go": "package assets\n", assets + "schema.sql": "select 1;\n"}
+        # go embeds only from a package's directory and below it. Each file below store counts anyway
+        # (Reviewer19718's R3-L3 of round 3), so pg, whose tests the replay does not run, embeds too, and the
+        # control is below pg.
+        embed = '\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'
         embeds = {
-            "store": {STORE + "embed.go": 'package store\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'},
-            "store's tests": {STORE + "embed_test.go": 'package store\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'},
-            "store's external tests": {STORE + "embed_x_test.go": 'package store_test\n\nimport _ "embed"\n\n//go:embed assets/schema.sql\nvar schema string\n'},
+            "store": (STORE, {STORE + "embed.go": "package store" + embed}),
+            "store's tests": (STORE, {STORE + "embed_test.go": "package store" + embed}),
+            "store's external tests": (STORE, {STORE + "embed_x_test.go": "package store_test" + embed}),
+            "pg": (PG, {PG + "embed.go": "package pg" + embed}),
         }
-        for embedder, files in embeds.items():
+        for embedder, (directory, files) in embeds.items():
+            assets = directory + "assets/"
             with self.subTest(embedder=embedder):
-                base = self.tree_edit(outside | files)
+                base = self.tree_edit({assets + "assets.go": "package assets\n", assets + "schema.sql": "select 1;\n"} | files)
                 self.assertIn(assets + "schema.sql", self.replay_build(base))
                 reasons = self.assertSelects(base, {assets + "schema.sql": "select 2;\n"})
                 self.assertIn(f"changes: {assets}schema.sql", reasons[-1])
-        # Control: embedded by nothing, the file is in a package outside the closure.
-        self.assertSelectsNothing(self.tree_edit(outside), {assets + "schema.sql": "select 2;\n"})
+        # Control: embedded by nothing, the file below pg is in a package outside the closure.
+        assets = PG + "assets/"
+        self.assertSelectsNothing(self.tree_edit({assets + "assets.go": "package assets\n", assets + "schema.sql": "select 1;\n"}),
+                                  {assets + "schema.sql": "select 2;\n"})
 
     def test_the_sums_a_closure_builds_with_select_the_template_replay(self):
         for path in ("packages/daemon/go.sum", "go.work.sum"):
