@@ -6,6 +6,7 @@ import (
 	"context"
 	apicontext "context"
 	apihttp "net/http"
+	"slices"
 
 	"log/slog"
 	"net/http"
@@ -175,7 +176,7 @@ var RouteFactsOfForTest = routeFactsOf
 
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
 
-var RouteLayerTableForTest = routeLayerTable
+var RouteLayerTableForTest = func() []routeLayer { return slices.Clone(routeLayerTable()) }
 
 var RouteMountedAtForTest = routeMountedAt
 
