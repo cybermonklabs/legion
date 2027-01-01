@@ -647,7 +647,8 @@ const (
 func closeStatements(t *testing.T, route closeRoute, questions ...string) {
 	t.Helper()
 	const (
-		small, larger = 10, 100
+		// The larger issue has more documents than any batch of a settle or a close takes.
+		small, larger = 10, 60
 
 		kinds                                       = 5
 		createdEmpty, emptiedByAnEdit, indexCleared = 0, 1, 2
