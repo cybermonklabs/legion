@@ -284,6 +284,7 @@ type window struct {
 	staleLandings map[landingChange]bool
 	running       []runningHold
 	replayed      int
+	factReads     int
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
 	// read by refreshRanks once the window's facts are set.
 	peer          []bool

@@ -386,6 +386,7 @@ func (c *factCollector) addPR(i int) {
 
 func (c *factCollector) addFacts(i int, rank bool) {
 	w, p := c.w, &c.w.prs[i]
+	w.factReads++
 	if w.strictQueueUnread[i] {
 		c.addQueue(i)
 	}

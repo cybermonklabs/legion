@@ -806,10 +806,13 @@ func TestAnExcludedUpperLayersUnreadStackKeepsNobodyNotJudged(t *testing.T) {
 // with it, and the merge bot takes #2 on its own facts. #2 is stacked on #3, whose conflict
 // answer with #1 is clean. The bot takes a stack's layers from the lowest one up (R14), so #2
 // holds #1 only while the bot takes #3 or the merge queue holds it. #1 is Held by #2 where the bot
-// takes #3 or the queue holds it, and Free where the bot answered that it does not take #3. While
-// the bot's answer for #3 is unread, or the window has not asked the bot about #3 because a read
-// of #3's checks or of its queue place is out, #1 is Not judged, with #2 named as the pull request
-// that may hold it.
+// takes #3 or the queue holds it, whatever the bot last answered for #3, and Free where the bot
+// answered that it does not take #3 and #3 is read outside the queue. While the bot's answer for
+// #3 is unread, the window has not asked the bot about #3 because a read of #3's checks or of its
+// queue place is out, or the bot does not take #3 and #3's queue place is unread, #1 is Not
+// judged, with #2 named as the pull request that may hold it. Where GitHub refuses #3 outside the
+// queue, the bot's answer for #3 decides nothing, so only #3's queue place is tried, and both of
+// its outcomes hold #1.
 func TestAnUpperLayerHoldsOnlyWhileTheMergeBotTakesTheLayerBelowIt(t *testing.T) {
 	t.Parallel()
 	const results = "the Dispatch results of #3's issue"
@@ -828,7 +831,10 @@ func TestAnUpperLayerHoldsOnlyWhileTheMergeBotTakesTheLayerBelowIt(t *testing.T)
 		{"the merge bot's answer for #3 is unread", nil, &unread, mergewindow.NotJudged, results},
 		{"#3's required checks are reported at an older head", []func(*mergewindow.PullRequest){checksReadAtOlderHead}, nil, mergewindow.NotJudged, offer},
 		{"#3's required checks and its queue place are unread", []func(*mergewindow.PullRequest){checksReadAtOlderHead, queueUnread}, nil, mergewindow.NotJudged, offer},
+		{"the merge bot does not take #3, whose queue place is unread", []func(*mergewindow.PullRequest){queueUnread}, &no, mergewindow.NotJudged, "the queue of #3"},
+		{"GitHub refuses #3 outside the queue, whose queue place is unread", []func(*mergewindow.PullRequest){changesRequested, queueUnread}, nil, mergewindow.Held, ""},
 		{"the merge queue holds #3", []func(*mergewindow.PullRequest){queued}, nil, mergewindow.Held, ""},
+		{"the merge queue holds #3, which the bot last answered it does not take", []func(*mergewindow.PullRequest){queued}, &no, mergewindow.Held, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1086,6 +1092,44 @@ func TestALayerInFlightAddsNoWaitToTheLayersAboveIt(t *testing.T) {
 		{Head: headOf(1), Protected: headOf(4)},
 	}, edge{headOf(1), headOf(3)})
 	requireKind(t, mergewindow.Evaluate(s, a).Heads, 1, mergewindow.Free, freeTitle(1))
+}
+
+// TestEachLayerOfAStackTheMergeBotWasNotAskedAboutIsReadAtMostOncePerHead: #1 is a subject, and
+// #2 up to #depth+1 are one stack whose every layer has its required checks reported at an older
+// head, so the merge bot was asked about none of them. Under a queue cap of 5, the window reads
+// the facts of each layer below every head of the stack. Each head reads each layer at most once,
+// so the reads per layer grow at most linearly with the depth: doubling the depth at most triples
+// them, up to the deepest stack the window walks.
+func TestEachLayerOfAStackTheMergeBotWasNotAskedAboutIsReadAtMostOncePerHead(t *testing.T) {
+	t.Parallel()
+	perLayer := func(depth int) float64 {
+		prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 1))}
+		for n := 2; n <= depth+1; n++ {
+			base := "main"
+			if n <= depth {
+				base = fmt.Sprintf("b%d", n+1)
+			}
+			prs = append(prs, pull(n, issueAt("ACME", 10*n), layerOf(5, base), checksReadAtOlderHead))
+		}
+		s := window(prs...)
+		s.QueueCap = 5
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
+		reads := mergewindow.FactReads(s, mergewindow.Answers{})
+		if reads == 0 {
+			t.Fatalf("UNKNOWN: depth %d: the window read the facts of no layer, so the row measures nothing", depth)
+		}
+		return float64(reads) / float64(depth)
+	}
+	last, lastDepth := perLayer(7), 7
+	for _, depth := range []int{14, 28} {
+		reads := perLayer(depth)
+		t.Logf("depth %d: %.1f reads per layer; depth %d: %.1f", lastDepth, last, depth, reads)
+		if reads > 3*last {
+			t.Fatalf("depth %d: %.1f reads per layer, depth %d: %.1f; want at most 3 times as many for twice the depth",
+				lastDepth, last, depth, reads)
+		}
+		last, lastDepth = reads, depth
+	}
 }
 
 // TestANotJudgedLineNamesAPossibleHolderBesideAConfirmedOne: #1 is held by #2, which the worker
