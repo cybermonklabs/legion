@@ -306,11 +306,17 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
       },
     };
   }, [item, queryClient]);
-  const landing = useAskReadLanding(queryClient, item);
   useLayoutEffect(() => {
     press.came();
     return press.leave;
-  }, [press, landing]);
+  }, [press]);
+  const landing = useAskReadLanding(queryClient, item);
+  const landed = useRef(landing);
+  useLayoutEffect(() => {
+    if (landed.current === landing) return;
+    landed.current = landing;
+    press.came();
+  }, [landing, press]);
   useLayoutEffect(() => {
     if (!heldBefore.current && held) press.held();
     if (heldBefore.current && !held) press.freed();

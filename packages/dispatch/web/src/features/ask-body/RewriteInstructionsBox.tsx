@@ -42,6 +42,7 @@ export function RewriteInstructionsBox({
   running,
   selectAll,
   text,
+  waits = null,
 }: {
   onClose: () => void;
   onSend: (instructions: string) => void;
@@ -50,12 +51,14 @@ export function RewriteInstructionsBox({
   running: boolean;
   selectAll: boolean;
   text: string;
+  waits?: string | null;
 }): ReactNode {
   const tooltips = useTooltips();
   const field = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [waited, setWaited] = useState(false);
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
@@ -70,12 +73,14 @@ export function RewriteInstructionsBox({
     const words = instructions.trim();
     if (words === "") setRefusal(REWRITE_INSTRUCTIONS_WORDS.empty);
     else if ([...words].length > INSTRUCTIONS_MAX) setRefusal(REWRITE_INSTRUCTIONS_WORDS.too_long);
+    else if (waits !== null) setWaited(true);
     else {
       returnFocus();
       onSend(words);
     }
   };
-  const notice = running ? ASK_MENU_WORDS.rewrite_refused : refusal;
+  const failed = !running && refusal !== null;
+  const notice = running ? ASK_MENU_WORDS.rewrite_refused : (refusal ?? (waited ? waits : null));
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (inputMethodKey(event)) return;
     if (event.key === "Escape") {
@@ -142,8 +147,8 @@ export function RewriteInstructionsBox({
       </div>
       {notice === null ? null : (
         <p
-          className={`text-xs ${running ? muted : tooltips ? dangerText : ON_PAGE.failed}`}
-          data-rewrite-instructions-refusal={running ? undefined : ""}
+          className={`text-xs ${failed ? (tooltips ? dangerText : ON_PAGE.failed) : muted}`}
+          data-rewrite-instructions-refusal={failed ? "" : undefined}
           data-rewrite-instructions-running={running ? "" : undefined}
           id={`${id}-refusal`}
           role="status"

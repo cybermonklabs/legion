@@ -146,11 +146,11 @@ test("the ask's submit guard runs nothing while the read is pending, and does no
   offerAskRead(client, readOf(openAsk()), 10);
   const guard = renderHook(() => useAskSubmitGuard("ask-1"), { wrapper: withClient(client) });
   const sendNow = mock(() => {});
-  expect(guard.result.current.guard(sendNow)).toBe(false);
-  guard.result.current.press(sendNow);
+  expect(guard.result.current.guard("answer", sendNow)).toBe(false);
+  guard.result.current.press("retry", sendNow);
   expect(sendNow).not.toHaveBeenCalled();
   await act(() => fetchRead(client, async () => readOf(openAsk())));
-  expect(guard.result.current.guard(sendNow)).toBe(true);
+  expect(guard.result.current.guard("answer", sendNow)).toBe(true);
   expect(sendNow).toHaveBeenCalledTimes(1);
   guard.unmount();
 });
@@ -361,7 +361,7 @@ test("Hand this question to on a card drawn from the list says it waits for the 
   }
 });
 
-test("Rewrite on a card drawn from the list says it waits for the read, r neither sends nor shows Rewriting…, and r sends after the read", async () => {
+test("Rewrite on a card drawn from the list says it waits for the read, its instructions box keeps the words and says why, r drops none of them, and r sends after the read", async () => {
   const user = userEvent.setup();
   const held = drawHeldCard();
   const rewrite = spyOn(api, "rewriteAsk").mockImplementation(() => new Promise(() => {}));
@@ -374,9 +374,22 @@ test("Rewrite on a card drawn from the list says it waits for the read, r neithe
     await user.click(item);
     await user.keyboard("{Escape}");
     act(() => card.getByRole("radio", { name: /^Ship/ }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
+    const instructions = await card.findByRole("textbox", { name: "Rewrite with instructions" });
+    await user.keyboard("plainer{Enter}");
+    expect(instructions).toHaveValue("plainer");
+    expect(instructions).toHaveAccessibleDescription(THREAD_UNREAD_REFUSAL);
+    await user.keyboard("{Escape}");
+    act(() => card.getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("r");
     expect(rewrite).not.toHaveBeenCalled();
     expect(card.queryByText("Rewriting…")).toBeNull();
+    await user.keyboard("{Shift>}R{/Shift}");
+    expect(
+      await card.findByRole("textbox", { name: "Rewrite with instructions" }),
+      "r while the read is out drops no instructions"
+    ).toHaveValue("plainer");
+    await user.keyboard("{Escape}");
     expect(sent).toEqual([]);
     await held.land();
     act(() => card.getByRole("radio", { name: /^Ship/ }).focus());

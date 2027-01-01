@@ -32,8 +32,6 @@ const TYPED = "half a reply";
 
 const OPTIONS = [{ label: "Ship" }, { label: "Hold" }];
 
-const ROOT = "#issue-threads-panel";
-
 const SEND_WAITS = "Send waits until the thread loads.";
 
 interface Layout {
@@ -149,11 +147,15 @@ async function openList(page: Page, layout: Layout, key: string): Promise<void> 
   await setLayout(page, layout);
   await holdReadMarks(page);
   await page.goto(`${buildIssuePath({ key, kind: "threads" })}?threads=1`);
-  await expect(page.locator(ROOT).locator("[data-inbox-row]").first()).toBeVisible();
+  await expect(threadsOf(page).locator("[data-inbox-row]").first()).toBeVisible();
+}
+
+function threadsOf(page: Page): Locator {
+  return page.getByRole("tabpanel", { name: /^Threads\b/ });
 }
 
 function rowOf(page: Page, id: string): Locator {
-  return page.locator(ROOT).locator(`[data-inbox-row="${id}"]`);
+  return threadsOf(page).locator(`[data-inbox-row="${id}"]`);
 }
 
 async function takeRow(page: Page, layout: Layout, id: string): Promise<void> {
@@ -229,7 +231,7 @@ async function settleAfterRelease(page: Page): Promise<void> {
 }
 
 function sendWaits(page: Page): Locator {
-  return page.locator(`${ROOT} p`).filter({ hasText: SEND_WAITS });
+  return threadsOf(page).locator("p").filter({ hasText: SEND_WAITS });
 }
 
 function readLanded(page: Page, id: string) {
@@ -515,7 +517,7 @@ for (const layout of BESIDE) {
       await card.locator("[data-ask-action]").click();
       await expect(sendWaits(page)).toBeVisible();
       reads.release(status);
-      const failure = page.locator(ROOT).getByText("Could not load this thread.");
+      const failure = threadsOf(page).getByText("Could not load this thread.");
       await expect(failure).toBeVisible({ timeout: 30_000 });
       if (gone) {
         await expect(page.locator(`[data-ask-card="${seeded.first}"]`)).toHaveCount(0);
@@ -525,7 +527,7 @@ for (const layout of BESIDE) {
       }
       await expect(card, "the card stays readable").toContainText(ASKED);
       await expect(answerBoxOf(page, seeded.first)).toHaveValue(TYPED);
-      const retry = page.locator(ROOT).getByRole("button", { exact: true, name: "Retry" });
+      const retry = threadsOf(page).getByRole("button", { exact: true, name: "Retry" });
       expect(
         (await retry.boundingBox())?.y ?? Number.NaN,
         "the failure and its Retry stand above the card"
@@ -574,9 +576,9 @@ for (const layout of BESIDE) {
     await reads.asked;
     await page.waitForTimeout(500);
     await expect(page.locator(`[data-ask-card="${id}"]`)).toHaveCount(0);
-    await expect(
-      page.locator(ROOT).getByRole("button", { exact: true, name: "Approve" })
-    ).toHaveCount(0);
+    await expect(threadsOf(page).getByRole("button", { exact: true, name: "Approve" })).toHaveCount(
+      0
+    );
     const landed = readLanded(page, id);
     reads.release();
     await landed;
@@ -610,7 +612,7 @@ for (const layout of BESIDE) {
     await page.waitForTimeout(500);
     await page.context().setOffline(false);
     const card = cardOf(page, seeded.first);
-    const failed = page.locator(ROOT).getByRole("button", {
+    const failed = threadsOf(page).getByRole("button", {
       exact: true,
       name: "Retry",
     });

@@ -33,7 +33,6 @@ import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { useCardReadPending } from "../inbox/ask-read-copy";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
   dangerText,
@@ -41,6 +40,7 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
+import { useCardReadPending } from "../inbox/ask-read-copy";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { endedWithoutVerdict, retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
