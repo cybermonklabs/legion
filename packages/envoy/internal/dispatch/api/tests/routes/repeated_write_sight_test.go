@@ -163,6 +163,7 @@ func repeatHiddenPart(t *testing.T) {
 		t.Fatalf("repeatHiddenParts does not list %s, so nothing says which steps it walks", t.Name())
 	}
 	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
+	tour.Handler = testserver.KeyedWritesOnRequests(t, tour.Database, tour.Served, tour.Handler)
 	var walked []testserver.TourStep
 	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
 	for index, step := range testserver.TourSteps() {
@@ -375,11 +376,18 @@ func agentHolding(t *testing.T, rig *testserver.BrokerTokenRig, name string, sha
 	}}
 }
 
+func repeatRig(t *testing.T, serving testserver.TestServerOptions) *testserver.BrokerTokenRig {
+	t.Helper()
+	rig := testserver.NewBrokerTokenRigOn(t, serving)
+	rig.Handler = testserver.KeyedWritesOnRequests(t, rig.Database, rig.Served, rig.Handler)
+	return rig
+}
+
 func TestAKeptAnswerGoesOnlyToWhoSeesWhatItNames(t *testing.T) {
 	for at, write := range repeatedWrites(apitest.ProjectFixture{}) {
 		t.Run(write.name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+			rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 			hidden := repeatedWrites(testserver.SeedProject(t, rig, repeatsHidden, "Hidden"))[at]
 			open := repeatedWrites(testserver.SeedProject(t, rig, repeatsOpen, "Open"))[at]
@@ -477,7 +485,8 @@ func TestAKeptAnswerGoesOnlyToWhoSeesWhatItNames(t *testing.T) {
 			apitest.SeedExec(t, rig.Database, "the person has the project again", `update projects set owner = $2 where key = $1`, repeatsHidden, apitest.BrokerTestPerson)
 			gets(person, hidden, byPerson)
 			gets(own, hidden, byOwn)
-			restarted, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules, Store: rig.Database})
+			restarted, _, _, again := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules, Store: rig.Database})
+			restarted = testserver.KeyedWritesOnRequests(t, rig.Database, again, restarted)
 			gets(personAtSignIn(restarted), hidden, byPerson)
 			if after := countWritten(t, rig.Database); after != written {
 				t.Errorf("the repeats wrote: %s, before them %s", after, written)
@@ -500,7 +509,7 @@ func holderOfAPersonalToken(t *testing.T, rig *testserver.BrokerTokenRig, name s
 
 func TestAnAnswerThatNamesNoProjectGoesBackToItsWriterAlone(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
@@ -590,7 +599,7 @@ func TestAnAnswerThatNamesNoProjectGoesBackToItsWriterAlone(t *testing.T) {
 
 func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	hidden := testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
@@ -627,7 +636,7 @@ func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 	t.Parallel()
 	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules, EnvoyURL: listener.URL})
+	rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules, EnvoyURL: listener.URL})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
@@ -679,7 +688,7 @@ func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 
 func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	rig := repeatRig(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 	})
@@ -728,7 +737,7 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 func TestARepeatReadsAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules, Tracer: trace})
+	rig := repeatRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules, Tracer: trace})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	of := testserver.SeedProject(t, rig, repeatsHidden, "Hidden")
 	counted := personAtSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
