@@ -357,7 +357,7 @@ type KeptCopyExpiry struct {
 	Cause              string `json:"cause,omitempty"`
 	Mode               string `json:"mode,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
-	FinalReason        string `json:"final_reason,omitempty"`
+	FinalReason        string `json:"-"`
 	// keepForUnread is whether the decoded notice holds a keep_for that names no keep time: one
 	// that is empty, null, or no string, which KeepFor alone does not tell from a notice that holds
 	// no keep_for (NamesKeepFor).
