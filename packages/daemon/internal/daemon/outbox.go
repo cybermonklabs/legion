@@ -1790,6 +1790,7 @@ func (handOverRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 		return r.records.DeleteHandoverAt(ctx, tx, row.Issue, payload.HandOverTree, payload.HandOverLinger)
 	}
 	told := func() {
+		r.forgetHandoverRead(row.ID)
 		r.log.Warn("outbox hand-over refused by Dispatch; its fence is dropped and the child is not handed to Legion",
 			"row", row.ID, "issue", row.Issue, "tree", payload.HandOverTree, "linger", payload.HandOverLinger)
 	}

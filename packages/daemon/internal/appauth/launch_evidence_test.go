@@ -234,7 +234,7 @@ type launchScenario struct {
 }
 
 var launchScenarios = []launchScenario{
-	{name: "8 relaunches after failures that are not GitHub's", until: 6 * time.Hour,
+	{name: "9 relaunches after failures that are not GitHub's", until: 6 * time.Hour,
 		dies: func(launch int) bool { return launch <= 9 }},
 	{name: "a GitHub read that fails for 2 h, then answers", until: 6 * time.Hour,
 		setup: func(g *fakeAppGitHub) {

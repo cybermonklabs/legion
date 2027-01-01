@@ -608,20 +608,16 @@ func (m *Manager) heldOwners(role AppRole) ([]string, bool) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	owners := m.installations[role]
-	if app.TokenCommand != "" {
-		owners = nil
-		if listing, listed := m.listings[app.AppID]; listed {
-			owners = make(map[string]string, len(listing.owners))
-			for owner := range listing.owners {
-				owners[owner] = ""
-			}
-		}
+	var owners []string
+	if app.TokenCommand == "" {
+		owners = slices.Sorted(maps.Keys(m.installations[role]))
+	} else if listing, listed := m.listings[app.AppID]; listed {
+		owners = slices.Sorted(maps.Keys(listing.owners))
 	}
 	if len(owners) == 0 {
 		return nil, false
 	}
-	return slices.Sorted(maps.Keys(owners)), true
+	return owners, true
 }
 
 // answeredLocked notes a 2xx answer GitHub, or the token command, gave for the App of role: a
@@ -630,9 +626,6 @@ func (m *Manager) answeredLocked(role AppRole, at time.Time) {
 	app, err := m.app(m.entryRole(role))
 	if err != nil {
 		return
-	}
-	if m.appAnswered == nil {
-		m.appAnswered = map[string]time.Time{}
 	}
 	if at.After(m.appAnswered[app.AppID]) {
 		m.appAnswered[app.AppID] = at

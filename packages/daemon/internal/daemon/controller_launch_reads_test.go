@@ -131,6 +131,30 @@ func TestTheKeeperBoundsTheGitHubReadsOfTheControllerLaunchesItStarts(t *testing
 		}
 	})
 
+	t.Run("past the hourly tries, the keeper's relaunch wakes one try", func(t *testing.T) {
+		t.Parallel()
+		r := newKeeperReadsRig(t, supervise.StateFailed)
+		r.reads.Spawn()
+		if sends := r.launch(7); sends != 6 {
+			t.Fatalf("the first launch's tries sent %d reads, want 6", sends)
+		}
+		r.keep()
+		for try := range 24 {
+			r.clock = r.clock.Add(time.Hour)
+			if sends := r.launch(1); sends != 1 {
+				t.Fatalf("hourly try %d sent %d reads, want 1", try+1, sends)
+			}
+		}
+		r.clock = r.clock.Add(time.Hour)
+		if sends := r.launch(1); sends != 0 {
+			t.Fatalf("a try an hour after the 24th hourly try sent %d reads, want none: the hourly tries are spent", sends)
+		}
+		r.keep()
+		if sends := r.launch(2); sends != 1 {
+			t.Fatalf("two tries after the keeper's relaunch sent %d reads, want 1: the relaunch wakes one try", sends)
+		}
+	})
+
 	t.Run("a running controller ends the chain", func(t *testing.T) {
 		t.Parallel()
 		r := newKeeperReadsRig(t, supervise.StateIdle)

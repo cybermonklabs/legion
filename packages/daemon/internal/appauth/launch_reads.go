@@ -51,8 +51,8 @@ type LaunchReads struct {
 	parked        bool
 	lastTry       time.Time
 	hourly        int
-	renewed       bool
-	asked         bool
+	spawnOwed     bool
+	relaunchOwed  bool
 	recoveryTried bool
 }
 
@@ -88,7 +88,7 @@ func (l *LaunchReads) Spawn() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.active, l.relaunch = true, false
-	l.renewed = l.parked
+	l.spawnOwed = l.parked
 }
 
 // Relaunch marks the keeper's relaunch of a controller that stopped. Once the hourly tries are
@@ -100,7 +100,7 @@ func (l *LaunchReads) Relaunch() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.active, l.relaunch = true, true
-	l.asked = l.parked
+	l.relaunchOwed = l.parked
 }
 
 // Running ends the chain: the controller runs.
@@ -110,7 +110,7 @@ func (l *LaunchReads) Running() {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.active, l.relaunch, l.renewed, l.asked = false, false, false, false
+	l.active, l.relaunch, l.spawnOwed, l.relaunchOwed = false, false, false, false
 	l.clearLocked()
 }
 
@@ -182,19 +182,19 @@ func (l *LaunchReads) admit(answers appAnswers) error {
 	now := l.now()
 	gap := !now.Before(l.lastTry.Add(launchTryGap))
 	spent := l.hourly >= launchHourlyTries
-	recovered := answers != nil && answers.answeredSince(l.role, l.lastTry) && (spent || !l.recoveryTried)
+	recovered := answers != nil && (spent || !l.recoveryTried) && answers.answeredSince(l.role, l.lastTry)
 	switch {
-	case l.renewed && (gap || !spent):
+	case l.spawnOwed && (gap || !spent):
 	case recovered && (gap || !spent):
 		l.recoveryTried = true
 	case gap && !spent:
 		l.hourly++
-	case gap && l.asked:
+	case gap && l.relaunchOwed:
 	default:
 		next, wait := l.nextLocked(now)
 		return &ParkedRead{Cause: l.cause, Next: next, RetryAfter: wait}
 	}
-	l.lastTry, l.renewed, l.asked = now, false, false
+	l.lastTry, l.spawnOwed, l.relaunchOwed = now, false, false
 	return nil
 }
 
@@ -216,12 +216,10 @@ func (l *LaunchReads) settle(err error) {
 	}
 	l.failed++
 	l.cause = err.Error()
-	if !l.parked && l.failed < launchSends {
+	if l.failed < launchSends {
 		return
 	}
-	if !l.parked {
-		l.parked, l.hourly, l.recoveryTried = true, 0, false
-	}
+	l.parked = true
 	l.lastTry = l.now()
 	next, _ := l.nextLocked(l.lastTry)
 	l.log.Warn("controller: a GitHub read of the controller's launch is parked", "read", launchCredential,
