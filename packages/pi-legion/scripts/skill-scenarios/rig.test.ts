@@ -2666,6 +2666,7 @@ sleep() { open_gate; command sleep 0.05; }`;
             ["127.0.0.3", "other-host"],
             ["127.0.0.1", "other-run"],
             ["127.0.0.1", "nats"],
+            ["127.0.0.1", "envoy"],
           ].map(([hostname, text]) =>
             Bun.serve({ hostname, port: 0, fetch: () => new Response(text) }).url.href);
           console.log(JSON.stringify(routes));`,
@@ -2688,6 +2689,7 @@ sleep() { open_gate; command sleep 0.05; }`;
           "other-host",
           "other-run",
           "nats",
+          "envoy",
         ]);
         const { code, stdout, stderr, read } = launchRun(
           "",
@@ -2700,7 +2702,7 @@ sleep() { open_gate; command sleep 0.05; }`;
             writeFileSync(path.join(run, relative), JSON.stringify(model));
             appendFileSync(
               path.join(run, "pane.env"),
-              `DISPATCH_URL=${routes[1]}\nENVOY_NATS_URL=${new URL(routes[4]).host}\n`
+              `DISPATCH_URL=${routes[1]}\nENVOY_NATS_URL=${new URL(routes[4]).host}\nENVOY_URL=${routes[5]}\n`
             );
             rmSync(path.join(bin, "bwrap"));
             symlinkSync(realBwrap, path.join(bin, "bwrap"));
@@ -2714,6 +2716,7 @@ sleep() { open_gate; command sleep 0.05; }`;
               `#!/usr/bin/python3\nimport json, os, urllib.request\nroutes = ${JSON.stringify(routes)}
 routes[1] = os.environ["DISPATCH_URL"]
 routes[4] = "http://" + os.environ["ENVOY_NATS_URL"]
+routes[5] = os.environ["ENVOY_URL"]
 results = []
 for url in routes:
     try:
@@ -2721,7 +2724,7 @@ for url in routes:
             results.append(response.read().decode())
     except OSError:
         results.append("refused")
-print(json.dumps(results))\n`,
+print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": results}))\n`,
               { mode: 0o755 }
             );
           },
@@ -2730,13 +2733,18 @@ print(json.dumps(results))\n`,
         expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "", stderr: "" });
         const output = read("seen");
         expect(output.split("\n").at(-2)).toBe("exit=0");
-        expect(JSON.parse(output.split("\n")[0])).toEqual([
-          "model",
-          "dispatch",
-          "refused",
-          "refused",
-          "nats",
-        ]);
+        const { namespace, results } = JSON.parse(output.split("\n")[0]);
+        const hostNamespace = readlinkSync("/proc/self/ns/net");
+        expect(namespace).toMatch(/^net:\[\d+\]$/);
+        expect(namespace).not.toBe(hostNamespace);
+        expect(results).toEqual(["model", "dispatch", "refused", "refused", "nats", "envoy"]);
+        console.log(`Host network namespace ${hostNamespace}`);
+        console.log(`Agent network namespace ${namespace}`);
+        console.log("Model stand-in answered");
+        console.log("Own Dispatch answered");
+        console.log("Own Envoy answered");
+        console.log("Other run port refused");
+        console.log("Outside host refused (127.0.0.3 fixture)");
       } finally {
         reader.releaseLock();
         server.kill();
