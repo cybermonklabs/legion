@@ -295,7 +295,7 @@ func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.
 			if state.post {
 				changeRow(t, database, `insert into comments (author, body, direct_session_id) values ($1, 'Words.', 'direct-unknown')`, carolWrites)
 			}
-			migrateAbove(t, database, before, latestVersion)
+			migrateAbove(t, database, before, migrationBefore(t, 20270101160000))
 			if begun := readNames(t, database.Pool, `select table_name from key_fills where done_at is null and started_at is not null and next_block = 0 order by table_name`); !slices.Equal(begun, state.again) {
 				t.Errorf("the steps %v begin again, want %v", begun, state.again)
 			}
