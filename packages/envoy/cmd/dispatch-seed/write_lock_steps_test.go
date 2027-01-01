@@ -342,8 +342,7 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 				projects:   []projectPlan{{Key: seedLockProject}},
 				issues:     []issuePlan{{Key: seedLockIssue, Project: 0}},
 			},
-			random:        rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d)),
-			deliveryState: true,
+			random: rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d)),
 		},
 		author: author,
 	}

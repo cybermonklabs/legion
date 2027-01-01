@@ -2030,14 +2030,16 @@ This version does none of the work that they finish, and reads what that work wr
 **To upgrade a database with events** that no process of `legion-envoy-v0.0.0` or a later release has migrated, take these steps in order.
 This version removes the columns of `events` that held how far the delivery of an event is, and copies nothing from them to `event_delivery_state`.
 
-1. Stop the auto-deployer's service, where one runs, and run `legion-envoy-v90.0.0` until this query answers true:
+1. Stop the auto-deployer's service, where one runs, and run `legion-envoy-v90.0.0` until this query answers true for both:
 
    ```sql
-   select seeded from event_delivery_rollout;
+   select seeded, public.search_upkeep_has_switched() as switched from event_delivery_rollout;
    ```
 
+   Neither `legion-envoy-v0.0.0` nor this version moves the text that waits in the tables of the older search upkeep ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
+
 2. Upgrade every Dispatch process to `legion-envoy-v0.0.0`.
-   Where the copy of step 1 has not ended, the migration `20270101170000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 1 again.
+   Where the copy of step 1 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 1 again.
 
 3. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    A process of a release before `legion-envoy-v0.0.0` cannot write an event beside it, even where that process starts.
