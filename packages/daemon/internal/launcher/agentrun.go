@@ -804,7 +804,10 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	started := make(chan error, 1)
 	running = true
-	leave := m.startBeside(life, command, own, settings)
+	beside := m.startBeside(life, command, own, settings)
+	m.mu.Lock()
+	active.beside = beside
+	m.mu.Unlock()
 	go func() {
 		err := m.agentRunner()(life, settings, program, host, daemon, agentDispatch{m})
 		if err != nil {
@@ -821,9 +824,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		m.leaveReports(ctx, active)
 		select {
 		case <-active.agentSpawned:
-			leave(besideLeaves)
+			beside.leave(besideLeaves)
 		default:
-			leave(0)
+			beside.leave(0)
 		}
 		close(active.runEnded)
 		started <- err

@@ -76,6 +76,10 @@ func TestOneBatchAtATimeLeavesARestAndNoneRunsBesideAMigration(t *testing.T) {
 
 // TestTheKeyFillNamesARowThatItPassesOverUntilTheRowIsFilled: whoever watches the fill reads what holds it from
 // key_fill_control, also after the batches of other tables and a migration.
+//
+// The line stays there through batches of other tables, migrations and restarts, and goes once the fill has got through
+// the row's whole block. A table that the fill leaves out for another reason, such as a deadlock, has no line there: the
+// job's log names it.
 func TestTheKeyFillNamesARowThatItPassesOverUntilTheRowIsFilled(t *testing.T) {
 	t.Parallel()
 	const refused, independent = "9d000000-0000-4000-8000-000000000002", "issue_folds"
