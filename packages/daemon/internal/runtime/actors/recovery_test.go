@@ -29,7 +29,9 @@ func (o *recoveryOwners) Recovery(ctx context.Context, uid string) (Owner, Sleep
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return owner, o.sleeps[uid], o.recs[uid], nil
+	rec := o.recs[uid]
+	rec.Template = owner.Template
+	return owner, o.sleeps[uid], rec, nil
 }
 
 func (o *recoveryOwners) RecordRecovery(ctx context.Context, uid string, revision int64, sleep Sleep, rec Recovery) (Owner, error) {
@@ -362,7 +364,7 @@ func TestADrainSuspendsTheActorAndResumesTheSameProcess(t *testing.T) {
 	pid1 := g.pid1[actor.UID]
 	g.mu.Unlock()
 	from := len(g.callLog())
-	if err := pid1.WriteFrame(shimwire.LauncherDrain{ID: "drain-1", Reason: "SIGTERM", ActivationUID: activation}); err != nil {
+	if err := pid1.WriteFrame(shimwire.LauncherDrain{ID: "drain-1", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: activation}); err != nil {
 		t.Fatal(err)
 	}
 	untilTrue(t, "the drain taken", func() bool {
