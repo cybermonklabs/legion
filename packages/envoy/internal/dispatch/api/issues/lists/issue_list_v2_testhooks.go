@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package issues
+package lists
 
 import "strings"
 

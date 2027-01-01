@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -294,12 +295,12 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 		}
 	}
 	past := asof.CutAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
-	for form, filters := range map[string]issues.IssueFiltersV2{
+	for form, filters := range map[string]lists.IssueFiltersV2{
 		"continuation=true": {Continuation: true}, "page_token=" + testPageToken: {PageToken: new(testPageToken)},
 	} {
 		answer := httptest.NewRecorder()
 		request := decodedIssueListRequest(t, routes[issueListPatternV2], "/api/v2/issues?"+form)
-		refused := issues.RefuseIssueListAtCut(answer, request.WithContext(asof.WithCut(request.Context(), past)), filters)
+		refused := lists.RefuseIssueListAtCut(answer, request.WithContext(asof.WithCut(request.Context(), past)), filters)
 		if !refused || answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), apicode.AsOfNotServed.Name()) {
 			t.Errorf("a list with %s and %s answers %d %s, want 400 %s: the digest covers no %s", digestRefusedKey, form, answer.Code, answer.Body, apicode.AsOfNotServed.Name(), digestRefusedKey)
 		}

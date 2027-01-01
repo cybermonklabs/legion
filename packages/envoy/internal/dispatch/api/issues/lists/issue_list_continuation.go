@@ -1,4 +1,4 @@
-package issues
+package lists
 
 import (
 	"net/http"
@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"slices"
 	"strconv"
@@ -36,7 +38,7 @@ func issueListContinuationRefused(w http.ResponseWriter, r *http.Request, filter
 			`changed_after reads a cursor of its own and takes neither continuation nor page_token: read the next page from the page's changed_through, which its Link rel="next" names`)
 		return true
 	}
-	if _, sent := V2QueryValues(r)["offset"]; sent {
+	if _, sent := apiissues.V2QueryValues(r)["offset"]; sent {
 		core.WriteError(w, r, apicode.PageTokenOffset,
 			"a continued list's place is its page_token's, so it takes no offset: send continuation=true or page_token without offset, or page by offset without either")
 		return true
@@ -127,7 +129,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
 	ctx, viewer, err := read.snapshotViewer(r, tx)
-	if err == nil && read.include.inSnapshot() {
+	if err == nil && read.include.InSnapshot() {
 		row.projects = viewer.Sees
 	}
 	return ctx, err
@@ -314,13 +316,13 @@ func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any)
 func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 	param := NextParameters(3)
 	limit := param()
-	return `with ` + issueContinuedFiltered("issues i", "", issueOrderedColumns, issuePlainIndexFiltersV2(oneProject)) + `, ` +
+	return `with ` + issueContinuedFiltered("issues i", "", apiissues.IssueOrderedColumns, issuePlainIndexFiltersV2(oneProject)) + `, ` +
 		issueContinuedKeyWrite(param, limit, order)
 }
 
 func issueStoredContinuedV2Query(oneProject, pinned bool, order v2Order, drops, routes bool) string {
 	param, _, _, pinnedJoin := issueFilteredParameters(v2IssueFilterSet{}, pinned)
-	columns := issueOrderedColumns
+	columns := apiissues.IssueOrderedColumns
 	if routes {
 		columns = issueFilteredRouteColumns
 	}
@@ -336,7 +338,7 @@ func issueStoredContinuedV2Query(oneProject, pinned bool, order v2Order, drops, 
 
 func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order) string {
 	param, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
-	columns := issueOrderedColumns
+	columns := apiissues.IssueOrderedColumns
 	if routes {
 		columns = issueFilteredRouteColumns
 	}
@@ -498,9 +500,9 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	ctx := r.Context()
-	include := issueListIncludesOf(filters.Include)
+	include := apiissues.IssueListIncludesOf(filters.Include)
 	var page laterIssuePage
-	if include.inSnapshot() {
+	if include.InSnapshot() {
 		err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {

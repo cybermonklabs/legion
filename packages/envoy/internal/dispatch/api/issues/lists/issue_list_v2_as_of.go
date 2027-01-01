@@ -1,4 +1,4 @@
-package issues
+package lists
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -112,7 +113,7 @@ func issueListV2AtCutQuery(k issueListV2AtCutKey) string {
 	rows := asof.IssueRowsAtCut(cut, listingChangedAtCut)
 	values := listingValuesSeenV2
 	values.RankRevision = store.StoredIssueRankRevision("i.key")
-	ordered, closedAsked := k.order.columns(), listingClosedAskedAtCut
+	ordered, closedAsked := k.order.columns(), apiissues.ListingClosedAskedAtCut
 	if k.order.closed() {
 		closedAsked = `true`
 	}
@@ -158,7 +159,7 @@ func (s *Server) answerIssueListV2AtCut(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, page, next), issueListIncludes{}, "")
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, page, next), apiissues.IssueListIncludes{}, "")
 }
 
 func (s *Server) readIssueListV2AtCut(ctx context.Context, cut asof.Cut, order v2Order, shared []any, keys []string, offset int, window keyset.Page) ([]issueListItemV2, int, *string, error) {

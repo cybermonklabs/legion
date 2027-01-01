@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -433,7 +433,7 @@ func TestEachFilterOfAV2ListIsAppliedOrRefusedAtACut(t *testing.T) {
 		name, _, _ := strings.Cut(form, "=")
 		known = append(known, name)
 	}
-	for _, name := range declaredQueryNames(reflect.TypeFor[issues.IssueFiltersV2]()) {
+	for _, name := range declaredQueryNames(reflect.TypeFor[lists.IssueFiltersV2]()) {
 		if !slices.Contains(known, name) {
 			t.Errorf("the /api/v2 issue lists take %s, and no test says whether a past time applies it or refuses it: apply it in the list's statement at a cut or refuse it in RefuseIssueListAtCut, then add it here", name)
 		}
