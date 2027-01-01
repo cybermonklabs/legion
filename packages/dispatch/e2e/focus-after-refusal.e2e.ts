@@ -4,18 +4,23 @@
  * before reads the page itself, and after an ordinary one the live event does
  */
 import {
+  baseUrl,
   createComment,
   createIssue,
   createPriority,
   createProject,
   mintAgentToken,
   patchIssue,
+  userHeaders,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { afterPress, expectFocus, untilRoutesSeeRequests } from "./held-press";
+import { inboxPane } from "./inbox-pane";
+import { inboxAt, seedOpenPage } from "./inbox-reading-pane";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { expectFocusKept, expectHandedOn, returnToTab } from "./refused-read";
 import { expect, type Locator, type Page, test } from "./test";
 
 const WINDOW_WIDTH = 1280;
@@ -426,7 +431,7 @@ for (const [what, { at = "", goesOn, moves, newPage }] of Object.entries(AFTER_A
 }
 
 // SLOW(>=2s): Open Settings and the token's dialog, then wait for the real write and the refused read.
-test("Save in an agent token's Edit dialog hands the focus to the error's Retry when Dispatch refuses the read of a save made before", async ({
+test("Save in an agent token's Edit dialog hands the focus on when Dispatch refuses the read of a save made before", async ({
   page,
 }) => {
   await mintAgentToken("Lantern bot", "alice");
@@ -447,15 +452,12 @@ test("Save in an agent token's Edit dialog hands the focus to the error's Retry 
   await expect(error).toBeVisible();
   await expect(edit).toHaveCount(0);
   expect(reads.written(), "Save sends one write").toBe(1);
-  await expectFocus(error.getByRole("button", { name: /^Retry/ }), {
-    message: "focus goes to Retry, not BODY",
-    timeout: 1000,
-  });
+  await expectHandedOn(error);
 });
 
 for (const { after, savedBefore } of READS) {
   // SLOW(>=2s): Open the priority, then wait for the real write and the refused read.
-  test(`a priority's title, sent with Enter, hands the focus to the error's Retry when Dispatch refuses ${after}`, async ({
+  test(`a priority's title, sent with Enter, hands the focus on when Dispatch refuses ${after}`, async ({
     page,
   }) => {
     const priority = await createPriority({ title: TITLE });
@@ -468,18 +470,16 @@ for (const { after, savedBefore } of READS) {
     await title.focus();
     await page.keyboard.type(" again");
     await page.keyboard.press("Enter");
-    await expect(page.getByText("Could not load the priority.")).toBeVisible();
+    await expectHandedOn(
+      page.getByRole("alert").filter({ hasText: "Could not load the priority." })
+    );
     expect(reads.written(), "Enter sends one write").toBe(1);
-    await expectFocus(page.getByRole("button", { name: /^Retry/ }), {
-      message: "focus goes to Retry, not BODY",
-      timeout: 1000,
-    });
   });
 }
 
 for (const { after, savedBefore } of READS) {
   // SLOW(>=2s): Open the priorities, then wait for the real write and the refused read.
-  test(`New priority, sent with Enter, hands the focus to the error's Retry when Dispatch refuses ${after}`, async ({
+  test(`New priority, sent with Enter, hands the focus on when Dispatch refuses ${after}`, async ({
     page,
   }) => {
     const reads = await refuseReadsAfterWrite(page, "/api/v2/priorities", { savedBefore });
@@ -488,78 +488,218 @@ for (const { after, savedBefore } of READS) {
     await page.keyboard.press("Enter");
     await page.getByLabel("Title of the new priority").fill(TITLE);
     await page.keyboard.press("Enter");
-    await expect(page.getByText("Could not load the priorities.")).toBeVisible();
+    await expectHandedOn(
+      page.getByRole("alert").filter({ hasText: "Could not load the priorities." })
+    );
     expect(reads.written(), "Enter sends one write").toBe(1);
-    await expectFocus(page.getByRole("button", { name: /^Retry/ }), {
-      message: "focus goes to Retry, not BODY",
-      timeout: 1000,
-    });
   });
 }
 
-for (const [name, pressRetry] of [
-  ["with no press on Retry", false],
-  ["after Enter on the Retry that this read holds", true],
-] as const) {
-  // SLOW(>=2s): Open the document beside its comment, then wait for the real write and two live events.
-  test(`Resolve on a comment gives the focus back to the margin once the live event's read answers, ${name}`, async ({
-    page,
-  }) => {
-    await createProject({ key: "CORE", name: "Core" });
-    const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
-    await createComment(key, {
-      anchor: { artifact: "spec", quote: "plan" },
-      body: "Which plan?",
-    });
-    const held = Promise.withResolvers<void>();
-    let written = 0;
-    let refuses = true;
-    let reads = 0;
-    await page.route(
-      ({ pathname }) => pathname.startsWith("/api/v1/"),
-      async (route) => {
-        const { pathname } = new URL(route.request().url());
-        if (route.request().method() !== "GET") {
-          const response = await route.fetch();
-          if (pathname.startsWith("/api/v1/comments/")) written += 1;
-          return route.fulfill({ response });
-        }
-        if (written === 0 || pathname !== `/api/v1/issues/${key}/comments`) {
-          return route.fallback();
-        }
-        if (refuses) {
-          return route.fulfill({ json: { code: "FORBIDDEN", error: "not yours" }, status: 403 });
-        }
-        reads += 1;
-        await held.promise;
+async function expectFocusInMargin(margin: Locator): Promise<void> {
+  await expect
+    .poll(() => margin.evaluate((element) => element.contains(document.activeElement)), {
+      message: "the focus stays in the margin, not on BODY",
+    })
+    .toBe(true);
+}
+
+// SLOW(>=2s): Open the document beside its comment, then wait for the real write and two live events.
+test("Resolve on a comment hands the focus on in the margin when Dispatch refuses the read after it, and the live event's read brings the comments back", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
+  await createComment(key, {
+    anchor: { artifact: "spec", quote: "plan" },
+    body: "Which plan?",
+  });
+  const held = Promise.withResolvers<void>();
+  let written = 0;
+  let refuses = true;
+  let reads = 0;
+  await page.route(
+    ({ pathname }) => pathname.startsWith("/api/v1/"),
+    async (route) => {
+      const { pathname } = new URL(route.request().url());
+      if (route.request().method() !== "GET") {
+        const response = await route.fetch();
+        if (pathname.startsWith("/api/v1/comments/")) written += 1;
+        return route.fulfill({ response });
+      }
+      if (written === 0 || pathname !== `/api/v1/issues/${key}/comments`) {
         return route.fallback();
       }
-    );
-    await page.goto(`/issues/${key}/spec`);
+      if (refuses) {
+        return route.fulfill({ json: { code: "FORBIDDEN", error: "not yours" }, status: 403 });
+      }
+      reads += 1;
+      await held.promise;
+      return route.fallback();
+    }
+  );
+  await page.goto(`/issues/${key}/spec`);
+  const margin = page.getByRole("complementary", { name: "Review margin" });
+  const card = margin.locator("[data-margin-item]").filter({ hasText: "Which plan?" });
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { expanded: false }).first().press("Enter");
+  await card.getByRole("button", { exact: true, name: "Resolve" }).focus();
+  await page.keyboard.press("Enter");
+  const error = margin
+    .getByRole("alert")
+    .filter({ hasText: "Could not load this document's comments." });
+  await expectHandedOn(error);
+  refuses = false;
+  await createComment(key, { body: "And the date?" });
+  await expect.poll(() => reads, { message: "the live event reads the comments" }).toBe(1);
+  held.resolve();
+  await expect(error).toHaveCount(0);
+  await expectFocusInMargin(margin);
+  expect(written, "Resolve sends one write").toBe(1);
+});
+
+// SLOW(>=2s): The comments' first read fails with its retries, then wait for a live event.
+test("Enter on the Retry of the margin's comments, while a live event's read holds it, sends no read, and the focus stays in the margin once that read answers", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
+  await createComment(key, {
+    anchor: { artifact: "spec", quote: "plan" },
+    body: "Which plan?",
+  });
+  const held = Promise.withResolvers<void>();
+  let down = true;
+  let reads = 0;
+  await page.route(
+    ({ pathname }) => pathname === `/api/v1/issues/${key}/comments`,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      if (down) {
+        return route.fulfill({ json: { code: "UNAVAILABLE", error: "busy" }, status: 503 });
+      }
+      reads += 1;
+      await held.promise;
+      return route.fallback();
+    }
+  );
+  await page.goto(`/issues/${key}/spec`);
+  const margin = page.getByRole("complementary", { name: "Review margin" });
+  const error = margin
+    .getByRole("alert")
+    .filter({ hasText: "Could not load this document's comments." });
+  const retry = error.getByRole("button", { name: /^Retry/ });
+  await expect(retry).toBeVisible({ timeout: 20_000 });
+  await retry.focus();
+  down = false;
+  await createComment(key, { body: "And the date?" });
+  await expect.poll(() => reads, { message: "the live event reads the comments" }).toBe(1);
+  await expect(retry).toHaveText("Retrying…");
+  await page.keyboard.press("Enter");
+  await afterPress(page);
+  await untilRoutesSeeRequests(page);
+  expect(reads, "a Retry that is held sends no read").toBe(1);
+  held.resolve();
+  await expect(retry).toHaveCount(0);
+  await expectFocusInMargin(margin);
+});
+
+interface FailedPlace {
+  readonly at: string;
+  readonly back: Locator;
+  readonly error: Locator;
+  readonly read: string;
+}
+
+const PRESSED_THEN_REFUSED: Record<string, (page: Page) => Promise<FailedPlace>> = {
+  "the agent tokens in Settings": async (page) => {
+    await mintAgentToken("Lantern bot", "alice");
+    return {
+      at: "/settings",
+      back: page.getByRole("button", { exact: true, name: "Edit Lantern bot" }),
+      error: page.getByRole("alert").filter({ hasText: "Couldn't load agent tokens." }),
+      read: "/api/v2/me/agent-tokens",
+    };
+  },
+  "the comments in the review margin": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
+    await createComment(key, { anchor: { artifact: "spec", quote: "plan" }, body: "Which plan?" });
     const margin = page.getByRole("complementary", { name: "Review margin" });
-    const card = margin.locator("[data-margin-item]").filter({ hasText: "Which plan?" });
-    await expect(card).toBeVisible();
-    await card.getByRole("button", { expanded: false }).first().press("Enter");
-    await card.getByRole("button", { exact: true, name: "Resolve" }).focus();
+    return {
+      at: `/issues/${key}/spec`,
+      back: margin.locator("[data-margin-item]").filter({ hasText: "Which plan?" }),
+      error: margin
+        .getByRole("alert")
+        .filter({ hasText: "Could not load this document's comments." }),
+      read: `/api/v1/issues/${key}/comments`,
+    };
+  },
+  "a thread in the Inbox's reading pane": async (page) => {
+    const { answeredAskId, answeredThread } = await seedOpenPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const pane = inboxPane(page);
+    return {
+      at: inboxAt(answeredThread),
+      back: pane.getByText("The host closes it, then."),
+      error: pane.getByRole("alert").filter({ hasText: "Could not load this thread." }),
+      read: `/api/v1/asks/${answeredAskId}`,
+    };
+  },
+  "the conversation tree of an issue": async (page) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: TITLE });
+    const posted = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
+      body: JSON.stringify({ body: "Hang them by the gate.", under: `dispatch://${key}` }),
+      headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+      method: "POST",
+    });
+    expect(posted.ok, `a post in the tree: ${await posted.clone().text()}`).toBe(true);
+    return {
+      at: `/issues/${key}/conversation?conversation=tree`,
+      back: page.locator("[data-tree-row]"),
+      error: page.getByRole("alert").filter({ hasText: "The tree could not be read." }),
+      read: `/api/v2/issues/${key}/tree`,
+    };
+  },
+};
+
+for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
+  // SLOW(>=2s): The first read fails with its retries, then wait for the refused one and the return to the tab.
+  test(`Retry of ${place}, pressed with Enter, goes once Dispatch refuses its read and hands the focus on, and the return to the tab brings the place back`, async ({
+    page,
+  }) => {
+    const { at, back, error, read } = await seed(page);
+    const held = Promise.withResolvers<void>();
+    let answer: 200 | 403 | 503 = 503;
+    await page.route(
+      ({ pathname }) => pathname === read,
+      async (route) => {
+        if (answer === 200 || route.request().method() !== "GET") return route.fallback();
+        const status = answer;
+        if (status === 403) await held.promise;
+        return route.fulfill({ json: { code: "FAILED", error: "no" }, status });
+      }
+    );
+    await page.goto(at);
+    const retry = error.getByRole("button", { name: /^Retry/ });
+    await expect(retry).toBeVisible({ timeout: 20_000 });
+    answer = 403;
+    await retry.focus();
     await page.keyboard.press("Enter");
-    const retry = margin.getByRole("button", { name: /^Retry/ });
-    await expectFocus(retry, { message: "the error's Retry takes the focus", timeout: 5000 });
-    refuses = false;
-    await createComment(key, { body: "And the date?" });
-    await expect.poll(() => reads, { message: "the live event reads the comments" }).toBe(1);
     await expect(retry).toHaveText("Retrying…");
-    if (pressRetry) await page.keyboard.press("Enter");
     await afterPress(page);
-    await untilRoutesSeeRequests(page);
-    expect(reads, "a Retry that is held sends no read").toBe(1);
+    await expectFocus(retry, {
+      message: "Retry keeps the focus while its read is out",
+      timeout: 1000,
+    });
     held.resolve();
-    await expect(retry).toHaveCount(0);
-    await expect
-      .poll(() => margin.evaluate((element) => element.contains(document.activeElement)), {
-        message: "the focus stays in the margin, not on BODY",
-      })
-      .toBe(true);
-    expect(written, "Resolve sends one write").toBe(1);
+    await expectHandedOn(error);
+
+    answer = 200;
+    await returnToTab(page);
+    await expect(back.first()).toBeVisible();
+    await expect(error).toHaveCount(0);
+    await expectFocusKept(page);
   });
 }
 
@@ -775,7 +915,7 @@ for (const { by, scrolls } of [
   { by: JUST_OUT_OF_SIGHT, scrolls: "after the error" },
 ] as const) {
   // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
-  test(`a reader who saved a Legion daemon and scrolled ${scrolls}${by === FAR ? ", far" : ""}: Retry takes the focus and gives it back, when Dispatch refuses the read after the save`, async ({
+  test(`a reader who saved a Legion daemon and scrolled ${scrolls}${by === FAR ? ", far" : ""}: the focus is handed on without a scroll, when Dispatch refuses the read after the save, and no key acts there`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
@@ -792,21 +932,19 @@ for (const { by, scrolls } of [
     let before = await topOfWhatIsRead?.();
     reread.resolve();
     const error = page.getByRole("alert").filter({ hasText: "Couldn't load the Legion daemons." });
-    const retry = error.getByRole("button", { exact: true, name: "Retry" });
-    await expectFocus(retry, { message: "Retry has the focus", timeout: 5000 });
-    if (topOfWhatIsRead === undefined) await expect(retry).toBeInViewport({ ratio: 1 });
+    await expectHandedOn(error);
+    if (topOfWhatIsRead === undefined) await expect(error).toBeInViewport({ ratio: 1 });
     else expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
     if (scrolls === "after the error") {
-      topOfWhatIsRead = await readPast(page, retry, by);
+      topOfWhatIsRead = await readPast(page, error, by);
       before = await topOfWhatIsRead();
     }
 
     reads.down = false;
-    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await returnToTab(page);
     await expect(error).toHaveCount(0);
     if (topOfWhatIsRead === undefined) {
-      const onBody = () => page.evaluate(() => document.activeElement === document.body);
-      await expect.poll(onBody, { message: "the page body has the focus" }).toBe(false);
+      await expectFocusKept(page);
       return;
     }
     await expectFocus(part, { message: "the form's own section has the focus", timeout: 5000 });
@@ -827,7 +965,7 @@ for (const { by, scrolls } of [
 }
 
 // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
-test("the Retry of the Legion daemons gives its focus to no control that acts at the next key, when the sections above it fill in first", async ({
+test("the refused read of the Legion daemons leaves the focus on no control that acts at the next key, when the sections above it fill in first", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
@@ -844,14 +982,13 @@ test("the Retry of the Legion daemons gives its focus to no control that acts at
   await page.goto("/settings");
   const part = await saveDaemon(page);
   const error = page.getByRole("alert").filter({ hasText: "Couldn't load the Legion daemons." });
-  const retry = error.getByRole("button", { exact: true, name: "Retry" });
-  await expectFocus(retry, { message: "Retry has the focus", timeout: 5000 });
+  await expectHandedOn(error);
   above.resolve();
   await expect(page.getByRole("button", { name: "New token" })).toBeAttached();
-  await expect(retry).toBeFocused();
+  await expectHandedOn(error);
 
   reads.down = false;
-  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await returnToTab(page);
   await expect(error).toHaveCount(0);
   await expectNothingActsAtOnce(part);
   const written: string[] = [];
