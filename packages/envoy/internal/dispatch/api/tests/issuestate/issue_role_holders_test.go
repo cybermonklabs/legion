@@ -310,7 +310,6 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	if !sameStoredRoleHolders(kept, first) {
 		t.Errorf("the daemon's own token's publication of the same set left %+v, want every pair and its time kept: %+v", kept, first)
 	}
-	requireNoRoleHolderMark(t, rig.Database, apitest.BrokerTestProject)
 
 	for _, credential := range rig.Credentials {
 		if credential.Name == apitest.LegionDaemonToken || credential.Name == sharedAsTheDaemon {

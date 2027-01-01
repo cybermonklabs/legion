@@ -1,7 +1,6 @@
 -- 20270101051006_drop_unused_event_tables.up.sql
 --
--- The runner events of the merge bot, which no release ever stored, and the place of the earlier search for lost CI
--- events.
+-- The merge bot's store of runner events, and the place of the earlier search for lost CI events.
 --
 -- No .down.sql: no release at or above the rollback floor uses the tables.
 lock table public.merge_bot_runner_event_failures, public.merge_bot_runner_events_parked, public.merge_bot_runner_events,
