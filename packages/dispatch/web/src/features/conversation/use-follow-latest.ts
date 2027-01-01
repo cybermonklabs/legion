@@ -102,7 +102,7 @@ export function useFollowLatest({
         newest.getBoundingClientRect().top -
         scrollportTop(scroller) -
         composerHeight;
-      putTheBoxAt(scroller, Math.max(Math.min(target, endAboveTheFoot(scroller, newest)), 0));
+      putTheBoxAt(scroller, Math.max(target, 0));
     }
     followedAt.current = whereTheReaderIs(scroller);
     return newest;
