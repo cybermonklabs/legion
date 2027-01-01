@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -41,13 +41,13 @@ func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 	for _, project := range []string{"SEVA", "SEVB", "SEVC"} {
 		keys = append(keys, apitest.CreateInteractionIssue(t, handler, project, "Zebraquill "+project, "Body text.").Key)
 	}
-	search := func(query url.Values) apiMoveSearch.SearchResultsV2ForTest {
+	search := func(query url.Values) apisearch.SearchResultsV2ForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?"+query.Encode(), nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("search %v: %d %s", query, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+		return apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 	}
 	two := search(url.Values{"q": {"zebraquill"}, "project": {"SEVA", "SEVB"}})
 	if got := searchedIssues(two.Items); !slices.Equal(got, keys[:2]) || !slices.Equal(two.Filters.Project, []string{"SEVA", "SEVB"}) {
