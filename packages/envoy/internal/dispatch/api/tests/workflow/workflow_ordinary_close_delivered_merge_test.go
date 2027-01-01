@@ -65,11 +65,13 @@ func TestAnOrdinaryCloseWithNoMergedHeadAttributedClosesOnAPassProvedToContainTh
 		t.Run(tc.phase, func(t *testing.T) {
 			t.Parallel()
 			f, merge := deliverMergeUnderCheck(t, tc.verification)
-			detachMergedHeadOf(t, f, merge)
 			later := strings.Repeat("c", 40)
 			apitest.SeedExec(t, f.Database, "record that the later build contains the delivered merge", `insert into commit_holds
 				(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.SettlementRepo, later, merge)
+			// passAfterMerge proves that the pass stands through the issue's results, which read the attributed
+			// heads, so the head is taken off the issue only after that proof.
 			passAfterMerge(t, f, tc.check, later)
+			detachMergedHeadOf(t, f, merge)
 			closed := agentOrdinaryClose(t, f)
 			t.Logf("with no merged head attributed and a pass of %s at %s, which contains the merge, the agent's write to done answered %d %s",
 				tc.check, later, closed.Code, closed.Body)
