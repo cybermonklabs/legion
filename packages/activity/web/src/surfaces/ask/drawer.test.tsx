@@ -164,11 +164,21 @@ test("a running question shows each phase that its status reads return", async (
     () => json({ id: firstJob, status: "complete", elapsedMs: 900, answer }),
   ];
   const sent = replaceFetch((_, index) => replies[index]?.() ?? json({}, 500));
+  const clock = holdTimers();
   const page = renderDrawer({ selection });
   ask("How many issues are in scope?");
-  await page.findAllByText("Planning the query…");
-  await page.findAllByText("Reading sources…");
-  await page.findByText("3 issues are in the selection.");
+  // Each wait runs the next held timer only while its phase is not shown yet, so no phase passes
+  // unseen.
+  const shown = (what: string, present: () => boolean) =>
+    until(what, () => {
+      if (present()) return true;
+      clock.next();
+      return false;
+    });
+  await shown("the planning phase", () => page.queryAllByText("Planning the query…").length > 0);
+  await shown("the reading phase", () => page.queryAllByText("Reading sources…").length > 0);
+  await shown("the answer", () => page.queryByText("3 issues are in the selection.") !== null);
+  expect(clock.ran).toEqual([250, 250]);
   expect(sent.map(({ path, method, query }) => ({ path, method, query }))).toEqual([
     { path: "/api/ask", method: "POST", query: selectionQuery },
     { path: "/api/ask/status", method: "GET", query: { id: firstJob } },
@@ -1427,12 +1437,19 @@ test("a busy transcript read is sent again", async () => {
           truncated: false,
         })
   );
+  const clock = holdTimers();
   const page = renderAnswer({
     ...answer,
     links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
   });
   fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-1" }));
-  await page.findByText("Fix the parser.", undefined, { timeout: 3_000 });
+  await until("the transcript or an alert", () => {
+    if (page.queryByText("Fix the parser.") || page.queryByRole("alert")) return true;
+    clock.next();
+    return false;
+  });
+  page.getByText("Fix the parser.");
+  expect(clock.ran).toEqual([1_000]);
   expect(sent).toHaveLength(2);
   expect(page.queryByRole("alert")).toBeNull();
 });
