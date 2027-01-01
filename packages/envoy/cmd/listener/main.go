@@ -924,6 +924,7 @@ func main() {
 	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit the server's max payload")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
 	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Terminal outcomes of a Legion project's take receipts, for the forwards of a role message sent under the proved daemon's own session and for the first live forward of its kept anonymous role message with a reserved outbox key: stored after the stream acknowledges the publish, refused for good, or not_stored when storage is unconfirmed and the relay gives up: at the frame's twentieth delivery, for a claim with no frame, or for a message that is acknowledged, or that an ack floor or the stream's removal passed, at the result; retryable failures count nothing")
+	feedReceiptsFull := met.NewCounter("envoy_controller_feed_receipts_full_total", "Controller feed receipts the receipt store refused at its byte or message limit after the holder's session took the feed. The listener acknowledges each such feed, and Dispatch's custody sends it again only once the holder's mailbox no longer holds a copy.")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit the server's max payload; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	handoversPending := newHandoversPending(met)
@@ -1378,6 +1379,7 @@ func main() {
 		outcomes:               deliverySeries.outcomes,
 		roleDeadLetters:        roleDeadLetters,
 		roleReceipts:           roleReceipts,
+		feedReceiptsFull:       feedReceiptsFull,
 		roleKeptExpiryNotices:  roleKeptExpiryNotices,
 		roleKeptUndecodable:    roleKeptUndecodable,
 		handoversPending:       handoversPending,

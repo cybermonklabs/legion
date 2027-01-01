@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  When `ENVOY_CONTROLLER_FEED_RECEIPTS` refuses a receipt at its byte or message limit, the listener acknowledges the controller feed that the holder's session took, logs the refusal at ERROR and counts it on the new `envoy_controller_feed_receipts_full_total`. It no longer sends the feed to the holder again on each nak until the store has room. An edge listener does the same when the shared listener answers its receipt intake with the new answer `full`; an edge released before this change reads `full` as a refusal and sends the feed again. Dispatch's custody still sends a feed that has no receipt again, but only once the holder's mailbox no longer holds a copy, so the holder gets at most one more copy. Any other failure to store the receipt still gives the frame back, so the session is sent the feed again.
+time: 2027-01-01T21:15:45Z
+custom:
+  Issue: INFRA-9487
