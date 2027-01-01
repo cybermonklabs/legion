@@ -145,16 +145,23 @@ func (l *landing) testedTree(ctx context.Context, merged MergeLayer, moved bool)
 }
 
 func (l *landing) changeOn(ctx context.Context, m Member, parent string) (string, error) {
-	answer, err := l.gitMerge(ctx, []Member{m}, parent)
+	ctx, cancel := context.WithTimeout(ctx, GitMergeLimit)
+	defer cancel()
+	workflows, err := l.unitChangesWorkflows(ctx, []Member{m})
+	if err != nil {
+		return "", err
+	}
+	answer, err := l.gitMerge(ctx, []Member{m}, parent, workflows)
 	if err == nil && answer.Conflict != nil {
 		err = fmt.Errorf("git does not merge #%d into %s", m.Number, parent)
 	}
 	return answer.Tree, err
 }
 
-func (l *landing) mergesInGit(ctx context.Context, unit []Member, base, branch string) error {
+func (l *landing) mergesInGit(ctx context.Context, seen evaluated, unit []Member, base string, workflows bool) error {
 	top := unit[len(unit)-1]
-	answer, err := l.gitMerge(ctx, unit, base)
+	branch := seen.snapshot.DefaultBranch
+	answer, err := l.gitMerge(ctx, unit, base, workflows)
 	if err != nil {
 		return memberWait(top, fmt.Sprintf("git has not merged the tested head of #%d into %s", top.Number, branch), err)
 	}
@@ -165,6 +172,9 @@ func (l *landing) mergesInGit(ctx context.Context, unit []Member, base, branch s
 	if !found {
 		return fmt.Errorf("git names a conflict of #%d, which is not in the unit of #%d", answer.Conflict.Number, top.Number)
 	}
+	if _, err := l.verifyLandingBase(ctx, seen); err != nil {
+		return err
+	}
 	return memberLeft(l.leave(ctx, m, m.Head, LeftConflict, strings.Join(answer.Conflict.Files, ", "), nil))
 }
 
@@ -172,12 +182,12 @@ func (l *landing) mergesInGit(ctx context.Context, unit []Member, base, branch s
 // the merge window's lease: a worker that does not answer leaves the pass time to say so.
 const GitMergeLimit = 15 * time.Second
 
-func (l *landing) gitMerge(ctx context.Context, members []Member, base string) (conflicts.StageAnswer, error) {
+func (l *landing) gitMerge(ctx context.Context, members []Member, base string, workflows bool) (conflicts.StageAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, GitMergeLimit)
 	defer cancel()
-	access, ok := l.b.membersAccess(ctx, l.s.Repo, members)
-	if !ok {
-		return conflicts.StageAnswer{}, fmt.Errorf("the merge bot has no access to stage #%d", members[0].Number)
+	access, err := l.b.Tokens.StagingAccess(ctx, l.s.Repo, workflows)
+	if err != nil {
+		return conflicts.StageAnswer{}, fmt.Errorf("get access to stage #%d: %w", members[0].Number, err)
 	}
 	req := conflicts.StageRequest{Repo: l.s.Repo, Token: access.Token, Proxy: access.Proxy, Base: base}
 	for _, m := range members {

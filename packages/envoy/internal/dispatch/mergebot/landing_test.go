@@ -202,6 +202,20 @@ func (g *landingGitHub) Commit(_ context.Context, _ string, sha string) (mergebo
 	return c, nil
 }
 
+func (g *landingGitHub) CommitOnBranch(_ context.Context, _ string, tip, commit string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for todo := []string{tip}; len(todo) > 0; {
+		sha := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if sha == commit {
+			return true, nil
+		}
+		todo = append(todo, g.commits[sha].Parents...)
+	}
+	return false, nil
+}
+
 func (g *landingGitHub) treeOn(base string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
