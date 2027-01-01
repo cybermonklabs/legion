@@ -525,8 +525,7 @@ func TestAProjectThatAReaderGainsEndsItsAnswersCursor(t *testing.T) {
 				requireQuiet("once "+row.name, cursor)
 				return
 			}
-			requireAnswersRefusal(t, "bob's after read once "+row.name, answersReadBy(t, f, "bob@example.com", "?after="+url.QueryEscape(cursor)),
-				http.StatusConflict, "ANSWERS_CURSOR_STALE")
+			apitest.RequireRefused(t, answersReadBy(t, f, "bob@example.com", "?after="+url.QueryEscape(cursor)), http.StatusConflict, "ANSWERS_CURSOR_STALE")
 			requireQuiet("from the new cursor", full("once "+row.name, comment))
 		})
 	}
@@ -559,8 +558,7 @@ func TestAProjectPublicAtTheAnswersCursorIsNoGain(t *testing.T) {
 			private := requireAnswersChanged(t, "bob's after read while ANS is private", read("?after="+url.QueryEscape(public)))
 			change(t, f)
 			requireAnswersChanged(t, "bob's after read from the cursor of the public project", read("?after="+url.QueryEscape(public)), comment)
-			requireAnswersRefusal(t, "bob's after read from the cursor of the private project", read("?after="+url.QueryEscape(private)),
-				http.StatusConflict, "ANSWERS_CURSOR_STALE")
+			apitest.RequireRefused(t, read("?after="+url.QueryEscape(private)), http.StatusConflict, "ANSWERS_CURSOR_STALE")
 		})
 	}
 }

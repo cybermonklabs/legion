@@ -437,7 +437,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 		{"/artifacts/" + unsettled.ID + "/spec-form", http.StatusConflict, "NO_VERSION"},
 	} {
 		response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+refused.path, nil, "alice")
-		if refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, response); response.Code != refused.status || refusal.Code != refused.code {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != refused.status || refusal.Code != refused.code {
 			t.Errorf("GET /api/v2%s: status=%d body=%s, want %d %s", refused.path, response.Code, response.Body.String(), refused.status, refused.code)
 		}
 		if contentType := response.Header().Get("Content-Type"); contentType != "application/problem+json" {
