@@ -451,9 +451,7 @@ func (m *Machine) dropOutlivedRelaunch() {
 	// (forgiveLaunchFailures).
 	charged := m.claim.PendingCause == CauseDied && Charges(m.processOutcome(runtime.OutcomeProcessDied))
 	if !slices.Contains(unready, m.claim.State) {
-		if charged {
-			m.claim.Budgets.LaunchFailures = max(m.claim.Budgets.LaunchFailures-1, 0)
-		}
+		m.claim.Budgets.LaunchFailures = 0
 		m.clearLaunchFailures()
 	}
 	if charged {
