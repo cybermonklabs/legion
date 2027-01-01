@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -180,6 +181,34 @@ func TestACallRowWhoseAnswerWasLostAfterItsCommitSaysItCannotNameOrUndoIt(t *tes
 	}
 	if row := c.W.ReadPlan(t, c.Path).Rows[0]; row.State != "done" || row.Reason != apiMoveGoing.GoingAnswerLostWordsForTest {
 		t.Fatalf("the call row is %s %q, want done %q", row.State, row.Reason, apiMoveGoing.GoingAnswerLostWordsForTest)
+	}
+}
+
+// An act outside the database whose route answers KEY_COMMITTED was made, as the key's commit
+// proves: its row is done, in the words of an answer lost, and does not read possibly made.
+func TestAnOutsideActWhoseAnswerWasLostAfterItsCommitIsDone(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+		options.AgentStream = stream
+	})
+	path, client := w.Propose(t, "Stop the agent", apitest.CommandCall(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, map[string]any{"turn_id": "turn"}))
+	apitest.RequireCommandStatus(t, "approve the interrupt", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+	routes, losing := testserver.GoingWritesOf(w.Server).Handler(), http.NewServeMux()
+	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		routes.ServeHTTP(httptest.NewRecorder(), r)
+		core.WriteErrorForTest(out, r, apicode.KeyCommitted, "the write landed, but Dispatch lost its answer")
+	})
+	testserver.GoingWritesOf(w.Server).Put(losing)
+	row := run.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	t.Logf("the interrupt whose answer was lost answered %d %s, error %v", answer.Status, answer.Body, err)
+	if sent, kept := len(stream.Interrupts(apitest.InterruptTestSession)), w.ReadPlan(t, path).Rows[0]; sent != 1 || kept.State != "done" || kept.Reason != apiMoveGoing.GoingAnswerLostWordsForTest {
+		t.Fatalf("the interrupt whose answer was lost after its commit sent the agent %d stops and reads its row %s (%q), want one stop and the row done %q",
+			sent, kept.State, kept.Reason, apiMoveGoing.GoingAnswerLostWordsForTest)
 	}
 }
 
