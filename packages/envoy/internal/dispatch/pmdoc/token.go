@@ -70,8 +70,7 @@ func (ValidDocument) BlockTokenWriter() func(block *Node, out io.Writer) error {
 }
 
 func writeToken(n *Node, out io.Writer) error {
-	writer := tokenWriter{buffer: make([]byte, 0, 2*tokenPiece)}
-	return writer.write(n, out)
+	return new(tokenWriter).write(n, out)
 }
 
 type tokenWriter struct {
@@ -124,6 +123,9 @@ func (c *tokenComparison) same(left, right *Node) (bool, error) {
 }
 
 func (c *tokenComparison) sameOutsideChildren(left, right *Node) (bool, error) {
+	if left.Text != right.Text && utf8.ValidString(left.Text) && utf8.ValidString(right.Text) {
+		return false, nil
+	}
 	var err error
 	if c.left, err = c.encoder.node(c.left[:0], withoutChildren(left)); err != nil {
 		return false, err
