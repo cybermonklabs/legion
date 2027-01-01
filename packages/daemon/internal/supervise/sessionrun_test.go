@@ -11,6 +11,10 @@ import (
 
 const controllerOperatorTask = "Report the release blockers."
 
+// notReplacedText is the text of sessionNotReplacedLine, written out so a change to the line's words fails these
+// tests.
+const notReplacedText = "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced: its next launch resumes it"
+
 func controllerUp(t *testing.T) *harness {
 	t.Helper()
 	h := newHarnessOf(t, controllerClaim())
@@ -224,7 +228,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 
 		h.wantResumedSince(resumes, spawns, replacingSession)
 		h.wantEnds(2)
-		lines := h.records.of(sessionNotReplacedLine)
+		lines := h.records.of(notReplacedText)
 		if len(lines) != 1 || lines[0].level != slog.LevelError {
 			t.Fatalf("the lines that say the session is not replaced are %+v, want one at Error", lines)
 		}
@@ -235,14 +239,13 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want %q", got, ok, session)
 		}
 
-		for h.state() != StateFailed {
+		for h.claim().Locator != nil {
 			h.dies()
 		}
-		h.advance(time.Hour)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestRetry{Claim: h.token})
+		h.advance(time.Hour)
 		h.wantResumedSince(resumes, spawns, replacingSession)
-		if lines := h.records.of(sessionNotReplacedLine); len(lines) != 1 {
+		if lines := h.records.of(notReplacedText); len(lines) != 1 {
 			t.Errorf("%d lines say the session is not replaced, want the one", len(lines))
 		}
 		if lines := h.records.of(sessionReplacedLine); len(lines) != 1 {
@@ -263,7 +266,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(2)
-		lines := h.records.of(sessionNotReplacedLine)
+		lines := h.records.of(notReplacedText)
 		if len(lines) != 1 || lines[0].level != slog.LevelError {
 			t.Fatalf("the lines that say the session is not replaced are %+v, want one at Error", lines)
 		}
@@ -274,12 +277,11 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want it empty: %q replaced none", got, ok, session)
 		}
 
-		for h.state() != StateFailed {
+		for h.claim().Locator != nil {
 			h.dies()
 		}
-		h.advance(time.Hour)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestRetry{Claim: h.token})
+		h.advance(time.Hour)
 		h.wantResumedSince(resumes, spawns, session)
 		if lines := h.records.of(sessionReplacedLine); len(lines) != 0 {
 			t.Errorf("%d replacement lines, want none: the first session is never replaced", len(lines))
