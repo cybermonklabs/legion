@@ -221,7 +221,7 @@ func (t Text) UndeliveredProjects(reader Reader) []string {
 			return []string{""}
 		}
 		role, routed := strings.CutPrefix(roleframe.JSONText(payload["target"]), "role:")
-		if session := roleframe.JSONText(payload["session_id"]); !routed || session != "" && reader.is(session) {
+		if session := roleframe.JSONText(payload["session_id"]); !routed || session != "" && reader.Is(session) {
 			return nil
 		}
 		return slices.DeleteFunc(legionclaim.RoleProjects(role), func(project string) bool { return project == t.Owner })

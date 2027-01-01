@@ -33,12 +33,15 @@ type Reader struct {
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
 
-func (r Reader) is(id string) bool { return id == r.Session || slices.Contains(r.Replaced, id) }
+// Is reports whether what names session names r.
+func (r Reader) Is(session string) bool {
+	return session == r.Session || slices.Contains(r.Replaced, session)
+}
 
-func (r Reader) seesSession(id string) bool { return r.is(id) || r.seesUnplaced() }
+func (r Reader) seesSession(id string) bool { return r.Is(id) || r.seesUnplaced() }
 
 func (r Reader) knowsSession(id string) bool {
-	return r.is(id) || r.seesListed != nil && r.seesListed(id)
+	return r.Is(id) || r.seesListed != nil && r.seesListed(id)
 }
 
 // HideSessions takes out of the payload of an event what it says of a session that seesSession refuses, for a reader of Dispatch's
@@ -211,7 +214,7 @@ func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden b
 		err = json.Unmarshal(raw, &keys)
 	}
 	kept = maps.Clone(keys)
-	maps.DeleteFunc(kept, func(id, _ string) bool { return !r.is(id) })
+	maps.DeleteFunc(kept, func(id, _ string) bool { return !r.Is(id) })
 	if err == nil && len(kept) == len(keys) || r.seesUnplaced() {
 		return nil, false, nil
 	}
@@ -530,7 +533,7 @@ func (r Reader) readsDelivery(target, session string) bool {
 		return r.readsDeliveryOf(target, session)
 	}
 	role, routed := strings.CutPrefix(target, "role:")
-	return !routed || r.SeesResult == nil || session != "" && r.is(session) ||
+	return !routed || r.SeesResult == nil || session != "" && r.Is(session) ||
 		!slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool { return !r.SeesResult(project) })
 }
 
