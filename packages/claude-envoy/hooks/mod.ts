@@ -855,6 +855,11 @@ function createLink(): SessionLink {
     return { text: reason }
   }
 
+  const staysIn = async (engine: ModHost, sessionId: string | undefined): Promise<void> => {
+    if (sessionId === undefined || (await engine.sessionId()) === sessionId) return
+    throw new Error("Claude Code went on to another session before it ran")
+  }
+
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {
     switch (request.call) {
       case "session.recorded": {
@@ -928,6 +933,7 @@ function createLink(): SessionLink {
       case "command.run": {
         const note = writer.notePending()
         if (note !== undefined) await note
+        await staysIn(engine, request.sessionId)
         const { token, ...args } = request.args
         try {
           const output = await engine.runCommand(args)
@@ -939,6 +945,7 @@ function createLink(): SessionLink {
         }
       }
       case "model.fork":
+        await staysIn(engine, request.sessionId)
         return await engine.fork(request.args)
       case "config.set": {
         const answer = await engine.setConfig(request.args)
