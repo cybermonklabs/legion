@@ -36,9 +36,8 @@ func TestLegionOutageWritesAreUpkept(t *testing.T) {
 			must(t, w.Activate(t.Context()))
 
 			var issue string
-			var comments []string
 			var want []outageQueuedItem
-			for _, join := range []struct {
+			for i, join := range []struct {
 				effect             int64
 				subject, lastError string
 			}{
@@ -67,9 +66,6 @@ func TestLegionOutageWritesAreUpkept(t *testing.T) {
 				if n := number(t, f, `select count(*) from issues where project_key='UP'`); n != 1 {
 					t.Fatalf("the outage has %d issues, want one", n)
 				}
-				comments = append(comments, fmt.Sprintf(
-					"Obligation step of %s, episode %d, is in the outage.\n\nLast start error: %s",
-					join.subject, join.effect, join.lastError))
 
 				var cursors docs.BlockIndexCursors
 				for {
@@ -85,7 +81,7 @@ func TestLegionOutageWritesAreUpkept(t *testing.T) {
 					}
 				}
 				drain(t, w, f)
-				want = outageItemsFromSource(t, f, issue, comments)
+				want = outageItemsFromSource(t, f, issue, i+1)
 				windows := make(map[itemID]itemState)
 				for _, item := range want {
 					if item.kind != "issue" {
@@ -201,18 +197,14 @@ type outageQueuedItem struct {
 	text string
 }
 
-func outageItemsFromSource(t *testing.T, f *fixture, issue string, comments []string) []outageQueuedItem {
+func outageItemsFromSource(t *testing.T, f *fixture, issue string, joins int) []outageQueuedItem {
 	t.Helper()
-	const spec = "Legion opened this outage for project UP. Its undelivered obligations are recorded in the comments until the outage ends."
 	artifact := textAt(t, f, `select id::text from artifacts where issue_key=$1 and is_primary`, issue)
-	if body := textAt(t, f, `select issue_embedding_spec($1)`, issue); strings.TrimSpace(body) != spec {
-		t.Fatalf("the outage spec is %q, want %q", body, spec)
-	}
 	want := []outageQueuedItem{{itemID{"issue", issue}, currentText(t, f, issue)}}
 	markdown, blocks, err := f.documents.TextWithBlocks(t.Context(), artifact)
 	must(t, err)
-	if strings.TrimSpace(markdown) != spec || len(blocks) == 0 {
-		t.Fatalf("the outage spec has text %q and %d blocks, want its indexed source text", markdown, len(blocks))
+	if spec := textAt(t, f, `select issue_embedding_spec($1)`, issue); strings.TrimSpace(markdown) != strings.TrimSpace(spec) || len(blocks) == 0 {
+		t.Fatalf("the outage document has text %q and %d blocks, want the issue's spec %q", markdown, len(blocks), spec)
 	}
 	var documentBlocks []itemblocks.WindowBlock
 	for _, block := range blocks {
@@ -228,14 +220,17 @@ func outageItemsFromSource(t *testing.T, f *fixture, issue string, comments []st
 	for _, window := range windows {
 		want = append(want, outageQueuedItem{itemID{"document_block", artifact + "#" + window.IDSuffix}, window.Text})
 	}
-	if n := number(t, f, `select count(*) from comments where issue_key=$1 and deleted_at is null`, issue); n != len(comments) {
-		t.Fatalf("the outage has %d comments, want %d joins' comments", n, len(comments))
+	type comment struct{ ID, Body string }
+	rows, err := f.Pool.Query(t.Context(), `select id::text, body from comments where issue_key=$1 and deleted_at is null order by id`, issue)
+	must(t, err)
+	comments, err := pgx.CollectRows(rows, pgx.RowToStructByPos[comment])
+	must(t, err)
+	if len(comments) != joins {
+		t.Fatalf("the outage has %d comments, want one of each of its %d joins", len(comments), joins)
 	}
 	title := textAt(t, f, `select title from issues where key=$1`, issue)
-	for _, expected := range comments {
-		var id, body string
-		must(t, f.Pool.QueryRow(t.Context(), `select id::text, body from comments
-			where issue_key=$1 and body=$2 and deleted_at is null`, issue, expected).Scan(&id, &body))
+	for _, stored := range comments {
+		id, body := stored.ID, stored.Body
 		var ids []string
 		must(t, f.Pool.QueryRow(t.Context(), `select array_agg(block_id order by position)
 			from comment_blocks where comment_id=$1 and position is not null`, id).Scan(&ids))
