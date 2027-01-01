@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A run gives the summary of its report as `summary`, beside `report`, the id of the handoff that the report made.
+  - It is in `GET /api/v2/issues/{key}/runs`, in the two reads of an issue's steps, in `step-tasks` and in the issue lists with `include=steps`.
+  - It is `null` for a run without a report and for a run of the older form, whose record holds no summary.
+  - With `as_of`, `GET /api/v2/issues/{key}/runs` gives it from the time at which Dispatch accepted the report.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10468

@@ -218,7 +218,7 @@ func (step StepRead) Record() model.StepRecord {
 		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
 		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Generation: step.Generation, Attempt: step.Attempt,
 		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
-		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
+		Report: textOrNull(step.Report), Summary: textOrNull(step.Summary), StartCommit: textOrNull(step.StartCommit),
 		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
 	}
 	if step.Answers != nil {

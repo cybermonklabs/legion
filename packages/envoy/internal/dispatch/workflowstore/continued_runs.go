@@ -40,7 +40,7 @@ func (step *StepRead) endAs(run model.StepRecord) {
 		held  *string
 		named *string
 	}{
-		{&step.Agent, &run.Agent}, {&step.Session, &run.Session}, {&step.Model, &run.Model}, {&step.Report, run.Report},
+		{&step.Agent, &run.Agent}, {&step.Session, &run.Session}, {&step.Model, &run.Model}, {&step.Report, run.Report}, {&step.Summary, run.Summary},
 		{&step.StartCommit, run.StartCommit}, {&step.EndCommit, run.EndCommit},
 	} {
 		if fact.named != nil && *fact.named != "" {

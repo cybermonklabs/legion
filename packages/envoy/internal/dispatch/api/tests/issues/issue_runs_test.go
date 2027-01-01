@@ -465,7 +465,7 @@ func requireRunsOfThen(t *testing.T, then, read []any, absent map[string][]strin
 	}
 }
 
-func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
+func TestARunGivesTheHandoffAndTheSummaryOfItsReport(t *testing.T) {
 	t.Parallel()
 	rig := newRunsRig(t, testserver.NewRouteTour(t))
 	_, cutNow := runsAndCutsOf(t, rig.RouteTour)
@@ -488,7 +488,8 @@ func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
 		"started_at": apitest.At(0), "ended_at": apitest.At(25), "result": "passed", "report": filed})
 
 	key := rig.Issue.Key
-	want := map[string]any{handed: made, silent: nil, recorded: filed}
+	type members struct{ report, summary any }
+	want := map[string]members{handed: {made, "The summary of handed"}, silent: {nil, "The summary of silent"}, recorded: {filed, nil}}
 	for path, member := range map[string]string{
 		"/api/v2/issues/" + key + "/runs":            "runs",
 		"/api/v2/issues/" + key + "/runs" + cutNow(): "runs",
@@ -497,18 +498,24 @@ func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
 		"/api/v1/issues/" + key + "/steps":           "tasks",
 		"/api/v2/issues?include=steps&key=" + key:    "items",
 	} {
-		got := map[string]any{}
+		got := map[string]members{}
 		for _, item := range readAs[map[string]any](t, rig.Handler, path, "alice")[member].([]any) {
 			runs, nested := item.(map[string]any)["steps"].([]any)
 			if !nested {
 				runs = []any{item}
 			}
 			for _, run := range runs {
-				got[run.(map[string]any)["id"].(string)] = run.(map[string]any)["report"]
+				run := run.(map[string]any)
+				report, reported := run["report"]
+				summary, summarized := run["summary"]
+				if !reported || !summarized {
+					t.Errorf("GET %s gives the run %v with the members %v, want report and summary among them", path, run["id"], slices.Sorted(maps.Keys(run)))
+				}
+				got[run["id"].(string)] = members{report, summary}
 			}
 		}
 		if !reflect.DeepEqual(got, want) {
-			t.Errorf("GET %s gives the runs the reports %v, want %v", path, got, want)
+			t.Errorf("GET %s gives the runs the reports and summaries %v, want %v", path, got, want)
 		}
 	}
 }
@@ -626,7 +633,7 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 
 	for name, read := range reads {
 		got, want := read(), before[name]
-		want["result"], want["report"], want["end_commit"] = "failed", reported.HandoffID, apitest.TaskWorkflowHead
+		want["result"], want["report"], want["summary"], want["end_commit"] = "failed", reported.HandoffID, "Tested to the end", apitest.TaskWorkflowHead
 		want["session"] = session
 		if got["ended_at"] == nil {
 			t.Errorf("%s: the continued run has no end after its report", name)
@@ -701,7 +708,7 @@ func TestTheTakenRunsOfAnIssueAtAPastTimeNameWhatNoRecordGives(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "date the imported report after the cut, as a migration does",
 		`update workflow_run_reports set received_at = clock_timestamp() where issue_key = $1`, importing.Issue.Key)
 	requireRunsOfThen(t, then, runs(importing.Issue.Key, cut), map[string][]string{
-		run["id"].(string): {"agent", "end_commit", "pull_request", "rating", "rating_reason", "repo", "report", "result", "session", "start_commit", "type"},
+		run["id"].(string): {"agent", "end_commit", "pull_request", "rating", "rating_reason", "repo", "report", "result", "session", "start_commit", "summary", "type"},
 	})
 }
 

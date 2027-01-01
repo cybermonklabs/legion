@@ -103,6 +103,7 @@
       ]
     },
     "report": {
+      "description": "The id of the handoff that the run made, or null.",
       "type": [
         "null",
         "string"
@@ -148,6 +149,13 @@
     "step": {
       "type": "integer"
     },
+    "summary": {
+      "description": "The summary in the report of the run, or null where the run has none. A run that the daemon recorded as a step has none.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "task": {
       "type": "string"
     },
@@ -186,6 +194,7 @@
     "result",
     "returned_to",
     "report",
+    "summary",
     "rating",
     "rating_reason",
     "experiment",

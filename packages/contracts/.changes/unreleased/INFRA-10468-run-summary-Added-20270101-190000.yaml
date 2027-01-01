@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `StepRecord` has `summary`, the summary in the report of a run, or `null`. Each route that answers a `StepRecord` has it.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10468

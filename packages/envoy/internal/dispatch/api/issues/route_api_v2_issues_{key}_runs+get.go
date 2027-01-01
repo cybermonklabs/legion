@@ -31,7 +31,7 @@ const issueRunsAtACutText = "At a cut the route reads the runs, the plan and the
 	"the rest of a taken run, so a past answer leaves those members out of that run and never gives the present value for them: model where " +
 	"the run has one; result where the run has a report by then, has no launch or its launch is retired now; for a run with a launch and no report by then, " +
 	"session, agent, type, start_commit, repo and pull_request, and with more than one launch model, ended_at and result too; and for a run " +
-	"whose report has no time of its own, report, end_commit, rating, rating_reason, repo, pull_request and result. " +
+	"whose report has no time of its own, report, summary, end_commit, rating, rating_reason, repo, pull_request and result. " +
 	"Dispatch keeps no history of the sessions that hold an issue's roles, so a past answer has no holders and no holders_revision. " +
 	"include=conversation_sessions is 400 AS_OF_NOT_SERVED at a cut. An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
 	"What the caller may see is decided by what they may see now."

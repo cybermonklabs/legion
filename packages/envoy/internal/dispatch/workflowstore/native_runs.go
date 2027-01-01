@@ -25,7 +25,7 @@ type NativeRun struct {
 }
 
 // IssueNativeRuns reads every native attempt of an issue of project that a reader who sees the projects
-// that visible admits may see. It reads each table once for the whole issue, and q is one snapshot. It
+// that visible admits may see. It reads each table once for the whole issue, and tx is one snapshot. It
 // refuses to leave an attempt out: one without a launch, without a session or without a plan is a run with
 // those members empty, one that its task let go before any launch, or whose task left the plan then, is a
 // stopped run, and an attempt that names no task or no role fails the read. IssueNativeSteps lists fewer.
@@ -37,8 +37,8 @@ type NativeRun struct {
 // attempt gives its id, its end and its result alone. No
 // record gives the time of a launch's confirmation, its retirement or its execution model, of a task's
 // decision, or of the moment at which a task let an attempt go or left the plan.
-func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string, cut *time.Time, plans []MadePlan, visible func(string) bool) ([]NativeRun, error) {
-	facts, err := readNativeRunFacts(ctx, q, issue, project, cut)
+func IssueNativeRuns(ctx context.Context, tx pgx.Tx, issue, project string, cut *time.Time, plans []MadePlan, visible func(string) bool) ([]NativeRun, error) {
+	facts, err := readNativeRunFacts(ctx, tx, issue, project, cut)
 	if err != nil {
 		return nil, fmt.Errorf("read the native runs of %s: %w", issue, err)
 	}
@@ -177,24 +177,18 @@ func (facts *nativeRunFacts) readReports(ctx context.Context, q store.Queryer, c
 	var reports []standing
 	receipts := map[string]nativeStepReceipt{}
 	if err := readTaskRows(ctx, q, w.Issue, `
-		select id::text, run_id::text, launch, coalesce(handoff_id::text, ''), commit_id, result_pull_request, rating, rating_reason, coalesce(task_decision, ''), received_at
+		select id::text, run_id::text, launch, coalesce(handoff_id::text, ''), summary, commit_id, result_pull_request, rating, rating_reason, coalesce(task_decision, ''), received_at
 		from public.workflow_run_reports where issue_key = $1 and state in ('accepted', 'applied')`, func(row pgx.Rows) error {
 		var held standing
 		var launch int64
-		if err := row.Scan(&held.ID, &held.Run, &launch, &held.HandoffID, &held.Commit, &held.PullRequest, &held.Rating, &held.RatingReason,
+		if err := row.Scan(&held.ID, &held.Run, &launch, &held.HandoffID, &held.Summary, &held.Commit, &held.PullRequest, &held.Rating, &held.RatingReason,
 			&held.decision, &held.received); err != nil {
 			return err
 		}
-		attempt := w.Attempt(held.Run)
-		if attempt == nil {
+		if w.Attempt(held.Run) == nil {
 			return nil
 		}
 		held.Launch = uint64(launch)
-		for _, reported := range attempt.Launches {
-			if reported.Number == launch {
-				held.Session = reported.Session
-			}
-		}
 		reports, receipts[held.ID] = append(reports, held), nativeStepReceipt{w.Issue, held.Run}
 		return nil
 	}); err != nil {
@@ -259,6 +253,7 @@ var undatedNativeMembers = map[string]func(nativeRunUnknowns) bool{
 	"rating":        nativeRunUnknowns.ofReport,
 	"rating_reason": nativeRunUnknowns.ofReport,
 	"report":        nativeRunUnknowns.ofReport,
+	"summary":       nativeRunUnknowns.ofReport,
 	"result": func(unknown nativeRunUnknowns) bool {
 		return unknown.latestLaunch || unknown.report || unknown.result
 	},

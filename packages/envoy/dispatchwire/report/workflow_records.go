@@ -136,7 +136,8 @@ type StepRecord struct {
 	EndedAt      *time.Time        `json:"ended_at"`
 	Result       string            `json:"result" enum:",passed,failed,stopped"`
 	ReturnedTo   *int              `json:"returned_to"`
-	Report       *string           `json:"report"`
+	Report       *string           `json:"report" description:"The id of the handoff that the run made, or null."`
+	Summary      *string           `json:"summary" description:"The summary in the report of the run, or null where the run has none. A run that the daemon recorded as a step has none."`
 	Rating       *int              `json:"rating"`
 	RatingReason *string           `json:"rating_reason"`
 	Experiment   *string           `json:"experiment"`

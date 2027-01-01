@@ -302,11 +302,13 @@ type StepWrite struct {
 	StartOrdinal                                                                              *int64
 }
 
-// StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of
-// the run among the issue's runs of the same task, step and kind, from 1.
+// StepRead is a run as the read of its issue answers it: its node, its attempt, the place of the run
+// among the issue's runs of the same task, step and kind, from 1, and the summary in the report of the
+// native attempt that carries the run on, since a node holds none.
 type StepRead struct {
 	Step
 	Attempt int
+	Summary string
 }
 
 // PlanTask is the saved task definition. A nil Needs or Attesters means the

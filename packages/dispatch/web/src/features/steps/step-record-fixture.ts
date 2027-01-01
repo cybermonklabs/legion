@@ -28,6 +28,7 @@ export function stepRecord(fields: Partial<StepRecord> & Pick<StepRecord, "id">)
     start_commit: null,
     started_at: "2026-11-16T09:00:00Z",
     step: 2,
+    summary: null,
     task: "default",
     type: "implementation",
     variant: null,
