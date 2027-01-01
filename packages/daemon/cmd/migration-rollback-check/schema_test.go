@@ -367,7 +367,10 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // public. An index goes with its table, as in PostgreSQL: its name refuses after a rename of the table
 // or a move of the table into public, and passes after a DROP of the table, a rename and a DROP, a move
 // out of public, or a DROP of the index. A name that a statement gives as public.name counts as one with
-// no schema, in a create and in a DROP.
+// no schema, in a create and in a DROP. A DROP or a rename of a relation named with no schema whose
+// name a temporary relation also has acts on the temporary one, which PostgreSQL finds first, so the
+// name in public refuses, also after a rename of the temporary table, or of the table of a temporary
+// index, and the controls pass: the new name of such a rename, and a name that a second DROP removes.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -445,7 +448,30 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"create table dropped_by_name (id integer);\n" +
 		"drop table public.dropped_by_name;\n" +
 		"create temp table scratch_rows (id integer);\n" +
-		"create index scratch_by_id on scratch_rows (id);\n"
+		"create index scratch_by_id on scratch_rows (id);\n" +
+		"create table shade (id integer);\n" +
+		"create temp table shade (id integer);\n" +
+		"drop table shade;\n" +
+		"create index stall_by_id on claims (token);\n" +
+		"create temp table stall (id integer);\n" +
+		"create index stall_by_id on stall (id);\n" +
+		"drop index stall_by_id;\n" +
+		"create table porch (id integer);\n" +
+		"create temp table porch (id integer);\n" +
+		"alter table porch rename to porch_renamed;\n" +
+		"create table yard (id integer);\n" +
+		"create temp table yard (id integer);\n" +
+		"drop table yard;\n" +
+		"drop table yard;\n" +
+		"create table veranda_new (id integer);\n" +
+		"create temp table veranda (id integer);\n" +
+		"alter table veranda rename to veranda_new;\n" +
+		"drop table veranda_new;\n" +
+		"create index lamp_by_id on claims (token);\n" +
+		"create temp table lamp (id integer);\n" +
+		"create index lamp_by_id on lamp (id);\n" +
+		"alter table lamp rename to lamp_renamed;\n" +
+		"drop index lamp_by_id;\n"
 	const view = "create view claims as select token from public.claims where false;"
 	const table = "create table if not exists claims (token text);"
 	const plain = "create table claims (token text);"
@@ -519,6 +545,13 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		refuses("a table that takes the name of a table created as public.name", "CREATE", "named_public", "create table named_public (id integer);"),
 		{"control: a table of the name of a table dropped as public.name", "create table dropped_by_name (id integer);", nil, nil},
 		{"control: a table of the name of an index on a temporary table", "create table scratch_by_id (id integer);", nil, nil},
+		refuses("a table that takes the name of a table that a DROP of a temporary table of that name keeps", "CREATE", "shade", "create table shade (id integer);"),
+		refuses("a table that takes the name of an index that a DROP of a temporary index of that name keeps", "CREATE", "stall_by_id", "create table stall_by_id (id integer);"),
+		refuses("a table that takes the name of a table that a rename of a temporary table of that name keeps", "CREATE", "porch", "create table porch (id integer);"),
+		{"control: a table of the name that a temporary table was renamed to", "create table porch_renamed (id integer);", nil, nil},
+		{"control: a table of the name of a table that a second DROP removes after the DROP of a temporary table of that name", "create table yard (id integer);", nil, nil},
+		refuses("a table that takes the name of a table that a DROP of a temporary table renamed to that name keeps", "CREATE", "veranda_new", "create table veranda_new (id integer);"),
+		refuses("a table that takes the name of an index that a DROP of a temporary index whose table was renamed keeps", "CREATE", "lamp_by_id", "create table lamp_by_id (id integer);"),
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)
