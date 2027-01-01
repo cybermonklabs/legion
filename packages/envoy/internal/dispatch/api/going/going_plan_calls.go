@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/httpoutage"
@@ -225,6 +226,20 @@ func (s *Server) keepCallReversal(ctx context.Context, id string, person model.A
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockEndedGoingRun(ctx, tx, id, person); err != nil {
+		return err
+	}
+	reason := keptGoingReason(line)
+	if strings.HasPrefix(reason, core.GoingKeptRefusedWords) {
+		reason = core.GoingKeptRefusedWords
+	}
+	if err := s.keepGoingReversal(ctx, tx, id, signIn, l, line, reason); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func lockEndedGoingRun(ctx context.Context, tx pgx.Tx, id string, person model.Actor) error {
 	state, err := goingrun.LockOwned(ctx, tx, id, person)
 	if err != nil {
 		return err
@@ -232,17 +247,14 @@ func (s *Server) keepCallReversal(ctx context.Context, id string, person model.A
 	if !goingrun.Ended(state) {
 		return core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
 	}
-	reason := keptGoingReason(line)
-	if strings.HasPrefix(reason, core.GoingKeptRefusedWords) {
-		reason = core.GoingKeptRefusedWords
-	}
+	return nil
+}
+
+func (s *Server) keepGoingReversal(ctx context.Context, tx pgx.Tx, id string, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine, reason string) error {
 	if err := goingplan.KeepReversal(ctx, tx, id, l, line, reason); err != nil {
 		return err
 	}
-	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return s.ConfirmGoingSignInOn(ctx, tx, signIn)
 }
 
 const (

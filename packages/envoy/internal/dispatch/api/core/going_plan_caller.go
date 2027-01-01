@@ -438,33 +438,35 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return none, a.refreshGoingRow(ctx, request, *plan, row.Number, fresh)
 	}
 	if answer.Status < 400 {
-		return none, GoingAgentRefusal(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
+		return none, GoingAgentRefusal(apicode.AgentCallFailed, "%s", goingOutcomeNotRecordedWords)
 	}
+	refusal, kept := goingRowRefused(answer, code, try, GoingAnswerMessage(code, answer))
+	if refusal != nil {
+		return none, refusal
+	}
+	landing.Answer = kept
+	return a.keepCallLanding(ctx, request, landing, "failed")
+}
+
+const goingOutcomeNotRecordedWords = "the canonical route did not record the row's outcome"
+
+func goingRowRefused(answer agentwire.CallAnswer, code apicode.Code, try goingTry, told string) (*apirefusal.AgentRefusal, agentwire.CallAnswer) {
 	named := !code.IsZero() && code != apicode.InternalError
-	refusedAs := func(agentCode apicode.Code) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-		return none, apirefusal.AgentError(agentCode, goingRouteWords(answer), code.Name())
-	}
 	switch {
 	case code == apicode.SigninUnavailable:
-		return refusedAs(apicode.AgentSignInUnavailable)
-	case !try.final && named && (answer.Status >= 500 || GoingPassingCodes[code]):
-		return refusedAs(apicode.AgentCallFailed)
+		return apirefusal.AgentError(apicode.AgentSignInUnavailable, goingRouteWords(answer), code.Name()), agentwire.CallAnswer{}
+	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || GoingPassingCodes[code])):
+		return apirefusal.AgentError(apicode.AgentCallFailed, goingRouteWords(answer), code.Name()), agentwire.CallAnswer{}
 	case !try.final && answer.Status >= 500:
-		return none, GoingAgentRefusal(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
+		return GoingAgentRefusal(apicode.AgentCallFailed, "%s", goingOutcomeNotRecordedWords), agentwire.CallAnswer{}
 	}
-	told := GoingAnswerMessage(code, answer)
 	if !named && answer.Status >= 500 {
 		code, told = try.refusal()
 	}
 	if code.IsZero() {
 		code = apicode.AgentCallFailed
 	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}
-	kept, err := a.finishGoingCall(ctx, request, landing, "failed")
-	if err != nil {
-		return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-	}
-	return kept, nil
+	return nil, agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}
 }
 
 func goingWriteTime(ctx context.Context, try goingTry) (context.Context, context.CancelFunc) {
@@ -567,15 +569,7 @@ func goingLandedAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswe
 	if effect == nil {
 		return goingUnchangedAnswer(status)
 	}
-	answer := agentwire.CallAnswer{Status: status, ContentType: "application/json"}
-	if status != http.StatusNoContent {
-		body := map[string]string{}
-		if effect.Kind == "create" {
-			body["key"] = effect.Item
-		}
-		answer.Body, _ = json.Marshal(body)
-	}
-	return answer
+	return goingCallAnswer(status, effect)
 }
 
 const goingAlreadySoWords = "It already was so."

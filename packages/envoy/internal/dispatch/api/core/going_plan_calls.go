@@ -233,14 +233,6 @@ func (a *AgentListener) carryOutCall(
 		return none, GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
 	}
 	named := !code.IsZero() && code != apicode.InternalError
-	retry := func(agentCode apicode.Code, message string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-		if !call.Keyed {
-			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
-				return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-			}
-		}
-		return none, apirefusal.AgentError(agentCode, message, code.Name())
-	}
 	switch {
 	case answer.Status >= 200 && answer.Status < 300 && goingplan.CallChangedNothing(lookups, row, answer.Body):
 		landing.Answer = goingUnchangedAnswer(answer.Status)
@@ -257,16 +249,8 @@ func (a *AgentListener) carryOutCall(
 	case code == apicode.KeyCommitted || code == apicode.AnswerNotKept:
 		landing.Answer = goingCallAnswer(http.StatusOK, nil)
 		return a.keepCallLanding(ctx, request, landing, "done")
-	case code == apicode.KeyInFlight && try.final:
+	case code == apicode.KeyInFlight && try.final, !named && answer.Status >= 500 && !call.Keyed:
 		return a.finishUnknownCall(ctx, request, landing)
-	case code == apicode.SigninUnavailable:
-		return retry(apicode.AgentSignInUnavailable, goingRouteWords(answer))
-	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || GoingPassingCodes[code])):
-		return retry(apicode.AgentCallFailed, goingRouteWords(answer))
-	case !named && answer.Status >= 500 && !call.Keyed:
-		return a.finishUnknownCall(ctx, request, landing)
-	case !named && answer.Status >= 500 && !try.final:
-		return retry(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
 	}
 	told := GoingAnswerMessage(code, answer)
 	switch {
@@ -275,13 +259,16 @@ func (a *AgentListener) carryOutCall(
 	case code == apicode.DocumentVersionMoved:
 		told = goingDocumentMovedWords
 	}
-	if !named && answer.Status >= 500 {
-		code, told = try.refusal()
+	refusal, kept := goingRowRefused(answer, code, try, told)
+	if refusal != nil {
+		if !call.Keyed {
+			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
+				return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
+			}
+		}
+		return none, refusal
 	}
-	if code.IsZero() {
-		code = apicode.AgentCallFailed
-	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}
+	landing.Answer = kept
 	return a.keepCallLanding(ctx, request, landing, "failed")
 }
 
@@ -351,7 +338,11 @@ func goingCallAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswer 
 		return answer
 	}
 	body := map[string]string{}
-	if effect != nil && effect.Kind == "made" {
+	switch {
+	case effect == nil:
+	case effect.Kind == "create":
+		body["key"] = effect.Item
+	case effect.Kind == "made":
 		body["id"] = effect.Item
 	}
 	answer.Body, _ = json.Marshal(body)

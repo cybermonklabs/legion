@@ -475,22 +475,15 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.BeforeIssue = prepare
 		mutation.Keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-			state, err := goingrun.LockOwned(ctx, tx, id, person)
-			if err != nil {
+			if err := lockEndedGoingRun(ctx, tx, id, person); err != nil {
 				return err
-			}
-			if !goingrun.Ended(state) {
-				return core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
 			}
 			left, err := s.goingBesideLeft(ctx, tx, l.Effect, line)
 			if err != nil {
 				return err
 			}
 			told := goingplan.UndoLine{Plan: line.Plan, Row: line.Row, Fields: append(slices.Clone(line.Fields), left...)}
-			if err := goingplan.KeepReversal(ctx, tx, id, l, told, keptGoingReason(line)); err != nil {
-				return err
-			}
-			if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
+			if err := s.keepGoingReversal(ctx, tx, id, signIn, l, told, keptGoingReason(line)); err != nil {
 				return err
 			}
 			current, err := s.GoingPlanReader(ctx, tx, person)
