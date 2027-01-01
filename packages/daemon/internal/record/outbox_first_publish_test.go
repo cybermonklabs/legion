@@ -268,3 +268,77 @@ func TestACountUnderALeaseThatNoLongerHoldsTheRowCountsNothing(t *testing.T) {
 		t.Fatalf("after a count under the holding lease the row counts %d refusals and keeps %+v; want 1 and none", row.Refusals, row.FirstPublish)
 	}
 }
+
+func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	const issue, source = "LEGION-301", "production-verification-ended/LEGION-301/acme/widgets/42/merge"
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name     string
+		wantMark bool
+	}{
+		{name: "never attempted"},
+		{name: "confirmed refusal"},
+		{name: "publication undecided", wantMark: true},
+		{name: "publication recorded", wantMark: true},
+		{name: "confirmed refusal after an undecided publication", wantMark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			must(t, store.Transact(pg.InClass(t.Context(), pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				mark, older := tc.name+"/current", tc.name+"/older"
+				fresh, err := records.MarkProcessed(ctx, tx, source, older)
+				must(t, err)
+				if !fresh {
+					t.Fatal("the preceding mark was already present")
+				}
+				row, err := NewOutboxRow(issue, Notice{Kind: ProductionVerificationEndedNotice, Role: "architect", Reason: "check needs a pass"}, now)
+				must(t, err)
+				id, err := EnqueueMarkedVerificationNotice(ctx, tx, records, row, source, mark)
+				must(t, err)
+				run, ok, err := records.ClaimRow(ctx, tx, id, now, time.Minute)
+				must(t, err)
+				if !ok {
+					t.Fatalf("verification notice %d was not claimable", id)
+				}
+				if tc.name != "never attempted" {
+					_, err := records.KeepFirstPublish(ctx, tx, id, run.LeaseToken,
+						FirstPublish{Message: "check needs a pass", Payload: string(row.Payload), DedupeKey: OutboxKey(id)}, nil)
+					must(t, err)
+				}
+				switch tc.name {
+				case "confirmed refusal", "confirmed refusal after an undecided publication":
+					must(t, records.NoteOutboxRefusal(ctx, tx, id, run.LeaseToken, tc.wantMark))
+				case "publication recorded":
+					recorded, err := AcceptRoleNotice(ctx, tx, run)
+					must(t, err)
+					if !recorded {
+						t.Fatal("the receipt was not recorded")
+					}
+				}
+				must(t, records.FinishOutbox(ctx, tx, id, "wrong-lease"))
+				kept, err := records.Processed(ctx, tx, source, mark)
+				must(t, err)
+				if !kept {
+					t.Fatal("the wrong lease removed the mark")
+				}
+				must(t, records.FinishLeasedOutbox(ctx, tx, id, run.LeaseToken))
+				kept, err = records.Processed(ctx, tx, source, mark)
+				must(t, err)
+				keptOlder, err := records.Processed(ctx, tx, source, older)
+				must(t, err)
+				if kept != tc.wantMark || !keptOlder {
+					t.Fatalf("after finishing row %d the current and older marks stand %t and %t, want %t and true", id, kept, keptOlder, tc.wantMark)
+				}
+				var linked bool
+				must(t, tx.QueryRow(ctx, `select exists(select from processed_events where source = $1 || $2::bigint::text)`,
+					verificationNoticeQueueMarkPrefix, id).Scan(&linked))
+				if linked {
+					t.Fatalf("outbox row %d finished with its link still recorded", id)
+				}
+				return nil
+			}))
+		})
+	}
+}

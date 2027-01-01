@@ -135,17 +135,14 @@ func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, recor
 	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(slices.Compact(keys), "\x00"))))
 	var queued bool
 	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := records.MarkProcessed(ctx, tx, source, mark)
-		if err != nil || !fresh {
-			return err
-		}
 		notice := record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: reason}
 		row, err := record.NewOutboxRow(state.Issue, notice, now)
 		if err != nil {
 			return err
 		}
-		queued = true
-		return records.Enqueue(ctx, tx, row)
+		id, err := record.EnqueueMarkedVerificationNotice(ctx, tx, records, row, source, mark)
+		queued = id != 0
+		return err
 	})
 	if err == nil && queued {
 		wake(state.Issue, record.OutboxKindNotice)

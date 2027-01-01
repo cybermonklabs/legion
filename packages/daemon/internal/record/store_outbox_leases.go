@@ -160,14 +160,26 @@ func heldUnder(p string) string {
 }
 
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
-	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
+	var finished bool
+	err := tx.QueryRow(ctx, `with ended as (
+		delete from outbox where id = $1 and lease_token = $2
+		returning kind, payload, first_publish is null and not coalesce(`+hasUndecidedBeforeSQL+`, false) as unsent
+	), linked as (
+		delete from processed_events link using ended
+		where ended.kind = 'notice' and ended.payload->>'kind' = $4 and link.source = $3 || $1::bigint::text
+		returning link.event_id::jsonb as mark, ended.unsent
+	), forgotten as (
+		delete from processed_events held using linked
+		where linked.unsent and held.source = linked.mark->>0 and held.event_id = linked.mark->>1
+	)
+	select exists(select 1 from ended)`, id, leaseToken, verificationNoticeQueueMarkPrefix, string(ProductionVerificationEndedNotice)).Scan(&finished)
 	if err != nil {
 		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
 	}
-	if tag.RowsAffected() == 1 {
+	if finished {
 		return true, nil
 	}
-	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
+	tag, err := tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
 		first_publish = null, first_reading = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
