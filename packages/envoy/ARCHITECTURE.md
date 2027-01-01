@@ -216,6 +216,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Whoever meets an unfinished entry reads the log and goes by the entry's id, since a refused write and one without an answer prove nothing.
   Until then no call decides by that list, unless the entry is a mere renewal.
   A loss is noted in the session's record before the list goes on, so a stop between two writes can tell a loss twice and never hides one.
+  A call that settles a list reads the copy before the record, so a slow one can hold an older copy beside a newer record.
+  Before it writes such a record it therefore reads the copy once more, unless it has written the copy itself, and begins anew where the copy has changed.
+  It does the same after a write of the record that another replica can have made with the same bytes.
+  A call that goes by the last finished list, such as a receipt, reads the record before the copy instead.
   Whoever takes up an entry that somebody else has left unfinished writes that into the copy first, so of two calls at once only one notes its loss.
   A call that goes on with its own entry after another write of the record does the same, so it leaves the record alone where somebody else has finished that entry meanwhile.
   The write that notes it also names what was lost: the new identity of a store, or in `noted_list_lost` and `noted_list_again` the number of the list.
