@@ -52,7 +52,6 @@ import {
 import type { Shape } from "./tab-storage";
 import {
   type Attempt,
-  type Entry as WriteEntry,
   endingLeftOpen,
   type From,
   type InlineRefusal,
@@ -62,6 +61,7 @@ import {
   resumedFrom,
   type Turn,
   type WriteEnd,
+  type Entry as WriteEntry,
 } from "./write-entry";
 import { type GroupPick, WriteGroups, type WritePick } from "./write-groups";
 import {

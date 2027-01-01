@@ -672,6 +672,7 @@ function InboxBody({
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
   const filters: InboxFilters = filter.filters ?? {};
+  const checkInsChosen = (filters.type ?? []).includes("check-in");
   const [threadOrder, setThreadOrder] = useThreadOrder();
   const { folded, openFoldedBand, toggleFold } = useFoldedGroups(groupBy);
   // How many pages of rows each band is drawing; a band starts on its first.
@@ -1016,7 +1017,13 @@ function InboxBody({
     [done, filter.section, fromAgent]
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
-  const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
+  const threads = useInboxThreadRows({
+    asksOnly,
+    checkIns: checkInsChosen,
+    keptAt,
+    listRef,
+    show,
+  });
   const listReads = [inboxRead, ...threads.reads];
   const inboxErrorControl = useErrorControl(done ? [] : listReads);
   const pressOfChoice = usePressOfRead(done ? [inboxRead] : listReads);

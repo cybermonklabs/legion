@@ -1,4 +1,4 @@
-import type { MyAgreementRow, MyReplyRow } from "@legion/contracts";
+import type { MyAgreementRow, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 
@@ -14,12 +14,23 @@ import { type ButtonRead, nextPageRead, type ReadRetry } from "../../hooks/read-
 import { isHuman } from "../../hooks/useIsHuman";
 import { useLastError } from "../../hooks/useLastError";
 import type { InboxShow } from "../refs/routes";
+import { checkInThreadsQuery } from "./check-ins/queries";
 import { doneRows } from "./done";
 import type { InboxListRow } from "./list-row";
 import { useMotionHold } from "./motion-hold";
 
 const NO_THREADS: readonly MyReplyRow[] = [];
 const NO_ROWS: readonly InboxListRow[] = [];
+
+export function withCheckInRows(
+  rows: readonly MyReplyRow[],
+  checkIns: MyRepliesResponse | undefined
+): readonly MyReplyRow[] {
+  if (checkIns === undefined) return rows;
+  const listed = new Set(rows.map((row) => row.thread_id));
+  const added = (checkIns.rows ?? NO_THREADS).filter((row) => !listed.has(row.thread_id));
+  return added.length === 0 ? rows : [...rows, ...added];
+}
 
 export interface DoneMarks {
   readonly byEvent: ReadonlyMap<number, MyAgreementRow>;
@@ -96,11 +107,13 @@ interface ThreadOutcome {
 
 export function useInboxThreadRows({
   asksOnly,
+  checkIns = false,
   keptAt,
   listRef,
   show,
 }: {
   asksOnly: boolean;
+  checkIns?: boolean;
   keptAt: ReadonlyMap<string, string>;
   listRef: RefObject<HTMLElement | null>;
   show: InboxShow;
@@ -113,6 +126,9 @@ export function useInboxThreadRows({
     enabled: reads && show === "inbox",
   });
   const threadsRead = usePageRead(inboxThreadsQuery().queryKey, threads);
+  const readsCheckIns = reads && show === "inbox" && checkIns;
+  const checkInThreads = useQuery({ ...checkInThreadsQuery(), enabled: readsCheckIns });
+  const checkInsRead = usePageRead(checkInThreadsQuery().queryKey, checkInThreads);
   const done = show === "done";
   const readsDone = reads && done;
   const dismissed = useInfiniteQuery({ ...dismissedThreadsQuery(), enabled: readsDone });
@@ -124,6 +140,11 @@ export function useInboxThreadRows({
   const threadsRefusal = useLastError(
     threadsRead.kind === "refused" && threads.data !== undefined ? threadsRead.error : undefined
   );
+  const checkInsRefusal = useLastError(
+    checkInsRead.kind === "refused" && checkInThreads.data !== undefined
+      ? checkInsRead.error
+      : undefined
+  );
   const answersRefusal = useLastError(
     answersRead.kind === "refused" && answers.data !== undefined ? answersRead.error : undefined
   );
@@ -133,8 +154,15 @@ export function useInboxThreadRows({
       : undefined
   );
   const motionScope = useMemo(
-    () => ({ answersRefusal, dismissedRefusal, show, threadsRefusal }),
-    [answersRefusal, dismissedRefusal, show, threadsRefusal]
+    () => ({
+      answersRefusal,
+      checkInsRefusal,
+      dismissedRefusal,
+      readsCheckIns,
+      show,
+      threadsRefusal,
+    }),
+    [answersRefusal, checkInsRefusal, dismissedRefusal, readsCheckIns, show, threadsRefusal]
   );
   const pages = dismissedRead.replaced ? undefined : dismissed.data?.pages;
   const answerPages = answersRead.replaced ? undefined : answers.data?.pages;
@@ -193,19 +221,26 @@ export function useInboxThreadRows({
   ]);
   const inboxRows = useMemo(
     () =>
-      threadsRead.replaced || threads.data === undefined
+      threadsRead.replaced ||
+      threads.data === undefined ||
+      (readsCheckIns && (checkInsRead.replaced || checkInThreads.data === undefined))
         ? undefined
-        : (threads.data.rows ?? NO_THREADS).map(
-            (thread): InboxListRow => ({ kind: "thread", thread })
-          ),
-    [threads.data, threadsRead.replaced]
+        : withCheckInRows(
+            threads.data.rows ?? NO_THREADS,
+            readsCheckIns ? checkInThreads.data : undefined
+          ).map((thread): InboxListRow => ({ kind: "thread", thread })),
+    [checkInThreads.data, checkInsRead.replaced, readsCheckIns, threads.data, threadsRead.replaced]
   );
   const read = done ? doneRead?.rows : inboxRows;
   const adoptedRows = useMotionHold(read, listRef, { of: motionScope });
-  const readRefused = reads && (done ? dismissedRead.replaced : threadsRead.replaced);
+  const readRefused =
+    reads &&
+    (done
+      ? dismissedRead.replaced
+      : threadsRead.replaced || (readsCheckIns && checkInsRead.replaced));
   const fetched = done
     ? (dismissed.isFetched || dismissedFailed) && (answers.isFetched || answersFailed)
-    : threads.isFetched;
+    : threads.isFetched && (!readsCheckIns || checkInThreads.isFetched);
   const behind = doneRead?.behind;
   const unread = behind !== undefined;
   const outcome = useMemo<ThreadOutcome | undefined>(
@@ -224,11 +259,12 @@ export function useInboxThreadRows({
   useLayoutEffect(() => {
     committedOutcome.current = shownOutcome;
   }, [shownOutcome]);
+  const inboxReads = readsCheckIns ? [threadsRead, checkInsRead] : [threadsRead];
   const readableRow = (row: InboxListRow): InboxListRow | undefined => {
     if (row.kind === "ask") return row;
     if (row.kind === "thread") {
-      const source = row.thread.dismissed_at === undefined ? threadsRead : dismissedRead;
-      return source.kind === "refused" ? undefined : row;
+      const sources = row.thread.dismissed_at === undefined ? inboxReads : [dismissedRead];
+      return sources.some(({ kind }) => kind === "refused") ? undefined : row;
     }
     if (answersRead.kind === "refused") {
       return dismissedRead.kind === "refused" || row.answered.thread === undefined
@@ -251,7 +287,9 @@ export function useInboxThreadRows({
   const more = behind === "answers" ? answers : dismissed;
   const ready = !reads || shownOutcome?.ready === true;
   const rowsRead: RowsRead = {
-    failed: reads && (done ? answersFailed || dismissedFailed : threadsRead.error != null),
+    failed:
+      reads &&
+      (done ? answersFailed || dismissedFailed : inboxReads.some(({ error }) => error != null)),
     more: reads && shownOutcome?.more === true,
     reading: !ready,
   };
@@ -273,7 +311,7 @@ export function useInboxThreadRows({
     marks,
     marksRetry,
     ready,
-    reads: reads ? (done ? [answersRead, dismissedRead] : [threadsRead]) : [],
+    reads: reads ? (done ? [answersRead, dismissedRead] : inboxReads) : [],
     readableRow,
     refused: reads && shownOutcome?.refused === true,
     rows: listed,

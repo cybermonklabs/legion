@@ -19,8 +19,8 @@ import {
   accessChangeReads,
   askThreadsIssue,
   eventRefreshTargets,
-  lostConnectionReads,
   readsAfterGap,
+  readsKeptWhileDrawn,
   unknownEventTargets,
 } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
@@ -211,7 +211,7 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
-          forgetUndrawnReads(queryClient, lostConnectionReads);
+          forgetUndrawnReads(queryClient, readsKeptWhileDrawn);
           refreshQueries(queryClient, accessChangeReads);
           refreshEverything();
         } else if (afterGap) {
@@ -249,7 +249,7 @@ export function useEventFeed({
         }
         if (event.type === "project.access_changed" || event.type === "access_group.changed") {
           accessChanged = true;
-          forgetUndrawnReads(queryClient, lostConnectionReads);
+          forgetUndrawnReads(queryClient, readsKeptWhileDrawn);
         }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];

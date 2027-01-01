@@ -77,6 +77,7 @@ import {
 import type {
   ArtifactV2,
   AskRewriteAnswer,
+  CheckInInput,
   CommentBodyInput,
   CommentBodyV2,
   MeInbox,
@@ -120,6 +121,18 @@ export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versi
 export type IssueReferencePresentation =
   | IssueReferencesAnswer
   | Json200<Op<IssueReferenceRoute, "get">>;
+
+type IssueReadV2 = Json200<Op<"/api/v2/issues/{key}", "get">>;
+
+export type IssueCheckIn = NonNullable<IssueReadV2["check_in"]>;
+export type IssueCheckInPart = { readonly check_in: IssueCheckIn | null };
+
+const missingIssueCheckIn = "Dispatch did not send this issue's check-in. Try again.";
+
+function checkInPart(answer: { readonly check_in?: IssueCheckIn | null }): IssueCheckInPart {
+  if (answer.check_in === undefined) throw new Error(missingIssueCheckIn);
+  return { check_in: answer.check_in };
+}
 
 export type FetchImplementation = (
   input: RequestInfo | URL,
@@ -1452,8 +1465,18 @@ export class DispatchApiClient {
     const keyed = goesUnderKey(request);
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
+    const checkInPatch =
+      method === "PATCH" &&
+      /^\/api\/v2\/issues\/[^/?#]+$/u.test(path) &&
+      typeof body === "object" &&
+      body !== null &&
+      Object.hasOwn(body, "check_in");
     const keepalive =
-      (method === "DELETE" || method === "PUT" || path.startsWith(marksPrefix) || pageGoing) &&
+      (method === "DELETE" ||
+        method === "PUT" ||
+        checkInPatch ||
+        path.startsWith(marksPrefix) ||
+        pageGoing) &&
       (json === undefined || utf8.encode(json).byteLength < maxKeepaliveBodyBytes);
     const init: RequestInit = {
       ...(form !== undefined ? { body: form } : json !== undefined ? { body: json } : {}),
@@ -1821,7 +1844,12 @@ export class DispatchApiClient {
   }
 
   getMyInbox(
-    query: { readonly waiting_on?: string; readonly shape?: "counts" | "list" } = {}
+    query: {
+      readonly check_ins?: boolean;
+      readonly issue?: string;
+      readonly waiting_on?: string;
+      readonly shape?: "counts" | "list";
+    } = {}
   ): Promise<MyInboxRead> {
     return this.exchange(
       routeUrl("/api/v2/me/inbox", {}, query),
@@ -1837,6 +1865,51 @@ export class DispatchApiClient {
         return { answer: (await response.json()) as MeInbox, asOf };
       }
     );
+  }
+
+  async getIssueCheckIn(key: string): Promise<IssueCheckInPart> {
+    const answer = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      {
+        include: ["check_in"],
+        exclude: ["artifacts"],
+      }
+    );
+    return checkInPart(answer);
+  }
+
+  async getIssueCheckInReminders(key: string) {
+    const answer = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      {
+        include: ["check_in_reminders"],
+        exclude: ["artifacts"],
+      }
+    );
+    if (answer.check_in_reminders === undefined) {
+      throw new Error("Dispatch omitted the issue's check-in reminders part");
+    }
+    return { reminders: answer.check_in_reminders };
+  }
+
+  putIssueCheckIn(key: string, input: CheckInInput, bounds: WriteBounds) {
+    return this.patchIssueCheckIn(key, input, bounds);
+  }
+
+  removeIssueCheckIn(key: string, bounds: WriteBounds) {
+    return this.patchIssueCheckIn(key, null, bounds);
+  }
+
+  private async patchIssueCheckIn(
+    key: string,
+    input: CheckInInput | null,
+    bounds: WriteBounds
+  ): Promise<IssueCheckInPart> {
+    const answer = await this.patch("/api/v2/issues/{key}", { key }, { check_in: input }, bounds);
+    if (!("check_in" in answer)) throw new Error(missingIssueCheckIn);
+    return checkInPart(answer);
   }
 
   getProjectAsksWaitingCount(key: string) {

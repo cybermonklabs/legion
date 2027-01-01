@@ -57,8 +57,8 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { writesOf } from "../writes/useWrites";
-import { followCardAnswers } from "./board-answers";
 import { BoardColumnView, BoardLaneRow, cardsIn } from "./BoardColumnView";
+import { followCardAnswers } from "./board-answers";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
 import { useBoardClaimRoster } from "./board-claim-roster";
 import {

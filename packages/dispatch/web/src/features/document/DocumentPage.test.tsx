@@ -578,7 +578,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
 
 test("Unsubscribe hands the focus to the error's place when Dispatch refuses the subscribers' read after it", async () => {
   const saved = Promise.withResolvers<void>();
-  const read = Promise.withResolvers<Subscriber[]>();
+  const read = Promise.withResolvers<SubscriberList>();
   const stopFixup = emulateChromiumFocusFixup();
   const page = await unsubscribing(() => saved.promise);
   page.getSubscribers.mockReturnValue(read.promise);
