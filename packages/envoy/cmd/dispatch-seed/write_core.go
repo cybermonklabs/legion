@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const seedActor = `{"kind":"user","id":"seed@dispatch.invalid","name":"Seed"}`
+const seedActor = `{"kind":"user","id":"seed@dispatch.invalid"}`
 
 var seedAuthor = decodeSeedActor()
 
