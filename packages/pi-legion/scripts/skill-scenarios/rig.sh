@@ -693,7 +693,7 @@ route_model_id=claude-opus-4-8
 judge_model=anthropic/$route_model_id
 [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" != provider ] || judge_model=${LEGION_E2E_MODEL_PROVIDER:-}/$route_model_id
 judge_thinking=high
-judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+judge_image=ghcr.io/cybermonklabs/legion/ci:latest
 if [ -n "${SKILL_SCENARIOS_JUDGE_IMAGE:-}" ]; then
   judge_digest=${judge_image##*@sha256:}
   case $SKILL_SCENARIOS_JUDGE_IMAGE in
