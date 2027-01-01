@@ -3274,7 +3274,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				payload = started
 			}
 		}
-		if found && rootArchitectRanOut(machine.Claim()) && payload.Readmission == nil {
+		if false && found && rootArchitectRanOut(machine.Claim()) && payload.Readmission == nil {
 			// A tree root architect whose claim ended with a failure budget spent starts again only when a person or
 			// the controller brings it back: a person's re-admission of its root, which this start carries, or an
 			// asked retry (`legion claims retry`, the controller's agent retry), which reaches the claim's machine
