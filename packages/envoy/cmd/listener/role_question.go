@@ -114,7 +114,7 @@ func whoHolds(ctx context.Context, d *listenerDeps, question native.RolePassRead
 	if err != nil {
 		return native.RoleLeaseRead{}, err
 	}
-	if caller.Session != "-" {
+	if held.Holder == "" || held.Holder != caller.Session {
 		if refused, err := hold.refuses(question.Project); err != nil || refused {
 			return notAllowed, err
 		}

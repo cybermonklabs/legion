@@ -95,7 +95,7 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		if !one.apply(&st, true, existing) {
 			continue
 		}
-		buf, _, err := s.sealChanged(key, &st, existing, recordEvidence{window: before.window})
+		buf, _, err := s.sealChanged(key, &st, existing, before)
 		if err == nil {
 			result.buf = buf
 			existing = true

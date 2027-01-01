@@ -1865,7 +1865,7 @@ func warnTopicsUnrecorded(logger *logging.Logger, sessionID string, err error) {
 }
 
 func removalChangedRow(removal store.InterestRemoval) bool {
-	return len(removal.Removed) > 0
+	return removal.TookTopic || len(removal.Removed) > 0
 }
 
 func (d *listenerDeps) followedBeforeRemoval(ctx context.Context, sessionID string) (before session.KnownSession, unread error) {
