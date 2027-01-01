@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"net/http"
 
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -209,6 +207,9 @@ func noteBrokerCaller(ctx context.Context, caller ciphertoken.Caller, credential
 		writer = ServiceLoginPrefix + caller.Service
 	}
 	accesslog.NoteBrokerToken(ctx, writer, caller.Session, notedSession(caller.Session, credential))
+	if _, daemon := access.DaemonProject(credential); daemon {
+		accesslog.Note(ctx, accesslog.KindSession, caller.Session)
+	}
 }
 
 // BrokerCallerStands asks whether r's access token is still live, under asking, and whether its
@@ -269,9 +270,9 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 		scopes = caller.Consented
 	case caller.Person != "" && caller.ProjectScope == cipheroauth.ProjectScopePerson:
 		scopes = brokerPersonScopes
-	case caller.LegionStatus && oneProject:
+	case caller.LegionStatus && !caller.IssueCreate && oneProject:
 		scopes = daemonTokenScopes
-	case caller.IssueCreate && oneProject:
+	case caller.IssueCreate && !caller.LegionStatus && oneProject:
 		scopes = issueCreateScopes
 	}
 	actor := model.Actor{
@@ -334,20 +335,21 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refuse
 		return Errorf(apicode.BrokerTokenNotASession,
 			"this access token is not a session's credential: the secrets broker names no session for it"), true
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
-			RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
 		refusal := Errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
 			refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
-		return refusal, true
+		return DependencyRefusal(r.Context(), err, refusal, func() {
+			s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
+				RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
+		}), true
 	}
 	return nil, false
 }
 
 func (s *Server) VerifyRefusal(r *http.Request, err error) error {
-	if _, refused := connwait.Refused(err); refused || store.EndedByClient(r.Context(), err) {
+	if _, refused := connwait.Refused(err); refused {
 		return err
 	}
 	if refusal, refused := s.BrokerTokenRefusal(r, err); refused {
@@ -360,14 +362,12 @@ func (s *Server) VerifyRefusal(r *http.Request, err error) error {
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	if errors.Is(err, context.DeadlineExceeded) && !pgconn.Timeout(err) {
-		return fmt.Errorf("%w: %w", apirefusal.ErrDatabaseSlow, err)
-	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.RetryAfter = 1
-	return refusal
+	return DependencyRefusal(r.Context(), err, refusal, func() {
+		s.Log().WarnContext(r.Context(), "dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
+	})
 }
 
 const sessionRecordsLimit = 4096

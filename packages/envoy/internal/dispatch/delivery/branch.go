@@ -115,6 +115,8 @@ type cachedBranch struct {
 	read          RepositoryRead
 	readAt        time.Time
 	fork, renamed bool
+	fullName      string
+	id            int64
 }
 
 func (c *Branches) DefaultBranchOf(
@@ -129,15 +131,20 @@ func (c *Branches) ReadDefaultBranchOf(
 	return c.branchOf(ctx, client, nil, carry, repoFull, now, true)
 }
 
+// RepositoryFacts is what the last read of a repository's metadata learned of it. FullName and ID
+// are the full name and GitHub id that GitHub answered for the name read: after a rename, GitHub
+// answers an old name with the repository it now names, under its new name and its id.
 type RepositoryFacts struct {
 	Fork, Renamed bool
+	FullName      string
+	ID            int64
 }
 
 func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) RepositoryFacts {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held, _ := c.heldLocked(carry, repoFull)
-	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed}
+	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed, FullName: held.fullName, ID: held.id}
 }
 
 // DefaultBranch (the empty branch argument) asks branchOf to resolve the default branch named
@@ -309,6 +316,25 @@ func (c *Branches) branchOf(
 	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
 		return held.branch, held.read
 	}
+	return c.readBranch(ctx, client, write, carry, repoFull, now)
+}
+
+// FreshRepositoryFacts reads repoFull's metadata from GitHub whatever answer the cache holds, and
+// keeps the answer as branchOf keeps one (in carry for a read-only caller, where write is nil): the
+// default branch, how the read went, and what it learned (RepositoryFacts), which are GitHub's answer
+// now only where read is RepositoryReadable. A reader that must learn the name GitHub gives a
+// repository's id now asks it, since a cached answer can be one from before a rename.
+func (c *Branches) FreshRepositoryFacts(
+	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time,
+) (string, RepositoryRead, RepositoryFacts) {
+	branch, read := c.readBranch(ctx, client, write, carry, repoFull, now)
+	return branch, read, c.RepositoryFacts(carry, repoFull)
+}
+
+// readBranch is branchOf's read of repoFull from GitHub, which it keeps whatever the cache held.
+func (c *Branches) readBranch(
+	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time,
+) (string, RepositoryRead) {
 	var answer githubapp.RepositoryAnswer
 	read := RepositoryNoReader
 	if client != nil {
@@ -366,6 +392,7 @@ func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.Reposit
 		held.branch = answer.DefaultBranch
 		held.fork = answer.Fork
 		held.renamed = answer.FullName == "" || !strings.EqualFold(answer.FullName, repo)
+		held.fullName, held.id = answer.FullName, answer.ID
 	}
 	if carry != nil {
 		if carry.known == nil {
@@ -455,6 +482,17 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 }
 
 var ErrTokenMint = errors.New("mint installation token")
+
+// RepositoryID is GitHub's id of the repository GitHub answers for repoFull now. It reads past the
+// metadata cache and keeps the answer nowhere, so a caller that only needs the id changes no later
+// read of the repository.
+func RepositoryID(ctx context.Context, client *githubapp.Client, repoFull string) (int64, error) {
+	answer, err := readRepository(ctx, client, repoFull)
+	if err != nil {
+		return 0, err
+	}
+	return answer.ID, nil
+}
 
 func readRepository(ctx context.Context, client *githubapp.Client, repoFull string) (githubapp.RepositoryAnswer, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)

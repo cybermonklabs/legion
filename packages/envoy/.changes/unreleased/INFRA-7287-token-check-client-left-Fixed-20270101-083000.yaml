@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A client that leaves while Dispatch checks its access token is logged as a request that its client closed, with status 499 and no warning.
-  Before, its line read 503, `BROKER_UNAVAILABLE` or `PROOF_STORE_UNAVAILABLE`, as if the secrets broker or the store of used proofs had failed.
-  Nor does Dispatch write a warning or an error for a results read, a list of issues by priority, a live view's socket or a call of the command bar's agent that ended only because its client left.
-time: 2027-01-01T08:30:00Z
-custom:
-  Issue: INFRA-7287
