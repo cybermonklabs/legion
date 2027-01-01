@@ -944,9 +944,14 @@ servers render `accountLayout: native`. Each copy of the broker then answers bot
 each, with the same seed files and entries. A request belongs to the set over whose connection it came.
 
 - **On the new servers** each program gets the account that the layout names for it. One that has no
-  account there is refused `no_account`. No session gets in yet (`path_not_here`), and a refused one leaves nothing stored.
+  account there is refused `no_account`.
 - **Each set answers only servers of its own layout.** A server in `BROKER_NATIVE_NATS_URLS` that does not
   name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
+- **Each set lets in the sessions of its own paths.** The new servers let in sessions on `native` alone.
+  Today's let in both paths until `BROKER_NATS_PATHS_LET_IN` is `legacy`. The path that the session's
+  token was told counts. So a program that is too old for `native`, in a session that is on it, still gets
+  its two subscribes without mail at today's servers, and nothing at the new ones. Every other sign-in at
+  the wrong set is refused `path_not_here`, and the refusal leaves nothing stored.
 - **A fault of one set stops no sign-in on the other.** The start, the health of a copy and its rollout
   go by today's servers alone, because the same copy gives out every secret. A new set that is away, or
   refuses the service, is tried again until it answers.
@@ -967,15 +972,43 @@ each, with the same seed files and entries. A request belongs to the set over wh
    The broker's pods may reach them, and they hold no store yet.
 3. Set `BROKER_NATIVE_NATS_URLS`, in a test deployment first. The address must not lead to today's
    servers by another name: the broker refuses an address that both lists name, but it cannot see an
-   alias. It would then refuse a part of today's sign-ins with `layout_unknown`.
+   alias. It would then refuse a part of today's sign-ins with `layout_unknown`. So look for that reason in
+   `broker_nats_callout_decisions_total` before you go on. With the two lists swapped, both sets refuse
+   every sign-in, while each auth pod still reports healthy.
 4. Wait until `broker_nats_callout_login_level{hub="native"}` on each auth pod is the level that the new
-   servers run at. Only then make their stores, and give the programs the second address.
+   servers run at. Only then make their stores, and give the programs the second address. Until then, offer
+   `native` to test sessions alone. An auth pod without the setting decides by today's servers alone that a
+   session's old connections are gone, so one that is connected to the new servers could get a second list
+   of projects.
 
 **To go back**, first take the second address off the programs. Empty the setting 16 minutes later, or
 run the older release then. If the setting goes first, today's servers finish an end whose connection may
 still stand on the new ones, for 15 minutes at most. The older release also asks about each end of the last
 16 minutes again, and counts it once in `broker_nats_cut_overdue_total` with the reason `server_silent`,
 before its login has a connection. That page is a false alarm.
+
+**To move the sessions on `native` to the new servers**, once the steps above are done:
+
+1. The release that knows `BROKER_NATS_PATHS_LET_IN` runs on every auth pod. An older one lets no session
+   in on the new servers.
+2. What a session on `native` needs answers on the new servers: the service that reads its mail, and
+   whatever sends it some. Try that with one session, whose host you start with the new address.
+3. Set `BROKER_NATS_PATHS_LET_IN=legacy`. From then on no session on `native` signs in at today's servers.
+   One that is connected there stays until its login ends, 15 minutes later at most.
+4. Start the other agents with the new address, and offer them `native`.
+
+No token and no setting of the broker tells an agent where a set of servers is. Its host is given one
+address, so an agent changes servers only with a new start. While the new servers are away, an agent on
+`native` cannot sign in, and it does not return to today's servers by itself.
+
+**To take the sessions back**, go the other way round. Move them to `legacy` and start their hosts with
+today's address. Then empty `BROKER_NATS_PATHS_LET_IN`. Go back further, as above, 16 minutes later. While a
+session is on the new servers, run no older release and leave `BROKER_NATIVE_NATS_URLS` set. Without
+either, the session's sign-ins end within 15 minutes. A move can then also be finished while the session
+still has a connection from before it, and two programs of one session could take its mail.
+
+The broker does not start with a list that leaves out `legacy`, or with `native` offered where no server
+lets it in.
 
 **Memory.** At worst a copy holds 2,048 more waiting requests of 32 KiB each for the second set, so give
 the pod 64 MiB more.
@@ -1038,7 +1071,7 @@ starts on `legacy` and stays there, whatever the settings say. A move of it to `
 A session on `native` gets the rights of `natsgrant.NativeSession` under its own id and the context id of
 its token's `authority`. The hub refuses it, as `path_try_again`, where the broker's answer names no
 authority or one that cannot be read, and on a hub whose layout step (`accountLayout`) places sessions
-in `CLIENTS`, as each step does today. The auth service logs `natscallout: refused NATS connections`
+in `CLIENTS`, as each step but `native` does. The auth service logs `natscallout: refused NATS connections`
 at most once a minute. For each label, that line names the cause of the first refusal and counts the
 others, so another cause in the same minute can hide this one. The session's own line, `natscallout:
 refused a session for its mail path`, names the label alone.
@@ -1129,7 +1162,9 @@ and for secrets.
    that the listener knows has a path: send the `"from": "none"` request for each, at the earliest
    10 minutes after the last older auth pod has ended. An offer that names its sessions does not
    wait for this. The offer to every session does.
-4. The release on every auth pod has the rights for `native`, and no hub of the stack has a layout step.
+4. The release on every auth pod has the rights for `native`, and today's servers have no layout step that
+   places sessions in `CLIENTS`. On the new servers, whose step is `native`, sessions on `native` have a
+   place of their own.
 5. The broker is never rolled back below that release. One that stores the paths and has no rights for
    `native` refuses each session on it, and does not start with the offer. An older one ignores a
    stored `native` and gives the session today's rights, so its mail comes from the wrong side.
@@ -2675,7 +2710,7 @@ A hub has a step from its first start or never: no deploy gives a running hub it
 Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only two users sit apart, in `$SYS`: the hold census's, only while the writer hold is held, and `connection-cut`, only while it is not.
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
-A session on the mail path `native` is refused at each step, since a step places sessions in `CLIENTS` ([A session's mail path](#a-sessions-mail-path)).
+A session on the mail path `native` is refused at each step but `native`, since those steps place sessions in `CLIENTS` ([A session's mail path](#a-sessions-mail-path)).
 A step needs `authCallout`, since it places every client the callout admits.
 A step refuses the hub's own session listener, given by `listener` or `tailnet` ([The comparison in a deploy](#the-comparison-in-a-deploy)).
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.

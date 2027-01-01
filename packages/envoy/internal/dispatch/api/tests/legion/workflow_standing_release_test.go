@@ -27,9 +27,9 @@ func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.
 	f := testserver.NewTaskSettlementFixture(t, work, join, apitest.ReviewOfJoin("review"), reviewWork)
 	firstInput := f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-implementer")
-	reportWork := func(id, sha string) {
+	reportWork := func(id, sha string) report.Receipt {
 		t.Helper()
-		f.ReportFor(t, id, f.ConfirmRevision(t, id, implementer, sha), implementer, report.Facts{Summary: "Made the input", Commit: sha, Body: "{}"})
+		return f.ReportFor(t, id, f.ConfirmRevision(t, id, implementer, sha), implementer, report.Facts{Summary: "Made the input", Commit: sha, Body: "{}"})
 	}
 	reportWork(firstInput, strings.Repeat("a", 40))
 	attempt := f.Take(t, "join", f.Team)
