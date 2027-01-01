@@ -223,16 +223,6 @@ func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 	})
 }
 
-const noOwnerOwedWindows = `not exists (select from document_block_versions where version is null or windows_owed_at is not null)
-	and not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
-	and not exists (select from message_block_state where owed_at is not null or windows_owed_at is not null)
-	and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)`
-
-func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
-	t.Helper()
-	waitForBlockIndex(t, db, "the head's block index to owe no owner blocks or windows", `select `+noOwnerOwedWindows)
-}
-
 type upkeepShape bool
 
 const (
