@@ -412,7 +412,7 @@ func (s *runServer) launch(t *testing.T, env ...string) {
 			return true
 		default:
 		}
-		addr, listening := pprofListeningAddress(server.output.String())
+		addr, listening := pprofListeningAddress(dispatchlog.ServerLines(server.output.String()))
 		if listening {
 			s.profiler = addr
 		}
@@ -564,7 +564,12 @@ func runBoundsWords(key string) string {
 // queueRun queues a Deep run of login's with words, following up the run continues names where
 // it names one, and answers the run's ID.
 func (s *runServer) queueRun(login, words, continues string) (string, error) {
-	asked := map[string]string{"words": words, "level": "deep", "line": "do"}
+	return s.queueLine(login, "do", words, continues)
+}
+
+// queueLine is queueRun for a run on line: do, or ask.
+func (s *runServer) queueLine(login, line, words, continues string) (string, error) {
+	asked := map[string]string{"words": words, "level": "deep", "line": line}
 	if continues != "" {
 		asked["continues"] = continues
 	}
