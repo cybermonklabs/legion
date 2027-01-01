@@ -141,8 +141,8 @@ chose, and `dispatch whoami` names the person the token acts for.
 
 To select an ask's recipient at creation, send `asked_of` with the person's email to `POST /api/v2/issues/{key}/asks` or `POST /api/v2/artifacts/{id}/asks`.
 To find email addresses, use `GET /api/v2/users`.
-It lists everyone who has signed in, 50 to a page by default.
-A row's `login` is the person's lowercase email, and no row gives a name.
+Each item holds `login`, the person's email, and `name`, which is null until a sign-in supplies it.
+A page holds 50 items by default and 200 at most (`limit`), and `offset` reads the next one.
 A time-cut token cannot read this present-only list.
 
 ## The commands

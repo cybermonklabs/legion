@@ -146,7 +146,8 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 			return err
 		}
 	}
-	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
+	e.logOnCommit(ctx, "workflow: a child runs again", "issue", child.Key, "tree", root.Tree, "generation", next)
+	return nil
 }
 
 func childChangeRequested(child record.Issue, fact intake.DispatchIssue) bool {
@@ -175,15 +176,8 @@ func (e *Engine) startChildChange(ctx context.Context, tx pgx.Tx, child record.I
 	if err != nil || started == nil {
 		return err
 	}
-	root, err := e.store.Issue(ctx, tx, started.Tree)
-	if err != nil || root == nil {
-		return err
-	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
-	if err != nil || !live {
-		return err
-	}
-	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
+	e.logOnCommit(ctx, "workflow: a child runs again for its next change", "issue", child.Key, "tree", started.Tree, "generation", started.Generation)
+	return nil
 }
 
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, recorded *record.Issue, generation uint64,

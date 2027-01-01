@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Bench, copy, ID, NOW, start } from "../../test/native/session-judge/cases";
+import { Bench, copy, ID, list, NOW, start } from "../../test/native/session-judge/cases";
 import type { SessionItem } from "../../test/native/session-judge/types";
 
 const untold =
@@ -45,6 +45,23 @@ test("a message that the host has taken is no standstill", () => {
   b.now = NOW + 120_000;
   b.judge.silent(true, b.seen);
   expect(b.judge.faults).toEqual([untold]);
+});
+
+test("a sign-in that hears `no_list` may stand still since the try before it, and one that hears `changed` may not", () => {
+  const changed = { status: "changed", list: { ...list, list_seq: 2n } } as const;
+  for (const answer of [{ status: "no_list", last_write: null } as const, changed]) {
+    const b = new Bench();
+    b.signed();
+    b.read([]);
+    b.judge.newRights();
+    const first = b.send(start);
+    b.judge.rests(b.seen);
+    b.now = NOW + 60_000;
+    b.answer(first, answer);
+    b.now = NOW + 120_000;
+    b.judge.silent(true, b.seen);
+    expect(b.judge.faults.includes(untold)).toBe(answer === changed);
+  }
 });
 
 const unasked =
