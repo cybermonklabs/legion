@@ -16,6 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+// drainTakenBound bounds the write of launcher_drain_taken: a launcher that does not read it in that
+// time keeps the notice, and the link ends.
+const drainTakenBound = 10 * time.Second
+
 // Links holds the launcher links of whole machines that say hello with no role: a warm pod's pool
 // launcher, keyed by its Sandbox's name, or an actor's PID 1, keyed by the actor's UID. A link
 // carries the daemon's adoptions and, on an actor's link, the daemon's saved-report lists and the
@@ -24,8 +28,10 @@ type Links struct {
 	mu    sync.Mutex
 	links map[string]*Link
 	// Drain gets each launcher_drain that a link accepted with actor frames sends. It runs in the
-	// link's reader. A nil Drain drops the frame.
-	Drain func(*Link, shimwire.LauncherDrain)
+	// link's reader. When it returns nil, the link answers launcher_drain_taken of the notice's ID,
+	// and the launcher forgets the notice; an error leaves the notice with the launcher, which sends
+	// it again on its next connection. A nil Drain takes no notice, so the launcher keeps each one.
+	Drain func(*Link, shimwire.LauncherDrain) error
 }
 
 // NewLinks is a Links that holds no link.
@@ -160,11 +166,16 @@ func (k *Link) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwi
 			}
 			k.deliver(value.ID, value)
 		case shimwire.LauncherDrain:
-			if !k.actorFrames {
+			if !k.actorFrames || value.Validate() != nil {
 				return
 			}
-			if drain := k.links.Drain; drain != nil {
-				drain(k, value)
+			if drain := k.links.Drain; drain != nil && drain(k, value) == nil {
+				taking, cancel := context.WithTimeout(context.Background(), drainTakenBound)
+				err := writer.WriteFrameContext(taking, shimwire.LauncherDrainTaken{ID: value.ID})
+				cancel()
+				if err != nil {
+					return
+				}
 			}
 		default:
 			return

@@ -23,6 +23,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "actorlink_test.go",
         "agentorders_test.go",
         "agentrecord_test.go",
         "agentruns_test.go",

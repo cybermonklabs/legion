@@ -1262,8 +1262,9 @@ func TestTheActorFramesRoundTripTheirWireLines(t *testing.T) {
 			},
 		},
 		{"empty saved list result", `{"type":"launcher_saved_list_result","id":"s2"}`, LauncherSavedListResult{ID: "s2"}},
-		{"drain", `{"type":"launcher_drain","reason":"sigterm","activeTurns":2}`, LauncherDrain{Reason: LauncherDrainSIGTERM, ActiveTurns: 2}},
-		{"drain with no active turn", `{"type":"launcher_drain","reason":"sigterm","activeTurns":0}`, LauncherDrain{Reason: LauncherDrainSIGTERM}},
+		{"drain", `{"type":"launcher_drain","id":"d1","reason":"sigterm","activeTurns":2}`, LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActiveTurns: 2}},
+		{"drain with no active turn", `{"type":"launcher_drain","id":"d2","reason":"sigterm","activeTurns":0}`, LauncherDrain{ID: "d2", Reason: LauncherDrainSIGTERM}},
+		{"drain taken", `{"type":"launcher_drain_taken","id":"d1"}`, LauncherDrainTaken{ID: "d1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoded, err := Decode([]byte(tc.line))
@@ -1378,7 +1379,8 @@ func TestTheSavedListAndDrainFramesRefuseTheirMalformedForms(t *testing.T) {
 	}
 	for _, frame := range []interface{ Validate() error }{
 		LauncherSavedList{ID: "s1"}, result(), LauncherSavedListResult{ID: "s2", Error: "read failed"},
-		LauncherDrain{Reason: LauncherDrainSIGTERM}, LauncherDrain{Reason: "node-drain", ActiveTurns: 3},
+		LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM}, LauncherDrain{ID: "d2", Reason: "node-drain", ActiveTurns: 3},
+		LauncherDrainTaken{ID: "d1"},
 	} {
 		if err := frame.Validate(); err != nil {
 			t.Fatalf("control: %+v = %v", frame, err)
@@ -1412,10 +1414,12 @@ func TestTheSavedListAndDrainFramesRefuseTheirMalformedForms(t *testing.T) {
 		"an unread entry naming nothing":  {edited(func(f *LauncherSavedListResult) { f.Unread = []string{""} }), "names no file"},
 		"more holds than a result takes":  {tooMany, "limit"},
 		"more unread than a result takes": {tooManyUnread, "limit"},
-		"a drain with no reason":          {LauncherDrain{}, "reason"},
-		"a drain reason in capitals":      {LauncherDrain{Reason: "SIGTERM"}, "reason"},
-		"a drain reason of two words":     {LauncherDrain{Reason: "sig term"}, "reason"},
-		"a drain with negative turns":     {LauncherDrain{Reason: LauncherDrainSIGTERM, ActiveTurns: -1}, "active turns"},
+		"a drain with no id":              {LauncherDrain{Reason: LauncherDrainSIGTERM}, "no id"},
+		"a drain with no reason":          {LauncherDrain{ID: "d1"}, "reason"},
+		"a drain reason in capitals":      {LauncherDrain{ID: "d1", Reason: "SIGTERM"}, "reason"},
+		"a drain reason of two words":     {LauncherDrain{ID: "d1", Reason: "sig term"}, "reason"},
+		"a drain with negative turns":     {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActiveTurns: -1}, "active turns"},
+		"a drain taken with no id":        {LauncherDrainTaken{}, "no id"},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Validate = %v, want a malformed frame naming %q", name, err, tc.want)

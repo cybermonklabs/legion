@@ -64,6 +64,7 @@ const (
 	TypeLauncherSavedList            = "launcher_saved_list"
 	TypeLauncherSavedListResult      = "launcher_saved_list_result"
 	TypeLauncherDrain                = "launcher_drain"
+	TypeLauncherDrainTaken           = "launcher_drain_taken"
 	TypeTurnEndAck                   = "turn_end_ack"
 )
 
@@ -283,13 +284,23 @@ const LauncherDrainSIGTERM = "sigterm"
 
 // LauncherDrain is an actor's launcher telling its owner, on the actor link, that the actor is about
 // to lose its worker, so that the owner can save the actor before it goes. The launcher keeps every
-// role running. Reason is one lowercase word, such as LauncherDrainSIGTERM. ActiveTurns counts the
-// roles whose agent run, which the launcher runs for an agent program such as claude-code, had a
-// turn running when the drain was sent. A role whose program the launcher does not run as an agent
-// run is not counted, since the launcher cannot see its turns.
+// role running. ID names this notice: the launcher keeps it, and sends it again on each new actor
+// connection, until its daemon answers launcher_drain_taken of the same ID, so a daemon that ends
+// before it records the notice does not lose it. Reason is one lowercase word, such as
+// LauncherDrainSIGTERM. ActiveTurns counts the roles whose agent run, which the launcher runs for an
+// agent program such as claude-code, has a turn running when the notice is written: a notice sent
+// again counts again. A role whose program the launcher does not run as an agent run is not
+// counted, since the launcher cannot see its turns.
 type LauncherDrain struct {
+	ID          string `json:"id"`
 	Reason      string `json:"reason"`
 	ActiveTurns int    `json:"activeTurns"`
+}
+
+// LauncherDrainTaken is the daemon's answer to LauncherDrain of the same ID, on the same actor link:
+// the daemon has recorded the notice, so the launcher forgets it.
+type LauncherDrainTaken struct {
+	ID string `json:"id"`
 }
 
 type LauncherMemoryGuard struct {
@@ -760,6 +771,7 @@ func (LauncherRefreshGitHubResult) FrameType() string  { return TypeLauncherRefr
 func (LauncherSavedList) FrameType() string            { return TypeLauncherSavedList }
 func (LauncherSavedListResult) FrameType() string      { return TypeLauncherSavedListResult }
 func (LauncherDrain) FrameType() string                { return TypeLauncherDrain }
+func (LauncherDrainTaken) FrameType() string           { return TypeLauncherDrainTaken }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
@@ -984,6 +996,18 @@ func (f LauncherDrain) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherDrain, plain(f))
 }
 
+func (f LauncherDrainTaken) MarshalJSON() ([]byte, error) {
+	type plain LauncherDrainTaken
+	return marshalFrame(TypeLauncherDrainTaken, plain(f))
+}
+
+func (f LauncherDrainTaken) Validate() error {
+	if f.ID == "" {
+		return fmt.Errorf("%w: launcher_drain_taken carries no id", ErrMalformedFrame)
+	}
+	return nil
+}
+
 func (f LauncherSavedList) Validate() error {
 	if f.ID == "" {
 		return fmt.Errorf("%w: launcher_saved_list carries no id", ErrMalformedFrame)
@@ -1025,6 +1049,8 @@ var launcherDrainReasonShape = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 func (f LauncherDrain) Validate() error {
 	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_drain carries no id", ErrMalformedFrame)
 	case !launcherDrainReasonShape.MatchString(f.Reason):
 		return fmt.Errorf("%w: launcher_drain reason %q is not one lowercase word", ErrMalformedFrame, redact.Runes(f.Reason, 40))
 	case f.ActiveTurns < 0:
@@ -1586,6 +1612,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherSavedListResult](trimmed)
 	case TypeLauncherDrain:
 		return decodeInto[LauncherDrain](trimmed)
+	case TypeLauncherDrainTaken:
+		return decodeInto[LauncherDrainTaken](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:

@@ -379,8 +379,9 @@ func TestTheActorLauncherSendsDrainOnSIGTERMAndKeepsItsRoles(t *testing.T) {
 	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM to the launcher: %v", err)
 	}
-	if frame := nextActor("the drain after SIGTERM"); frame != (shimwire.LauncherDrain{Reason: shimwire.LauncherDrainSIGTERM}) {
-		t.Fatalf("the actor link sent %#v after SIGTERM, want launcher_drain{reason: sigterm, activeTurns: 0}; the launcher wrote: %s", frame, p.logged())
+	if frame, ok := nextActor("the drain after SIGTERM").(shimwire.LauncherDrain); !ok || frame.ID == "" ||
+		frame.Reason != shimwire.LauncherDrainSIGTERM || frame.ActiveTurns != 0 {
+		t.Fatalf("the actor link sent %#v after SIGTERM, want launcher_drain{id, reason: sigterm, activeTurns: 0}; the launcher wrote: %s", frame, p.logged())
 	}
 	if err := roleWriter.WriteFrame(shimwire.LauncherRefreshGitHub{ID: "refresh-after-sigterm", GH: map[string]string{"acme/hosts.yml": "gh-after"}}); err != nil {
 		t.Fatalf("the controller's connection after SIGTERM: %v", err)
@@ -437,7 +438,7 @@ func TestTheActorLauncherReportsASIGTERMThatComesBeforeRun(t *testing.T) {
 	for range 2 {
 		switch frame := nextActor("the drain and the adoption's answer").(type) {
 		case shimwire.LauncherDrain:
-			drained = frame == shimwire.LauncherDrain{Reason: shimwire.LauncherDrainSIGTERM}
+			drained = frame.ID != "" && frame.Reason == shimwire.LauncherDrainSIGTERM && frame.ActiveTurns == 0
 		case shimwire.LauncherAdoptResult:
 			adopted = frame.OK
 		default:

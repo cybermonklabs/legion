@@ -87,7 +87,10 @@ type poolLink struct {
 	writer      *shimwire.Writer
 	conn        io.Closer
 	actorFrames bool
-	drain       *shimwire.LauncherDrain
+	// drain is the notice that the daemon has not yet said it has (launcher_drain_taken), kept for
+	// each later actor connection; turns counts the active turns each time the notice is written.
+	drain *shimwire.LauncherDrain
+	turns func() int
 }
 
 // newPoolLink reads the pod's pool token, which the pod projects from its own pool Secret: a warm
@@ -228,6 +231,12 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			p.logf("launcher: launcher_saved_list %s: %d holds, %d unread files", list.ID, len(result.Holds), len(result.Unread))
 			if err := writer.WriteFrame(result); err != nil {
 				return true, fmt.Errorf("answer launcher_saved_list: %w", err)
+			}
+			continue
+		}
+		if taken, ok := frame.(shimwire.LauncherDrainTaken); ok && p.actor {
+			if p.drainTaken(taken.ID) {
+				p.logf("launcher: the daemon has launcher_drain %s; it is no longer kept", taken.ID)
 			}
 			continue
 		}
@@ -545,12 +554,13 @@ func (p *poolLink) attach(writer *shimwire.Writer, conn io.Closer, actorFrames b
 	if p.drain == nil || !actorFrames {
 		return
 	}
-	if err := writeBounded(conn, writer, *p.drain); err != nil {
-		p.logf("launcher: the kept launcher_drain could not be sent: %v; it is sent at the next actor connection", err)
+	drain := p.counted(*p.drain)
+	if err := writeBounded(conn, writer, drain); err != nil {
+		p.logf("launcher: the kept launcher_drain %s could not be sent: %v; it is sent at the next actor connection", drain.ID, err)
 		return
 	}
-	p.logf("launcher: sent the kept launcher_drain (reason %s, %d active turns)", p.drain.Reason, p.drain.ActiveTurns)
-	p.drain = nil
+	p.logf("launcher: sent the kept launcher_drain %s (reason %s, %d active turns); it is kept until the daemon answers that it has it",
+		drain.ID, drain.Reason, drain.ActiveTurns)
 }
 
 func (p *poolLink) detach(writer *shimwire.Writer) {
@@ -561,19 +571,51 @@ func (p *poolLink) detach(writer *shimwire.Writer) {
 	}
 }
 
-func (p *poolLink) sendDrain(drain shimwire.LauncherDrain) (sent bool, err error) {
+// countTurns sets how the link counts the active turns in a drain notice that it writes.
+func (p *poolLink) countTurns(turns func() int) {
 	p.linkMu.Lock()
 	defer p.linkMu.Unlock()
+	p.turns = turns
+}
+
+// counted is drain with the active turns counted now.
+func (p *poolLink) counted(drain shimwire.LauncherDrain) shimwire.LauncherDrain {
+	if p.turns != nil {
+		drain.ActiveTurns = p.turns()
+	}
+	return drain
+}
+
+// sendDrain reports a drain for reason: the notice that the daemon does not have yet, or a new one.
+// The link keeps it until the daemon answers launcher_drain_taken of its ID, and writes it now when
+// a connection whose daemon takes it is open. sent says whether it was written; err why a write
+// failed.
+func (p *poolLink) sendDrain(reason string) (drain shimwire.LauncherDrain, sent bool, err error) {
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
+	if p.drain == nil {
+		p.drain = &shimwire.LauncherDrain{ID: "drain-" + randomID(), Reason: reason}
+	}
+	drain = p.counted(*p.drain)
 	if p.writer == nil || !p.actorFrames {
-		p.drain = &drain
-		return false, nil
+		return drain, false, nil
 	}
 	if err := writeBounded(p.conn, p.writer, drain); err != nil {
-		p.drain = &drain
-		return false, err
+		return drain, false, err
+	}
+	return drain, true, nil
+}
+
+// drainTaken forgets the kept notice id, which the daemon says it has, and says whether it was the
+// kept one.
+func (p *poolLink) drainTaken(id string) bool {
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
+	if p.drain == nil || p.drain.ID != id {
+		return false
 	}
 	p.drain = nil
-	return true, nil
+	return true
 }
 
 const actorWriteBound = 10 * time.Second
