@@ -658,8 +658,14 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		}},
 	} {
 		t.Run("an aborted statement whose "+lost.name+" counts as a lost connection", func(t *testing.T) {
+			started := time.Now()
 			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
+			logPhase := func(phase string) {
+				t.Logf("abort loss %s phase=%s elapsed=%s pending_cancels=%d", lost.name, phase, time.Since(started), len(proxy.Held))
+			}
+			t.Cleanup(func() { logPhase("after_pool_close") })
 			pool := abortPool(t, database, proxy.Carries(1))
+			t.Cleanup(func() { logPhase("before_pool_close") })
 			warmConnections(t, pool.pool, 1)
 			marker := "abort row, " + lost.name
 			sockets := make(chan net.Conn, 1)
@@ -682,6 +688,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				t.Error("the statement whose connection is lost answered no error")
 			}
 			requireDropped(t, pool, "requests", droppedConnectionLost)
+			logPhase("assertions_complete")
 		})
 	}
 
