@@ -8,7 +8,7 @@
 use crate::looks::{self, look};
 use crate::nobody::stands_after;
 use crate::own::split;
-use crate::{Ask, Got, mem};
+use crate::{Ask, Got, mem, opens};
 use libc::*;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -94,6 +94,18 @@ pub fn text(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
 }
 
+/// A file by its device, its number and the time when it was made. The number of one that is gone can be given to a new one.
+pub type Born = (u32, u32, u64, i64, u32);
+
+/// Nothing where nothing is there. A file system that keeps no such time gives 0 for it.
+pub fn born(path: &[u8]) -> Option<Born> {
+    let name = CString::new(path).ok()?;
+    let mut of: statx = unsafe { std::mem::zeroed() };
+    let done = unsafe { statx(AT_FDCWD, name.as_ptr(), AT_NO_AUTOMOUNT, STATX_INO | STATX_BTIME, &raw mut of) };
+    let at = (done == 0).then_some(of.stx_btime)?;
+    Some((of.stx_dev_major, of.stx_dev_minor, of.stx_ino, at.tv_sec, at.tv_nsec))
+}
+
 /// What is at a path, but for the time of its last use, which is 0.
 ///
 /// Who asks for that time too waits for the host where the disk is one of the host (virtiofs): each read of a file or a link, and each
@@ -146,8 +158,23 @@ impl Directory {
     }
 
     /// Whether this look came between the two times of one change, by one that came later.
+    ///
+    /// The kernel writes the nanoseconds of the first time before its seconds, so a look in between finds them with the second of the change
+    /// before. That counts only where it is the second right before: an older one stays a move, which costs a run that nobody needs.
     pub fn is_in_the_middle_of(&self, later: &Self) -> bool {
-        self.number == later.number && self.changed == Some(later.written)
+        let is_it = |(seconds, nanos)| [(seconds, nanos), (seconds + 1, nanos)].contains(&later.written);
+        self.number == later.number && self.changed.is_some_and(is_it)
+    }
+
+    /// Whether it has the time of the last write that it had as it `was`: no name came there or went since, in another tick.
+    pub fn has_the_names_of(&self, was: &Self) -> bool {
+        self.written == was.written
+    }
+
+    /// Whether anything about it can have changed at or after this tick of the clock of the files ([`mem::file_tick`]). So it is where
+    /// the file system does not say when it last changed.
+    pub fn can_have_changed_since(&self, tick: (i64, i64)) -> bool {
+        self.changed.is_none_or(|(seconds, nanos)| mem::is_since((seconds, nanos.into()), tick))
     }
 }
 
@@ -190,8 +217,29 @@ pub fn directory(path: &[u8]) -> Option<Directory> {
 
 /// Opens a file to read it. Where another process holds it (`F_WRLCK` as a lease) this fails with `EAGAIN` at once: to wait would hold up
 /// the recorder, and where the work is that process, the call with which it lets go waits for the recorder.
-pub fn open(at: &[u8]) -> Result<File, i32> {
-    look(looks::BYTES, at, || File::options().read(true).custom_flags(O_NONBLOCK).open(path(at)))
+pub fn open(at: &[u8]) -> Result<Open, i32> {
+    let pass = opens::pass(looks::BYTES, at)?;
+    let file = look(looks::BYTES, at, || File::options().read(true).custom_flags(O_NONBLOCK).open(path(at)))?;
+    Ok(Open { file, _pass: pass })
+}
+
+/// A file that the recorder has open.
+pub struct Open {
+    /// Closed before the pass goes.
+    pub file: File,
+    _pass: opens::Pass,
+}
+
+/// The entries of a directory.
+fn entries(at: &[u8]) -> Result<Vec<std::fs::DirEntry>, i32> {
+    let _pass = opens::pass(looks::NAMES, at)?;
+    look(looks::NAMES, at, || std::fs::read_dir(path(at))?.collect())
+}
+
+/// Whether anything is in a directory.
+pub fn has_any(at: &[u8]) -> Result<bool, i32> {
+    let _pass = opens::pass(looks::NAMES, at)?;
+    look(looks::NAMES, at, || std::fs::read_dir(path(at)).map(|mut names| names.next().is_some()))
 }
 
 /// The stamp of what a look found.
@@ -600,7 +648,7 @@ pub fn stands(path: &[u8], there: &stat64) -> Stands {
     let told = if me == 0 || there.st_uid == me {
         match open(path) {
             Err(EAGAIN) => Ok(true),
-            file => file.and_then(|file| is_open_for_writing(&file)),
+            open => open.and_then(|open| is_open_for_writing(&open.file)),
         }
     } else {
         Err(EACCES)
@@ -627,16 +675,16 @@ pub fn digest_at(path: &[u8]) -> Result<String, i32> {
 /// The digest of a file's bytes, and whether somebody has it open for writing ([`is_open_for_writing`]): then its stamp does
 /// not say for how long it holds that.
 pub fn hash(path: &[u8]) -> Result<(String, bool), i32> {
-    let file = open(path)?;
-    let is_held = is_open_for_writing(&file) == Ok(true);
-    Ok((digest_of(path, file)?, is_held))
+    let open = open(path)?;
+    let is_held = is_open_for_writing(&open.file) == Ok(true);
+    Ok((digest_of(path, open)?, is_held))
 }
 
-fn digest_of(path: &[u8], mut file: File) -> Result<String, i32> {
+fn digest_of(path: &[u8], mut open: Open) -> Result<String, i32> {
     let mut hash = Sha256::new();
     let mut part = vec![0u8; 1 << 17];
     loop {
-        match look(looks::BYTES, path, || file.read(&mut part))? {
+        match look(looks::BYTES, path, || open.file.read(&mut part))? {
             0 => return Ok(hex(hash)),
             size => hash.update(&part[..size]),
         }
@@ -776,8 +824,7 @@ fn add(list: &mut Vec<u8>, part: &[u8]) {
 /// may say `unknown` in the listing itself.
 pub fn names(path: &[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32> {
     let mut found = Vec::new();
-    let read = || std::fs::read_dir(self::path(path))?.collect::<std::io::Result<Vec<_>>>();
-    for entry in look(looks::NAMES, path, read)? {
+    for entry in entries(path)? {
         let name = entry.file_name().into_encoded_bytes();
         let kind = look(looks::NAMES, path, || entry.file_type())?;
         let mode = if kind.is_dir() {
@@ -1017,6 +1064,28 @@ pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// The times are those that a look found at the turn of a second while names came and went, and the look after it.
+    #[test]
+    fn a_look_in_the_middle_of_a_change_can_find_the_second_before() {
+        let found =
+            |written, changed| Directory { number: (2304, 31_935_189), born: (0, 0), written, changed: Some(changed) };
+        let was = found((1_798_797_750, 995_893_157), (1_798_797_750, 995_893_157));
+        let middle = |changed| found(was.written, changed);
+        let both = |time| found(time, time);
+        let table = [
+            ("the whole time", (1_798_797_751, 11_050_647), true),
+            ("the second before", (1_798_797_750, 11_050_647), true),
+            ("two seconds before", (1_798_797_749, 11_050_647), false),
+            ("the second after", (1_798_797_752, 11_050_647), false),
+            ("the second before, other nanoseconds", (1_798_797_750, 11_050_646), false),
+        ];
+        let next = both((1_798_797_751, 11_050_647));
+        for (what, changed, is) in table {
+            assert!(middle(changed).was_away_since(&was), "{what}: alone it looks like a move");
+            assert_eq!(middle(changed).is_in_the_middle_of(&next), is, "{what}");
+        }
+    }
+
     thread_local! {
         /// The error with which the kernel tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
@@ -1049,13 +1118,21 @@ pub(crate) mod tests {
 
     #[test]
     fn who_writes_to_a_file_is_nobody_only_where_the_kernel_could_answer() {
-        // A process that another test makes has the file open for writing too until its program starts.
+        // A process that another test makes has the file open for writing too until its program starts. One that
+        // starts no program has the lock, and each of the others is over in a moment.
         let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let at = std::env::temp_dir().join(format!("observer-lease-{}", std::process::id()));
         std::fs::write(&at, "a").unwrap();
         for (error, is_held) in [(None, false), (Some(EACCES), false), (Some(EINVAL), false), (Some(ENOMEM), true)] {
             NOBODY_TELLS.set(error);
-            assert_eq!(hash(at.as_os_str().as_bytes()).unwrap().1, is_held, "{error:?}");
+            let says = || hash(at.as_os_str().as_bytes()).unwrap().1;
+            let is_so = (0..500).any(|_| {
+                says() == is_held || {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    false
+                }
+            });
+            assert!(is_so, "{error:?}: it never says {is_held}");
         }
         NOBODY_TELLS.set(None);
         std::fs::remove_file(&at).unwrap();

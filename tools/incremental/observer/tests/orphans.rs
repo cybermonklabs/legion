@@ -25,7 +25,7 @@ fn worker(accepted: &[String]) -> (Scratch, Worker) {
     let mut settings = Settings { accepted: accepted.to_vec(), ..common::settings(&scratch.at) };
     settings.variables = vec!["PATH".to_owned(), observer::MARK.to_owned()];
     settings.mark = Some(scratch.at.join("marks"));
-    let worker = Worker::start(&[env!("CARGO_BIN_EXE_toy-worker")], &scratch.at, &settings);
+    let worker = Worker::start(&[common::program(env!("CARGO_BIN_EXE_toy-worker"))], &scratch.at, &settings);
     (scratch, worker)
 }
 
@@ -33,7 +33,7 @@ fn worker(accepted: &[String]) -> (Scratch, Worker) {
 #[test]
 fn what_an_orphan_does_counts_for_the_family_that_made_it() {
     let _alone = alone();
-    let two = format!("/bin/true; {} loses-for 400; read x < c.txt; true", env!("CARGO_BIN_EXE_odd"));
+    let two = format!("/bin/true; {} loses-for 400; read x < c.txt; true", common::program(env!("CARGO_BIN_EXE_odd")));
     let forms = [
         ("the shell goes on in it", "(sleep 0.1; read x < b.txt) &", false),
         ("another program", "/bin/sh -c 'sleep 0.1; read x < b.txt' &", false),

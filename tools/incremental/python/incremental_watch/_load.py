@@ -155,10 +155,12 @@ class _Load:
 
     def linked(self, source: str, made: str) -> None: ...
 
-    def write(self, path: str, *, anew: bool, source: str | None = None) -> None:
+    def write(
+        self, path: str, *, anew: bool, source: str | None = None, through: str | None = None
+    ) -> None:
         self.note("file", path)
 
-    def append(self, path: str, *, is_log: bool) -> None:
+    def append(self, path: str, *, is_log: bool, through: str | None = None) -> None:
         if not is_log and self._asked_by() is not None:
             _missed[_hooks.AT_ITS_END.format(self._places.short(path))] = None
 
@@ -168,7 +170,7 @@ class _Load:
 
     def gave(self, path: str, names: Sequence[_hooks.Name] | None) -> None: ...
 
-    def ask(self, path: str) -> None:
+    def ask(self, path: str, *, is_link: bool = False) -> None:
         self.note("link", path)
 
     opens_directory = ask

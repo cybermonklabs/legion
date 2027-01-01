@@ -168,7 +168,8 @@ without the right to write there: `{"may":["data.txt","write"]}`.
   taken away or moved.
 - `run`: a program that was started, and a directory that a process went into, or that refused a look at what is in it.
 - `read`: a directory that was opened and not listed, or watched. What is read or listed is a question already.
-- `access` and its like, for the right that was asked for. They have the same answer where the right was missing and is given.
+- `access` and its like, for the right that was asked for. They have the same answer where the right was missing and is given. They
+  tell nothing of what a file holds, so what it holds is no question for them.
 
 The kernel says it for this user (`faccessat2`), so a list of rights, a disk that nobody may write to and the capabilities of
 root all count, and the mode bits alone never do. Three things are no question. The right to write to a unit's own result:
@@ -231,6 +232,19 @@ C files of one line and six headers each, compiled by `gcc -O1 -c` as units of o
 
 Such a compile makes about 2,000 calls that stop, and little else. Work that computes loses less.
 
+Each directory on the way to a file is looked at when a unit first comes there and once more when the unit ends, since only its two
+times say that a stranger moved it away and back. Without that a wrong result could be kept, so its price is accepted. A Lean project
+of 21,811 modules, built twice with the engine of before that look and twice with the one of 1 January 2027, by turns on one machine:
+
+| Build | Before | With it | The engine's own CPU |
+| --- | --- | --- | --- |
+| from nothing | 860 and 867 s | 862 and 864 s | 235 s before, 254 s with it |
+| after an edit, 9 modules | 6.06 and 6.06 s | 6.43 and 6.41 s | 4.8 s before, 5.2 s with it |
+| nothing changed | 2.72 and 2.66 s | 2.78 and 2.83 s | 3.1 s before, 3.2 s with it |
+
+The two engines differ in other things too, and how much of the 0.35 s after the edit is that look was not measured. All files that they
+made are the same.
+
 Of a stopped call the recorder sees what it asks for, and not what it gets. In two cases it counts what the kernel gave: where
 the work asks for an address (`bind`, `listen`), and where it takes away or moves what the unit did not make (`unlink`, `rmdir`,
 `rename`). Then the thread is traced until the call has ended, also under notification. Where the work itself traces the thread, or
@@ -261,6 +275,9 @@ How a signal ends no such call (`src/guard.rs`):
   signal then came just before the call. A call that waits for something itself, such as for a lock, still ends by a signal.
 - The kernel wakes a traced thread also for a signal that its process ignores, such as the end of a child, and a wait like
   `epoll_wait` then says `EINTR`. The recorder has the kernel make that call again too, here and where it traces the whole work.
+  Nobody knows how long such a call had waited by the first of these signals, so from then on it has its whole time once more, however
+  many of them come: it ends after up to twice its time. A call that waits on a socket with a time of its own (`SO_RCVTIMEO`) has its
+  whole time again after each.
 - Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
   Python and Node do.
 - A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
@@ -273,6 +290,17 @@ How a signal ends no such call (`src/guard.rs`):
   something the recorder then looks whether its thread was killed. For that a thread or a process that ends by itself stops there once
   more (`exit`, `exit_group`): one that is gone and did not was killed. A process that is killed right after such a call is taken for
   one whose call was given up, and its unit runs again without need.
+
+What a program gets in another way because it is watched. In each case its record has a gap, so no result of it is kept:
+
+- **By both ways of watching:** a seccomp filter of the program's own that stops a call for a tracer (`SECCOMP_RET_TRACE`). The kernel
+  makes that call, which fails when nobody watches. It also refuses the program seccomp's strict mode. A filter that only refuses calls, or
+  ends the program at one, does the same as without the recorder and is no gap.
+- **Only where the recorder traces the whole work:** a child made with `CLONE_UNTRACED` gets `ENOSYS` for each call that stops, and
+  `PTRACE_TRACEME` fails.
+- **Only by notification:** the kernel refuses the program a seccomp filter with a listener of its own
+  (`SECCOMP_FILTER_FLAG_NEW_LISTENER`, `EBUSY`). Where the recorder traces, the program gets one, and the recorder does not see the calls
+  that it answers. That is a gap too.
 
 What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
 recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
@@ -336,8 +364,16 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **A file system that the work serves itself** (FUSE). The recorder looks at a file before the work opens it, and the calls of the
   program that serves the file wait for the recorder meanwhile. If that program needs one of them to answer the look, both wait for good.
   This is so by reading the code: no machine at hand has `/dev/fuse`. Do not have such work watched.
+- **A program that hears of each open.** At the first look at a file the recorder opens it, to ask who writes to it, and later to read
+  it. A program can have the kernel tell it of each open, read and close (`inotify`, `fanotify`). Where the work does that, the recorder
+  opens nothing there from then on, and the record is incomplete where it had to. One outside the work hears the recorder, and so does
+  the work of another recorder. Of the libraries for this, `watchdog` (Python) and `notify` (Rust) ask for opens by themselves. libuv
+  (Node), Bun, `fsnotify` (Go) and Watchman do not, and `watchfiles` (Python) drops what it hears of them.
 - **A file that a process holds for itself** (`F_SETLEASE` with `F_WRLCK`). To open it takes until that process lets go of it. The
   recorder does not wait, so the content is not known and the record is incomplete.
+- **Ending all of the work where the recorder itself is killed.** There is no record then, and the process that the recorder started is
+  killed too. Where it traces the work, so is all that this one started. Else those processes go on until their next call that stops,
+  which fails with `ENOSYS`.
 - **The terminal.** A unit that opens the terminal of its session for reading runs each time while a terminal is there: what somebody
   types is in no record, and the recorder does not stop at a `read`, so it can not tell whether the unit only asked for the size.
   Without a terminal, as in CI, the unit is kept. One that opens it only for writing is kept while its size stays the same.
@@ -357,6 +393,10 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
     only after that; the work itself gave the directory other rights or another time; and the file system does not say when a
     directory last changed. Then it is seen only where the unit came to that directory for the first time in between, or asked in between
     for the names in it.
+    On an overlay, the first write below a directory from below copies an entry of it into the layer on top and puts back its time of
+    the last write, so only its time of a change moves, as with a move. A move also gives the directory above a new time of a change.
+    So where that one is older than the look before, and the work itself made, wrote or took away something in an entry that is newer
+    than that look, it is no change. A stranger who gave the directory other rights meanwhile goes unnoticed there.
   - A directory in which the work is, or that it has open, is still the same one for the work after somebody moved it or took it away. A
     new run looks for it by its name and can find another one. So the record is incomplete where a call goes from such a directory.
   - Goes unnoticed: a name that came to a listed directory and went, or went and came back; and something that was there for a while
@@ -394,5 +434,9 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   Say a unit runs `mv d/f d/q; cat d/q`, and somebody outside the work writes to `d/f` right before the kernel moves it. Then `cat` shows
   the new text, but the record says what `d/f` held before. Once `d/f` holds that again, the result is kept, and a new run would show the
   old text. Where the stranger puts another file at `d/f` instead, the unit runs again.
+  Where the unit makes what was not there, the recorder asks afterwards too, before the unit goes on. An empty file is what the unit
+  would have made, whoever made it. Anything else that somebody made first is a gap (`moved`).
+- **What comes in by a copy of standard output or standard error.** Either can be a socket or a terminal, and then it can be read from as
+  well. A read from descriptor 1 or 2 is a gap. One from a copy that `dup` made of it is not seen.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.

@@ -194,6 +194,11 @@ impl Owned {
     /// work did that.
     fn note_strangers(&mut self) {
         for Swapped { dir, seen, how } in std::mem::take(&mut self.names.swapped) {
+            let how = match how {
+                How::PutBack(since) if self.copied_up_in(&dir, since) => continue,
+                How::PutBack(_) => How::Back,
+                how => how,
+            };
             if how != How::Younger || self.nearest(&dir).is_some() {
                 self.races.note_at(&dir, SHARED, ENTRY | BELOW, seen);
             }
@@ -201,6 +206,34 @@ impl Owned {
                 self.were_away.insert(dir, self.races.now.load(Relaxed));
             }
         }
+    }
+
+    /// Whether the work made, wrote or took away something in an entry of this directory of an overlay that is newer than that tick of the
+    /// clock of the files. No name came to the directory since ([`How::PutBack`]), so that entry was there, and the first write below it
+    /// from below copied it into the layer on top. That gave the directory its new time of a change.
+    fn copied_up_in(&self, dir: &[u8], since: (i64, i64)) -> bool {
+        let is_new = |entry: &Vec<u8>| {
+            answer::born(entry).is_some_and(|(.., seconds, nanos)| mem::is_since((seconds, nanos.into()), since))
+        };
+        self.entries_with_own(dir).iter().any(is_new)
+    }
+
+    /// The entries of a directory at which or below which the work made, wrote or took away something ([`Self::paths`]).
+    fn entries_with_own(&self, dir: &[u8]) -> BTreeSet<Vec<u8>> {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        let dir = join(dir, b"");
+        let (mut found, mut from) = (BTreeSet::new(), Included(dir.clone()));
+        while let Some(path) = self.paths.range((from, Unbounded)).next().filter(|path| path.starts_with(&dir)) {
+            let name = &path[dir.len()..];
+            let end = name.iter().position(|byte| *byte == b'/');
+            found.insert([&dir[..], &name[..end.unwrap_or(name.len())]].concat());
+            // All below this entry is passed over. What comes next is the byte after the slash.
+            from = match end {
+                Some(end) => Included([&dir[..], &name[..end], &[b'/' + 1][..]].concat()),
+                None => Excluded(path.clone()),
+            };
+        }
+        found
     }
 
     /// The directories on the way to these places that a stranger moved for a while after the first use, each of these with when that
@@ -789,6 +822,9 @@ mod tests {
                     assert_eq!(names, all.into_iter().collect::<Vec<_>>(), "{}", answer::text(dir));
                     found += names.len();
                 }
+                let entry = |path: &Vec<u8>| ups(path).find(|up| split(up).0 == dir).map(<[u8]>::to_vec);
+                let entries: BTreeSet<Vec<u8>> = owned.paths.iter().filter_map(entry).collect();
+                assert_eq!(owned.entries_with_own(dir), entries, "{}", answer::text(dir));
             }
         }
         assert!(found > 500 && carried > 100, "{found} {carried}");
@@ -807,6 +843,38 @@ mod tests {
         assert!(!is_said(b"/there", How::Younger));
         assert!(is_said(b"/there", How::Another));
         assert!(is_said(b"/made/sub", How::Younger));
+    }
+
+    /// On an overlay the first write below a directory from below gives it a new time of a change, as a move would ([`How::PutBack`]). That
+    /// is no change only where the work made, wrote or took away something in an entry that is newer than the look before. Here the test
+    /// makes the entries itself.
+    #[test]
+    fn a_time_that_an_overlay_put_back_is_no_change_only_where_the_work_wrote_in_a_new_entry() {
+        use std::os::unix::ffi::OsStringExt;
+        let at = std::env::temp_dir().join(format!("observer-put-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        let path = |name: &str| at.join(name).into_os_string().into_vec();
+        let dir = at.clone().into_os_string().into_vec();
+        std::fs::create_dir_all(at.join("old")).expect("a directory");
+        std::thread::sleep(std::time::Duration::from_millis(15)); // into another tick of the clock
+        let since = mem::file_tick();
+        std::fs::create_dir_all(at.join("new")).expect("a directory");
+        let mut owned = Owned::default();
+        let mut is_said = |written: &[&str]| {
+            for name in written {
+                owned.write(&path(name), Doer { span: 7, program: UNKNOWN });
+            }
+            owned.names.swapped.push(Swapped { dir: dir.clone(), seen: 1, how: How::PutBack(since) });
+            owned.note_strangers();
+            let is_said = owned.races.has(&dir) && owned.were_away.contains_key(&dir);
+            owned.races = Races::default();
+            owned.were_away.clear();
+            is_said
+        };
+        assert!(is_said(&[]), "nothing of the work is there");
+        assert!(is_said(&["old/f"]), "the work wrote in an entry that is older than the look");
+        assert!(!is_said(&["new/f"]), "the work wrote in an entry that is newer");
+        std::fs::remove_dir_all(at).expect("it goes");
     }
 
     /// Gives the time that the moments of the last thousand units take, after 2,000 and after 20,000 units, and asks that what is

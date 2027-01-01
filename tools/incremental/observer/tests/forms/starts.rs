@@ -4,6 +4,7 @@
 
 use super::rights::{RUN, fresh};
 use super::{Form, Must, mode, odd, program, sh};
+use crate::common::copy_program;
 use std::fs;
 use std::path::Path;
 
@@ -18,9 +19,11 @@ fn with_loader(d: &Path, at: &str, loader: &str) {
     assert!(loader.len() < known.len(), "{loader} is longer than the one that is there");
     bytes[place..place + known.len()].fill(0);
     bytes[place..place + loader.len()].copy_from_slice(loader.as_bytes());
-    fs::copy("/usr/bin/true", d.join(at)).unwrap();
-    // It is run by a later process, and nobody has it open to write by then.
-    fs::write(d.join(at), bytes).unwrap();
+    let made = d.join("made");
+    fs::copy("/usr/bin/true", &made).unwrap();
+    fs::write(&made, bytes).unwrap();
+    copy_program(&made, &d.join(at));
+    fs::remove_file(made).unwrap();
 }
 
 /// Every form. Those that take a right away show something only where the rights of a file bind the user.
@@ -61,7 +64,7 @@ pub fn forms() -> Vec<Form> {
     let with_its_loader = move |loader: &'static str| {
         move |d: &Path| {
             linked(loader)(d);
-            fs::copy("/lib64/ld-linux-x86-64.so.2", d.join("loads")).unwrap();
+            copy_program("/lib64/ld-linux-x86-64.so.2", &d.join("loads"));
         }
     };
     let scripts = |line: &'static str, is_there: bool| {

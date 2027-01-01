@@ -9,11 +9,16 @@
 //! one. To open such a thing waits for nobody here. Whatever else takes longer than [`mem::MADE_WITHIN`] is a gap in the record, and from
 //! then on no call of that unit waits, as it will run again in any case.
 //!
+//! The kernel does not say when it is through with a call. Mostly there is something to see: what the call makes is there, or its thread
+//! makes another call, sleeps elsewhere or is gone. Of one that only runs on there is nothing, and after a while it should be through
+//! ([`Through::Likely`]). Whoever meets such a call goes on, and that is a gap too: if the kernel was still at it, the earlier one goes another
+//! way than the recorder noted, or the later one does, and nothing else in the record would say so.
+//!
 //! What two units do to each other is no question of the order ([`crate::races`]).
 
 use crate::answer;
 use crate::filter::ARCH_X86_64;
-use crate::mem::{self, Way};
+use crate::mem::{self, Through, Way};
 use crate::name::Place;
 use crate::notify;
 use crate::own::{below, split};
@@ -219,7 +224,7 @@ impl Order {
         if !due.is_empty() {
             // One that is not read yet has not been let go.
             due.iter().filter(|one| one.places.get().is_some()).for_each(|one| {
-                one.is_on_its_way();
+                one.is_through();
             });
             self.all().leaves();
         }
@@ -327,6 +332,11 @@ impl Heard {
         self.span.get().map_or_else(|| self.places.get().is_none(), |span| is_one(*span))
     }
 
+    /// Whose it is, as far as somebody knows.
+    pub fn known_span(&self) -> Option<usize> {
+        self.span.get().copied()
+    }
+
     /// Whose it is, or nobody's where it asked for nothing. While nobody knows that, this waits. `None` where that takes too long.
     pub fn span(&self) -> Option<Option<usize>> {
         self.until(|| self.is_told()).then(|| self.span.get().copied())
@@ -346,24 +356,31 @@ impl Heard {
         self.until(|| self.places.get().is_some()).then(|| self.places.get().unwrap_or(NONE))
     }
 
-    /// Whether the kernel can still be at it.
-    pub fn is_on_its_way(&self) -> bool {
-        let is_seen = || self.done.get().is_some_and(Done::is_seen);
-        if !self.is_over() && (is_seen() || self.way.get_or_init(|| Way::of(&self.call)).is_over()) {
+    /// Whether the kernel is through with it. Only what is sure of that is kept: whoever asks later can see more.
+    pub fn is_through(&self) -> Through {
+        if self.is_over() {
+            return Through::Surely;
+        }
+        let through = if self.done.get().is_some_and(Done::is_seen) {
+            Through::Surely
+        } else {
+            self.way.get_or_init(|| Way::of(&self.call)).is_through()
+        };
+        if through == Through::Surely {
             self.is_over.store(true, SeqCst);
         }
-        !self.is_over()
+        through
     }
 
-    /// Waits until the kernel is through with it, and says whether it is. Nobody says when that is, so it asks again and again. Where that
-    /// takes longer, another thread serves meanwhile.
-    pub fn ends(&self) -> bool {
+    /// Waits until the kernel is through with it or should be, and says which. Nobody says when that is, so it asks again and again. Where
+    /// that takes longer, another thread serves meanwhile.
+    pub fn ends(&self) -> Through {
         const SOON: Duration = Duration::from_micros(200);
         let (began, mut aside) = (Instant::now(), None);
-        while self.is_on_its_way() {
-            let waited = began.elapsed();
-            if waited >= mem::MADE_WITHIN {
-                return false;
+        loop {
+            let (through, waited) = (self.is_through(), began.elapsed());
+            if through != Through::Not || waited >= mem::MADE_WITHIN {
+                return through;
             }
             if waited < SOON {
                 std::thread::yield_now();
@@ -372,7 +389,6 @@ impl Heard {
                 std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
             }
         }
-        true
     }
 
     /// More of it is known, or it is over.
@@ -506,7 +522,7 @@ mod tests {
         let (mut many, mut is_left) = ([0; 2], false);
         std::thread::scope(|threads| {
             threads.spawn(|| {
-                say.send(unsafe { gettid() }).unwrap();
+                say.send(crate::guard::gettid()).unwrap();
                 unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
             });
             let waits = Call { tid: said.recv().unwrap(), nr: SYS_openat as i32, arch: 0, args };
@@ -556,9 +572,9 @@ mod tests {
                 }
             };
             let (say, said) = std::sync::mpsc::channel();
-            let is_on_its_way = std::thread::scope(|threads| {
+            let through = std::thread::scope(|threads| {
                 threads.spawn(|| {
-                    say.send(unsafe { gettid() }).unwrap();
+                    say.send(crate::guard::gettid()).unwrap();
                     waits_for(&goes_on);
                     does_it();
                     is_made.store(true, SeqCst);
@@ -570,11 +586,11 @@ mod tests {
                 is_read();
                 goes_on.store(true, SeqCst);
                 waits_for(&is_made);
-                let is_on_its_way = order.all().changing[0].is_on_its_way();
+                let through = order.all().changing[0].is_through();
                 is_over.store(true, SeqCst);
-                is_on_its_way
+                through
             });
-            assert!(!is_on_its_way, "{nr}: what it does is there");
+            assert_eq!(through, Through::Surely, "{nr}: what it does is there");
         }
         for done in [Done::Comes(at("")), Done::Goes(at("none"))] {
             let order = Order::default();
@@ -639,7 +655,7 @@ mod tests {
         std::thread::scope(|threads| {
             let mut to = to; // is gone where this fails, so that the other thread ends
             threads.spawn(|| {
-                say.send(unsafe { gettid() }).unwrap();
+                say.send(crate::guard::gettid()).unwrap();
                 unsafe { syscall(SYS_read, args[0], args[1], args[2], args[3], args[4], args[5]) };
             });
             let call = Call { tid: said.recv().unwrap(), nr: SYS_read as i32, arch: 0, args };
@@ -651,12 +667,12 @@ mod tests {
             let heard = READS.with_borrow(|reads| reads.as_ref().map(|reads| reads.heard.clone())).unwrap();
             let began = Instant::now();
             assert_eq!(heard.span(), None, "nobody says whose it is");
-            assert!(!heard.ends(), "nobody writes into the pipe");
+            assert_eq!(heard.ends(), Through::Not, "nobody writes into the pipe");
             assert!(began.elapsed() >= 2 * mem::MADE_WITHIN, "{:?}", began.elapsed());
             is_read();
             assert_eq!(heard.span(), Some(None), "it asked for nothing");
             to.write_all(b"x").unwrap();
-            assert!(heard.ends(), "it is over");
+            assert_eq!(heard.ends(), Through::Surely, "it is over");
         });
     }
 

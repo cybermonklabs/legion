@@ -141,7 +141,7 @@ impl End {
 }
 
 fn pair() -> &'static str {
-    env!("CARGO_BIN_EXE_pair")
+    common::program(env!("CARGO_BIN_EXE_pair"))
 }
 
 /// The files with more than one name, by all their names.
@@ -1156,11 +1156,13 @@ fn a_look_that_was_let_go_and_is_not_made_yet_is_uncertain() {
     let mut cases = Cases::new("pairs-flight");
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::sched_getaffinity(0, size_of_val(&set), &raw mut set) }, 0);
-    let last =
-        (0..libc::CPU_SETSIZE as usize).rfind(|one| unsafe { libc::CPU_ISSET(*one, &set) }).expect("a processor");
+    // Another test that does this beside it has to have another processor. On the same one they wait for each other.
+    let all: Vec<usize> =
+        (0..libc::CPU_SETSIZE as usize).filter(|one| unsafe { libc::CPU_ISSET(*one, &set) }).collect();
+    let own = all[std::process::id() as usize % all.len()];
     let pin = |pid: i32| unsafe {
         let mut one: libc::cpu_set_t = std::mem::zeroed();
-        libc::CPU_SET(last, &mut one);
+        libc::CPU_SET(own, &mut one);
         assert_eq!(libc::sched_setaffinity(pid, size_of_val(&one), &raw const one), 0);
     };
     let look = |look, call, alone, does, back| Flight { look, call, alone, does, back };

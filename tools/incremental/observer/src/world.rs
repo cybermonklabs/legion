@@ -13,15 +13,16 @@
 //!    gap; so is every call whose effect is not known here. A gap that nobody accepted makes the record incomplete.
 
 use crate::accept;
-use crate::answer::{self, Directory, Stamp, Stands};
+use crate::answer::{self, Born, Directory, Stamp, Stands};
 use crate::cache::Cache;
 use crate::doings::{Doing, Doings};
 use crate::fast::{Map, Set};
-use crate::filter::ARCH_X86_64;
+use crate::filter::{ARCH_X86_64, FROM_A_DESCRIPTOR};
 use crate::guard::Guard;
 use crate::looks::{self, Listens};
-use crate::mem::Whose;
+use crate::mem::{Through, Whose};
 use crate::name::{Place, There, Turn};
+use crate::opens::{self, Opens};
 use crate::order::{self, Done, Heard, Order, Places};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
@@ -158,6 +159,12 @@ enum What {
         /// The errors with which the kernel refuses it, if all is as the recorder saw it.
         errors: Vec<i32>,
     },
+    /// To make what is not there. By then somebody else can have made it.
+    Makes {
+        path: Vec<u8>,
+        /// Whether the kernel refuses it then. Else the call opens what somebody else made.
+        refuses: bool,
+    },
 }
 
 /// The first and the last of the errors with which the kernel gives up a call that it makes again. No program sees them, but a tracer.
@@ -167,8 +174,11 @@ const ERESTART_BLOCK: i64 = 516;
 const NOBODY_SAW: &str = "nobody could see whether the kernel took it away for this call";
 
 /// The calls that [`What`] is about.
-const ASKS: [c_long; 8] =
-    [SYS_bind, SYS_listen, SYS_unlink, SYS_unlinkat, SYS_rmdir, SYS_rename, SYS_renameat, SYS_renameat2];
+#[rustfmt::skip]
+const ASKS: &[c_long] = &[
+    SYS_bind, SYS_listen, SYS_unlink, SYS_unlinkat, SYS_rmdir, SYS_rename, SYS_renameat, SYS_renameat2, SYS_open, SYS_openat, SYS_openat2,
+    SYS_mkdir, SYS_mkdirat, SYS_mknod, SYS_mknodat, SYS_link, SYS_linkat, SYS_symlink, SYS_symlinkat,
+];
 
 #[cfg(test)]
 impl Asks {
@@ -198,6 +208,8 @@ struct State {
     own_sockets: HashMap<u64, usize>,
     /// The addresses that the work gave its sockets.
     addresses: HashMap<u64, Peer>,
+    /// The files of the work's own Unix sockets. Somebody else can take one away and put a socket of his own at its path.
+    servers: HashSet<Born>,
     /// The work's sockets of IPv6, each with whether it takes nothing of IPv4.
     only_six: HashMap<u64, bool>,
     /// The calls of which it counts what the kernel gives, by their threads, from the read of the call until [`World::awaits`].
@@ -231,7 +243,7 @@ pub struct World {
     /// How many calls stopped.
     pub calls: AtomicU64,
     /// How many of them stopped once more, behind the call, since the unit was to take away what it did not make ([`What::Goes`],
-    /// [`What::Stays`]).
+    /// [`What::Stays`]), or to make what somebody else can have made before it ([`What::Makes`]).
     pub twice: AtomicU64,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
@@ -241,10 +253,14 @@ pub struct World {
     gave_away: AtomicBool,
     /// Whether the work made a link that leads into `/proc`.
     links_to_proc: AtomicBool,
+    /// What the work was born with as its output and can read from, by what `/proc` says of it.
+    outputs: Mutex<Vec<Vec<u8>>>,
     /// Whether two processes of the work can have one directory or one table of open files, which each changes for both.
     shares: AtomicBool,
     /// [`looks::unheard`] at the start.
     unheard: u64,
+    /// Where the work hears of it if the recorder opens something.
+    opens: Opens,
     /// The first process of the work, once it is there ([`World::begins`]).
     starter: AtomicI32,
     /// The calls that give a file another stamp and may not have been made yet.
@@ -338,6 +354,7 @@ impl World {
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
             addresses: HashMap::new(),
+            servers: HashSet::new(),
             only_six: HashMap::new(),
             asks: HashMap::new(),
             canary: false,
@@ -365,8 +382,10 @@ impl World {
             guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
             links_to_proc: AtomicBool::new(false),
+            outputs: Mutex::default(),
             shares: AtomicBool::new(false),
             unheard: looks::unheard(),
+            opens: Opens::new(),
             starter: AtomicI32::new(0),
             moves: Mutex::default(),
             moving: AtomicUsize::new(0),
@@ -396,6 +415,7 @@ impl World {
 
     /// The kernel said that no process of the work is left.
     pub fn is_over(&self) {
+        self.opens.is_over();
         self.state().spans.is_over();
     }
 
@@ -1026,11 +1046,21 @@ impl World {
             // name that one of them makes would ask that. So only one that meets this call is asked. If it is over by now, this call can lead
             // elsewhere since, and begins anew too.
             if places.meets(&own, [changes, one.changes()]).is_some_and(is_file) {
-                if !one.ends() {
-                    is_late(
-                        "an earlier call of the unit that meets this one here took too long, so nobody knows which one came first",
-                    );
+                let (kind, why) = match one.ends() {
+                    Through::Surely => return true,
+                    Through::Likely => ("moved", "can still have been on its way"),
+                    Through::Not => ("process", "took too long"),
+                };
+                let what = format!(
+                    "an earlier call of the unit that meets this one here {why}, so nobody knows which one came first"
+                );
+                let mut state = self.state();
+                // The record of either one can be wrong then.
+                if let Some(other) = one.known_span().filter(|other| *other != target) {
+                    state.spans.gap(other, kind, path, what.clone());
                 }
+                state.spans.gap(target, kind, path, what);
+                state.late.insert(target);
                 return true;
             }
         }
@@ -1205,6 +1235,19 @@ impl World {
             }
             None
         });
+    }
+
+    /// The call says whether something is there, what it is, and whether the work may use it so. It tells nothing of what a file holds, nor
+    /// its time or its size, so nobody opens it here.
+    fn may(&self, tid: i32, path: &[u8], how: u64) {
+        if self.itself(tid, path).is_some_and(|(_, there)| there.st_mode & S_IFMT == S_IFDIR) {
+            self.which(tid, path);
+        }
+        for (kind, bit) in [(READ, R_OK), (WRITE, W_OK), (RUN, X_OK)] {
+            if how & bit as u64 != 0 && answer::stat(path, true).is_ok() {
+                self.right(tid, path, kind);
+            }
+        }
     }
 
     /// The same for what was looked at. Where nothing is there, or for the read of a file, that look has the answer.
@@ -1579,6 +1622,7 @@ impl World {
         if answer::stat(path, false).is_err_and(|error| error == ENOENT) {
             self.right_beside(tid, path);
             self.make_new(tid, path, is_link);
+            self.is_to_make(tid, path, true);
         }
     }
 
@@ -1725,8 +1769,7 @@ impl World {
             self.names(tid, path); // only an empty directory goes
         }
         // What the kernel refuses takes nothing away: `rmdir` anything but an empty directory, and `unlink` a directory.
-        let has_any = || std::fs::read_dir(answer::path(path)).map(|mut names| names.next().is_some());
-        let is_full = || looks::look(looks::NAMES, path, has_any).unwrap_or(false);
+        let is_full = || answer::has_any(path).unwrap_or(false);
         let refuses = match (is_dir, is_rmdir) {
             (true, false) => Some(EISDIR),
             (false, true) => Some(ENOTDIR),
@@ -1782,6 +1825,11 @@ impl World {
                 let at = if is_link { mem::link_end(path) } else { path.to_vec() };
                 self.right_beside(tid, &at);
                 self.make_new(tid, &at, false);
+                // Of what somebody else put there nothing stays with O_TRUNC.
+                let refuses = flags & O_EXCL != 0;
+                if refuses || flags & O_TRUNC == 0 {
+                    self.is_to_make(tid, &at, refuses);
+                }
                 return;
             }
             order::makes_nothing();
@@ -1981,11 +2029,13 @@ impl World {
         let found: Result<Vec<usize>, String> = match &peer {
             Peer::Unix(path) => {
                 let is_there = answer::stat(path, true).is_ok();
+                let born = answer::born(path);
                 let mut state = self.state();
                 // Most work has no such socket at all, and then nobody asks where the path leads.
                 let has_any = state.bound.keys().any(|one| matches!(one, Peer::Unix(_)));
                 let end = has_any.then(|| state.owned.place(path, true).name);
                 let by = end.and_then(|end| state.bound.get(&Peer::Unix(end)).copied());
+                let by = by.filter(|_| born.is_some_and(|born| state.servers.contains(&born)));
                 drop(state);
                 match by {
                     // The name of a socket that the work made can be another one at the next run, and says nothing.
@@ -2083,7 +2133,9 @@ impl World {
     }
 
     /// What is in one of these files of a process of the work can say where a place is: a variable that it was started with can
-    /// hold it, and each file that it has mapped stands there by its whole path. A program can read them of who started it.
+    /// hold it, and each file that it has mapped stands there by its whole path. A program can read them of who started it. Where the
+    /// root is stands fast from the start. What the text says of another place is asked once the places are known: a plug-in can read
+    /// before it names them.
     fn text_of(&self, tid: i32, who: i32, name: &[u8]) {
         let text = match name {
             b"cmdline" | b"environ" => mem::bytes_of(format!("/proc/{who}/{}", answer::text(name))).ok(),
@@ -2091,12 +2143,11 @@ impl World {
             b"maps" | b"smaps" | b"numa_maps" => mem::mapped(who).map(|files| files.join(&0)),
             _ => return,
         };
-        let told = text.map_or_else(|| BTreeSet::from([String::new()]), |text| self.told_by(&text));
-        let program = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
+        let root = text.as_ref().is_none_or(|text| self.told_by(text).contains(""));
+        let root = root.then(|| Item::Root(String::from_utf8_lossy(&mem::exe(tid)).into_owned()));
         let mut state = self.state();
         let target = state.spans.target(tid);
-        for name in told {
-            let one = if name.is_empty() { Item::Root(program.clone()) } else { Item::Place(name) };
+        for one in root.into_iter().chain(text.map(Item::Read)) {
             state.spans.note(target, one, UNKNOWN);
         }
     }
@@ -2341,6 +2392,8 @@ impl World {
         order::is_read();
         crate::span::stops(None);
         #[cfg(test)]
+        tests::comes_before_it_goes(call, &texts);
+        #[cfg(test)]
         tests::comes_between(call, &texts);
     }
 
@@ -2580,6 +2633,38 @@ impl World {
         self.state().spans.gap(by, "moved", path, what.to_owned());
     }
 
+    /// The same for a call that was to make what the recorder did not find there. What its thread gets must be what it would have made.
+    fn made(&self, asks: &Asks, path: &[u8], refuses: bool, gave: Option<i64>) {
+        let what = match gave {
+            None => "nobody could see whether the kernel made it for this call",
+            Some(gave) if refuses && [-i64::from(EEXIST), -i64::from(EADDRINUSE)].contains(&gave) => {
+                "somebody else made it right before a call that was to make it, and that call failed"
+            }
+            Some(0) if c_long::from(asks.call.nr) == SYS_bind => {
+                self.state().servers.extend(answer::born(path));
+                return;
+            }
+            Some(_) if refuses => return,
+            // An empty file is what the call would have made, whoever made it. Its thread has not gone on, so it wrote nothing yet.
+            Some(gave) => match answer::stat(path, true) {
+                Ok(there) if gave >= 0 && there.st_mode & S_IFMT == S_IFREG && there.st_size == 0 => return,
+                Err(_) if gave < 0 => return,
+                _ => "somebody else made it or changed it right at a call that was to make it",
+            },
+        };
+        self.state().spans.gap(asks.by, "moved", path, what.to_owned());
+    }
+
+    /// The call is to make what is not at this path.
+    fn is_to_make(&self, tid: i32, path: &[u8], refuses: bool) {
+        let mut state = self.state();
+        let Some(who) = state.doer(tid) else { return };
+        if let Some(call) = Doings::call() {
+            let what = What::Makes { path: path.to_vec(), refuses };
+            state.asks.insert(tid, Asks { call, by: who.span, what });
+        }
+    }
+
     /// The kernel gave up a call that counts as done.
     fn was_not_made(&self, Doing { span, at }: Doing) {
         let what = "a process was ended in the middle of a call that was to change this, and nobody saw the kernel make that call";
@@ -2593,6 +2678,7 @@ impl World {
             What::Address { peer, is_ours, is_low } => self.asked(asks, (peer, *is_ours, *is_low), gave),
             What::Goes { path, name, to } => self.went(asks.by, path, name, to.as_deref(), gave),
             What::Stays { path, errors } => self.stayed(asks.by, path, errors, gave),
+            What::Makes { path, refuses } => self.made(asks, path, *refuses, gave),
         });
     }
 
@@ -2679,14 +2765,6 @@ impl World {
                 then(path);
             });
         };
-        // What `access` asks for.
-        let may = |path: &[u8], how: u64| {
-            for (kind, bit) in [(READ, R_OK), (WRITE, W_OK), (RUN, X_OK)] {
-                if how & bit as u64 != 0 {
-                    self.right_at(tid, path, kind);
-                }
-            }
-        };
         match call.nr as c_long {
             SYS_open => opens(cwd, args[0], args[1] as i32, &|path| self.open(tid, path, args[1] as i32)),
             SYS_creat => to_end(cwd, args[0], &|path| self.open(tid, path, O_CREAT | O_WRONLY | O_TRUNC)),
@@ -2706,10 +2784,7 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_stat => to_end(cwd, args[0], &|path| self.look(tid, path)),
-            SYS_access => to_end(cwd, args[0], &|path| {
-                self.look(tid, path);
-                may(path, args[1]);
-            }),
+            SYS_access => to_end(cwd, args[0], &|path| self.may(tid, path, args[1])),
             SYS_chdir => to_end(cwd, args[0], &|path| {
                 self.look(tid, path);
                 self.right_at(tid, path, RUN);
@@ -2728,15 +2803,14 @@ impl World {
             SYS_lstat | SYS_readlink => look_as(cwd, args[0], false, &|_| {}),
             SYS_newfstatat => look_as(args[0], args[1], follows(args[3]), &|_| {}),
             SYS_statx => look_as(args[0], args[1], follows(args[2]), &|_| {}),
-            SYS_faccessat2 => look_as(args[0], args[1], follows(args[3]), &|path| may(path, args[2])),
-            SYS_faccessat => to_end(args[0], args[1], &|path| {
-                self.look(tid, path);
-                may(path, args[2]);
-            }),
+            SYS_faccessat2 => goes_on(args[0], args[1], follows(args[3]), &|path| self.may(tid, path, args[2])),
+            SYS_faccessat => to_end(args[0], args[1], &|path| self.may(tid, path, args[2])),
             SYS_readlinkat => look_as(args[0], args[1], false, &|_| {}),
             SYS_inotify_add_watch => to_end(cwd, args[1], &|path| {
-                self.look(tid, path);
-                self.right_at(tid, path, READ);
+                self.may(tid, path, R_OK as u64);
+                if args[2] as u32 & opens::INOTIFY != 0 {
+                    self.opens.are_heard_at(path);
+                }
             }),
             SYS_getdents | SYS_getdents64 => match self.held_in_turn(tid, args[0] as i32) {
                 Ok(path) => {
@@ -2774,6 +2848,9 @@ impl World {
             SYS_prctl if args[0] == PR_SET_CHILD_SUBREAPER as u64 => self.state().spans.reaps(tid),
             // What a process is allowed goes by its user, its groups and its capabilities, and those a user namespace of its
             // own has no more. Who has less than the client can be refused where the client is not.
+            SYS_prctl if args[0] == PR_SET_SECCOMP as u64 => {
+                self.own_filter(call, (args[1] == SECCOMP_MODE_FILTER as u64).then_some(args[2]));
+            }
             SYS_prctl | SYS_capset | SYS_setuid | SYS_setgid | SYS_setreuid | SYS_setregid | SYS_setresuid
             | SYS_setresgid | SYS_setgroups | SYS_setfsuid | SYS_setfsgid => self.gave_away.store(true, Relaxed),
             SYS_unshare => self.gave_away.store(true, Relaxed),
@@ -2951,6 +3028,7 @@ impl World {
                 self.interfaces(tid);
             }
             SYS_socket => self.gap(tid, "network", format!("a socket of the family {}", args[0])),
+            number if FROM_A_DESCRIPTOR.contains(&number) => self.reads_output(call),
             SYS_uname => {
                 self.host(tid, "uname");
                 self.host(tid, "hostname");
@@ -2960,14 +3038,34 @@ impl World {
                 self.host(tid, "cpus");
             }
             SYS_sysinfo => self.host(tid, "memory"),
-            SYS_seccomp if args[1] & 8 == 0 => {} // a filter that only refuses; the kernel asks both
-            SYS_seccomp => self.gap(tid, "call", "seccomp: a second recorder is refused under this one".to_owned()),
+            SYS_seccomp if args[0] == SECCOMP_SET_MODE_STRICT as u64 => self.own_filter(call, None),
+            SYS_seccomp if args[0] != SECCOMP_SET_MODE_FILTER as u64 => {} // what the kernel can do
+            SYS_seccomp if args[1] & SECCOMP_FILTER_FLAG_NEW_LISTENER == 0 => self.own_filter(call, Some(args[2])),
+            SYS_seccomp => {
+                // What its own listener answers the kernel does not show to a tracer.
+                let what = if self.traces() {
+                    "the work answers some of its calls itself"
+                } else {
+                    "a second recorder is refused under this one"
+                };
+                self.gap(tid, "call", format!("seccomp: {what}"));
+            }
             SYS_mount | SYS_umount2 | SYS_pivot_root | SYS_chroot | SYS_move_mount | SYS_fsmount => {
                 let what = "the work changed where a path leads, and the recorder reads paths from outside".to_owned();
                 self.gap(tid, "namespace", what);
             }
             SYS_flock => self.lock(call, args[1] as i32 & LOCK_NB != 0),
             SYS_fcntl if args[1] as i32 == F_SETLEASE => self.lock(call, true),
+            SYS_fcntl if args[1] as i32 == F_NOTIFY => {
+                if args[2] & opens::DIRECTORY != 0 {
+                    self.opens.are_heard();
+                    self.gap(tid, "call", "fcntl F_NOTIFY: the work hears of each read in a directory".to_owned());
+                }
+            }
+            SYS_fanotify_mark if args[2] & opens::FANOTIFY != 0 => {
+                self.opens.are_heard();
+                self.gap(tid, "call", "fanotify_mark: the work hears of each open".to_owned());
+            }
             SYS_fcntl => match mem::words::<1>(tid, args[2]) {
                 Ok([lock]) if lock as u16 as i32 == F_UNLCK => {}
                 Ok(_) => self.lock(call, ![F_SETLKW, F_OFD_SETLKW].contains(&(args[1] as i32))),
@@ -3019,6 +3117,12 @@ impl World {
             SYS_alarm | SYS_setitimer | SYS_timer_settime => {
                 let who = mem::group(tid);
                 self.state().timers.insert(who);
+            }
+            // Only one can trace a process. By notification the recorder lets it go before this call.
+            SYS_ptrace if args[0] == PTRACE_TRACEME as u64 => {
+                if self.traces() {
+                    self.gap(tid, "process", "its parent was to trace it, and the recorder does".to_owned());
+                }
             }
             SYS_ptrace if mem::whose(args[1] as i32) == Whose::Work => {}
             SYS_process_vm_readv | SYS_process_vm_writev if mem::whose(args[0] as i32) == Whose::Work => {}
@@ -3357,7 +3461,11 @@ impl World {
             let is_file = there.st_mode & S_IFMT == S_IFREG;
             // Whether standard error is a terminal is a fact of its own. What goes out over a pipe brings nothing in.
             let is_out = fd == 2 || (fd == 1 && unsafe { isatty(1) } != 1);
-            if writes_only || path == b"/dev/null" || (is_out && !is_file) {
+            if writes_only || path == b"/dev/null" {
+                continue;
+            }
+            if is_out && !is_file {
+                self.outputs.lock().unwrap().push(path); // a gap only for who reads there
                 continue;
             }
             if is_file && !path.ends_with(b" (deleted)") {
@@ -3367,6 +3475,51 @@ impl World {
                 self.gap(0, "descriptor", what);
             }
         }
+    }
+
+    /// The call reads from standard output or standard error. That brings something in where it is still what the work was born with, and
+    /// where that can be read.
+    fn reads_output(&self, call: &Call) {
+        let fd = call.args[0] as i32;
+        match answer::read_link(format!("/proc/{}/fd/{fd}", call.tid).as_bytes()) {
+            Ok(path) if self.outputs.lock().unwrap().contains(&path) => {
+                let what =
+                    format!("descriptor {fd} was open at the start, and it was read from: {}", answer::text(&path));
+                self.gap(call.tid, "descriptor", what);
+            }
+            Ok(_) | Err(ENOENT) => {}
+            Err(error) => self.unread(call, error),
+        }
+    }
+
+    /// Whether the recorder traces every process of the work.
+    fn traces(&self) -> bool {
+        !crate::notify::works() || self.settings.way == Way::Trace
+    }
+
+    /// The work sets a filter of its own for its calls, the one at `at`, or with no address the mode in which it can only read, write and end.
+    /// The kernel asks each filter and takes the strictest answer. To stop a call for a tracer is less strict than to ask the recorder, and
+    /// where the recorder traces, it is that tracer. So the kernel makes such a call, which fails when nobody watches.
+    fn own_filter(&self, call: &Call, at: Option<u64>) {
+        const RETURNS: u64 = (BPF_RET | BPF_K) as u64;
+        let what = match at.map(|at| mem::words::<2>(call.tid, at)) {
+            None => "the kernel refuses that mode to who has a filter, and the recorder set one",
+            Some(Err(error)) => return self.unread(call, error),
+            Some(Ok([count, all])) => {
+                // Each step has its kind in the first two bytes and its value in the last four. One can also give what it worked out.
+                let stops = (0..count & 0xffff).map(|at| mem::words::<1>(call.tid, all + at * 8)).any(|step| {
+                    step.is_ok_and(|[step]| match step & 0xffff {
+                        RETURNS => (step >> 32) as u32 & SECCOMP_RET_ACTION_FULL == SECCOMP_RET_TRACE,
+                        kind => kind & 7 == u64::from(BPF_RET),
+                    })
+                });
+                if !stops {
+                    return;
+                }
+                "a filter of the work's own can stop a call for a tracer, and under the recorder the call is made"
+            }
+        };
+        self.gap(call.tid, "call", format!("seccomp: {what}"));
     }
 
     /// An address in words.
@@ -3423,7 +3576,7 @@ impl World {
             })
             .collect();
         let own_names = state.own_names(&dirs.iter().map(Vec::as_slice).collect(), target);
-        let (mut asks_root, mut root_in) = (false, HashSet::new());
+        let (mut asks_place, mut root_in) = (HashSet::new(), HashSet::new());
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
@@ -3441,12 +3594,13 @@ impl World {
                     facts.push((Ask::Variable(name.clone()), self.given.get(name).cloned().unwrap_or(Got::Unknown)));
                     continue;
                 }
-                Item::Place(name) => {
-                    debug_assert!(!name.is_empty(), "who learned where the root is has to be named");
-                    facts.push((Ask::Place(name.clone()), Got::Unknown));
+                // The root has its own items, which name the programs.
+                Item::Read(text) => {
+                    let beside = self.told_by(text).into_iter().filter(|place| !place.is_empty());
+                    let new = beside.filter(|place| asks_place.insert(place.clone()));
+                    facts.extend(new.map(|place| (Ask::Place(place), Got::Unknown)));
                     continue;
                 }
-                // The root has its own items, which name the programs.
                 Item::Handed(text) => {
                     let (name, told) = (name_in(text), self.told_by(text));
                     let beside = told.into_iter().filter(|place| !place.is_empty());
@@ -3455,7 +3609,7 @@ impl World {
                 }
                 // Each once, however many programs know it.
                 Item::Root(_) => {
-                    if !std::mem::replace(&mut asks_root, true) {
+                    if asks_place.insert(String::new()) {
                         facts.push((Ask::Place(String::new()), Got::Unknown));
                     }
                     continue;
@@ -4812,7 +4966,7 @@ mod tests {
                 // The kernel leaves it in this call until somebody opens the other end. What it is about is said below.
                 let args = [AT_FDCWD as u64, pipe.as_ptr() as u64, flags(earlier_makes), 0o600, 0, 0];
                 threads.spawn(move || {
-                    say.send(unsafe { gettid() }).unwrap();
+                    say.send(crate::guard::gettid()).unwrap();
                     let fd = unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
                     unsafe { close(fd as c_int) };
                 });
@@ -4825,7 +4979,7 @@ mod tests {
                 order::is_of(one.tid, target);
                 order::goes_by(&bytes(earlier));
                 let later = threads.spawn(|| {
-                    let tid = unsafe { gettid() };
+                    let tid = crate::guard::gettid();
                     let args = [0, 0, flags(later_makes), 0, 0, 0];
                     world.order.comes(&Call { tid, nr: SYS_openat as i32, arch: ARCH_X86_64, args });
                     world.waits_for_earlier(tid, &bytes(later));
@@ -4864,23 +5018,206 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// What happens right after the recorder has made its looks for a call and before that call counts as read: by the parent of the process
-    /// that makes it, its number and a path that it names.
-    type Before = (i32, &'static [c_long], &'static str, Box<dyn FnOnce() + Send>);
-    static BEFORE: Mutex<Vec<Before>> = Mutex::new(Vec::new());
+    /// What happens at one call of a work: a process above the one that makes it, the call's number, and a path that it names.
+    type Happens = (i32, &'static [c_long], &'static str, Box<dyn FnOnce() + Send>);
+    /// Right after the recorder has made its looks for the call, and before that call counts as read.
+    static BEFORE: Mutex<Vec<Happens>> = Mutex::new(Vec::new());
+    /// Once it counts as read, and before the kernel makes it.
+    static BEFORE_IT_GOES: Mutex<Vec<Happens>> = Mutex::new(Vec::new());
 
-    pub fn comes_before_it_counts(call: &Call, texts: &[(u64, Vec<u8>)]) {
-        let mut all = BEFORE.lock().unwrap();
-        let is_it = |(of, numbers, path, _): &Before| {
+    fn happens(all: &Mutex<Vec<Happens>>, call: &Call, texts: &[(u64, Vec<u8>)]) {
+        let mut all = all.lock().unwrap();
+        let is_it = |(of, numbers, path, _): &Happens| {
             numbers.contains(&call.nr.into())
                 && texts.iter().any(|(_, text)| text == path.as_bytes())
-                && mem::status(call.tid, "PPid") == Some(*of)
+                && mem::parents(call.tid).iter().any(|(above, _)| above == of)
         };
         if let Some(at) = all.iter().position(is_it) {
             let (.., does) = all.remove(at);
             drop(all);
             does();
         }
+    }
+
+    pub fn comes_before_it_counts(call: &Call, texts: &[(u64, Vec<u8>)]) {
+        happens(&BEFORE, call, texts);
+    }
+
+    pub fn comes_before_it_goes(call: &Call, texts: &[(u64, Vec<u8>)]) {
+        happens(&BEFORE_IT_GOES, call, texts);
+    }
+
+    /// Two processes of one unit with a call each, and both calls come to one name.
+    struct Meeting {
+        /// What the first one runs, its call, and the path that the call names.
+        first: (&'static str, &'static [c_long], &'static str),
+        second: (&'static str, &'static [c_long], &'static str),
+        /// What the two say where the calls are made in this order.
+        says: &'static str,
+    }
+
+    const OPENS: &[c_long] = &[SYS_open, SYS_openat];
+    const ASKS: &[c_long] = &[SYS_open, SYS_openat, SYS_stat, SYS_newfstatat, SYS_statx, SYS_faccessat2];
+    /// Without those by which the other one makes the file.
+    const LOOKS: &[c_long] = &[SYS_stat, SYS_newfstatat, SYS_statx, SYS_access, SYS_faccessat, SYS_faccessat2];
+    const MOVES: &[c_long] = &[SYS_rename, SYS_renameat, SYS_renameat2];
+    const TAKES: &[c_long] = &[SYS_unlink, SYS_unlinkat];
+    const MAKES: &[c_long] = &[SYS_mkdir, SYS_mkdirat];
+    const LINKS: &[c_long] = &[SYS_symlink, SYS_symlinkat];
+
+    const MEETINGS: [Meeting; 10] = [
+        Meeting { first: ("cat l/f", OPENS, "l/f"), second: ("mv -T new l", MOVES, "new"), says: "1" },
+        Meeting { first: ("cat f", OPENS, "f"), second: ("mv g f", MOVES, "g"), says: "a" },
+        Meeting { first: ("cat f", OPENS, "f"), second: ("unlink f", TAKES, "f"), says: "a" },
+        Meeting { first: ("unlink f", TAKES, "f"), second: ("cat f", ASKS, "f"), says: "" },
+        Meeting { first: ("unlink l", TAKES, "l"), second: ("cat l/f", ASKS, "l/f"), says: "" },
+        Meeting { first: ("unlink one/f", TAKES, "one/f"), second: ("ls one", ASKS, "one"), says: "" },
+        Meeting { first: ("mkdir d", MAKES, "d"), second: ("test -d d && echo it is", ASKS, "d"), says: "it is" },
+        Meeting { first: ("touch n", OPENS, "n"), second: ("test -e n && echo it is", LOOKS, "n"), says: "it is" },
+        Meeting { first: ("mv -T new l", MOVES, "new"), second: ("cat l/f", ASKS, "l/f"), says: "2" },
+        Meeting { first: ("ln -s two k", LINKS, "two"), second: ("cat k/f", ASKS, "k/f"), says: "2" },
+    ];
+
+    /// Lets the second process of a meeting begin, and asks how far it is.
+    struct Second {
+        world: Arc<World>,
+        root: PathBuf,
+        call: (&'static [c_long], &'static str),
+        starts: std::fs::File,
+    }
+
+    fn within(millis: u64, is_so: &dyn Fn() -> bool) -> bool {
+        let began = std::time::Instant::now();
+        // What was so once counts. A call that was seen here can have made way for the next one a moment later.
+        while !is_so() {
+            if began.elapsed() >= std::time::Duration::from_millis(millis) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        true
+    }
+
+    impl Second {
+        fn begins(&mut self) {
+            self.starts.write_all(b"\n").unwrap();
+        }
+
+        /// It has made all its calls.
+        fn went(&self) -> bool {
+            self.root.join("went").exists()
+        }
+
+        fn is_heard(&self) -> bool {
+            self.world.order.reads_one(self.call.0, self.call.1).is_some() || self.went()
+        }
+
+        /// The recorder has looked for it and does not keep it back.
+        fn goes_on(&self) -> bool {
+            self.world.order.reads_one(self.call.0, self.call.1) == Some(true) || self.went()
+        }
+    }
+
+    /// Runs the two processes of a meeting as one unit, and gives what is wrong with what they got, with the gaps of the record. `at` is told
+    /// of the work before the first call comes.
+    fn meets(meeting: &Meeting, name: &str, at: impl FnOnce(i32, Second)) -> (Option<String>, Vec<String>) {
+        let Meeting { first: (first, ..), second: (second, second_nrs, second_path), says } = *meeting;
+        let root = std::env::temp_dir().join(format!("observer-heard-{}-{name}", std::process::id()));
+        for (name, what) in [("one/f", "1"), ("two/f", "2"), ("f", "a"), ("g", "b")] {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), what).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        for (name, to) in [("l", "one"), ("new", "two")] {
+            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        }
+        let of = |name: &str| {
+            let path = root.join(name).into_os_string().into_encoded_bytes();
+            answer::file(&path, &answer::stat(&path, true))
+        };
+        let contents = [("1", of("one/f")), ("2", of("two/f")), ("a", of("f")), ("b", of("g"))];
+        let variables = vec!["PATH".to_owned()];
+        let settings = Settings { root: root.clone(), way: Way::Notify, variables, ..Settings::default() };
+        let line = format!(
+            "read x; exec 3<&0; {{ read x; {second}; : > went; }} <&3 >> said 2> /dev/null & {first} >> said; : > made; wait"
+        );
+        let env = [("PATH".to_owned(), "/usr/bin:/bin".into())];
+        let mut watched =
+            crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &env, &settings, true).unwrap();
+        let (starts, _from) = watched.pipes().unwrap();
+        let (world, mut goes_on) = (watched.world.clone(), starts.try_clone().unwrap());
+        at(watched.pid(), Second { world, root: root.clone(), call: (second_nrs, second_path), starts });
+        // Only now: on a busy machine the first call else comes before somebody waits for it.
+        goes_on.write_all(b"\n").unwrap();
+        watched.wait().unwrap();
+        let said = std::fs::read_to_string(root.join("said")).unwrap().replace('\n', "");
+        let seen = watched.whole(&[]);
+        let facts = || seen.asked.iter().chain(seen.shared.iter().flat_map(|(_, facts)| facts));
+        let has = |content: &Got| facts().any(|(ask, got)| matches!(ask, Ask::File(_)) && got == content);
+        let not_named = contents.iter().any(|(text, content)| said.contains(text) && !has(content));
+        std::fs::remove_dir_all(&root).unwrap();
+        let named = if not_named { ", and its record does not name what it read" } else { "" };
+        let wrong = (said != says || not_named).then(|| format!("it got {said:?} and not {says:?}{named}"));
+        (wrong, seen.gaps)
+    }
+
+    /// Somebody else makes what a unit is to make, after the look of the recorder and before the kernel makes the call. What the unit gets
+    /// then is not what it would have made, unless that is an empty file.
+    #[test]
+    fn what_somebody_else_made_right_before_the_unit_is_a_gap() {
+        let text = |to: &std::path::Path| std::fs::write(to, "B").unwrap();
+        let empty = |to: &std::path::Path| std::fs::write(to, "").unwrap();
+        let dir = |to: &std::path::Path| std::fs::create_dir(to).unwrap();
+        let link = |to: &std::path::Path| std::os::unix::fs::symlink("two", to).unwrap();
+        type Makes = fn(&std::path::Path);
+        /// The line, its calls, the path in them, who comes before, what the line says, and whether that is a gap.
+        type Line = (&'static str, &'static [c_long], &'static str, Option<Makes>, &'static str, bool);
+        let all: [Line; 9] = [
+            ("echo w >> n; cat n", OPENS, "n", None, "w", false),
+            ("echo w >> n; cat n", OPENS, "n", Some(text), "Bw", true),
+            ("echo w >> n; cat n", OPENS, "n", Some(empty), "w", false),
+            ("echo w > n; cat n", OPENS, "n", Some(text), "w", false),
+            ("mkdir n && echo w", MAKES, "n", None, "w", false),
+            ("mkdir n || echo B", MAKES, "n", Some(dir), "B", true),
+            ("ln -s two n && echo w", LINKS, "two", None, "w", false),
+            ("ln -s two n || echo B", LINKS, "two", Some(link), "B", true),
+            ("set -C; true > n || echo B", OPENS, "n", Some(text), "B", true),
+        ];
+        let ways = if crate::notify::works() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] };
+        let mut wrong = Vec::new();
+        for (at, way) in ways.iter().enumerate() {
+            for (n, (line, nrs, path, comes, says, is_named)) in all.iter().enumerate() {
+                let root = std::env::temp_dir().join(format!("observer-before-{}-{at}-{n}", std::process::id()));
+                std::fs::create_dir_all(&root).unwrap();
+                let root = root.canonicalize().unwrap();
+                let settings = Settings { root: root.clone(), way: *way, ..Settings::default() };
+                let line = format!("read x; ({line}) > said 2> /dev/null");
+                let env = [("PATH".to_owned(), "/usr/bin:/bin".into())];
+                let mut watched =
+                    crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &env, &settings, true).unwrap();
+                let (mut goes_on, _from) = watched.pipes().unwrap();
+                let came = Arc::new(AtomicBool::new(comes.is_none()));
+                if let Some(makes) = *comes {
+                    let (to, came) = (root.join("n"), came.clone());
+                    let does = move || {
+                        makes(&to);
+                        came.store(true, SeqCst);
+                    };
+                    BEFORE_IT_GOES.lock().unwrap().push((watched.pid(), *nrs, *path, Box::new(does)));
+                }
+                goes_on.write_all(b"\n").unwrap();
+                watched.wait().unwrap();
+                let said = std::fs::read_to_string(root.join("said")).unwrap().replace('\n', "");
+                let gaps = watched.whole(&[]).gaps;
+                std::fs::remove_dir_all(&root).unwrap();
+                assert!(came.load(SeqCst), "{line}: nobody came before the call, so this shows nothing");
+                let has = gaps.iter().any(|gap| gap.starts_with("moved: "));
+                if (said.as_str(), has) != (*says, *is_named) {
+                    wrong.push(format!("way {at}, {line}: it got {said:?}, and the gaps are {gaps:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Two processes of one unit make a call each, and both come to one name. The recorder hears the second call while it is at the first one,
@@ -4895,86 +5232,108 @@ mod tests {
             return;
         }
         let _alone = looks::tests::alone();
-        const OPENS: &[c_long] = &[SYS_open, SYS_openat];
-        const ASKS: &[c_long] = &[SYS_open, SYS_openat, SYS_stat, SYS_newfstatat, SYS_statx, SYS_faccessat2];
-        const MOVES: &[c_long] = &[SYS_rename, SYS_renameat, SYS_renameat2];
-        const TAKES: &[c_long] = &[SYS_unlink, SYS_unlinkat];
-        const MAKES: &[c_long] = &[SYS_mkdir, SYS_mkdirat];
-        // The first one with its call, the second one with its call, and what they say.
-        let cases = [
-            ("cat l/f", OPENS, "l/f", "mv -T new l", MOVES, "new", "1"),
-            ("cat f", OPENS, "f", "mv g f", MOVES, "g", "a"),
-            ("cat f", OPENS, "f", "unlink f", TAKES, "f", "a"),
-            ("unlink f", TAKES, "f", "cat f", ASKS, "f", ""),
-            ("unlink l", TAKES, "l", "cat l/f", ASKS, "l/f", ""),
-            ("unlink one/f", TAKES, "one/f", "ls one", ASKS, "one", ""),
-            ("mkdir d", MAKES, "d", "test -d d && echo it is", ASKS, "d", "it is"),
-            ("touch n", OPENS, "n", "test -e n && echo it is", ASKS, "n", "it is"),
-        ];
-        let mut wrong = Vec::new();
-        for (n, (first, first_nrs, first_path, second, second_nrs, second_path, says)) in cases.into_iter().enumerate()
+        let mut all = Vec::new();
+        // While a call that names two paths is read, every other one waits that comes to a path, so the second one is not even heard.
+        for (n, meeting) in
+            MEETINGS.iter().enumerate().filter(|(_, meeting)| ![MOVES, LINKS].contains(&meeting.first.1))
         {
-            let root = std::env::temp_dir().join(format!("observer-heard-{}-{n}", std::process::id()));
-            for (name, what) in [("one/f", "1"), ("two/f", "2"), ("f", "a"), ("g", "b")] {
-                std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
-                std::fs::write(root.join(name), what).unwrap();
-            }
-            let root = root.canonicalize().unwrap();
-            for (name, to) in [("l", "one"), ("new", "two")] {
-                std::os::unix::fs::symlink(to, root.join(name)).unwrap();
-            }
-            let of = |name: &str| {
-                let path = root.join(name).into_os_string().into_encoded_bytes();
-                answer::file(&path, &answer::stat(&path, true))
-            };
-            let contents = [("1", of("one/f")), ("2", of("two/f")), ("a", of("f")), ("b", of("g"))];
-            let variables = vec!["PATH".to_owned()];
-            let settings = Settings { root: root.clone(), way: Way::Notify, variables, ..Settings::default() };
-            let line = format!(
-                "exec 3<&0; {{ read x; {second}; : > went; }} <&3 >> said 2> /dev/null & {first} >> said; wait"
-            );
-            let env = [("PATH".to_owned(), "/usr/bin:/bin".into())];
-            let mut watched =
-                crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &env, &settings, true).unwrap();
-            let (mut to, _from) = watched.pipes().unwrap();
-            let (world, is_seen) = (watched.world.clone(), Arc::new(AtomicBool::new(false)));
-            let (seen, went) = (is_seen.clone(), root.join("went"));
-            let meanwhile = move || {
-                let _aside = crate::notify::stands_aside();
-                to.write_all(b"\n").unwrap();
-                let within = |millis: u64, is_so: &dyn Fn() -> bool| {
-                    let began = std::time::Instant::now();
-                    while !is_so() && began.elapsed() < std::time::Duration::from_millis(millis) {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
+            let (_, nrs, path) = meeting.first;
+            let is_heard = Arc::new(AtomicBool::new(false));
+            let heard = is_heard.clone();
+            let (wrong, gaps) = meets(meeting, &n.to_string(), |pid, mut second| {
+                let meanwhile = move || {
+                    let _aside = crate::notify::stands_aside();
+                    second.begins();
+                    heard.store(within(4000, &|| second.is_heard()), SeqCst);
+                    // It is to wait. If it goes on, it makes all its calls before the first one.
+                    if within(300, &|| second.goes_on()) {
+                        within(4000, &|| second.went());
                     }
-                    is_so()
                 };
-                let is_heard = || world.order.reads_one(second_nrs, second_path).is_some() || went.exists();
-                let goes_on = || world.order.reads_one(second_nrs, second_path) == Some(true) || went.exists();
-                seen.store(within(4000, &is_heard), SeqCst);
-                // It is to wait. If it goes on, it makes all its calls before the first one.
-                if within(300, &goes_on) {
-                    within(4000, &|| went.exists());
-                }
-            };
-            BEFORE.lock().unwrap().push((watched.pid(), first_nrs, first_path, Box::new(meanwhile)));
-            watched.wait().unwrap();
-            assert!(
-                is_seen.load(SeqCst),
-                "{first}, then {second}: the second one was not heard, so this shows nothing"
-            );
-            let said = std::fs::read_to_string(root.join("said")).unwrap().replace('\n', "");
-            let seen = watched.whole(&[]);
-            let facts = || seen.asked.iter().chain(seen.shared.iter().flat_map(|(_, facts)| facts));
-            let has = |content: &Got| facts().any(|(ask, got)| matches!(ask, Ask::File(_)) && got == content);
-            let not_named = contents.iter().any(|(text, content)| said.contains(text) && !has(content));
-            if said != says || not_named || !seen.gaps.is_empty() {
-                let named = if not_named { ", and its record does not name what it read" } else { "" };
-                wrong.push(format!("{first}, then {second}: it got {said:?} and not {says:?}{named} {:?}", seen.gaps));
+                BEFORE.lock().unwrap().push((pid, nrs, path, Box::new(meanwhile)));
+            });
+            let what = format!("{}, then {}", meeting.first.0, meeting.second.0);
+            assert!(is_heard.load(SeqCst), "{what}: the second one was not heard, so this shows nothing");
+            if wrong.is_some() || !gaps.is_empty() {
+                all.push(format!("{what}: {} {gaps:?}", wrong.unwrap_or_default()));
             }
-            std::fs::remove_dir_all(&root).unwrap();
         }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(all.is_empty(), "{}", all.join("\n"));
+    }
+
+    /// The same where the thread of the first call has run for so long that the kernel should be through with it, and is not. Then the second
+    /// call goes on. The kernel makes it before the first one, or the first one comes between the recorder's look for the second one and that.
+    /// In some of these cases nothing else in the record says that it is wrong.
+    #[test]
+    fn a_call_that_meets_one_that_nobody_saw_made_is_a_gap() {
+        if !crate::notify::works() {
+            return;
+        }
+        let _alone = looks::tests::alone();
+        let mut all = Vec::new();
+        for (n, meeting) in MEETINGS.iter().enumerate() {
+            for comes_first in [true, false] {
+                let (_, nrs, path) = meeting.first;
+                let is_met = Arc::new(AtomicBool::new(false));
+                let met = is_met.clone();
+                let (wrong, gaps) = meets(meeting, &format!("{n}-{comes_first}"), |pid, mut second| {
+                    mem::tests::LIKELY_BELOW.lock().unwrap().insert(pid);
+                    let (call, root) = (second.call, second.root.clone());
+                    let first_goes = move || {
+                        let _aside = crate::notify::stands_aside();
+                        second.begins();
+                        met.store(within(4000, &|| second.goes_on()), SeqCst);
+                        if comes_first {
+                            within(4000, &|| second.went());
+                        }
+                    };
+                    BEFORE_IT_GOES.lock().unwrap().push((pid, nrs, path, Box::new(first_goes)));
+                    if !comes_first {
+                        let second_goes = move || {
+                            let _aside = crate::notify::stands_aside();
+                            within(4000, &|| root.join("made").exists());
+                        };
+                        BEFORE_IT_GOES.lock().unwrap().push((pid, call.0, call.1, Box::new(second_goes)));
+                    }
+                });
+                let what = format!("{}, then {}", meeting.first.0, meeting.second.0);
+                let order =
+                    if comes_first { "the second one is made first" } else { "the first one is made in between" };
+                assert!(is_met.load(SeqCst), "{what}, and {order}: the second one waited, so this shows nothing");
+                if !gaps.iter().any(|gap| gap.contains("can still have been on its way")) {
+                    let wrong = wrong.unwrap_or_else(|| "it got what it was to get".to_owned());
+                    all.push(format!("{what}, and {order}: {wrong} {gaps:?}"));
+                }
+            }
+        }
+        mem::tests::LIKELY_BELOW.lock().unwrap().clear();
+        assert!(all.is_empty(), "{}", all.join("\n"));
+    }
+
+    /// A process that is gone or sleeps elsewhere is through with its last call, however short ago that was.
+    #[test]
+    fn a_unit_that_turns_its_links_in_turn_has_no_gap() {
+        let _alone = looks::tests::alone();
+        let root = std::env::temp_dir().join(format!("observer-in-turn-{}", std::process::id()));
+        for (name, what) in [("one/f", "1\n"), ("two/f", "2\n")] {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), what).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let line = "ln -s one l; cat l/f; ln -s two new; mv -T new l; cat l/f; ln -sfn one l; \
+                    { read x < l/f; echo $x; sleep 0.3; } & while ! test -s said; do sleep 0.01; done; sleep 0.1; \
+                    ln -s two new; mv -T new l; cat l/f; rm l; wait";
+        let variables = vec!["PATH".to_owned()];
+        let settings = Settings { root: root.clone(), variables, ..Settings::default() };
+        let env = [("PATH".to_owned(), "/usr/bin:/bin".into())];
+        let line = format!("{{ {line}; }} >> said");
+        let mut watched =
+            crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &env, &settings, true).unwrap();
+        watched.wait().unwrap();
+        let said = std::fs::read_to_string(root.join("said")).unwrap().replace('\n', "");
+        let gaps = watched.whole(&[]).gaps;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!((&said[..], gaps), ("1212", Vec::new()));
     }
 
     /// What a stranger does right after the recorder has read a call and before the kernel makes it: by the parent of the process that
@@ -5097,7 +5456,8 @@ mod tests {
                 from.read_line(&mut String::new()).unwrap();
                 assert_eq!(has_come.load(SeqCst), before.is_some(), "{way:?}, {does}: this shows nothing");
                 let seen = watched.seen(&format!("u{n}"), &[], &[]);
-                let twice = watched.world.twice.load(Relaxed) - had;
+                // Its one `mkdir` stops too: somebody else could have made that directory first.
+                let twice = watched.world.twice.load(Relaxed) - had - u64::from(*does == own);
                 // All is as it was before the unit, so what the unit was the only one to change has to be kept.
                 may_write(&dir, true);
                 std::fs::read_dir(&dir).unwrap().for_each(|one| takes(&one.unwrap().path()));
@@ -5248,7 +5608,7 @@ mod tests {
                 if let Some(error) = error {
                     tests::plant(what, path, error);
                 }
-                world.take(&Call { tid: unsafe { gettid() }, nr: nr as i32, arch: 0xc000_003e, args });
+                world.take(&Call { tid: crate::guard::gettid(), nr: nr as i32, arch: 0xc000_003e, args });
                 let seen = world.seen_of(None, &[], &[]);
                 tests::unplant(path);
                 let about = |word: &str| {
@@ -5299,7 +5659,7 @@ mod tests {
             };
             at_look(bytes("l/f"), number, Box::new(turns));
             let world = World::new(Settings::default(), &[], String::new());
-            let tid = unsafe { gettid() };
+            let tid = crate::guard::gettid();
             let args = [asked.as_ptr() as u64, O_RDWR as u64, 0, 0, 0, 0];
             world.take(&Call { tid, nr: SYS_open as i32, arch: ARCH_X86_64, args });
             if has_come.load(SeqCst) {
@@ -5347,7 +5707,7 @@ mod tests {
                 world.state().spans.span_of(unit).expect("the unit began")
             });
             let opens = |world: &World, unit, how: c_int| {
-                let tid = unsafe { gettid() };
+                let tid = crate::guard::gettid();
                 world.state().spans.starts(tid, Some(unit));
                 let args = [asked.as_ptr() as u64, how as u64, 0, 0, 0, 0];
                 world.take(&Call { tid, nr: SYS_open as i32, arch: 0xc000_003e, args });
@@ -5436,7 +5796,7 @@ mod tests {
             world.begins(me);
             let says = |what: &str| drop(world.state().mark(me, format!("{MARK}/{what}").as_bytes()));
             fn makes(world: &World, of: usize, nr: c_long, args: [u64; 2]) {
-                let tid = unsafe { gettid() };
+                let tid = crate::guard::gettid();
                 world.state().spans.starts(tid, Some(of));
                 let args = [args[0], args[1], 0, 0, 0, 0];
                 world.take(&Call { tid, nr: nr as i32, arch: ARCH_X86_64, args });
@@ -5518,7 +5878,7 @@ mod tests {
             let had = answer::file(asked.as_bytes(), &answer::stat(asked.as_bytes(), true));
             let world = Arc::new(World::new(Settings::default(), &[], String::new()));
             let call = |nr, more: [u64; 2]| Call {
-                tid: unsafe { gettid() },
+                tid: crate::guard::gettid(),
                 nr: nr as i32,
                 arch: 0xc000_003e,
                 args: [asked.as_ptr() as u64, more[0], more[1], 0, 0, 0],
@@ -5529,7 +5889,7 @@ mod tests {
             let change = move || {
                 let another_thread = || {
                     if let Some(call) = changes {
-                        other.take(&Call { tid: unsafe { gettid() }, ..call });
+                        other.take(&Call { tid: crate::guard::gettid(), ..call });
                     }
                     match what {
                         "nothing" => {}
@@ -5585,7 +5945,7 @@ mod tests {
                 tests::plant(what, on_way, error);
             }
             let args = [AT_FDCWD as u64, asked.as_ptr() as u64, 0, 0, 0, 0];
-            world.take(&Call { tid: unsafe { gettid() }, nr: SYS_newfstatat as i32, arch: 0xc000_003e, args });
+            world.take(&Call { tid: crate::guard::gettid(), nr: SYS_newfstatat as i32, arch: 0xc000_003e, args });
             let gaps = world.seen_of(None, &[], &[]).gaps;
             tests::unplant(on_way);
             let is_told = gaps.iter().any(|gap| gap.contains("when the recorder looked"));

@@ -17,6 +17,10 @@ pub const NAMES: &str = "the names in it";
 pub const TARGET: &str = "where it leads";
 pub const PROCESS: &str = "what the kernel says of a process";
 
+/// The error of a look that the recorder did not make, since the work would have heard of it ([`crate::opens`]). The kernel has none of
+/// this number.
+pub const UNASKED: i32 = 4096;
+
 /// A look that gave no answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lost {
@@ -33,6 +37,9 @@ impl Lost {
 
     /// In words, without the path.
     pub fn says(&self) -> String {
+        if self.error == UNASKED {
+            return format!("the work hears of each open there, so the recorder did not look at {}", self.what);
+        }
         format!("error {} and no answer when the recorder looked at {}", self.error, self.what)
     }
 }

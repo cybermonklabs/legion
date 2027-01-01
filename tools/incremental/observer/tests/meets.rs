@@ -9,6 +9,8 @@ use observer::{Ask, Settings, Way};
 use std::collections::{BTreeMap, BTreeSet};
 
 const ROUNDS: usize = 100;
+/// So often the work runs at most until both orders came.
+const TIMES: usize = 10;
 
 /// What the record says of a directory that the unit gave another name. Then the unit is never kept.
 const MOVED: &str = ": the work moved a directory that it did not make";
@@ -38,7 +40,8 @@ fn not_named(
         variables: vec!["PATH".to_owned()],
         ..common::settings(&scratch.at)
     };
-    let line = format!("{} meets {shape} {} {ROUNDS} > said", env!("CARGO_BIN_EXE_odd"), dir.display());
+    let line =
+        format!("{} meets {shape} {} {ROUNDS} > said", common::program(env!("CARGO_BIN_EXE_odd")), dir.display());
     let (ended, seen) = common::run(&scratch.at, &settings, &line);
     assert_eq!(ended, 0, "{shape}");
     let facts = common::all(&seen);
@@ -83,10 +86,18 @@ fn each_is_named(shape: &str, named: &dyn Fn(&str) -> Vec<&'static str>) {
     let ways = if observer::can_notify() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] };
     let mut all = Vec::new();
     for way in ways {
-        let (bad, saw) = not_named(shape, named, way);
-        println!("{shape}, {way:?}: {} of {ROUNDS} are wrong; it saw {saw:?}", bad.len());
-        assert!(saw.len() > 1, "{shape}, {way:?}: the order was always the same, so this shows nothing");
-        all.extend(bad);
+        let mut orders = BTreeSet::new();
+        // On a busy machine one of the two threads can come first in each round of a run.
+        for _ in 0..TIMES {
+            let (bad, saw) = not_named(shape, named, way);
+            println!("{shape}, {way:?}: {} of {ROUNDS} are wrong; it saw {saw:?}", bad.len());
+            all.extend(bad);
+            orders.extend(saw.into_keys());
+            if orders.len() > 1 {
+                break;
+            }
+        }
+        assert!(orders.len() > 1, "{shape}, {way:?}: the order was always the same, so this shows nothing");
     }
     assert!(all.is_empty(), "{} are wrong: {:#?}", all.len(), &all[..all.len().min(5)]);
 }
@@ -246,7 +257,7 @@ fn a_file_that_another_process_holds_is_a_gap_and_no_standstill() {
     let scratch = Scratch::in_memory("meets-lease");
     scratch.write("f", "x");
     let settings = Settings { variables: vec!["PATH".to_owned()], ..common::settings(&scratch.at) };
-    let line = format!("{} leases f g", env!("CARGO_BIN_EXE_odd"));
+    let line = format!("{} leases f g", common::program(env!("CARGO_BIN_EXE_odd")));
     let began = std::time::Instant::now();
     let (ended, seen) = common::run(&scratch.at, &settings, &line);
     let took = began.elapsed().as_secs();

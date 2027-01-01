@@ -36,7 +36,9 @@ struct Gives;
 unsafe impl GlobalAlloc for Gives {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let gives = GIVES.load(SeqCst);
-        if gives != 0 && ![gives, WAITS.load(SeqCst)].contains(&unsafe { libc::gettid() }) {
+        if gives != 0
+            && ![gives, WAITS.load(SeqCst)].contains(&unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t })
+        {
             let piece = PIECES.get(TAKEN.fetch_add(1, SeqCst)).map_or(null_mut(), |one| one.swap(null_mut(), SeqCst));
             if !piece.is_null() {
                 unsafe { System.dealloc(piece, SMALL) };
@@ -47,7 +49,7 @@ unsafe impl GlobalAlloc for Gives {
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
         if layout.size() >= LARGE && STARTER.load(SeqCst) != 0 {
-            let this = unsafe { libc::gettid() };
+            let this = unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t };
             if this != STARTER.load(SeqCst) && GIVES.compare_exchange(0, this, SeqCst, SeqCst).is_ok() {
                 unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, 0) };
             }
@@ -67,13 +69,13 @@ fn a_start_comes_to_its_end_also_where_another_thread_gives_memory_back_for_the_
         libc::mallopt(libc::M_MMAP_THRESHOLD, 32 << 20);
         libc::mallopt(libc::M_TOP_PAD, 0);
     }
-    WAITS.store(unsafe { libc::gettid() }, SeqCst);
+    WAITS.store(unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t }, SeqCst);
     let (say, said) = channel();
     std::thread::spawn(move || {
         PIECES.iter().for_each(|one| one.store(unsafe { System.alloc(SMALL) }, SeqCst));
         // What is free at the end of this thread's memory from now on.
         drop(std::hint::black_box((0..80).map(|_| vec![1u8; LARGE]).collect::<Vec<_>>()));
-        STARTER.store(unsafe { libc::gettid() }, SeqCst);
+        STARTER.store(unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t }, SeqCst);
         let scratch = Scratch::new("gives-back");
         let env: Vec<_> = (0..8).map(|at| (format!("LARGE_{at}"), OsString::from("x".repeat(LARGE)))).collect();
         let settings = common::settings(&scratch.at);

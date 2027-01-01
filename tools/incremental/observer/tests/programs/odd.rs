@@ -399,6 +399,51 @@ unsafe fn moves(restarts: bool) {
     }
 }
 
+/// Gives the error of a wait to which a signal comes after 50 ms. Another process ends it after two seconds.
+unsafe fn interrupted(ends: impl Fn() -> i32, mut waits: impl FnMut() -> i64) -> Vec<i32> {
+    unsafe {
+        let late = fork();
+        if late == 0 {
+            usleep(2_000_000);
+            ends();
+            _exit(0);
+        }
+        let timer = [0i64, 0, 0, 50_000];
+        must(syscall(SYS_setitimer, ITIMER_REAL, timer.as_ptr(), 0), "setitimer");
+        let done = waits();
+        let said = vec![i32::from(done < 0), if done < 0 { *__errno_location() } else { 0 }];
+        kill(late, SIGKILL);
+        waitpid(late, std::ptr::null_mut(), 0);
+        said
+    }
+}
+
+/// Waits several times from the same place while a signal that the process ignores comes every 20 ms for eight seconds. Says for each
+/// wait what it gives, and whether it ended before its time or only with the signals.
+unsafe fn beside_signals(ms: u128, mut waits: impl FnMut() -> Vec<i32>) -> Vec<i32> {
+    unsafe {
+        let parent = getpid();
+        let sends = fork();
+        if sends == 0 {
+            for _ in 0..400 {
+                usleep(20_000);
+                kill(parent, SIGWINCH);
+            }
+            _exit(0);
+        }
+        let mut said = vec![];
+        for _ in 0..2 {
+            let began = std::time::Instant::now();
+            said.extend(waits());
+            let took = began.elapsed().as_millis();
+            said.push(i32::from(took + 1 < ms) + 2 * i32::from(took > 4000));
+        }
+        kill(sends, SIGKILL);
+        waitpid(sends, std::ptr::null_mut(), 0);
+        said
+    }
+}
+
 /// Waits with a handler for something, and says what the wait gives. A signal ends such a wait for good also when nobody
 /// watches, or it comes and has to end nothing.
 unsafe fn waits(what: &str, path: &str) {
@@ -458,6 +503,61 @@ unsafe fn waits(what: &str, path: &str) {
                 let mut one: epoll_event = std::mem::zeroed();
                 vec![error(epoll_wait(events, &raw mut one, 1, 1000).into())]
             }
+            // The register that has the time has it after the call too.
+            "events beside signals" => {
+                let events = epoll_create1(0);
+                let mut one: epoll_event = std::mem::zeroed();
+                beside_signals(200, || {
+                    let (mut done, mut time) = (SYS_epoll_wait, 200i64);
+                    std::arch::asm!("syscall", inlateout("rax") done, in("rdi") i64::from(events), in("rsi") &raw mut one,
+                        in("rdx") 1, inlateout("r10") time, out("rcx") _, out("r11") _);
+                    vec![done as i32, time as i32]
+                })
+            }
+            "a semaphore beside signals" => {
+                let all = must(semget(IPC_PRIVATE, 1, 0o600) as _, "semget");
+                let mut takes = sembuf { sem_num: 0, sem_op: -1, sem_flg: 0 };
+                let time = timespec { tv_sec: 0, tv_nsec: 200_000_000 };
+                let said = beside_signals(200, || {
+                    vec![error(syscall(SYS_semtimedop, all, &raw mut takes, 1, &raw const time))]
+                });
+                semctl(all, 0, IPC_RMID);
+                said
+            }
+            "a signal beside signals" => {
+                let mut awaited: sigset_t = std::mem::zeroed();
+                sigaddset(&raw mut awaited, SIGUSR1);
+                let time = timespec { tv_sec: 0, tv_nsec: 200_000_000 };
+                beside_signals(200, || {
+                    vec![error(sigtimedwait(&raw const awaited, std::ptr::null_mut(), &raw const time).into())]
+                })
+            }
+            // One that the process ignores, and right behind it one that it has a handler for.
+            "events and two signals" => {
+                let (events, parent) = (epoll_create1(0), getpid());
+                handle(SIGRTMIN(), false);
+                let mut one: epoll_event = std::mem::zeroed();
+                // It sleeps nowhere else between its fork and that wait. Which call it is in, not every machine tells a child.
+                let is_there = || {
+                    let now = std::fs::read_to_string(format!("/proc/{parent}/stat")).expect("its state");
+                    now.rsplit(") ").next().unwrap().starts_with('S')
+                };
+                let ended = (0..5).filter(|_| {
+                    let sends = fork();
+                    if sends == 0 {
+                        while !is_there() {
+                            usleep(2000);
+                        }
+                        kill(parent, SIGWINCH);
+                        kill(parent, SIGRTMIN());
+                        _exit(0);
+                    }
+                    let is_ended = error(epoll_wait(events, &raw mut one, 1, 500).into()) == EINTR;
+                    while waitpid(sends, std::ptr::null_mut(), 0) < 0 {}
+                    is_ended
+                });
+                vec![ended.count() as i32]
+            }
             // It stops and goes on, and its parent sees both.
             "a stop" => {
                 let child = fork();
@@ -471,6 +571,41 @@ unsafe fn waits(what: &str, path: &str) {
                 kill(child, SIGCONT);
                 waitpid(child, &raw mut how, 0);
                 vec![i32::from(is_stopped), WEXITSTATUS(how)]
+            }
+            // Somebody ends the wait in the end, so that it is no wait for good where the signal does not.
+            "a message" => {
+                let name = c(&format!("/observer-{}", getpid()));
+                let mut how: mq_attr = std::mem::zeroed();
+                (how.mq_maxmsg, how.mq_msgsize) = (1, 8);
+                let queue = must(mq_open(name.as_ptr(), O_RDWR | O_CREAT, 0o600, &raw mut how) as _, "mq_open");
+                mq_unlink(name.as_ptr());
+                let late = || mq_send(queue, c"late".as_ptr(), 4, 0);
+                let mut text = [0; 8];
+                interrupted(late, || mq_receive(queue, text.as_mut_ptr(), 8, std::ptr::null_mut()) as _)
+            }
+            "a queue" => {
+                let queue = must(msgget(IPC_PRIVATE, 0o600) as _, "msgget");
+                let ends = || msgctl(queue, IPC_RMID, std::ptr::null_mut());
+                let mut text = [0u64; 4];
+                let said = interrupted(ends, || msgrcv(queue, text.as_mut_ptr().cast(), 8, 0, 0) as _);
+                ends();
+                said
+            }
+            "a semaphore" => {
+                let all = must(semget(IPC_PRIVATE, 1, 0o600) as _, "semget");
+                let ends = || semctl(all, 0, IPC_RMID);
+                let mut takes = sembuf { sem_num: 0, sem_op: -1, sem_flg: 0 };
+                let said = interrupted(ends, || semop(all, &raw mut takes, 1).into());
+                ends();
+                said
+            }
+            "standard error" => {
+                let mut ends = [0; 2];
+                must(socketpair(AF_UNIX, SOCK_STREAM, 0, ends.as_mut_ptr()) as _, "socketpair");
+                must(dup2(ends[0], 2) as _, "dup2");
+                let mut said = [0u8; 4];
+                let late = || write(ends[1], c"late".as_ptr().cast(), 4) as i32;
+                interrupted(late, || read(2, said.as_mut_ptr().cast(), 4) as _)
             }
             "its end" => {
                 println!("ends");
@@ -654,6 +789,8 @@ fn raw(call: &str, one: &str, two: &str, is_try: bool) {
             "chdir" => syscall(SYS_chdir, a),
             "fchdir" => syscall(SYS_fchdir, open(a, O_RDONLY | O_DIRECTORY)),
             "inotify_add_watch" => syscall(SYS_inotify_add_watch, syscall(SYS_inotify_init1, 0), a, IN_MODIFY),
+            "fanotify_mark" => syscall(SYS_fanotify_mark, -1, FAN_MARK_ADD, FAN_OPEN, here, a),
+            "F_NOTIFY" => syscall(SYS_fcntl, open(a, O_RDONLY | O_DIRECTORY), F_NOTIFY, 1 /* DN_ACCESS */),
             "getdents" => syscall(SYS_getdents, open(a, O_RDONLY | O_DIRECTORY), out, 4096),
             "execveat" => {
                 syscall(SYS_execveat, here, a, [a, std::ptr::null()].as_ptr(), [std::ptr::null::<c_char>()].as_ptr(), 0)
@@ -751,13 +888,28 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_else(|_| "none".to_owned());
     let (came, done, saw) = (AtomicU64::new(0), AtomicU64::new(0), std::cell::RefCell::new(String::new()));
     let held = std::cell::Cell::new(-1);
+    // Of a thread that only spins for longer nobody can say that the kernel is through with its last call, and that is a gap. So it sleeps
+    // then, until the other one wakes it.
+    let both: [std::sync::OnceLock<std::thread::Thread>; 2] = Default::default();
+    let until = |is_so: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !is_so() {
+            if began.elapsed() < std::time::Duration::from_millis(1) {
+                std::hint::spin_loop();
+            } else {
+                std::thread::park_timeout(std::time::Duration::from_millis(20));
+            }
+        }
+    };
+    let counts = |what: &AtomicU64| {
+        what.fetch_add(1, SeqCst);
+        both.iter().filter_map(|one| one.get()).for_each(std::thread::Thread::unpark);
+    };
     // One of them waits once both are there, for no longer than about what the other one takes. To make a file or a directory takes longest.
     let most = if matches!(shape, "lists" | "counts") { 1_000_000 } else { 150_000 };
     let meet = |round: u64, is_first: bool| {
-        came.fetch_add(1, SeqCst);
-        while came.load(SeqCst) < 2 * round + 2 {
-            std::hint::spin_loop();
-        }
+        counts(&came);
+        until(&|| came.load(SeqCst) >= 2 * round + 2);
         let chance = round.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
         if chance % 2 == u64::from(is_first) {
             let (from, wait) = (std::time::Instant::now(), std::time::Duration::from_nanos(chance % most));
@@ -807,12 +959,14 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
     };
     let place = |round: u64| move |name: &str| format!("{dir}/{round}/{name}");
     std::thread::scope(|threads| {
-        let (meet, done) = (&meet, &done);
+        let (meet, done, counts, both) = (&meet, &done, &counts, &both);
+        let _ = both[0].set(std::thread::current());
         threads.spawn(move || {
+            let _ = both[1].set(std::thread::current());
             for round in 0..rounds {
                 meet(round, false);
                 other(&place(round)).unwrap();
-                done.fetch_add(1, SeqCst);
+                counts(done);
             }
         });
         for round in 0..rounds {
@@ -824,9 +978,7 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
             }
             meet(round, true);
             first(&at);
-            while done.load(SeqCst) <= round {
-                std::hint::spin_loop();
-            }
+            until(&|| done.load(SeqCst) > round);
             let left = || ["one/f", "two/f", "one/g", "two/g", "b"].map(|name| read(&at(name))).join(" ");
             println!("{}", if matches!(shape, "removes" | "makes" | "moves") { left() } else { saw.take() });
         }
@@ -1015,7 +1167,7 @@ pub fn main() {
     }
     // Reads its map by its own number, and by the number of its thread.
     if s(0) == "reads-its-map-by-number" {
-        let (own, thread) = (std::process::id(), unsafe { gettid() });
+        let (own, thread) = (std::process::id(), unsafe { syscall(SYS_gettid) as pid_t });
         let names = [format!("/proc/{own}/maps"), format!("/proc/self/task/{thread}/maps")];
         drop(std::fs::read(&names[s(1).parse::<usize>().unwrap()]).unwrap());
         return;
@@ -1439,6 +1591,31 @@ pub fn main() {
             let mut first: *mut ifaddrs = std::ptr::null_mut();
             println!("{}", getifaddrs(&raw mut first));
         },
+        // Listens to the first path, for all that there is or for changes alone, and looks at the file at the second in each way. Says what it
+        // heard.
+        "listens-to" => unsafe {
+            let news = must(inotify_init1(IN_NONBLOCK).into(), "inotify_init1") as i32;
+            let what = if s(1) == "all" { IN_ALL_EVENTS } else { IN_MODIFY | IN_ATTRIB | IN_CREATE | IN_DELETE };
+            must(inotify_add_watch(news, c(s(2)).as_ptr(), what).into(), "inotify_add_watch");
+            let (file, mut there) = (c(s(3)), std::mem::zeroed());
+            stat(file.as_ptr(), &raw mut there);
+            access(file.as_ptr(), R_OK);
+            let held = open(file.as_ptr(), O_RDONLY);
+            let mut text = [0u8; 4096];
+            read(held, text.as_mut_ptr().cast(), 1);
+            close(held);
+            let dir = std::path::Path::new(s(3)).parent().unwrap();
+            println!("{} names", std::fs::read_dir(dir).unwrap().count());
+            stat(file.as_ptr(), &raw mut there);
+            let (mut heard, mut at) = (vec![], 0);
+            let size = read(news, text.as_mut_ptr().cast(), text.len()).max(0) as usize;
+            while at < size {
+                let one: inotify_event = std::ptr::read_unaligned(text.as_ptr().add(at).cast());
+                heard.push(format!("{:x}", one.mask));
+                at += size_of::<inotify_event>() + one.len as usize;
+            }
+            println!("{}", heard.join(" "));
+        },
         // Asks for the routes, which are no interfaces.
         "netlink" | "netlink-list" | "netlink-send" => unsafe {
             let s1 = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
@@ -1569,6 +1746,77 @@ pub fn main() {
                 Err(_) => println!("{:?}", std::os::unix::net::UnixStream::connect_addr(&at).map(drop)),
             }
         }
+        // Serves at a path and then calls itself by it. In between it waits until somebody has made a file.
+        "unix-calls-itself" => {
+            let at = s(1).to_owned();
+            let server = std::os::unix::net::UnixListener::bind(&at).unwrap();
+            std::fs::write("ready", "").unwrap();
+            while std::fs::symlink_metadata("go-on").is_err() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            std::thread::spawn(move || server.accept().map(|(mut to, _)| to.write_all(b"A")));
+            let mut said = [0];
+            std::os::unix::net::UnixStream::connect(&at).unwrap().read_exact(&mut said).unwrap();
+            println!("{}", said[0] as char);
+        }
+        // The path lies where the program itself may only write. The kernel can read it there.
+        "by-write-only" => unsafe {
+            let page = mmap(std::ptr::null_mut(), 4096, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            assert_ne!(page, MAP_FAILED);
+            let name = c(s(1));
+            std::ptr::copy_nonoverlapping(name.as_ptr(), page.cast(), name.as_bytes_with_nul().len());
+            let mut file = std::fs::File::from_raw_fd(must(open(page.cast(), O_RDONLY) as _, "open"));
+            let mut text = String::new();
+            file.read_to_string(&mut text).unwrap();
+            println!("{text}");
+        },
+        // What can be another thing for who is watched, each with what it gives.
+        "gives-itself" => unsafe {
+            handle(SIGALRM, false);
+            println!("{}", ptrace(PTRACE_TRACEME, 0, 0, 0));
+        },
+        "own-strict-mode" => unsafe {
+            println!("{}", prctl(PR_SET_SECCOMP, SECCOMP_MODE_STRICT));
+            syscall(SYS_exit, 0);
+        },
+        "own-filter" | "own-filter-by-prctl" | "own-filter-that-refuses" | "own-listener" => unsafe {
+            let one = |code: u32, k: u32, jf: u8| sock_filter { code: code as u16, jt: 0, jf, k };
+            let action = match s(0) {
+                "own-listener" => SECCOMP_RET_ALLOW,
+                "own-filter-that-refuses" => SECCOMP_RET_ERRNO | EPERM as u32,
+                _ => SECCOMP_RET_TRACE | 123,
+            };
+            let mut all = [
+                one(BPF_LD | BPF_W | BPF_ABS, 0, 0),
+                one(BPF_JMP | BPF_JEQ | BPF_K, SYS_access as u32, 1),
+                one(BPF_RET | BPF_K, action, 0),
+                one(BPF_RET | BPF_K, SECCOMP_RET_ALLOW, 0),
+            ];
+            let program = sock_fprog { len: all.len() as u16, filter: all.as_mut_ptr() };
+            must(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as _, "prctl");
+            let flags = if s(0) == "own-listener" { SECCOMP_FILTER_FLAG_NEW_LISTENER } else { 0 };
+            let done = if s(0) == "own-filter-by-prctl" {
+                prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &raw const program).into()
+            } else {
+                syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, flags, &raw const program)
+            };
+            println!("{} {}", done >= 0, syscall(SYS_access, c"input".as_ptr(), F_OK));
+        },
+        "untraced-child" => unsafe {
+            let child = syscall(SYS_clone, CLONE_UNTRACED | SIGCHLD, 0, 0, 0, 0);
+            if child == 0 {
+                _exit(i32::from(std::fs::metadata("input").is_ok()));
+            }
+            let mut how = 0;
+            waitpid(child as i32, &raw mut how, 0);
+            println!("{}", WEXITSTATUS(how));
+        },
+        // Takes one byte from a descriptor that it was born with.
+        "from-output" => unsafe {
+            let (fd, mut said) = (s(1).parse().unwrap(), [0u8]);
+            must(read(fd, said.as_mut_ptr().cast(), 1) as _, "read");
+            std::fs::write("said", said).unwrap();
+        },
         "unix-by-fd" => unsafe {
             let dir = must(open(c(s(1)).as_ptr(), O_PATH) as _, "open");
             let path = format!("/proc/self/fd/{dir}/{}", s(2));

@@ -2,7 +2,8 @@
 # wheel.sh [--target x86_64|aarch64] [OUT]: the wheel of incremental-python for Linux on the machine it runs on, x86-64 or arm64,
 # manylinux_2_28 (glibc 2.28 or newer), into OUT (default: target/wheels beside this file). It holds the module
 # `incremental_python`, with the C library that hears started programs inside it (`watch_library()`), and the package
-# `incremental_watch` of the same sources. The program `incremental-engine` is not in it: Pivot drives the engine through the
+# `incremental_watch` of the same sources. The library is for x86-64 alone (`build.rs`): the wheel for arm64 is without it, and
+# the last lines say so. The program `incremental-engine` is not in it: Pivot drives the engine through the
 # module. Each machine builds its own wheel: the last check loads the module with the root's own loader, which runs only on the
 # machine it is for. --target names the machine the wheel is for; any other than the one it runs on ends with one sentence.
 #
@@ -20,7 +21,7 @@
 # The version is the crate's with the commit as a local part, 0.1.0+g<first 12 of the commit>: no index takes a local version,
 # so a requirement of exactly that version is met by this wheel alone. At the end the script checks what the wheel holds: the
 # module and the package give one revision (`revision()`, `incremental_watch/_revision.py`), the package is every file of the
-# source package and nothing else, the C library is there, and neither the module nor the library needs a glibc newer than 2.28.
+# source package and nothing else, the C library is there on x86-64, and neither the module nor the library needs a glibc newer than 2.28.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 python=${PYO3_PYTHON:-python3}
@@ -198,13 +199,17 @@ def files(top):
     )
 assert files(os.path.join(into, "incremental_watch")) == files(source), "the package in the wheel is not the source package"
 library = incremental_python.watch_library()
-assert library, "the module holds no C library: watch/watch.c did not compile"
-with open(os.path.join(into, "watch.so"), "wb") as file:
-    file.write(library)
+if target == "x86_64":
+    assert library, "the module holds no C library: watch/watch.c did not compile"
+    with open(os.path.join(into, "watch.so"), "wb") as file:
+        file.write(library)
+else:
+    assert library is None, f"the module holds a C library on {target}: check it here as on x86_64"
 print("== the wheel's files:", " ".join(name for name in names if not name.startswith("incremental_watch/")))
-print(f"== module and package of one revision {mine[:12]}, commit {commit}, C library {len(library)} bytes")
+print(f"== module and package of one revision {mine[:12]}, commit {commit}, " + (f"C library {len(library)} bytes" if library else "no C library: started programs are not heard"))
 EOF
 for elf in "$work/in/incremental_python.abi3.so" "$work/in/watch.so"; do
+	[ "$target" = x86_64 ] || [ "${elf##*/}" != watch.so ] || continue
 	newest=$(readelf -V --wide "$elf" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
 	if [ "$(printf '%s\n2.28\n' "$newest" | sort -V | tail -n 1)" != 2.28 ] || readelf -V --wide "$elf" | grep -q GLIBC_ABI_DT_RELR ||
 		readelf -d --wide "$elf" | grep -q '(RELR)'; then

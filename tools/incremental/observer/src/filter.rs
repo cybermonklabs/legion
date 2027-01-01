@@ -13,6 +13,10 @@ pub const RET_USER_NOTIF: u32 = 0x7fc0_0000;
 pub const ARCH_X86_64: u32 = 0xc000_003e;
 const X32_BIT: u32 = 0x4000_0000;
 
+/// Those that read from a descriptor, their first argument. They stop where that is standard output or standard error.
+pub const FROM_A_DESCRIPTOR: &[c_long] =
+    &[SYS_read, SYS_readv, SYS_preadv2, SYS_recvfrom, SYS_recvmsg, SYS_recvmmsg, SYS_splice];
+
 #[rustfmt::skip]
 const HARMLESS: &[c_long] = &[
     // descriptors already seen
@@ -139,6 +143,10 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     // An argument's low half is at 16 + 8 * its index, its high half four bytes on.
     // sendto with no address is `send` on a connected socket: its peer was seen at connect.
     block(&mut p, SYS_sendto, &[i(LD, 0, 0, 48), i(JEQ, 0, 3, 0), i(LD, 0, 0, 52), i(JEQ, 0, 1, 0), go, no]);
+    // What the work was born with as its output can be a socket or a terminal, and then something can come in there as well.
+    for call in FROM_A_DESCRIPTOR {
+        block(&mut p, *call, &[i(LD, 0, 0, 16), i(JEQ, 1, 0, 1), i(JEQ, 0, 1, 2), no, go]);
+    }
     // A socket of the Unix, IPv4 or IPv6 family: its peers are seen at connect or sendto.
     block(
         &mut p,
@@ -159,9 +167,10 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     for (call, at) in [(SYS_tkill, 1), (SYS_tgkill, 2)] {
         block(&mut p, call, &[i(LD, 0, 0, 16 + 8 * at), i(JEQ, 0, 1, SIGURG as u32), go, no]);
     }
-    // fcntl stops to take a lock, and to ask who has one. flock stops only to take one, not to give it back.
+    // fcntl stops to take a lock, to ask who has one, and to listen to a directory. flock stops only to take one, not to give it back.
     const F_OFD_GETLK: c_int = 36;
-    let locks = [F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW, F_GETLK, F_OFD_GETLK, F_SETLEASE].map(|c| c as u32);
+    let locks =
+        [F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW, F_GETLK, F_OFD_GETLK, F_SETLEASE, F_NOTIFY].map(|c| c as u32);
     let mut body = vec![i(LD, 0, 0, 24)];
     body.extend(locks.iter().enumerate().map(|(at, lock)| i(JEQ, (locks.len() - at) as u8, 0, *lock)));
     body.extend([go, no]);
@@ -184,17 +193,17 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     }
     // prctl stops where a process says that it takes in the orphans below it, and where it changes what a later program of
     // it may do.
-    let stops = [PR_SET_CHILD_SUBREAPER, PR_CAPBSET_DROP, PR_SET_SECUREBITS, PR_CAP_AMBIENT];
+    let stops = [PR_SET_CHILD_SUBREAPER, PR_CAPBSET_DROP, PR_SET_SECUREBITS, PR_CAP_AMBIENT, PR_SET_SECCOMP];
     let mut body = vec![i(LD, 0, 0, 16)];
     body.extend(stops.iter().enumerate().map(|(at, what)| i(JEQ, (stops.len() - at) as u8, 0, *what as u32)));
     body.extend([go, no]);
     block(&mut p, SYS_prctl, &body);
     // unshare stops where it makes a user namespace: there a process has other capabilities.
     block(&mut p, SYS_unshare, &[i(LD, 0, 0, 16), i(JSET, 1, 0, CLONE_NEWUSER as u32), go, no]);
-    // ptrace stops where it takes hold of a process, which may be a stranger's.
+    // ptrace stops where it takes hold of a process, which may be a stranger's, and where a process gives itself to its parent.
     #[allow(clippy::unnecessary_cast)] // musl gives these another type than glibc
-    let (attach, seize) = (PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);
-    block(&mut p, SYS_ptrace, &[i(LD, 0, 0, 16), i(JEQ, 2, 0, attach), i(JEQ, 1, 0, seize), go, no]);
+    let (own, attach, seize) = (PTRACE_TRACEME as u32, PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);
+    block(&mut p, SYS_ptrace, &[i(LD, 0, 0, 16), i(JEQ, 3, 0, own), i(JEQ, 2, 0, attach), i(JEQ, 1, 0, seize), go, no]);
     // setsockopt stops where it says whether a socket for every address of IPv6 is one for IPv4 too.
     let (level, what) = (IPPROTO_IPV6 as u32, IPV6_V6ONLY as u32);
     block(&mut p, SYS_setsockopt, &[i(LD, 0, 0, 24), i(JEQ, 0, 2, level), i(LD, 0, 0, 32), i(JEQ, 1, 0, what), go, no]);

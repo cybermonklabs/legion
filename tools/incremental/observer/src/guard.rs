@@ -13,7 +13,7 @@
 //!
 //! Only one can trace a thread, so the guard is also the one that reads what the kernel gave for a call ([`Guard::tells`]).
 
-use crate::filter::{ARCH_X86_64, Filter, RET_USER_NOTIF};
+use crate::filter::{ARCH_X86_64, FROM_A_DESCRIPTOR, Filter, RET_USER_NOTIF};
 use crate::mem;
 use libc::*;
 use std::collections::{HashMap, HashSet};
@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ERESTARTSYS: i64 = 512;
 pub const ERESTARTNOINTR: i32 = 513;
@@ -32,7 +32,20 @@ const EVENT_STOP: i32 = 128;
 const WITHIN: Duration = Duration::from_secs(1);
 
 /// The calls that wait for something also when nobody watches, so that a signal can end them for good.
-const WAITS: [c_long; 6] = [SYS_connect, SYS_flock, SYS_fcntl, SYS_sendto, SYS_sendmsg, SYS_sendmmsg];
+const WAITS: &[c_long] = &[
+    SYS_connect,
+    SYS_flock,
+    SYS_fcntl,
+    SYS_sendto,
+    SYS_sendmsg,
+    SYS_sendmmsg,
+    SYS_mq_timedsend,
+    SYS_mq_timedreceive,
+    SYS_msgsnd,
+    SYS_msgrcv,
+    SYS_semop,
+    SYS_semtimedop,
+];
 /// Those that open a path, by the places of the directory and of the path among their arguments. They wait only for what is
 /// no file and no directory, such as a named pipe.
 const OPENS: [(c_long, Option<usize>, usize); 4] =
@@ -172,7 +185,8 @@ impl Guard {
     /// The recorder has taken this call and lets it go on. Says whether it can wait.
     pub fn takes(&self, tid: i32, nr: i32, args: [u64; 6], next: u64) -> bool {
         let nr_ = c_long::from(nr);
-        let can_wait = WAITS.contains(&nr_) || OPENS.iter().any(|(open, ..)| *open == nr_);
+        let can_wait =
+            WAITS.contains(&nr_) || FROM_A_DESCRIPTOR.contains(&nr_) || OPENS.iter().any(|(open, ..)| *open == nr_);
         let mut taken = lock(&self.shared.taken);
         if can_wait {
             taken.insert(tid, (nr, args, next));
@@ -189,7 +203,14 @@ impl Guard {
             let ((orders, ordered), (say, said), shared) = (channel(), channel(), self.shared.clone());
             let serves = move || {
                 let _ = say.send(gettid());
-                Tracer { shared, leaving: HashSet::new(), awaited: Vec::new(), asked: HashMap::new() }.serve(&ordered);
+                Tracer {
+                    shared,
+                    leaving: HashSet::new(),
+                    awaited: Vec::new(),
+                    asked: HashMap::new(),
+                    waits: Waits::default(),
+                }
+                .serve(&ordered);
             };
             let thread = std::thread::Builder::new().spawn(serves).ok()?;
             let _ = self.running.set(Running { orders, tid: said.recv().unwrap_or(0), thread: Some(thread) });
@@ -209,7 +230,7 @@ impl Guard {
             unsafe { syscall(SYS_tgkill, getpid(), running.tid, wake()) };
             match said.recv_timeout(Duration::from_micros(200)) {
                 Ok(answer) => return answer,
-                Err(RecvTimeoutError::Timeout) if until.is_none_or(|until| std::time::Instant::now() < until) => {}
+                Err(RecvTimeoutError::Timeout) if until.is_none_or(|until| Instant::now() < until) => {}
                 Err(_) => return false,
             }
         }
@@ -237,6 +258,7 @@ struct Tracer {
     awaited: Vec<(HashSet<i32>, Sender<bool>)>,
     /// The threads whose next stop is behind a call that counts.
     asked: HashMap<i32, Asked>,
+    waits: Waits,
 }
 
 impl Tracer {
@@ -312,6 +334,7 @@ impl Tracer {
             lock(&self.shared.held).remove(&tid);
             lock(&self.shared.taken).remove(&tid);
             self.asked.remove(&tid);
+            self.waits.forget(tid);
             return self.left(tid);
         }
         if let Some(asked) = self.asked.remove(&tid) {
@@ -324,19 +347,26 @@ impl Tracer {
         }
         let (signal, event) = (WSTOPSIG(status), status >> 16);
         let mut deliver = 0;
-        if event == 0 {
+        if event == 0 && signal == SIGTRAP | 0x80 {
+            self.waits.passes(tid);
+        } else if event == 0 {
             deliver = signal;
-            spare(tid, signal, |regs| self.is_lost(tid, regs));
+            let mut waits = std::mem::take(&mut self.waits);
+            waits.spare(tid, signal, |regs| self.is_lost(tid, regs));
+            self.waits = waits;
         }
         let is_stop = event == EVENT_STOP && [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal);
         let how = if event == EVENT_EXEC {
             // The new program has no handler.
             lock(&self.shared.held).remove(&tid);
+            self.waits.forget(tid);
             PTRACE_DETACH
         } else if self.leaving.contains(&tid) {
             PTRACE_DETACH
         } else if is_stop {
             PTRACE_LISTEN
+        } else if self.waits.has(tid) {
+            PTRACE_SYSCALL
         } else {
             PTRACE_CONT
         };
@@ -380,23 +410,146 @@ impl Tracer {
     }
 }
 
-/// A signal is about to come to this traced thread. If it ended a call that it would not have ended when nobody watches, the
-/// kernel makes that call again. `is_lost` says that of a call that ended before it began.
-pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&user_regs_struct) -> bool) {
-    let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
-    if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 || (regs.orig_rax as i64) < 0 {
-        return;
+/// The waits of traced threads that the kernel makes again for a signal that the process ignores. It counts the time of such a wait
+/// from the start each time, so signals that keep coming would let it never end.
+#[derive(Default)]
+pub struct Waits(HashMap<i32, Wait>);
+
+struct Wait {
+    /// The number of the call, and where the thread made it: the next instruction and the stack.
+    call: (u64, u64, u64),
+    /// When its time is over, and what it gives then.
+    until: Option<(Instant, i64)>,
+    /// What the program put into the register that has the time of some of these calls.
+    r10: u64,
+    at: At,
+}
+
+#[derive(PartialEq)]
+enum At {
+    /// The kernel is to make it again, and has not begun.
+    Again,
+    Inside,
+    /// It has ended for a signal that has not come yet.
+    Over,
+}
+
+impl Waits {
+    /// Whether the thread has to stop at the begin and the end of its next call.
+    pub fn has(&self, tid: i32) -> bool {
+        self.0.contains_key(&tid)
     }
-    let is_again = match -(regs.rax as i64) {
-        ERESTARTSYS => is_lost(&regs),
-        // The kernel wakes a traced thread also for a signal that its process ignores, as for the end of a child, and else
-        // never. Some waits do not begin again then, such as `epoll_wait`.
-        said if said == i64::from(EINTR) => is_ignored(tid, signal),
-        _ => false,
-    };
-    if is_again {
-        regs.rax = -i64::from(ERESTARTNOINTR) as u64;
+
+    pub fn forget(&mut self, tid: i32) {
+        self.0.remove(&tid);
+    }
+
+    /// A signal is about to come to this traced thread. If it ended a call that it would not have ended when nobody watches, the
+    /// kernel makes that call again. `is_lost` says that of a call that ended before it began.
+    pub fn spare(&mut self, tid: i32, signal: c_int, is_lost: impl Fn(&user_regs_struct) -> bool) {
+        let was = self.0.remove(&tid);
+        let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+        if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 {
+            return;
+        }
+        // The thread is back in front of the call that it is to make again, and has done nothing else since. It can be in the program there.
+        let goes_back = |was: &Wait| was.at == At::Again && (regs.rax, regs.rip + SYSCALL, regs.rsp) == was.call;
+        let was = was.filter(|was| was.call == place(&regs) || goes_back(was));
+        let is_again = was.as_ref().is_some_and(|was| was.at == At::Again);
+        let has_gone_back = was.as_ref().is_some_and(goes_back);
+        if (regs.orig_rax as i64) < 0 && !has_gone_back {
+            return;
+        }
+        match -(regs.rax as i64) {
+            ERESTARTSYS if is_lost(&regs) => regs.rax = -i64::from(ERESTARTNOINTR) as u64,
+            // The kernel wakes a traced thread also for a signal that its process ignores, as for the end of a child, and else
+            // never. Some waits do not begin again then, such as `epoll_wait`.
+            said if said == i64::from(EINTR) && is_ignored(tid, signal) => self.again(tid, &mut regs, was),
+            said if is_again && (said == i64::from(ERESTARTNOINTR) || has_gone_back) => {
+                let Some(was) = was else { return };
+                if is_ignored(tid, signal) {
+                    self.0.insert(tid, was);
+                    return;
+                }
+                // This one came right behind the one that the process ignores, and it does end the call.
+                (regs.rax, regs.rip, regs.r10) = (-i64::from(EINTR) as u64, was.call.1, was.r10);
+            }
+            _ => return,
+        }
         unsafe { ptrace(PTRACE_SETREGS, tid, 0, &raw const regs) };
+    }
+
+    /// Lets the kernel make this wait again, for what is left of its time.
+    fn again(&mut self, tid: i32, regs: &mut user_regs_struct, was: Option<Wait>) {
+        let now = Instant::now();
+        // How long it has waited by the first such signal nobody knows, so from then on it has its whole time once more.
+        let wait = was.filter(|was| was.at == At::Over).unwrap_or_else(|| Wait {
+            call: place(regs),
+            until: timed(tid, regs).map(|(time, gives)| (now + time.min(FOR_GOOD), gives)),
+            r10: regs.r10,
+            at: At::Again,
+        });
+        if let Some((until, gives)) = wait.until {
+            let left = until.saturating_duration_since(now);
+            if left.is_zero() {
+                regs.rax = gives as u64; // as if its time had ended it
+                return;
+            }
+            if [SYS_epoll_wait, SYS_epoll_pwait].contains(&(regs.orig_rax as c_long)) {
+                regs.r10 = left.as_micros().div_ceil(1000) as u64;
+            }
+        }
+        regs.rax = -i64::from(ERESTARTNOINTR) as u64;
+        self.0.insert(tid, Wait { at: At::Again, ..wait });
+    }
+
+    /// The thread has stopped at the begin or the end of a call, since it has such a wait. At the end it gets its register back.
+    pub fn passes(&mut self, tid: i32) {
+        let Some(wait) = self.0.remove(&tid) else { return };
+        let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+        if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 || place(&regs) != wait.call {
+            return;
+        }
+        // This stands there where a call begins. After its end that is a call of the program's own, with its whole time.
+        if regs.rax as i64 == -i64::from(ENOSYS) {
+            if wait.at != At::Over {
+                self.0.insert(tid, Wait { at: At::Inside, ..wait });
+            }
+            return;
+        }
+        regs.r10 = wait.r10;
+        unsafe { ptrace(PTRACE_SETREGS, tid, 0, &raw const regs) };
+        if regs.rax as i64 == -i64::from(EINTR) {
+            self.0.insert(tid, Wait { at: At::Over, ..wait });
+        }
+    }
+}
+
+/// How long the instruction is that makes a call. The kernel makes one again by going back so far.
+const SYSCALL: u64 = 2;
+/// Longer than anybody waits, and short enough to be added to a time.
+const FOR_GOOD: Duration = Duration::from_secs(1 << 30);
+
+fn place(regs: &user_regs_struct) -> (u64, u64, u64) {
+    (regs.orig_rax, regs.rip, regs.rsp)
+}
+
+/// How long the call waits at most, and what it gives after that, where it is one that ends with `EINTR` for each signal and has a time.
+fn timed(tid: i32, regs: &user_regs_struct) -> Option<(Duration, i64)> {
+    let in_memory = |at: u64| match mem::words::<2>(tid, at) {
+        Ok([secs, nanos]) if at != 0 => Some(Duration::new(secs.min(FOR_GOOD.as_secs()), u32::try_from(nanos).ok()?)),
+        _ => None,
+    };
+    match regs.orig_rax as c_long {
+        SYS_epoll_wait | SYS_epoll_pwait => {
+            let millis = u64::try_from(regs.r10 as i32).ok()?; // below zero it waits for good
+            Some((Duration::from_millis(millis), 0))
+        }
+        SYS_epoll_pwait2 => in_memory(regs.r10).map(|time| (time, 0)),
+        SYS_io_getevents => in_memory(regs.r8).map(|time| (time, 0)),
+        SYS_semtimedop => in_memory(regs.r10).map(|time| (time, -i64::from(EAGAIN))),
+        SYS_rt_sigtimedwait => in_memory(regs.rdx).map(|time| (time, -i64::from(EAGAIN))),
+        _ => None,
     }
 }
 
@@ -417,7 +570,8 @@ fn is_traced_by(tid: i32, by: i32) -> bool {
 
 /// Traces a thread, with all that it starts. Says whether the kernel lets it.
 fn trace(tid: i32) -> bool {
-    let options = PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACEEXEC;
+    let options =
+        PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD;
     unsafe { ptrace(PTRACE_SEIZE, tid, 0, c_ulong::from(options as u32)) == 0 }
 }
 
@@ -531,6 +685,55 @@ pub mod tests {
                 waitpid(self.pid, std::ptr::null_mut(), __WALL);
                 self.ends.iter().for_each(|end| assert_eq!(close(*end), 0));
             }
+        }
+    }
+
+    /// It comes before the kernel has made the call again, or once the thread is back in front of it. No signal can be timed for the second
+    /// case, so what the kernel does until then is done here.
+    #[test]
+    fn a_second_signal_ends_a_wait_that_is_to_begin_again() {
+        extern "C" fn hears(_: c_int) {}
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        for has_gone_back in [false, true] {
+            let pid = unsafe { fork() };
+            if pid == 0 {
+                unsafe {
+                    signal(SIGUSR2, hears as *const () as sighandler_t);
+                    let (events, mut one) = (epoll_create1(0), std::mem::zeroed());
+                    let done = epoll_wait(events, &raw mut one, 1, 3000);
+                    _exit(if done < 0 && *__errno_location() == EINTR { 4 } else { 0 });
+                }
+            }
+            let go_on = |how, signal: c_int| assert_eq!(unsafe { ptrace(how, pid, 0, signal as c_ulong) }, 0);
+            let stops_for = |signal: c_int| {
+                let mut status = 0;
+                assert_eq!(unsafe { waitpid(pid, &raw mut status, __WALL) }, pid);
+                assert!(WIFSTOPPED(status) && WSTOPSIG(status) == signal, "{status:#x}");
+            };
+            go_on(PTRACE_SEIZE, PTRACE_O_TRACESYSGOOD);
+            let waits_now = format!("{SYS_epoll_wait} ");
+            while !std::fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap().starts_with(&waits_now) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut waits = Waits::default();
+            assert_eq!(unsafe { kill(pid, SIGWINCH) }, 0);
+            stops_for(SIGWINCH);
+            waits.spare(pid, SIGWINCH, |_| false);
+            assert!(waits.has(pid), "the kernel is to make the call again");
+            if has_gone_back {
+                let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+                assert_eq!(unsafe { ptrace(PTRACE_GETREGS, pid, 0, &raw mut regs) }, 0);
+                (regs.rax, regs.rip, regs.orig_rax) = (regs.orig_rax, regs.rip - SYSCALL, u64::MAX);
+                assert_eq!(unsafe { ptrace(PTRACE_SETREGS, pid, 0, &raw const regs) }, 0);
+            }
+            assert_eq!(unsafe { kill(pid, SIGUSR2) }, 0);
+            go_on(PTRACE_SYSCALL, SIGWINCH);
+            stops_for(SIGUSR2);
+            waits.spare(pid, SIGUSR2, |_| false);
+            go_on(PTRACE_CONT, SIGUSR2);
+            let mut status = 0;
+            assert_eq!(unsafe { waitpid(pid, &raw mut status, __WALL) }, pid);
+            assert!(WIFEXITED(status) && WEXITSTATUS(status) == 4, "{status:#x}, gone back: {has_gone_back}");
         }
     }
 

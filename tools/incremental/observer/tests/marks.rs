@@ -4,17 +4,18 @@
 
 mod common;
 
-use common::{Lists, Map, Scratch, Worker, asked, copy, files, settings, time};
+use common::{Lists, Map, Scratch, Worker, asked, copy_program, files, settings, time};
 use observer::{Ask, Got, Seen, Settings, Way, answer};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 /// For the toy worker: starts a helper that has only its second thread by the time of its first answer. Of such a process the
 /// kernel says that it has ended.
-const STARTS_ANOTHER_THREAD: &str = concat!("starts ", env!("CARGO_BIN_EXE_odd"), " answers");
+static STARTS_ANOTHER_THREAD: LazyLock<String> = LazyLock::new(|| format!("starts {} answers", *ODD));
 
 /// The toy worker.
 fn worker() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_toy-worker"))
+    PathBuf::from(common::program(env!("CARGO_BIN_EXE_toy-worker")))
 }
 
 /// A scratch directory with files to read, and marks in it.
@@ -32,7 +33,7 @@ fn ready_in(scratch: Scratch) -> (Scratch, Settings) {
     (scratch, settings)
 }
 
-const ODD: &str = env!("CARGO_BIN_EXE_odd");
+static ODD: LazyLock<&str> = LazyLock::new(|| common::program(env!("CARGO_BIN_EXE_odd")));
 
 fn start(settings: &Settings, root: &std::path::Path) -> Worker {
     Worker::start(&[worker().to_str().expect("its path")], root, settings)
@@ -199,7 +200,7 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     for order in ["begin one", "child c.txt", "end one", "wait"] {
         worker.ask(order);
     }
-    for order in ["begin two", STARTS_ANOTHER_THREAD, "ask c.txt", "end two"] {
+    for order in ["begin two", &STARTS_ANOTHER_THREAD, "ask c.txt", "end two"] {
         assert_eq!(worker.ask(order), "ok", "{order}");
     }
     for unit in ["one", "two"] {
@@ -226,7 +227,7 @@ fn a_process_that_writes_after_its_unit_by_its_second_thread_is_named() {
     for (by_a_child, name) in [(false, "writes-late"), (true, "writes-late-below")] {
         let (scratch, settings) = ready(name);
         // It has both ends of its input, so that has no end of its own.
-        scratch.write("starts.sh", &format!("mkfifo in; {ODD} writes <>in &\n"));
+        scratch.write("starts.sh", &format!("mkfifo in; {} writes <>in &\n", *ODD));
         let mut worker = start(&settings, &scratch.at);
         let writes = |worker: &mut Worker, file: &str| {
             match by_a_child {
@@ -235,7 +236,7 @@ fn a_process_that_writes_after_its_unit_by_its_second_thread_is_named() {
             }
             its_number(&scratch.at.join(file))
         };
-        let starts = if by_a_child { "runs /bin/sh starts.sh".to_owned() } else { format!("starts {ODD} writes") };
+        let starts = if by_a_child { "runs /bin/sh starts.sh".to_owned() } else { format!("starts {} writes", *ODD) };
         assert_eq!((worker.ask("begin one"), worker.ask(&starts)), ("ok".to_owned(), "ok".to_owned()));
         let pid = writes(&mut worker, "early.txt");
         assert_eq!(worker.ask("end one"), "ok");
@@ -254,7 +255,7 @@ fn who_ends_the_work_ends_each_orphan_of_it() {
     use std::os::unix::fs::OpenOptionsExt;
     let (scratch, settings) = ready("ends-orphans");
     // It has both ends of its input, so that has no end of its own.
-    let line = format!("mkfifo in; ({} answers <>in & echo $!); echo a.txt > in; read stop", env!("CARGO_BIN_EXE_odd"));
+    let line = format!("mkfifo in; ({} answers <>in & echo $!); echo a.txt > in; read stop", *ODD);
     let mut worker = Worker::start(&["/bin/sh", "-c", &line], &scratch.at, &settings);
     let orphan: i32 = worker.hear().parse().expect("its number");
     assert_eq!(worker.hear(), "a");
@@ -881,38 +882,77 @@ fn a_directory_that_got_the_number_of_another_one_was_not_moved() {
     worker.end();
 }
 
-/// On an overlay the first write into a directory from below gives it a new time of birth. It is the same one, and has its name.
+/// Whether this is the test `name` in a process with mounts of its own. Where it is not, it runs the test in one, and says why it could not
+/// where that is so.
+fn has_its_own_mounts(name: &str) -> bool {
+    const INSIDE: &str = "OBSERVER_TEST_HAS_ITS_OWN_MOUNTS";
+    if std::env::var_os(INSIDE).is_some() {
+        return true;
+    }
+    let mut alone = std::process::Command::new("unshare");
+    alone
+        .args(["-Urm", "--propagation", "unchanged"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(INSIDE, "yes");
+    let done = alone.output().expect("a process with mounts of its own");
+    let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    if let Some(why) = said.lines().find(|line| line.starts_with("UNKNOWN: ") || line.starts_with("unshare: ")) {
+        println!("UNKNOWN: no test with an overlay here: {why}");
+        return false;
+    }
+    assert!(done.status.success() && said.contains("1 passed"), "{said}");
+    false
+}
+
+/// An overlay at `on/all` in the scratch directory, on a file system in memory. The files `below` are in the layer below, and those
+/// `above` are made through the overlay, so only in the layer on top, each with the directories that it is in and its name as its
+/// bytes. What changes after it gets a time of a later tick. Nothing where the kernel refuses one.
+fn overlay(scratch: &Scratch, below: &[&str], above: &[&str]) -> Option<PathBuf> {
+    let on = scratch.at.join("on");
+    let mount = |kind: &std::ffi::CStr, at: &std::path::Path, options: &str| {
+        let text = |it: &str| std::ffi::CString::new(it).unwrap();
+        let (at, options) = (text(at.to_str().unwrap()), text(options));
+        let done = unsafe { libc::mount(c"none".as_ptr(), at.as_ptr(), kind.as_ptr(), 0, options.as_ptr().cast()) };
+        (done == 0).then_some(()).ok_or_else(|| println!("UNKNOWN: {kind:?}: {}", std::io::Error::last_os_error()))
+    };
+    let files = |at: &std::path::Path, all: &[&str]| {
+        for name in all {
+            std::fs::create_dir_all(at.join(name).parent().unwrap()).unwrap();
+            std::fs::write(at.join(name), name).unwrap();
+        }
+    };
+    std::fs::create_dir(&on).unwrap();
+    mount(c"tmpfs", &on, "").ok()?;
+    ["low", "up", "work", "all"].iter().for_each(|dir| std::fs::create_dir(on.join(dir)).unwrap());
+    files(&on.join("low"), below);
+    let layers = format!("lowerdir={0}/low,upperdir={0}/up,workdir={0}/work,userxattr", on.display());
+    mount(c"overlay", &on.join("all"), &layers).ok()?;
+    files(&on.join("all"), above);
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    Some(on.join("all"))
+}
+
+/// Takes away what [`overlay`] mounted.
+fn unmount(scratch: &Scratch) {
+    for at in ["on/all", "on"] {
+        let at = std::ffi::CString::new(scratch.at.join(at).to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::umount2(at.as_ptr(), libc::MNT_DETACH) }, 0, "{}", std::io::Error::last_os_error());
+    }
+}
+
+/// On an overlay the first write into a directory from below gives it a new time of birth. It is the same one, and has its name. And the
+/// directory above it gets a new time of a change and keeps that of the last write, as after a move.
 #[test]
 fn a_directory_of_an_overlay_that_gets_its_first_write_was_not_moved() {
-    const INSIDE: &str = "OBSERVER_TEST_HAS_ITS_OWN_MOUNTS";
-    if std::env::var_os(INSIDE).is_none() {
-        let name = "a_directory_of_an_overlay_that_gets_its_first_write_was_not_moved";
-        let mut alone = std::process::Command::new("unshare");
-        alone
-            .args(["-Urm", "--propagation", "unchanged"])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(INSIDE, "yes");
-        let done = alone.output().expect("a process with mounts of its own");
-        let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
-        if let Some(why) = said.lines().find(|line| line.starts_with("UNKNOWN: ") || line.starts_with("unshare: ")) {
-            println!("UNKNOWN: no test with an overlay here: {why}");
-            return;
-        }
-        assert!(done.status.success() && said.contains("1 passed"), "{said}");
+    if !has_its_own_mounts("a_directory_of_an_overlay_that_gets_its_first_write_was_not_moved") {
         return;
     }
     for way in [Way::Notify, Way::Trace] {
         let (scratch, mut settings) = ready("stands-overlay");
         settings.way = way;
-        let mount = "mkdir on; mount -t tmpfs none on; cd on; mkdir -p low/w up work all; echo b > low/w/b
-            mount -t overlay none -o lowerdir=low,upperdir=up,workdir=work,userxattr all";
-        let mounts = std::process::Command::new("sh").args(["-ec", mount]).current_dir(&scratch.at).output().unwrap();
-        if !mounts.status.success() {
-            println!("UNKNOWN: {}", String::from_utf8_lossy(&mounts.stderr).trim());
-            return;
-        }
-        let dir = scratch.at.join("on/all/w");
+        let Some(all) = overlay(&scratch, &["w/b"], &[]) else { return };
+        let dir = all.join("w");
         let born = || std::fs::metadata(&dir).unwrap().created().unwrap();
         let was = born();
         let mut worker = start(&settings, &dir);
@@ -922,8 +962,74 @@ fn a_directory_of_an_overlay_that_gets_its_first_write_was_not_moved() {
         assert_ne!(born(), was, "it is as old as before, so this shows nothing");
         assert_eq!(worker.watched.seen("one", &[], &[]).gaps, Vec::<String>::new(), "{way:?}");
         worker.end();
-        sh(&scratch.at, "umount on/all; umount on");
+        unmount(&scratch);
     }
+}
+
+/// What a stranger does on an overlay while the unit reads there is a gap: the first write into a directory from below, which the recorder
+/// cannot tell from other rights, and a move of a directory away and back.
+#[test]
+fn a_directory_of_an_overlay_that_a_stranger_moved_or_wrote_in_from_below_is_a_gap() {
+    use std::fs::{rename, write};
+    use std::os::unix::fs::MetadataExt;
+    if !has_its_own_mounts("a_directory_of_an_overlay_that_a_stranger_moved_or_wrote_in_from_below_is_a_gap") {
+        return;
+    }
+    type Does = fn(&std::path::Path);
+    let writes: Does = |all| write(all.join("v/y"), "y").unwrap();
+    let moves: Does =
+        |all| rename(all.join("m"), all.join("n")).and_then(|()| rename(all.join("n"), all.join("m"))).unwrap();
+    // What the stranger does, to which directory, and the gap. What is below the directory in which the worker is comes from the list
+    // of all units.
+    let cases = [
+        (
+            "writes from below",
+            writes,
+            ".",
+            "on/all: somebody else moved this directory or gave it other rights, or did so for a while, while the work used it",
+        ),
+        ("moves", moves, "m", "on/all/m/f: what belongs to no unit changed it while this one ran"),
+    ];
+    let mut ways = Vec::new();
+    for way in [Way::Notify, Way::Trace] {
+        let (scratch, mut settings) = ready(&format!("stands-overlay-stranger-{way:?}"));
+        settings.way = way;
+        // `m` is only in the layer on top.
+        let Some(all) = overlay(&scratch, &["w/b", "v/u"], &["m/f"]) else { return };
+        ways.push((scratch, settings, all));
+    }
+    // Both ways at once: most of the time each one waits for a program to start.
+    std::thread::scope(|scope| {
+        for (_, settings, all) in &ways {
+            scope.spawn(move || {
+                let mut worker = start(settings, all);
+                for (unit, (what, does, dir, gap)) in ["one", "two"].into_iter().zip(cases) {
+                    let times = || {
+                        let it = std::fs::metadata(all.join(dir)).unwrap();
+                        (it.ino(), (it.mtime(), it.mtime_nsec()), (it.ctime(), it.ctime_nsec()))
+                    };
+                    for order in [&format!("begin {unit}")[..], "read m/f", "read w/b"] {
+                        assert_eq!(worker.ask(order), "ok", "{order}");
+                    }
+                    let was = times();
+                    does(all);
+                    let (number, written, changed) = times();
+                    let way = settings.way;
+                    assert!(
+                        (number, written) == (was.0, was.1) && changed != was.2,
+                        "{way:?}, {what}: this shows nothing"
+                    );
+                    for order in ["read m/f", "read w/b", &format!("end {unit}")] {
+                        assert_eq!(worker.ask(order), "ok", "{order}");
+                    }
+                    let gaps = worker.watched.seen(unit, &[], &[]).gaps;
+                    assert!(gaps.contains(&format!("moved: {gap}")), "{way:?}, {what}: {gaps:?}");
+                }
+                worker.end();
+            });
+        }
+    });
+    ways.iter().for_each(|(scratch, ..)| unmount(scratch));
 }
 
 /// What a unit does itself to a directory that it made is no gap.
@@ -1097,7 +1203,7 @@ fn units_that_link_the_same_file_at_the_same_time_have_no_gap() {
     settings.accepted.push(observer::PLUG_IN.to_owned()); // the shell that starts them reads for all
     std::thread::sleep(std::time::Duration::from_millis(100));
     let units = ["one", "two", "three", "four"];
-    let line: String = units.iter().map(|unit| format!("{ODD} links-often {unit} a.txt 300 & ")).collect();
+    let line: String = units.iter().map(|unit| format!("{} links-often {unit} a.txt 300 & ", *ODD)).collect();
     let command = ["/bin/sh".into(), "-c".into(), std::ffi::OsString::from(format!("{line} wait"))];
     let mark = settings.mark.clone().unwrap().into_os_string();
     let env = [("PATH".to_owned(), "/usr/bin:/bin".into()), (observer::MARK.to_owned(), mark)];
@@ -1499,7 +1605,7 @@ fn what_a_helper_read_for_one_unit_counts_for_the_next() {
         "helper-before",
     );
     asks_a_helper(
-        &[STARTS_ANOTHER_THREAD, "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],
+        &[&STARTS_ANOTHER_THREAD, "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],
         "helper-by-its-second-thread",
     );
     asks_a_helper(
@@ -1709,7 +1815,7 @@ fn started(is_accepted: bool, orders: &[&str], unit: &str, files: &[&str]) -> (V
     let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (scratch, mut settings) = ready(&format!("of-the-start-{number}"));
     settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
-    copy("/bin/true", &scratch.at.join("prog"));
+    copy_program("/bin/true", &scratch.at.join("prog"));
     std::os::unix::fs::symlink("a.txt", scratch.at.join("link")).unwrap();
     std::fs::hard_link(scratch.at.join("a.txt"), scratch.at.join("other")).unwrap();
     scratch.write("tool/x", "x\n");
@@ -1906,9 +2012,9 @@ fn used_by(orders: &[&str], programs: &[&str]) -> Vec<String> {
         scratch.write(name, what);
     }
     std::fs::set_permissions(at("script"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    copy("/bin/true", &at("tool/prog"));
-    copy("/bin/cat", &at("tool/cat"));
-    copy("/bin/sh", &at("mine"));
+    copy_program("/bin/true", &at("tool/prog"));
+    copy_program("/bin/cat", &at("tool/cat"));
+    copy_program("/bin/sh", &at("mine"));
     std::os::unix::fs::symlink("/bin/cat", at("link")).unwrap();
     let pipe = std::ffi::CString::new(at("pipe").into_os_string().into_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);

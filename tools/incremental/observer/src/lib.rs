@@ -26,6 +26,7 @@ mod name;
 mod net;
 pub mod nobody;
 mod notify;
+mod opens;
 mod order;
 mod own;
 mod races;
@@ -39,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
+pub use child::starts_with_pipes_as_now;
 pub use span::Mark;
 use world::World;
 

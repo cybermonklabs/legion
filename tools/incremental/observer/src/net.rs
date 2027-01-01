@@ -297,7 +297,7 @@ struct Rows<F> {
 
 impl Rows<File> {
     fn open(at: &Path, piece: usize) -> Result<Self, i32> {
-        open(at.as_os_str().as_encoded_bytes()).map(|file| Rows::of(file, piece))
+        open(at.as_os_str().as_encoded_bytes()).map(|open| Rows::of(open.file, piece))
     }
 }
 
