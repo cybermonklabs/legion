@@ -68,7 +68,9 @@ const changeQuestion = "Count the changes in Dispatch that `request` asks the as
 	"its words say them: each new or changed record is one change, and so is each field of an issue that it changes, such " +
 	"as its assignee, its state or its priority. The words that a comment, a message or a new issue is to hold are no " +
 	"change of their own, and neither is a question that the assistant answers; the reason given for a change of an issue " +
-	"is a comment, a change of its own. %sWhich write makes change number %d? " +
+	"is a comment, a change of its own. A change that `request` asks an agent session or a person to make is theirs to " +
+	"make, not the assistant's: only the message that asks them for it is a change for the assistant. %sWhich write makes " +
+	"change number %d? " +
 	"When a write chosen for an earlier change makes this one too, such as one change of an issue that sets its assignee " +
 	"and its state, choose that write."
 
