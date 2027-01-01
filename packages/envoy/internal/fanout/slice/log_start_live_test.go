@@ -4,6 +4,7 @@ package slice
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -136,8 +138,47 @@ func TestEachOwnerLogsWhereItBeginsAndWhenItHasReadToTheEnd(t *testing.T) {
 	}
 }
 
+type brokenLists struct {
+	rigLists
+	broken *atomic.Bool
+}
+
+func (l brokenLists) DecodeList(subject string, header map[string][]string, body []byte) (route.ListEntry, error) {
+	if l.broken.Load() {
+		return route.ListEntry{}, errors.New("the entry has no form")
+	}
+	return l.rigLists.DecodeList(subject, header, body)
+}
+
+func TestASliceThatWaitsAtAnUnreadableListSaysSo(t *testing.T) {
+	rig := newRig(t)
+	rig.begun()
+	session := rig.name(0)
+	rig.list(session)
+	var broken atomic.Bool
+	run := rig.runner(rig.take("first"), func(_ *Config, d *Dependencies) { d.Lists = brokenLists{broken: &broken} })
+	run.begin()
+	rig.passed(rig.mail(session, "before the entry"))
+	broken.Store(true)
+	list := rig.list(session)
+	after := rig.mail(session, "behind the entry")
+	run.looksOn()
+	stopped := testwait.Until(t, "the slice to stand for some looks", func() (native.FanoutPlace, bool) {
+		place := rig.place()
+		return place, place.Stopped != nil || run.Counts().Looks > 200
+	})
+	if stopped.Stopped == nil || stopped.Stopped.Cause != native.FanoutStopLossLook || stopped.LogSeq != list-1 {
+		t.Fatalf("the slice waits at the entry %d that it cannot read, and its place is at %d and says %+v, want %s", list, stopped.LogSeq, stopped.Stopped, native.FanoutStopLossLook)
+	}
+	broken.Store(false)
+	if place := rig.passed(after); place.Stopped != nil {
+		t.Errorf("the entry can be read again, and the place still says %+v", place.Stopped)
+	}
+}
+
 func TestANumberThatTheLeaderMissesForAWhileEndsNoReading(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	rig.carryNotices()
 	session := rig.name(0)
 	rig.list(session)

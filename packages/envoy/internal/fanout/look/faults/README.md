@@ -61,3 +61,21 @@ Each must fail in the case named below; the release source contains no fault swi
 `one-miss-believed.patch` takes one "no such message" for the truth, and `miss-not-read-again.patch` does not read again where the leader's state disagrees.
 `other-answer-taken.patch` takes each answer for its own.
 `TestASingleReadBelievesNoWrongAnswer` must fail for each.
+
+`finer-digits-compared.patch` compares stored times to the last nanosecond.
+`TestNumber/same-stored-time-with-finer-digits` must fail with a false sign.
+
+`lost-place-tells-nobody.patch` takes a missing place for one that was just written.
+`TestUnchecked/a-missing-place` must fail.
+
+`age-of-71-hours.patch` asks for a gap only from 71 hours on.
+`TestUnchecked/another-places-age` must fail.
+
+`later-gap-spares.patch` lets a gap spare its session that begins later than the one asked for.
+`TestSpares/a-later-since` must fail.
+
+`old-gap-spares.patch` lets a gap of any age spare its session.
+`TestSpares` must fail.
+
+`gap-by-since-spares.patch` lets a gap spare its session that was stored before the write that asks.
+`TestSpares/from-before-the-write` must fail.

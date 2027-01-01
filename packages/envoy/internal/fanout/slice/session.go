@@ -24,7 +24,6 @@ var ErrRowContradicts = errors.New("slice: a row holds state that this claim did
 type session struct {
 	name     string
 	row      native.FanoutRow
-	source   string
 	revision uint64
 	rowCopy  uint64
 	waiting  []due
@@ -38,7 +37,7 @@ type session struct {
 	tell      bool
 	seen      []seenCopy
 	late      []lateCopy
-	heldBack  bool
+	proof     *proof
 
 	judged, judging bool
 	wanted          bool
@@ -51,22 +50,27 @@ type session struct {
 	behind *behind
 	again  string
 	starts []*starting
+	stood  *asking
 }
 
 type missingList struct{ at, last uint64 }
 
 type openCopy struct {
-	copy     route.Copy
-	m        route.Message
-	earlier  []string
-	last     bool
-	own      bool
-	rowLost  bool
-	from     uint64
-	unjudged bool
-	work     *logWork
-	flight   *copyWork
-	owed     *owing
+	copy       route.Copy
+	m          route.Message
+	last       bool
+	own        bool
+	byID       bool
+	missing    bool
+	impossible bool
+	stood      bool
+	answered   func()
+	refuse     func()
+	refused    bool
+	unjudged   bool
+	work       *logWork
+	flight     *copyWork
+	owed       *owing
 }
 
 type due struct {
@@ -84,9 +88,7 @@ func bySession(m route.Message, copies []route.Copy) map[string][]*openCopy {
 	for _, c := range copies {
 		o := &openCopy{copy: c, m: m, last: true}
 		if before := of[c.Session]; len(before) > 0 {
-			previous := before[len(before)-1]
-			previous.last = false
-			o.earlier = append(slices.Clone(previous.earlier), previous.copy.MessageID)
+			before[len(before)-1].last = false
 		}
 		of[c.Session] = append(of[c.Session], o)
 	}
@@ -140,24 +142,10 @@ func (s *session) holdsUpTo(seq uint64) bool {
 
 func (s *session) take(r copywrite.Result) (raised bool) {
 	if r.Answer.Seq <= s.row.Copy {
-		if raised = raiseSource(&s.row, r); raised {
-			s.source = r.Header.MessageID
-		}
-		return raised
+		return raiseSource(&s.row, r)
 	}
-	before := s.row.LogSeq
-	applyCopy(&s.row, r)
-	if r.Gap.LastLostLogSeq > before || r.Header.LogSeq != 0 && r.Header.LogSeq == s.row.LogSeq {
-		s.source = r.Header.MessageID
-	}
+	state.ApplyEntry(&s.row, entryOf(r))
 	return false
-}
-
-func (s *session) reachedBy(below copywrite.Result) {
-	s.take(below)
-	if sameStay(&s.row, below) && s.row.LogSeq == max(below.Header.LogSeq, below.Gap.LastLostLogSeq) {
-		s.source = below.Header.MessageID
-	}
 }
 
 func (s *session) takeRow(stored native.FanoutRow) {
@@ -167,34 +155,29 @@ func (s *session) takeRow(stored native.FanoutRow) {
 	s.row.FromChange, s.row.FromListLogSeq = own.FromChange, own.FromListLogSeq
 	s.row.SubagentBeforeList, s.row.ReadyOwed = own.SubagentBeforeList, own.ReadyOwed
 	s.row.RemovalSeq = max(own.RemovalSeq, stored.RemovalSeq)
-	s.source, s.tell = "", true
-	if !stored.Gap {
-		s.source = stored.MessageID
-	}
-}
-
-func (s *session) has(o *openCopy) bool {
-	if o.rowLost {
-		return s.row.MessageID == o.copy.MessageID
-	}
-	return covered(&s.row, s.source, o.copy, o.m, o.earlier)
+	s.tell = true
 }
 
 func (c *core) maySend(s *session) bool {
-	return !s.heldBack && !s.settling && (s.behind == nil || s.behind.stored) && len(c.short) == 0 && !c.signed
+	return !s.settling && (s.behind == nil || s.behind.stored) && len(c.short) == 0 && !c.signed
 }
 
 func (c *core) send(s *session) {
+	c.tellStood(s)
 	for s.sent == nil && len(s.open) > 0 && c.maySend(s) {
 		o := s.open[0]
-		if o.unjudged || s.starting() != nil && !o.own || !c.ready(s) {
+		if o.unjudged || s.starting() != nil && !o.own && !o.stood || !c.ready(s) {
 			return
 		}
-		if s.has(o) {
+		switch c.settleCopy(s, o) {
+		case contradicted, unproved:
+			return
+		case given:
 			s.open = s.open[1:]
 			s.gapFirst = s.gapFirst && !o.own
 			c.r.count.covered.Add(1)
 			c.served(s, s.row.Copy, due{work: o.work, owed: o.owed})
+			c.gapAnswered(s, o)
 			continue
 		}
 		s.sent, o.flight = o, c.front.beginCopy()
@@ -207,36 +190,46 @@ func (c *core) send(s *session) {
 			c.r.queue.put(func() { c.copied(s, o, r) })
 		})
 	}
+	c.forgetProof(s)
 }
 
 func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 	s.sent = nil
-	if r.Answer.Outcome == copywrite.HeldBack {
-		s.heldBack = true
-		c.r.count.heldBack.Add(1)
-		slog.ErrorContext(c.ctx, "fanout: a message has no copy although a later number of its session stands, so the session and its slice's place wait",
-			"slice", c.cfg.Slice, "session", s.name, "log_seq", o.m.Seq, "entry", r.Answer.Seq)
-		return
-	}
 	if r.Answer.Outcome != copywrite.Stored {
 		c.takeSeen(s)
 		c.writeRow(s)
+	}
+	if r.Answer.Outcome == copywrite.HeldBack {
+		c.r.count.heldBack.Add(1)
+		c.front.cannotLand(o.flight)
+		o.refused, s.settling = true, true
+		c.settle(s)
+		return
 	}
 	switch r.Answer.Outcome {
 	case copywrite.Stored:
 		if r.Header.LogID != c.logID && r.Header.MessageID == o.copy.MessageID && r.Header.LogSeq == o.m.Seq {
 			r.Header.LogID, r.Header.LogTime = c.logID, o.m.StoredAt
 		}
+		if s.proof != nil {
+			s.proof.take(r, c.bound(r.Header.LogID))
+		}
 		r = c.sourceUnderPresent(r)
 		if len(s.open) > 0 && s.open[0] == o {
 			s.open = s.open[1:]
 		}
-		if r.Header.MessageID == o.copy.MessageID {
-			c.r.count.copies.Add(1)
-		} else {
+		switch {
+		case r.Header.MessageID != o.copy.MessageID:
 			c.r.count.covered.Add(1)
+		case o.impossible:
+			c.r.count.copyImpossible.Add(1)
+		case o.missing:
+			c.r.count.copyMissing.Add(1)
+		default:
+			c.r.count.copies.Add(1)
 		}
 		c.front.stored(o.flight, r.Answer.Seq, r.Header.LogID, r.Header.LogSeq, r.Header.LogTime)
+		o.flight.names = highestNamed(r)
 		c.noneCanLand(s)
 		raised := s.take(r)
 		c.takeSeen(s)
@@ -249,6 +242,7 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 		} else {
 			c.served(s, r.Answer.Seq, d)
 		}
+		c.gapAnswered(s, o)
 		c.send(s)
 		c.storeChanged()
 		return
@@ -280,6 +274,15 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 	c.fallBehind(s, reason)
 }
 
+func (c *core) gapAnswered(s *session, o *openCopy) {
+	if o.stood {
+		c.stoodAnswered(s, o)
+	}
+	if o.answered != nil {
+		o.answered()
+	}
+}
+
 func (c *core) noneCanLand(s *session) {
 	for _, w := range s.unsettled {
 		c.front.cannotLand(w)
@@ -288,9 +291,9 @@ func (c *core) noneCanLand(s *session) {
 }
 
 func (c *core) settle(s *session) {
-	known := s.row.Copy
-	c.work(func(ctx context.Context) func() {
-		newest, err := c.newestCopy(ctx, s.name, known)
+	known, to := s.row.Copy, c.reachOf(s)
+	c.workFor(lookTimeout, func(ctx context.Context) func() {
+		newest, err := c.newestCopy(ctx, s.name, known, to)
 		if err != nil {
 			slog.WarnContext(ctx, "fanout: a session's newest copy is not readable", "slice", c.cfg.Slice, "session", s.name, "error", err)
 			return func() { c.later(func() { c.settle(s) }) }
@@ -299,6 +302,8 @@ func (c *core) settle(s *session) {
 			s.settling = false
 			if newest.Answer.Seq > s.row.Copy {
 				c.landed(s, newest)
+			} else {
+				c.prove(s, newest)
 			}
 			s.tell = !c.d.Writer.Known(s.name, s.row.Copy, s.row.StoredAt)
 			c.send(s)
@@ -309,19 +314,14 @@ func (c *core) settle(s *session) {
 type storedEntry struct {
 	copywrite.Result
 	below *copywrite.Result
-	gaps  []copywrite.Result
 	named []readMessage
+	found walk
+	to    *reach
 }
 
-func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result) (storedEntry, error) {
-	entry := storedEntry{Result: c.sourceUnderPresent(r), named: namedBy(r, raw.Data, c.logID)}
-	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) { return c.entries.at(ctx, seq) })
-	entry.gaps = gaps
-	if err == nil && floor != nil && floor.Header.Kind == native.SessionLiveGap {
-		var below []copywrite.Result
-		below, err = c.gapsBelow(ctx, *floor)
-		entry.gaps = append(entry.gaps, below...)
-	}
+func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result, found walk) (storedEntry, error) {
+	entry := storedEntry{Result: c.sourceUnderPresent(r), named: namedBy(r, raw.Data, c.logID), found: found}
+	floor, _, err := c.entries.floor(ctx, raw, found.entries)
 	if err != nil || floor == nil || floor.Answer.Seq == r.Answer.Seq {
 		return entry, err
 	}
@@ -330,34 +330,10 @@ func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywri
 	return entry, nil
 }
 
-func (c *core) gapsBelow(ctx context.Context, gap copywrite.Result) ([]copywrite.Result, error) {
-	var gaps []copywrite.Result
-	stay := native.FanoutRow{LogID: gap.Header.LogID, Change: gap.Header.Change}
-	for r := gap; r.Before != 0 && r.Before < r.Answer.Seq; {
-		raw, err := c.entries.at(ctx, r.Before)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			return gaps, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if r, err = resultOf(raw); err != nil {
-			return gaps, nil
-		}
-		switch own := sameStay(&stay, r); {
-		case own && r.Header.Kind == native.SessionLiveGap:
-			gaps = append(gaps, r)
-		case own && r.Header.Kind != native.SessionMailCopyKindProjectRemoved, r.Header.LogID == stay.LogID && r.Header.Change < stay.Change:
-			return gaps, nil
-		}
-	}
-	return gaps, nil
-}
-
-func (c *core) newestCopy(ctx context.Context, name string, known uint64) (storedEntry, error) {
-	raw, err := c.entries.mail.Newest(ctx, name)
+func (c *core) newestCopy(ctx context.Context, name string, known uint64, to reach) (storedEntry, error) {
+	raw, err := c.entries.newest(ctx, name)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return storedEntry{}, nil
+		return storedEntry{to: &to}, nil
 	}
 	if err != nil {
 		return storedEntry{}, err
@@ -366,7 +342,12 @@ func (c *core) newestCopy(ctx context.Context, name string, known uint64) (store
 	if err != nil {
 		return storedEntry{}, err
 	}
-	entry, err := c.withSource(ctx, raw, r)
+	found, err := c.down(ctx, raw, to)
+	if err != nil {
+		return storedEntry{}, err
+	}
+	entry, err := c.withSource(ctx, raw, r, found)
+	entry.to = &to
 	if err == nil && r.Answer.Seq > max(known, c.compared) {
 		err = c.compareNamed(ctx, entry.named)
 	}
@@ -503,6 +484,7 @@ func (c *core) rowStands(w *rowWrite, stands standingRow) {
 			if stands.row.Copy > w.s.row.Copy {
 				c.noneCanLand(w.s)
 				w.s.takeRow(*stands.row)
+				c.proveAgain(w.s)
 			}
 			w.row = cloneRow(w.s.row)
 		case standingOther:

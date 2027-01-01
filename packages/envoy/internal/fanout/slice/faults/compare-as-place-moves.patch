@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -467,11 +467,8 @@
+@@ -529,11 +529,8 @@
  		return nil, err
  	}
  	named := s.named()
@@ -14,4 +14,4 @@ diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/inter
 +	return nil, nil
  }
  
- func signOfPlace(at look.Place, log look.Bounds, m *route.Message) *native.FanoutSign {
+ func signOfPlace(p native.FanoutPlace, log look.Bounds, m *route.Message) *native.FanoutSign {

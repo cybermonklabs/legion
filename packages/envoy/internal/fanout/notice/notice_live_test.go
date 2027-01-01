@@ -173,7 +173,7 @@ func (r *liveRig) wantWake(t *testing.T, lane, session string, at time.Time) {
 	}
 }
 
-func TestLiveAbsentSessionsAreWokenOnTheirProjectsLaneAlone(t *testing.T) {
+func TestLiveAbsentSessionsAreWokenOnTheirProjectsLanesAlone(t *testing.T) {
 	r := startLive(t, "notifications.>")
 	ctx := testnats.Context(t)
 	if _, err := presence.Write(ctx, r.conn, "ses_live", native.Presence{SessionID: "ses_live", ClientInstanceID: "4f1c2b7e-8a7f-4b63-9f0b-0d2f5c1f7a10"}); err != nil {
@@ -210,6 +210,7 @@ func TestLiveAbsentSessionsAreWokenOnTheirProjectsLaneAlone(t *testing.T) {
 		return n.waitsWith(5) && len(r.slice.read(&r.slice.done)) > 0 &&
 			r.slice.hasFailed("send wake of ses_private") && r.slice.hasFailed("look at no.session.id")
 	})
+	r.wantWake(t, bus.LegionWakeTopic, "ses_absent", clock.Now())
 	r.wantWake(t, publicLane, "ses_absent", clock.Now())
 	if done := r.slice.read(&r.slice.done); !slices.Equal(done, []string{"ses_absent"}) {
 		t.Fatalf("done %q, want ses_absent alone while the wake of ses_private is refused", done)
@@ -234,8 +235,10 @@ func TestLiveAbsentSessionsAreWokenOnTheirProjectsLaneAlone(t *testing.T) {
 	if stored := r.stored(t, privateLane); len(stored) != 1 || !strings.Contains(stored[0].Payload, `"ses_private"`) {
 		t.Fatalf("%+v on the private lane, want the one wake of ses_private", stored)
 	}
-	if stored := r.stored(t, publicLane); len(stored) != 1 {
-		t.Fatalf("%d messages on the public lane, want the one of ses_absent", len(stored))
+	for _, lane := range []string{bus.LegionWakeTopic, publicLane} {
+		if stored := r.stored(t, lane); len(stored) != 1 {
+			t.Fatalf("%d messages on %s, want the one of ses_absent", len(stored), lane)
+		}
 	}
 }
 
