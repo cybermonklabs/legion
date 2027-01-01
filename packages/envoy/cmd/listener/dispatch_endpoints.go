@@ -59,7 +59,7 @@ var dispatchEndpointOutcomes = map[string][]string{
 		listenerwire.DispatchOutcomeHandedOff, listenerwire.DispatchOutcomeUnknown, listenerwire.DispatchOutcomeRefused,
 		listenerwire.DispatchOutcomeOutsideProjects, listenerwire.DispatchOutcomeSession,
 		listenerwire.DispatchOutcomeRegistration, listenerwire.DispatchOutcomeOwner, listenerwire.DispatchOutcomeNotFound,
-		listenerwire.DispatchOutcomeStillRegistered,
+		listenerwire.DispatchOutcomeStoppedRegistration, listenerwire.DispatchOutcomeStillRegistered,
 	},
 	native.DispatchEndpointSessionsSuccessors: {listenerwire.DispatchOutcomeSuccessors},
 	native.DispatchEndpointSessionsRoles:      {listenerwire.DispatchOutcomeRoles},

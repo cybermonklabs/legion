@@ -1121,7 +1121,7 @@ func TestAReadOnlyResolveActsOnNothing(t *testing.T) {
 			if status != row.status || (status == http.StatusOK && routed["state"] != row.state) || (routed["handoff"] == true) != (row.sessionID == agent) {
 				t.Fatalf("control: the route answers %d %v for %s", status, routed, row.sessionID)
 			}
-			want := map[string]any{"session_id": row.sessionID, "state": row.state, "title": "", "capabilities": []string{}, "last_seen": 0, "handoff": false}
+			want := map[string]any{"session_id": row.sessionID, "state": row.state, "title": "", "capabilities": []string{}, "last_seen": 0, "handoff": false, "from_record": false}
 			for field := range want {
 				if value := routed[field]; value != nil && field != "state" {
 					want[field] = value

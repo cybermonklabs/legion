@@ -34,7 +34,6 @@ go_library(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/session",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",

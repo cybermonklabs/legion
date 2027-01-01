@@ -1354,9 +1354,12 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions and ends follows through `envoybus.DispatchSessions`, where `envoy.Client` reads the listener's routes.
   No Dispatch process builds one yet.
-  `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its list `meant` holds each difference, none of which a caller acts on.
+  `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its list `meant` holds each call whose answers differ.
+  Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
+  No caller acts on one of these differences.
   It asks the endpoint, which probes the session, about each single session that its presence does not call live: a listener writes the presence record, so with no listener there every session at work would read as unresponsive, and Dispatch takes the claims of a session that is unresponsive for long.
-  Its two lists, `Sessions` and `SessionsByID`, take the presence records as they are and probe nobody.
+  Its two lists, `Sessions` and `SessionsByID`, take the presence records as they are and do not probe these sessions.
+  The endpoint that `Sessions` asks for the roles probes each session that has no registration.
   An outage reads as an outage that passes (`ErrUnreachable`), so a delivery tries again, and a refusal of the request does not.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.

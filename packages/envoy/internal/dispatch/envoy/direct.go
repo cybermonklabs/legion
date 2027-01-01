@@ -14,7 +14,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
@@ -172,8 +171,8 @@ func (d *Direct) running(ctx context.Context, sessionID string) (Session, native
 // presentSession is the session that held records, and not present where its newest record is past
 // the gone horizon. One that does not decode counts by its age, with no description.
 func presentSession(held presence.SessionPresence, now time.Time) (found Session, record native.Presence, present bool) {
-	state := held.StateAt(now)
-	if state == session.Gone {
+	state := string(held.StateAt(now))
+	if state == StateGone {
 		return Session{}, native.Presence{}, false
 	}
 	newest := slices.MaxFunc(held.Entries, func(a, b presence.PresenceEntry) int { return a.StoredAt.Compare(b.StoredAt) })
@@ -183,7 +182,7 @@ func presentSession(held presence.SessionPresence, now time.Time) (found Session
 	found = Session{
 		SessionID: held.SessionID, Title: record.Title, Dir: record.Dir,
 		MachineID: record.MachineID, Host: cmp.Or(record.Host, record.MachineID), MachineLabel: record.MachineLabel,
-		Capabilities: record.Capabilities, LastSeen: newest.StoredAt.UnixMilli(), State: string(state),
+		Capabilities: record.Capabilities, LastSeen: newest.StoredAt.UnixMilli(), State: state,
 	}
 	if place := record.TmuxPlace; place != nil {
 		found.TmuxPlace = &listenerwire.TmuxPlace{
