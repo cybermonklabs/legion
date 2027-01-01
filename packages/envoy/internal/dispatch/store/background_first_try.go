@@ -165,18 +165,17 @@ func (s *Store) settleMeaningGraphFirstTries(ctx context.Context) error {
 }
 
 func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
-	err = s.Pool.InBackground(ctx, BackgroundStep{
-		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
-		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			if project == "" {
-				return nil
-			}
-			return LockOwner(ctx, tx, ProjectOwner(project))
-		},
-		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
-			recorded, err = recordMeaningGraphFirstTryInTx(ctx, tx, project, partition, graph)
+	err = s.meaningVectorStep(ctx, func(tx pgx.Tx) (err error) {
+		if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
 			return err
-		},
+		}
+		if project != "" {
+			if err := LockOwner(ctx, tx, ProjectOwner(project)); err != nil {
+				return err
+			}
+		}
+		recorded, err = recordMeaningGraphFirstTryInTx(ctx, tx, project, partition, graph)
+		return err
 	})
 	switch {
 	case errors.Is(err, ErrStepWaited):
