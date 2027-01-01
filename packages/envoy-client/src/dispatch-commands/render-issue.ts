@@ -30,7 +30,7 @@ import type { ReferenceDirectionV2, ReferenceSummaryV2 } from "@legion/contracts
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import { commandLine } from "../dispatch-command";
-import type { DispatchClient, LinksInto } from "../dispatch-http";
+import type { DispatchClient } from "../dispatch-http";
 import { dispatchIssueRef } from "../dispatch-owner";
 import { humanEditHead } from "../human-edit";
 import { nodeChangeHead } from "../node-change";
@@ -44,7 +44,6 @@ import {
   graphReferences,
   graphSectionLines,
   inboundWords,
-  linksInto,
 } from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
@@ -307,7 +306,7 @@ interface ListedReferences {
   readonly referencedBy: ReferenceRows;
 }
 
-export type IssueReferencesRead = { readonly incoming: GraphReferences | LinksInto | string } & (
+export type IssueReferencesRead = { readonly incoming: GraphReferences | string } & (
   | { readonly refusal: string }
   | { readonly members: readonly string[] }
   | { readonly listed: ListedReferences; readonly kindsIn: readonly GraphEdgeKind[] }
@@ -317,15 +316,15 @@ export function edgesSetOnPurposeIn(
   client: DispatchClient,
   issueRef: string,
   cut: ReadCut | undefined
-): Promise<LinksInto | string> {
-  return linksInto(client, issueRef, SET_ON_PURPOSE_EDGES_IN, cut);
+): Promise<GraphReferences | string> {
+  return graphReferences(client, { to: issueRef, kind: SET_ON_PURPOSE_EDGES_IN }, cut);
 }
 
 export async function readIssueReferences(
   client: DispatchClient,
   issueKey: string,
   references: ReferenceSummaryV2 | IssueReferencesAnswer | string,
-  setOnPurposeIn: LinksInto | string,
+  setOnPurposeIn: GraphReferences | string,
   cut: ReadCut | undefined
 ): Promise<IssueReferencesRead> {
   if (typeof references === "string") return { refusal: references, incoming: setOnPurposeIn };

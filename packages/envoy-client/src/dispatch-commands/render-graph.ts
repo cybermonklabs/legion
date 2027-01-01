@@ -16,7 +16,6 @@ import {
   answeredByOlderBuild,
   type DispatchClient,
   type GraphReferencesQuery,
-  type LinksInto,
   referencesTimedOut,
 } from "../dispatch-http";
 import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-owner";
@@ -100,15 +99,6 @@ export function graphReferences(
   return presentOrUnavailable(cut, LEFT_OUT.graph, () => client.getReferences(query));
 }
 
-export function linksInto(
-  client: DispatchClient,
-  to: string,
-  kind: readonly GraphEdgeKind[],
-  cut?: ReadCut
-): Promise<LinksInto | string> {
-  return presentOrUnavailable(cut, LEFT_OUT.graph, () => client.readLinksInto({ to, kind }));
-}
-
 export async function linksEndingInside(
   client: DispatchClient,
   issueRef: string,
@@ -116,12 +106,8 @@ export async function linksEndingInside(
 ): Promise<readonly string[]> {
   if (cut !== undefined) return [];
   try {
-    const { edges } = await client.readLinksInto({
-      to: issueRef,
-      kind: ["prevented_by", "part_of"],
-      within: true,
-    });
-    return edges.flatMap((link) =>
+    const links = await client.readLinksWithin(issueRef);
+    return links.flatMap((link) =>
       link.at === undefined
         ? []
         : [`${edgeLine(link, "in")} · at ${link.at.kind} ${link.at.ref ?? link.at.id}`]

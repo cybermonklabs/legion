@@ -21460,8 +21460,7 @@ describe("executeDispatchTool", () => {
       ) {
         return response({
           node: { kind: "issue", id: "DSP-42", ref: "dispatch://DSP-42" },
-          total: 2,
-          items: [
+          edges: [
             {
               kind: "mentions",
               direction: "in",
@@ -22707,7 +22706,7 @@ describe("executeDispatchTool", () => {
         "answered 404 Not Found with a body that is not Dispatch's error JSON"
     );
     expect(result.text).toContain(
-      "Referenced by:\n- unavailable: HTTP_404: GET http://dispatch.test/api/v2/references?to="
+      "Referenced by:\n- unavailable: HTTP_404: GET http://dispatch.test/api/v1/references?to="
     );
   });
 

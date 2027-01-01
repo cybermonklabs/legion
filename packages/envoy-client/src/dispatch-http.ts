@@ -809,32 +809,17 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly since?: number;
 };
 
-export interface LinksIntoQuery {
-  readonly to: string;
-  readonly kind: readonly GraphEdgeKind[];
-  readonly within?: true;
-}
-
 export type PlacedLink = GraphEdge & { readonly at?: GraphNode };
 
 interface LinkHolder {
   readonly links: readonly Omit<PlacedLink, "direction">[] | null;
 }
 
-export interface LinksInto {
-  readonly node: GraphNode;
-  readonly edges: PlacedLink[];
-}
-
 interface LinksPage {
-  readonly node?: GraphNode;
-  readonly to?: GraphNode;
   readonly items: readonly (PlacedLink | LinkHolder)[] | null;
   readonly total?: number | null;
   readonly next?: string | null;
 }
-
-const LINKS_PATH = ["api", "v2", "references"] as const;
 
 function linksOf(item: PlacedLink | LinkHolder): readonly PlacedLink[] {
   if (!("links" in item)) return [item];
@@ -3388,18 +3373,20 @@ export class DispatchClient {
     );
   }
 
-  async readLinksInto(query: LinksIntoQuery): Promise<LinksInto> {
-    const { to, kind, within } = query;
-    const asked = { to, kind: kind.join(","), ...(within === undefined ? {} : { within }) };
-    const edges: PlacedLink[] = [];
-    let node: GraphNode | undefined;
+  async readLinksWithin(issueRef: string): Promise<PlacedLink[]> {
+    const asked = { to: issueRef, kind: "prevented_by,part_of", within: true, limit: LIST_PAGE };
+    const links: PlacedLink[] = [];
     let held = false;
-    let page: object | undefined = { ...asked, limit: LIST_PAGE };
+    let page: object | undefined = asked;
     for (let items = 0; page !== undefined; ) {
-      const answer: LinksPage = await this.#json("GET", LINKS_PATH, undefined, page);
+      const answer: LinksPage = await this.#json(
+        "GET",
+        ["api", "v2", "references"],
+        undefined,
+        page
+      );
       const read = answer.items ?? [];
-      node ??= answer.node ?? answer.to;
-      edges.push(...read.flatMap(linksOf));
+      links.push(...read.flatMap(linksOf));
       items += read.length;
       if (answer.next !== undefined) {
         held = true;
@@ -3409,14 +3396,12 @@ export class DispatchClient {
             : Object.fromEntries(new URL(answer.next, this.#baseUrl).searchParams);
       } else {
         const rest = read.length > 0 && items < (answer.total ?? 0);
-        page = rest ? { ...asked, limit: LIST_PAGE, offset: items } : undefined;
+        page = rest ? { ...asked, offset: items } : undefined;
       }
     }
-    if (node === undefined) throw new Error("Dispatch answered a list of links with no node");
-    if (held) {
-      edges.sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at));
-    }
-    return { node, edges };
+    return held
+      ? links.sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+      : links;
   }
 
   async getReferences(query: GraphReferencesQuery): Promise<GraphReferences> {
