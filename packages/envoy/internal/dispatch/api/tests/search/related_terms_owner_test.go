@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -164,7 +166,7 @@ func TestTheTermsStepWeighsAsTheOwnerUnderEachRouteThatPicks(t *testing.T) {
 				if !ok {
 					t.Fatalf("the route table holds no %s", name)
 				}
-				picked, err := termsOwnerOnRequests(store.WithOwnerRules(ctx, name, route.OwnerRules), rig, requests, viewer, home)
+				picked, err := termsOwnerOnRequests(requestkit.RouteOwnerRulesForTest(route)(ctx), rig, requests, viewer, home)
 				if err != nil {
 					t.Errorf("%s: %s as %s for %s: %v", when, name, store.RequestRole, login, err)
 					continue
@@ -205,7 +207,7 @@ func TestTheTermsStepWeighsAsTheOwnerUnderEachRouteThatPicks(t *testing.T) {
 	}
 
 	for _, name := range termsOwnerRoutes {
-		routeCtx := store.WithOwnerRules(ctx, name, routes[name].OwnerRules)
+		routeCtx := requestkit.RouteOwnerRulesForTest(routes[name])(ctx)
 		outside, err := termsOwnerOnRequests(routeCtx, rig, requests, readers[termsOwnerOutsider], priv)
 		if err != nil || outside.Items != 0 || slices.ContainsFunc(outside.Terms, func(term searchkit.RelatedTermForTest) bool { return term.DF != 1 }) {
 			t.Errorf("%s: erin, who does not read PRIV, gets %s, %v for PRIV, want no count: no items, and each word at 1, where the pick puts a word that nothing counted", name, relatedTermsExact(outside), err)
@@ -217,9 +219,10 @@ func TestTheTermsStepWeighsAsTheOwnerUnderEachRouteThatPicks(t *testing.T) {
 	}
 
 	var heard atomic.Int64
-	without := slices.DeleteFunc(slices.Clone(routes["POST /api/v1/issues"].OwnerRules), func(rule store.OwnerRule) bool { return rule == store.OwnerWeighsRelatedTerms })
-	refusedCtx := testserver.ExpectUndeclaredRules(store.WithOwnerRules(ctx, "POST /api/v1/issues", without), &heard)
-	if _, err := termsOwnerOnRequests(refusedCtx, rig, requests, readers[termsOwnerOutsider], home); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	without := routes["POST /api/v1/issues"]
+	without.OwnerRules = slices.DeleteFunc(slices.Clone(without.OwnerRules), func(rule store.OwnerRule) bool { return rule == store.OwnerWeighsRelatedTerms })
+	refusedCtx := testserver.ExpectUndeclaredRules(requestkit.RouteOwnerRulesForTest(without)(ctx), &heard)
+	if _, err := termsOwnerOnRequests(refusedCtx, rig, requests, readers[termsOwnerOutsider], home); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || !strings.Contains(err.Error(), string(store.OwnerWeighsRelatedTerms)) {
 		t.Errorf("a pick under the rules of POST /api/v1/issues without %q answered %v, want %v", store.OwnerWeighsRelatedTerms, err, store.ErrOwnerRuleNotDeclared)
 	}
 	if heard.Load() == 0 {
