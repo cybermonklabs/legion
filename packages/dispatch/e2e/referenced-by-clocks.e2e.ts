@@ -1,6 +1,6 @@
-/** What the click on Referenced by waits for on the page's own clock, as today's header and the
- *  new page's Details draw the list, for a reader who may read every source and one who may not,
- *  at 1440 px and at 390 px. With the answer to the first page held, 200 ms bring the list's
+/** What the click on Referenced by waits for on the page's own clock, as the foot of today's
+ *  page and of the new page draw the list, for a reader who may read every source and one who may
+ *  not, at 1440 px and at 390 px. With the answer to the first page held, 200 ms bring the list's
  *  region and send the read. The answer goes as soon as both are there, and from that moment 200 ms
  *  bring the rows, so a wait that the page starts at the click counts against the rows as well.
  *
@@ -17,7 +17,7 @@ import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { viewportAt } from "./issue-page";
 import { CLOCK_LEAD_MS, pauseClock } from "./page-clock";
 import {
-  LIST_PANELS,
+  LIST_PANEL,
   type ListSurface,
   listControl,
   PAGE_ROUTE,
@@ -86,7 +86,7 @@ async function holdTheLimits(
     await page.clock.install();
     await keepTagsOfAnswersRead(page);
     const control = await listControl(page, seeded, surface);
-    const panel = page.locator(LIST_PANELS[surface]);
+    const panel = page.locator(LIST_PANEL);
     const answer = await holdRequests(page, "GET", new RegExp(`${PAGE_ROUTE}\\?`, "u"));
     await pauseClock(page, CLOCK_LEAD_MS);
 
@@ -135,7 +135,7 @@ async function holdTheLimits(
 }
 
 // SLOW(>=2s): fifty links seeded, then two readers each load the issue and click.
-test("today's header answers the click on Referenced by, sends its read and draws its rows within 200 ms each of the page's clock @phone", async ({
+test("the foot of today's page answers the click on Referenced by, sends its read and draws its rows within 200 ms each of the page's clock @phone", async ({
   browser,
 }, testInfo) => {
   const seeded = await seedReferencedBy();
@@ -143,7 +143,7 @@ test("today's header answers the click on Referenced by, sends its read and draw
 });
 
 // SLOW(>=2s): fifty links seeded, then two readers each load the issue and click.
-test("the new page's References answers the click on Referenced by, sends its read and draws its rows within 200 ms each of the page's clock @phone", async ({
+test("the foot of the new page answers the click on Referenced by, sends its read and draws its rows within 200 ms each of the page's clock @phone", async ({
   browser,
 }, testInfo) => {
   const seeded = await seedReferencedBy();
