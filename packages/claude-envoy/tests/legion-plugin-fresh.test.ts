@@ -248,6 +248,8 @@ test("the two thermonuclear reviewers of every role hold their rubric", async ()
       for (const file of await readdir(built)) {
         const text = await readFile(join(built, file), "utf8")
         expect(text, `${row}/${file}`).not.toMatch(/^skills:.*thermonuclear/m)
+        if (!names.includes(file.slice(0, -3)))
+          expect(text, `${row}/${file}`).not.toContain("This is `skill://")
       }
       for (const name of names) {
         const source = await readFile(join(skills, name, "SKILL.md"), "utf8")
