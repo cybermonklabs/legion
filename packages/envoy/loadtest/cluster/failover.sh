@@ -86,8 +86,10 @@ failover_run() {
   file=$SCRATCH_SQL_DIR/instance-$inst.json
   [ "$(jq -r .availabilityType "$file")" = REGIONAL ] ||
     die "failover: the tool answers that $inst is $(jq -r .availabilityType "$file"), so it has no standby to fail over to; give --make-regional to make it regional first"
+  scratch_log_flags "$inst"
   scratch_clone "$inst" "$part" "$delete_after"
   SCRATCH_DELETE=$SCRATCH_SQL_NAME FAILOVER_EARLIER=$SCRATCH_SQL_NAME
+  scratch_log_flags "$SCRATCH_SQL_NAME"
   FAILOVER_EARLIER_ADDRESS=$(jq -er .address "$SCRATCH_SQL_DIR/instance-$SCRATCH_SQL_NAME.json") && valid ip "$FAILOVER_EARLIER_ADDRESS" ||
     die "failover: the tool names no address of the clone $SCRATCH_SQL_NAME"
   scratch_up "$inst"

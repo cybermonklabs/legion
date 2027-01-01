@@ -354,7 +354,8 @@
 #       psql takes it in its environment. There it runs, in order, each step stopping it: the target
 #       guard on database postgres with -restore-create, which admits it only while the server holds
 #       no database dispatch, so an instance that holds one is refused before anything is written,
-#       naming it; create database dispatch; the guard on dispatch; loadgen restore; and create
+#       naming it; the settings that keep statements and rows out of the instance's log, where one that
+#       differs stops the restore, naming it; create database dispatch; the guard on dispatch; loadgen restore; and create
 #       extension pg_stat_statements; then it reads the recorded source and the database's size.
 #       With --dump-key-secret and --dump-manifest-sha256 the prefix is a sealed dump's,
 #       sealed/<snapshot>/, whose objects are encrypted with a customer-supplied key. The Job then
@@ -1002,7 +1003,8 @@
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
 #                  [--m1-life D] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
-#       timed in prepare.json: the tool's create from PART with the SHAPE flags (instance.json, its
+#       timed in prepare.json: the tool's create from PART with the SHAPE flags and those that close
+#       the instance's log to statements and rows, read again on dispatch beside its settings (instance.json, its
 #       name and login Secret from the tool's instance line); up --database cloudsql on them,
 #       --db-instance its name and --db-empty (no default for --prod-address or the prefix; prepare
 #       takes none of up's database flags itself); the restore of the dump into it (restore's steps,
@@ -5316,6 +5318,8 @@ restore_cloudsql_script() {
   # shellcheck disable=SC2016
   printf '%s\n' 'set -e' "$RESTORE_PSQL" \
     'echo "restore step: the target guard on database postgres"' "$(copy_script "" postgres "-check-target -restore-create" "")" \
+    'echo "restore step: the log settings on database postgres"' "open=\$(pq -d postgres -c \"$SCRATCH_LOG_SQL\")" \
+    "[ -z \"\$open\" ] || { echo \"the instance does not run with the log settings it must have, since $SCRATCH_LOG_WHY: \$open\"; exit 1; }" \
     'echo "restore step: create database dispatch"' "pq -d postgres -c 'create database dispatch'" 'rm -f "$f"' \
     'echo "restore step: the target guard on database dispatch"' "$(copy_script "" dispatch -check-target "")" \
     'echo "restore step: loadgen restore"' "$1" \

@@ -446,6 +446,7 @@ shape_run() {
   name=$SCRATCH_SQL_NAME SCRATCH_DELETE=$SCRATCH_SQL_NAME
   ((${#SHAPE_ARGS[@]} == 0)) || scratch_sql_run set "$name" "${SHAPE_ARGS[@]}"
   scratch_track_io "$name"
+  scratch_log_flags "$name"
   scratch_up "$name"
   ((${#PREWARM_LIST[@]} == 0)) || shape_prewarm_unlisted
   mv -- "$SCRATCH_SQL_RECORD" "$RUN_DIR/verbs.json" || die "shape: moving $SCRATCH_SQL_RECORD into $RUN_DIR failed"
