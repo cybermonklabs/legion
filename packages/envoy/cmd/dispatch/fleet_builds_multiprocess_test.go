@@ -256,9 +256,11 @@ func writeDashboardBuild(t *testing.T, name string) dashboardBuild {
 	return build
 }
 
-func startOnBuild(t *testing.T, database string, build dashboardBuild) *dispatchProcess {
+func startOnBuild(t *testing.T, database, natsURL string, build dashboardBuild) *dispatchProcess {
 	t.Helper()
-	process := startDispatchProcessWith(t, database, dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{"DISPATCH_WEB_DIST": build.dir}})
+	process := startDispatchProcessWith(t, database, dispatchOptions{
+		NATSURL: natsURL, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: map[string]string{"DISPATCH_WEB_DIST": build.dir},
+	})
 	process.waitHealthy(t)
 	return process
 }
@@ -286,8 +288,9 @@ func TestDashboardServesEveryFileOfEitherBuildFromBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	database := (&dispatchPair{database: storetest.Open(t)}).databaseURL(t)
+	_, natsURL := multiprocessNATS(t)
 	builds := []dashboardBuild{writeDashboardBuild(t, "a"), writeDashboardBuild(t, "b")}
-	processes := []*dispatchProcess{startOnBuild(t, database, builds[0]), startOnBuild(t, database, builds[1])}
+	processes := []*dispatchProcess{startOnBuild(t, database, natsURL, builds[0]), startOnBuild(t, database, natsURL, builds[1])}
 
 	for i, process := range processes {
 		for j, build := range builds {
@@ -304,9 +307,10 @@ func TestDashboardServesABurstOfTheOtherBuildsFiles(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	database := (&dispatchPair{database: storetest.Open(t)}).databaseURL(t)
+	_, natsURL := multiprocessNATS(t)
 	a := writeDashboardBuild(t, "a")
-	startOnBuild(t, database, a)
-	b := startOnBuild(t, database, writeDashboardBuild(t, "b"))
+	startOnBuild(t, database, natsURL, a)
+	b := startOnBuild(t, database, natsURL, writeDashboardBuild(t, "b"))
 	paths := slices.Sorted(maps.Keys(a.assets))
 
 	const burst = 200
@@ -341,6 +345,7 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 	ctx := context.Background()
 	pair := &dispatchPair{database: storetest.Open(t)}
 	database := pair.databaseURL(t)
+	_, natsURL := multiprocessNATS(t)
 	build := writeDashboardBuild(t, "a")
 	env := map[string]string{"DATABASE_URL": database, "DISPATCH_WEB_DIST": build.dir}
 	if first := releaseResult(t, env, 0, "", "migrate"); !logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", strconv.Itoa(len(build.assets))).in(first) {
@@ -371,7 +376,7 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 	if startedAfter := lastStarted(); !startedAfter.After(startedBefore) {
 		t.Errorf("the build's last start is %s after the second migrate, want later than %s", startedAfter, startedBefore)
 	}
-	process := startOnBuild(t, database, build)
+	process := startOnBuild(t, database, natsURL, build)
 	for path, content := range build.assets {
 		if err := getAsset(http.DefaultClient, process, path, content); err != nil {
 			t.Error(err)
@@ -398,9 +403,10 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 	pair := &dispatchPair{database: storetest.Open(t)}
 	database := pair.databaseURL(t)
 	const entryA, entryB = "/assets/index-a.js", "/assets/index-b.js"
+	_, natsURL := multiprocessNATS(t)
 	buildB := writeDashboardBuild(t, "b")
-	a := startOnBuild(t, database, writeDashboardBuild(t, "a"))
-	b := startOnBuild(t, database, buildB)
+	a := startOnBuild(t, database, natsURL, writeDashboardBuild(t, "a"))
+	b := startOnBuild(t, database, natsURL, buildB)
 
 	for _, process := range []struct {
 		name    string

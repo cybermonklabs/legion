@@ -218,7 +218,7 @@ note "every stack's server serves $dispatch_url"
 pass
 
 start_stack() {
-  local dir=$1 server=$2 db=$3 id=${4:-} port nats_address nats_url stack_envoy_port=$envoy_port
+  local dir=$1 server=$2 db=$3 id=${4:-} port nats_url stack_envoy_port=$envoy_port
   local stack_github_port=$github_port stack_proxy_port=$proxy_port github_url proxy_url
   local listener_url='' listener_address
   local -a fixed=("$envoy_port" "$github_port" "$proxy_port") settings
@@ -230,12 +230,7 @@ start_stack() {
     [ -n "$port" ] || continue
     port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
   done
-  start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$dir/nats-store"
-  await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
-    grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$dir/logs/nats.log"
-  nats_address=$(report_address "$dir/logs/nats.log" 'Listening for client connections on ') ||
-    fail "natsd logged no client address; see $dir/logs/nats.log"
-  nats_url=nats://$nats_address
+  start_event_bus "$work/bin/natsd" "$dir/nats-store"
   FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
   if [ -z "$stack_envoy_port" ]; then
     await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \

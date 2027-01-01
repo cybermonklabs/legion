@@ -72,9 +72,11 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if err := hold.QueryRow(ctx, job.lock).Scan(&blocker); err != nil {
 				t.Fatalf("hold the later unit: %v", err)
 			}
+			_, natsURL := multiprocessNATS(t)
 			start := func(name string) *dispatchProcess {
 				return startDispatchProcessWith(t, releaseDSN(t, dsn, "application_name", name), dispatchOptions{
-					Env: env, SigningKey: multiprocessSigningKey, WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"],
+					NATSURL: natsURL, SkipProvision: true, Env: env, SigningKey: multiprocessSigningKey,
+					WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"],
 				})
 			}
 			processes := map[string]*dispatchProcess{"repair-a": start("repair-a"), "repair-b": start("repair-b")}
