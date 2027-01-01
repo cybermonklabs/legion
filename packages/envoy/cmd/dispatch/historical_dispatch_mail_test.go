@@ -894,16 +894,29 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		args := []string{"deliver-historical-mail", "--stream-id", authorization.StreamID,
 			"--sequence", strconv.FormatUint(authorization.Sequence, 10), "--operator", authorization.Operator,
 			"--authorization-kind", authorization.AuthorizationKind, "--authorization-ref", authorization.AuthorizationRef,
-			"--destination-session", historicalTestSuccessor}
+			"--destination-session", historicalTestSuccessor, "--receipt-wait", "0s"}
 		var out, stderr bytes.Buffer
-		require.Zero(t, runSubcommand(ctx, args, env, &out, &stderr), stderr.String())
-		require.Contains(t, out.String(), "delivered at broker sequence")
+		require.Equal(t, 4, runSubcommand(ctx, args, env, &out, &stderr), stderr.String())
 		var sequence uint64
 		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select delivered_sequence from historical_dispatch_mail`).Scan(&sequence))
+		released := "copy " + authorization.StreamID + "/" + strconv.FormatUint(authorization.Sequence, 10) +
+			" at broker sequence " + strconv.FormatUint(sequence, 10)
+		require.Equal(t, "published "+released+"; session "+historicalTestSuccessor+" has not taken it\n", out.String())
 		rig.requireDelivery(t, ctx, store.HistoricalDispatchMailDeliveryResult{Sequence: sequence}, historicalTestSuccessor)
+		stored, err := rig.client.StoredCopyAt(ctx, sequence)
+		require.NoError(t, err)
+		header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+		require.NoError(t, err)
+		permit, ok := bus.HistoricalMailReleasePermit(stored.Subject, historicalTestSuccessor, header)
+		require.True(t, ok)
+		taken, err := rig.gate.RecordHistoricalDispatchMailTaken(ctx, bus.ControllerArchitectReturnRequest{
+			SessionID: historicalTestSuccessor, StreamID: authorization.StreamID, Sequence: sequence, MessageID: permit,
+		})
+		require.NoError(t, err)
+		require.True(t, taken)
 		out.Reset()
 		require.Zero(t, runSubcommand(ctx, args, env, &out, &stderr), stderr.String())
-		require.Contains(t, out.String(), "already delivered at broker sequence")
+		require.Equal(t, "already delivered "+released+" to session "+historicalTestSuccessor+"\n", out.String())
 		info, err := rig.stream.Info(ctx)
 		require.NoError(t, err)
 		require.Equal(t, sequence, info.State.LastSeq)
