@@ -305,6 +305,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Each read that is answered sends all those removals, so the debts add up only until then.
   A topic that the unsubscribe did not name can still be followed at that read, and the answer says both in `warnings`.
   Where the agent leaves such a topic while the host already acts on the list, the list does not count as read, and the next heartbeat reads it again.
+  The host asks for each topic of the list again before it follows it, so a topic that a person took off or a subagent left in that time stays away, also where the listener has already confirmed the removal.
+  A topic that a subagent left and whose removal is still owed does not become a follow of its parent.
   Where a second live process of the session follows the topic, its removal at that read takes it off the row until the second process registers again.
   A running host takes such a topic out too, at a heartbeat.
   Claude Code takes out each topic that the saved list does not hold, and none where it cannot read that list, so a topic that only another process of the session was asked for stays (`packages/claude-envoy/ARCHITECTURE.md`).

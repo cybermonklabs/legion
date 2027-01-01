@@ -78,10 +78,15 @@ claude-envoy is the same design for Claude Code.
   The watch ends once the listener has dropped the left session, which nobody keeps alive, and the next claim wins; once the listener names another process for that hold; once the agent calls `envoy_role_set`; or once the host returns to the left session, which hands the role back again.
   While another process keeps the left session alive and the hold names this process or none, each heartbeat claims and looks again without an end, and the time of the hold (`last_seen`) tells nothing, since it changes for the same process too.
   A claim that the listener refuses for such a session hands the role back itself and asks once more.
-  A role goes on over a move only into a fork of the session and from there back: a new session registers no topic of it, also where the role was only recorded and its claim had no answer yet.
+  Registration and delivery state belong to the open session, which may change during any `await`.
+  In a reconcile pass or a branch that spends a person's delivery attempt, read `sessionOpen` again after each `await` (`src/registration-state.ts`).
+
+- A role goes on over a move only into a fork of the session and from there back: a new session registers no topic of it, also where the role was only recorded and its claim had no answer yet.
   `envoy_role_set` claims for the session that called it, so a call whose turn comes after a move to another session claims nothing.
   A grant that comes after a move to a session that does not continue the one that asked opens no topic of the role, and the next pass hands it back.
-  While the host has moved and the plugin has not taken the move in yet, nobody knows whether the new session continues the old one, so the grant goes along, and `endUnwantedRole` decides as the plugin takes the move in.
+  While the host has moved and the plugin has not taken the move in yet, nobody knows whether the new session continues the old one, so the grant goes along.
+  Where the switch handler takes the move in, `endUnwantedRole` decides before the new session registers.
+  Where a heartbeat takes it in first, `settleRole` decides, and only after the registration, so the listener can name the role's topics for the new session for a moment.
   A grant that comes after a move away and back answers a visit that has ended: the next pass hands it back, unless the session's records name the role.
   A role that the listener answers to hold for another session of the lineage, as after the return from a fork, is booked on that session, so a hand-back names the session that has the claim.
   The process keeps the number that the listener gave the last claim it granted for a role, and the hand-back of that claim names it, also at a stop (`src/hand-back-ledger.ts`).
@@ -92,8 +97,6 @@ claude-envoy is the same design for Claude Code.
   The stop hands back at once every role that the process still holds or owes, also one whose hand-back is on its way, and a role whose claim is on its way once that claim has ended, within the stop's own limit.
   A hold whose hand-back got no answer is not taken back without a call: the pass claims the role again, and that claim first repeats the hand-back.
   Each hand-back names the process that gave the role up, and the listener frees only that process's claim, so a session id that another process has resumed keeps its role and the refusal stands.
-  Registration and delivery state belong to the open session, which may change during any `await`.
-  In a reconcile pass or a branch that spends a person's delivery attempt, read `sessionOpen` again after each `await` (`src/registration-state.ts`).
 
 - Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.

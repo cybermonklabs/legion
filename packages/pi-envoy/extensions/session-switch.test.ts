@@ -91,22 +91,32 @@ test("each session registers its own topics alone, at its start and at each retu
 
 const scratch = temporaryDirectories("session-switch");
 
+const filesWithSubagent = (A: string) => {
+  const sessionFile = join(scratch(), `2026-09-23T00-00-00-000Z_${A}.jsonl`);
+  const childFile = join(sessionFile.slice(0, -".jsonl".length), "Scout.jsonl");
+  mkdirSync(join(childFile, ".."));
+  for (const file of [sessionFile, childFile]) writeFileSync(file, "");
+  return { sessionFile, childFile };
+};
+
+const startsSubagent = async (w: World, childFile: string) => {
+  const child = await w.processes.boot(w.host.process, {
+    sessionID: `${w.A}_child`,
+    sessionFile: childFile,
+    entries: [],
+  });
+  await w.does(child, "child-start", () => child.handle("session_start"));
+  return child;
+};
+
 describe("the topics of a running subagent", () => {
   const C = "notifications.team.switch-child";
   const U = "notifications.team.switch-own";
 
   const withSubagent = async (A: string, topic = C) => {
-    const sessionFile = join(scratch(), `2026-09-23T00-00-00-000Z_${A}.jsonl`);
-    const childFile = join(sessionFile.slice(0, -".jsonl".length), "Scout.jsonl");
-    mkdirSync(join(childFile, ".."));
-    for (const file of [sessionFile, childFile]) writeFileSync(file, "");
+    const { sessionFile, childFile } = filesWithSubagent(A);
     const w = await switchWorld(entry, A, { sessionFile });
-    const child = await w.processes.boot(w.host.process, {
-      sessionID: `${A}_child`,
-      sessionFile: childFile,
-      entries: [],
-    });
-    await w.does(child, "child-start", () => child.handle("session_start"));
+    const child = await startsSubagent(w, childFile);
     await w.does(w.host, "own", () => w.host.tool("envoy_subscribe", { topics: [U] }));
     await w.does(child, "follow", () => child.tool("envoy_subscribe", { topics: [topic] }));
     return { w, child };
@@ -263,9 +273,15 @@ describe("topics that only the listener's list names", () => {
   const D = "notifications.dispatch.issue.SWITCH-1";
   const reads = ({ op }: { readonly op: string }): boolean => op === "read";
 
-  const unreadListWorld = async (A: string, status: 404 | 500, isRowTaken = false) => {
+  const unreadListWorld = async (
+    A: string,
+    status: 404 | 500,
+    isRowTaken = false,
+    sessionFile?: string
+  ) => {
     const failing = { on: true };
     const w = await switchWorld(entry, A, {
+      ...(sessionFile === undefined ? {} : { sessionFile }),
       entries: [
         recordEntry(A, "follow-change", {
           operation: "replace",
@@ -607,6 +623,75 @@ describe("topics that only the listener's list names", () => {
       isFollowed: await w.follows(LISTED),
       row: w.listener.row(w.A)?.topics.filter((topic) => topic.startsWith("notifications.team.")),
     }).toEqual({ isFollowed: false, row: [U] });
+    await w.stop();
+  });
+
+  test.each(["a person takes off", "its subagent leaves"] as const)(
+    "a topic that %s while the read list takes another one off the row, and that the listener confirms at once, does not come back",
+    async (how) => {
+      const A = `ses_list_confirmed_${how.length}`;
+      const { sessionFile, childFile } = filesWithSubagent(A);
+      const { w, failing } = await unreadListWorld(A, 500, false, sessionFile);
+      const child = await startsSubagent(w, childFile);
+      const X = how === "a person takes off" ? `${D}0` : "notifications.team.switch-child";
+      if (how === "a person takes off") {
+        w.listener.seedRow(A, [`notifications.agent.${A}`, U, V, D, LISTED, X]);
+      } else await w.does(child, "follow", () => child.tool("envoy_subscribe", { topics: [X] }));
+      let isRefused = true;
+      w.listener.holdEvery(names("unsubscribe", V), "before-apply", ({ fail, release }) =>
+        isRefused ? fail(503) : release()
+      );
+      await unfollows(w, V);
+      isRefused = false;
+      failing.on = false;
+      const held = w.listener.holdNext(names("unsubscribe", V), "after-apply");
+      await w.lapse(DEFAULT_HEARTBEAT_MS);
+      await held.reached;
+      const isNamed = w.listener.row(A)?.topics.includes(X);
+      if (how === "a person takes off") await removes(w, X);
+      else await w.does(child, "leave", () => child.tool("envoy_unsubscribe", { topics: [X] }));
+      const isConfirmed = w.listener.row(A)?.topics.includes(X) === false;
+      held.release();
+      await w.beat();
+      await w.beat();
+      expect({
+        isNamed,
+        isConfirmed,
+        isFollowed: [await w.follows(X), await w.follows(LISTED)],
+        isRegistered: w.listener.row(A)?.topics.includes(X),
+      }).toEqual({
+        isNamed: true,
+        isConfirmed: true,
+        isFollowed: [false, true],
+        isRegistered: false,
+      });
+      await w.stop(child);
+      await w.stop();
+    }
+  );
+
+  test("a topic of a subagent that ended, whose unsubscribe got no answer, does not become its parent's at the next read", async () => {
+    const A = "ses_list_child_ended";
+    const X = "notifications.team.switch-child";
+    const { sessionFile, childFile } = filesWithSubagent(A);
+    const { w, failing } = await unreadListWorld(A, 500, false, sessionFile);
+    const child = await startsSubagent(w, childFile);
+    await w.does(child, "follow", () => child.tool("envoy_subscribe", { topics: [X] }));
+    let isOut = true;
+    w.listener.holdEvery(names("unsubscribe", X), "before-apply", ({ drop, release }) =>
+      isOut ? drop() : release()
+    );
+    await w.stop(child);
+    isOut = false;
+    const isNamed = w.listener.row(A)?.topics.includes(X);
+    failing.on = false;
+    await w.beat();
+    await w.beat();
+    expect({
+      isNamed,
+      isFollowed: [await w.follows(X), await w.follows(LISTED)],
+      isRegistered: w.listener.row(A)?.topics.includes(X),
+    }).toEqual({ isNamed: true, isFollowed: [false, true], isRegistered: false });
     await w.stop();
   });
 

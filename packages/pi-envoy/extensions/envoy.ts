@@ -10228,7 +10228,7 @@ function installReconcile(
     context: SessionContext,
     native: NativeMail | undefined
   ): Promise<boolean> => {
-    const began = topicTurns.newest();
+    let judged = topicTurns.newest();
     const registry = await handle.readInterest(vars.sessionID);
     const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
@@ -10244,12 +10244,15 @@ function installReconcile(
     const state = await savedNow();
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
+    const isLeft = (topic: string): boolean =>
+      topicTurns.isLeftSince(topic, judged) ||
+      (!own.has(topic) && parentTopicHeld(topic, pendingSubagentRemovals));
     const agentSubject = legacyAgentSubject(vars.sessionID);
     const fate = (topic: string): "lane" | "role" | "gone" | "follow" => {
       if (topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)) return "lane";
       if (own.has(topic)) return "follow";
       if (roleTopics.names(topic)) return "role";
-      if (topicTurns.isLeftSince(topic, began)) return "gone";
+      if (isLeft(topic)) return "gone";
       if (state?.rowTaken) return isInboxOrRoleTopic(topic) ? "lane" : "gone";
       const isRetired =
         controllerRetires &&
@@ -10285,6 +10288,7 @@ function installReconcile(
       };
       topicTurns.expectLateCall(id, topics);
       topicTurns.removeUnawaited(topics);
+      judged = topicTurns.newest();
       await inTopicTurns(
         [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)],
         async () => {
@@ -10315,7 +10319,8 @@ function installReconcile(
     const followedAt = vars.relay?.restored.position?.follows;
     for (const [topic, decided] of fates) {
       if (decided !== "follow" || released.includes(topic)) continue;
-      if ((own.has(topic) || notRememberedAsOwn.has(topic)) && !stillOwn.has(topic)) continue;
+      const isGone = own.has(topic) || notRememberedAsOwn.has(topic) || isLeft(topic);
+      if (isGone && !stillOwn.has(topic)) continue;
       if (childTopicHeld(topic) && !parentTopicHeld(topic, stillOwn) && !parentTopicHeld(topic))
         continue;
       if (!followed.has(topic)) followOnly(topic, followedAt?.[topic] ?? 0);
@@ -10364,7 +10369,8 @@ function installReconcile(
     }
     roleRowCheck = vars.sessionID;
     const isLeftMeanwhile = registered.some(
-      (topic) => notRememberedAsOwn.has(topic) && !topics.includes(topic) && !isFollowed(topic)
+      (topic) =>
+        topicTurns.isLeftSince(topic, judged) && !topics.includes(topic) && !isFollowed(topic)
     );
     return registry.known && !isLeftMeanwhile;
   };
