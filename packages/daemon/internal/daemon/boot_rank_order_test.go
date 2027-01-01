@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -53,11 +54,11 @@ func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 			return
 		}
 		var body any
-		switch key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v1/issues/"); {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = listing
+		switch key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/"); {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), listing)
 		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/events"):
-			body = []json.RawMessage{}
+			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 			http.Error(rw, "not served", http.StatusNotFound)

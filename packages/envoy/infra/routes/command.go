@@ -40,6 +40,9 @@ const usageText = `usage: envoy-infra routes record --namespace <ns> --statefuls
     line in the server's form the server did not write, or when a pod changed during the check; and
     it refuses, exit 2, a record whose namespace, StatefulSet or pod name is not a DNS label, whose
     pod uid is not a UUID, or whose CA entry is not a 64-hex SHA-256, naming the field.
+  Both refuse, exit 2 and before they read a pod, a hub whose StatefulSet has the volume hub-file, as
+    a clustered hub with accountLayout has: each stage restarts its servers, so a record taken at env
+    cannot be compared. Reach a clean check before the first accountLayout.
 `
 
 const timeout = 5 * time.Minute
@@ -131,6 +134,10 @@ func record(ctx context.Context, target Target, out string, stdout, stderr io.Wr
 		stderrf(stderr, "envoy-infra routes record: not recorded: which cluster it reads is not known: %v\n", err)
 		return 2
 	}
+	if err := refuseRestartedByStages(ctx, src, target); err != nil {
+		stderrf(stderr, "envoy-infra routes record: not recorded: %v\n", err)
+		return 2
+	}
 	rec, err := Take(ctx, src, target.Namespace, target.StatefulSet, time.Now())
 	if err != nil {
 		stderrf(stderr, "envoy-infra routes record: not recorded: %v\n", err)
@@ -182,6 +189,10 @@ func check(ctx context.Context, target Target, recordPath string, stdout, stderr
 	}
 	if err := sameCluster(rec.Cluster, cluster); err != nil {
 		stderrf(stderr, "envoy-infra routes check: %s %v\n", recordPath, err)
+		return 2
+	}
+	if err := refuseRestartedByStages(ctx, src, target); err != nil {
+		stderrf(stderr, "envoy-infra routes check: %v\n", err)
 		return 2
 	}
 	report := Check(ctx, src, rec)

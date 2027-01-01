@@ -132,7 +132,7 @@ function dashboardShows(count: number) {
 
 function rowShows(count: number) {
   const row = screen.getByTestId("issue-presets");
-  expect(row.querySelector('[data-preset-count="spec"]')?.textContent).toBe(String(count));
+  expect(row.querySelector('[data-signal-count="spec"]')?.textContent).toBe(String(count));
 }
 
 function treeAnswer(client: DispatchQueryClient, round: number) {

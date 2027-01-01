@@ -1,9 +1,8 @@
-import { type ReactNode, useContext, useId, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useContext, useId, useRef, useState } from "react";
 
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, dsPageGhostControl, MoreIcon } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
-import { walkMenuItems } from "../../components/MoreMenu";
 import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
@@ -15,8 +14,19 @@ import { ReviewsDialog } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
+import { roveFocus } from "../shell/roving";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
 import { HeadActsContext } from "./head-acts";
+
+const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
+
+function walkMenuItems(event: KeyboardEvent<HTMLElement>): void {
+  const { currentTarget: menu, key, target } = event;
+  if (key !== "ArrowDown" && key !== "ArrowUp") return;
+  if (!(target instanceof HTMLElement) || !menu.contains(target)) return;
+  event.preventDefault();
+  roveFocus([...menu.querySelectorAll<HTMLElement>(ITEMS)], target, key === "ArrowDown" ? 1 : -1);
+}
 
 function answerControlNear(
   from: HTMLElement | null,
@@ -141,7 +151,7 @@ export function AskMoreMenu({
       >
         <MoreIcon />
       </button>
-      {/* biome-ignore lint/plugin/native-control: the head's own More menu, walked by main's walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the head's own More menu, walked by its own walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
       <span
         aria-label={name}
         // biome-ignore lint/plugin/literal-style: pageMenu now only dresses the shared popover (#16649), so this plain menu hangs itself from the trigger and keeps main's page-menu layer (z-30), under main's dialogs at z-40 and z-50 as its sibling notes do

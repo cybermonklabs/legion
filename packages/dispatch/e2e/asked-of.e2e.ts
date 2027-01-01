@@ -22,6 +22,7 @@ import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { handTo } from "./hand-on";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
+import { viewPanel } from "./issue-views";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -52,7 +53,7 @@ async function handsOff(page: Page): Promise<void> {
 
 async function conversationCard(page: Page, issueKey: string, askId: string): Promise<Locator> {
   await page.goto(`/issues/${issueKey}/conversation`);
-  return page.locator("#issue-conversation-panel").getByTestId(`ask-${askId}`);
+  return viewPanel(page, "All").getByTestId(`ask-${askId}`);
 }
 
 // SLOW(>=2s): one hand-on read on nine surfaces at once - two Inboxes, two Agents pages, two

@@ -238,6 +238,13 @@ func profileCounts(path string) (countedJudgment, error) {
 	return counted, lines.Err()
 }
 
+func TestMain(m *testing.M) {
+	if os.Getenv(countedRowEnv) == "" {
+		testwait.SkipChildTests("TestCountedWorkOfOneJudgment")
+	}
+	os.Exit(testwait.Run(m))
+}
+
 // TestCountedWorkOfOneJudgment is the run of the counted build that the work table counts: it
 // builds the text of the row countedRowEnv names at the n countedSizeEnv names, judges it when
 // countedJudgeEnv is "1", and writes countedMark with what it answered. With no row named it

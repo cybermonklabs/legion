@@ -34,6 +34,8 @@
     "extensions/legion-native-background-omp.test.ts",
     "extensions/legion-stall-watchdog-omp.test.ts",
     "extensions/legion-stall-watchdog-*-omp.test.ts",
+    "extensions/legion-trial-prompt-omp.test.ts",
+    "extensions/legion-turn-outcome-omp.test.ts",
     "extensions/controller-start-omp.test.ts",
     "extensions/controller-recovery.test.ts",
     "extensions/controller-start-omp-dispatch.test.ts",

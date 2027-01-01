@@ -12,7 +12,7 @@ index 1486f899000519d361cf728baeddcffbbf38b3c1..6163c4a66488bc691c9710ba4b806e48
  export function yXmlFragmentToProseMirrorFragment(yXmlFragment: Y.XmlFragment, schema: Schema): Fragment;
  export function yXmlFragmentToProseMirrorRootNode(yXmlFragment: Y.XmlFragment, schema: Schema): Node;
 diff --git a/dist/src/plugins/sync-plugin.d.ts b/dist/src/plugins/sync-plugin.d.ts
-index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..c9635eb276f4c8e0b1fa3b4f57b6b100fdb9ed98 100644
+index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..40cb8b52960156dda0050883de5cb4491a8a5afb 100644
 --- a/dist/src/plugins/sync-plugin.d.ts
 +++ b/dist/src/plugins/sync-plugin.d.ts
 @@ -1,7 +1,7 @@
@@ -80,8 +80,17 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..c9635eb276f4c8e0b1fa3b4f57b6b100
      /**
       * View is ready to listen to changes. Register observers.
       * @param {any} prosemirrorView
+@@ -91,7 +130,7 @@ export function attributesToMarks(attrs: {
+ }, schema: import('prosemirror-model').Schema): PModel.Mark[];
+ export function updateYFragment(y: {
+     transact: Function;
+-}, yDomFragment: Y.XmlFragment, pNode: any, meta: BindingMetadata): void;
++}, yDomFragment: Y.XmlFragment, pNode: any, meta: BindingMetadata, $caret?: PModel.ResolvedPos | null): void;
+ export type BindingMetadata = {
+     mapping: ProsemirrorMapping;
+     /**
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273c8df454b 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6ceb9840d8c7b812def81fd3fe0aaf1aa2cf498e 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -187,7 +196,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
          );
        }
      };
-@@ -418,6 +471,75 @@ class ProsemirrorBinding {
+@@ -418,6 +471,73 @@ class ProsemirrorBinding {
        this.beforeTransactionSelection = null;
      };
      this._domSelectionInView = null;
@@ -220,9 +229,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
 +     * The Yjs transaction that began last since `_mappedDoc` was set, or null where none has.
 +     * Added by legion (patches/y-prosemirror@1.3.7.patch): `_mappedDoc` holds through a
 +     * transaction that changes nothing, since the fragment and the mapping are then as they were.
-+     * Yjs opens such a transaction after each change another reader makes to a text that holds a
-+     * mark, to clean up the text's formatting (`cleanupYTextAfterTransaction`), most often to find
-+     * nothing to clean up.
++     * Yjs opens such a transaction for an update that holds nothing new.
 +     *
 +     * @type {Y.Transaction | null}
 +     */
@@ -263,7 +270,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    }
  
    /**
-@@ -441,33 +563,71 @@ class ProsemirrorBinding {
+@@ -441,33 +561,71 @@ class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -351,7 +358,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    }
  
    /**
-@@ -484,6 +644,7 @@ class ProsemirrorBinding {
+@@ -484,6 +642,7 @@ class ProsemirrorBinding {
    }
  
    unrenderSnapshot () {
@@ -359,7 +366,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.mapping.clear();
      this.mux(() => {
        const fragmentContent = this.type.toArray().map((t) =>
-@@ -505,6 +666,7 @@ class ProsemirrorBinding {
+@@ -505,6 +664,7 @@ class ProsemirrorBinding {
    }
  
    _forceRerender () {
@@ -367,7 +374,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.mapping.clear();
      this.mux(() => {
        // If this is a forced rerender, this might neither happen as a pm change nor within a Yjs
-@@ -591,6 +753,7 @@ class ProsemirrorBinding {
+@@ -591,6 +751,7 @@ class ProsemirrorBinding {
        }
      }
      // clear mapping because we are going to rerender
@@ -375,7 +382,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.mapping.clear();
      this.mux(() => {
        historyDoc.transact((transaction) => {
-@@ -675,6 +838,8 @@ class ProsemirrorBinding {
+@@ -675,6 +836,8 @@ class ProsemirrorBinding {
        return
      }
      this.mux(() => {
@@ -384,7 +391,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
        /**
         * @param {any} _
         * @param {Y.AbstractType<any>} type
-@@ -712,19 +877,38 @@ class ProsemirrorBinding {
+@@ -712,19 +875,38 @@ class ProsemirrorBinding {
        ) {
          tr.scrollIntoView();
        }
@@ -409,7 +416,8 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
 -  _prosemirrorChanged (doc) {
 +  _prosemirrorChanged (doc, own = this.doc._transaction === null) {
      this.doc.transact(() => {
-       updateYFragment(this.doc, this.type, doc, this);
+-      updateYFragment(this.doc, this.type, doc, this);
++      updateYFragment(this.doc, this.type, doc, this, this.prosemirrorView.state.selection.$to);
 +      // Patched by legion (patches/y-prosemirror@1.3.7.patch): `updateYFragment` has made the
 +      // mapping hold `doc`'s blocks. A transaction that ends with this write keeps `doc` as
 +      // `_mappedDoc` until one that begins after it changes something; one that goes on after it
@@ -425,7 +433,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
        );
      }, ySyncPluginKey);
    }
-@@ -737,6 +921,7 @@ class ProsemirrorBinding {
+@@ -737,6 +919,7 @@ class ProsemirrorBinding {
      if (this.prosemirrorView != null) this.destroy();
      this.prosemirrorView = prosemirrorView;
      this.doc.on('beforeAllTransactions', this.beforeAllTransactions);
@@ -433,7 +441,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.doc.on('afterAllTransactions', this.afterAllTransactions);
      this.type.observeDeep(this._observeFunction);
    }
-@@ -744,8 +929,10 @@ class ProsemirrorBinding {
+@@ -744,8 +927,10 @@ class ProsemirrorBinding {
    destroy () {
      if (this.prosemirrorView == null) return
      this.prosemirrorView = null;
@@ -444,7 +452,192 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.doc.off('afterAllTransactions', this.afterAllTransactions);
    }
  }
-@@ -1418,12 +1605,24 @@ const setMeta = (view, key, value) => {
+@@ -1026,21 +1211,47 @@ const normalizePNodeContent = (pnode) => {
+ };
+ 
+ /**
++ * Whether a run of Yjs text and a ProseMirror text node have the same marks, by name and
++ * attributes. Added by legion (patches/y-prosemirror@1.3.7.patch): two keys can hold one mark, and
++ * two marks can have one name.
++ *
++ * @param {Object<string, any>} attributes
++ * @param {readonly any[]} marks
++ */
++const sameMarks = (attributes, marks) => {
++  const names = Object.keys(attributes);
++  /** @type {(name: string, mark: any) => boolean} */
++  const holds = (name, mark) =>
++    yattr2markname(name) === mark.type.name && equalAttrs(attributes[name], mark.attrs);
++  return names.every((name) => marks.some((mark) => holds(name, mark))) &&
++    marks.every((mark) => names.some((name) => holds(name, mark)));
++};
++
++/**
++ * Patched by legion (patches/y-prosemirror@1.3.7.patch): Yjs can part text that ProseMirror has in
++ * one node, so each run is looked for where the one before it ended.
++ *
+  * @param {Y.XmlText} ytext
+  * @param {Array<any>} ptexts
+  */
+ const equalYTextPText = (ytext, ptexts) => {
+-  const delta = ytext.toDelta();
+-  return delta.length === ptexts.length &&
+-    delta.every(/** @type {(d:any,i:number) => boolean} */ (d, i) =>
+-      d.insert === /** @type {any} */ (ptexts[i]).text &&
+-      object__namespace.keys(d.attributes || {}).length === ptexts[i].marks.length &&
+-      object__namespace.every(d.attributes, (attr, yattrname) => {
+-        const markname = yattr2markname(yattrname);
+-        const pmarks = ptexts[i].marks;
+-        return equalAttrs(attr, pmarks.find(/** @param {any} mark */ mark => mark.type.name === markname)?.attrs)
+-      })
+-    )
++  let index = 0;
++  let offset = 0;
++  for (const { attributes = {}, insert } of ytext.toDelta()) {
++    const node = ptexts[index];
++    if (
++      node === undefined || !node.text.startsWith(insert, offset) ||
++      !sameMarks(attributes, node.marks)
++    ) {
++      return false;
++    }
++    offset += insert.length;
++    if (offset === node.text.length) {
++      index++;
++      offset = 0;
++    }
++  }
++  return index === ptexts.length;
+ };
+ 
+ /**
+@@ -1139,29 +1350,70 @@ const ytextTrans = (ytext) => {
+   }
+ };
+ 
++/**
++ * Added by legion (patches/y-prosemirror@1.3.7.patch): beside an equal letter the caret says where.
++ *
++ * @param {string} str
++ * @param {string} wanted
++ * @param {number} caret
++ */
++const textChange = (str, wanted, caret) => {
++  const behind = caret === -1 ? null : wanted.slice(caret);
++  return behind === null || !str.endsWith(behind)
++    ? diff.simpleDiff(str, wanted)
++    : diff.simpleDiff(str.slice(0, str.length - behind.length), wanted.slice(0, caret));
++};
++
++/**
++ * Added by legion (patches/y-prosemirror@1.3.7.patch): where `$caret` is in `children`, or -1 and -1.
++ *
++ * @param {PModel.ResolvedPos | null} $caret
++ * @param {PModel.Node} node
++ * @param {NormalizedPNodeContent} children
++ * @return {{ index: number, offset: number }}
++ */
++const caretIn = ($caret, node, children) => {
++  let offset = $caret !== null && $caret.parent === node ? $caret.parentOffset : -1;
++  for (let index = 0; index < children.length && offset >= 0; index++) {
++    const child = children[index];
++    const size = [child].flat().reduce((sum, { nodeSize }) => sum + nodeSize, 0);
++    if (child instanceof Array && offset <= size) return { index, offset };
++    offset -= size;
++  }
++  return { index: -1, offset: -1 };
++};
++
+ /**
+  * @todo test this more
+  *
+  * @param {Y.Text} ytext
+  * @param {Array<any>} ptexts
+  * @param {BindingMetadata} meta
++ * @param {number} caret
+  */
+-const updateYText = (ytext, ptexts, meta) => {
++const updateYText = (ytext, ptexts, meta, caret) => {
+   meta.mapping.set(ytext, ptexts);
+   const { nAttrs, str } = ytextTrans(ytext);
+   const content = ptexts.map((p) => ({
+     insert: /** @type {any} */ (p).text,
+     attributes: Object.assign({}, nAttrs, marksToAttributes(p.marks, meta))
+   }));
+-  const { insert, remove, index } = diff.simpleDiff(
++  const { insert, remove, index } = textChange(
+     str,
+-    content.map((c) => c.insert).join('')
++    content.map((c) => c.insert).join(''),
++    caret
+   );
+   ytext.delete(index, remove);
+-  ytext.insert(index, insert);
+-  ytext.applyDelta(
+-    content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
+-  );
++  // Added by legion (patches/y-prosemirror@1.3.7.patch): what is typed goes in with its marks.
++  let end = 0;
++  const typed = content.find((c) => (end += c.insert.length) > index);
++  const isOneRun = end >= index + insert.length;
++  ytext.insert(index, insert, typed && isOneRun ? { ...typed.attributes } : undefined);
++  if (!equalYTextPText(ytext, ptexts)) {
++    ytext.applyDelta(
++      content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
++    );
++  }
+ };
+ 
+ const hashedMarkNameRegex = /(.*)(--[a-zA-Z0-9+/=]{8})$/;
+@@ -1215,8 +1467,9 @@ const marksToAttributes = (marks, meta) => {
+  * @param {Y.XmlFragment} yDomFragment
+  * @param {any} pNode
+  * @param {BindingMetadata} meta
++ * @param {PModel.ResolvedPos | null} [$caret] added by legion (patches/y-prosemirror@1.3.7.patch)
+  */
+-const updateYFragment = (y, yDomFragment, pNode, meta) => {
++const updateYFragment = (y, yDomFragment, pNode, meta, $caret = null) => {
+   if (
+     yDomFragment instanceof Y__namespace.XmlElement &&
+     yDomFragment.nodeName !== pNode.type.name
+@@ -1246,6 +1499,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   }
+   // update children
+   const pChildren = normalizePNodeContent(pNode);
++  const caret = caretIn($caret, pNode, pChildren);
+   const pChildCnt = pChildren.length;
+   const yChildren = yDomFragment.toArray();
+   const yChildCnt = yChildren.length;
+@@ -1287,7 +1541,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       const rightP = pChildren[pChildCnt - right - 1];
+       if (leftY instanceof Y__namespace.XmlText && leftP instanceof Array) {
+         if (!equalYTextPText(leftY, leftP)) {
+-          updateYText(leftY, leftP, meta);
++          updateYText(leftY, leftP, meta, left === caret.index ? caret.offset : -1);
+         }
+         left += 1;
+       } else {
+@@ -1328,7 +1582,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+             y,
+             /** @type {Y.XmlFragment} */ (leftY),
+             /** @type {PModel.Node} */ (leftP),
+-            meta
++            meta,
++            $caret
+           );
+           left += 1;
+         } else if (updateRight) {
+@@ -1336,7 +1591,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+             y,
+             /** @type {Y.XmlFragment} */ (rightY),
+             /** @type {PModel.Node} */ (rightP),
+-            meta
++            meta,
++            $caret
+           );
+           right += 1;
+         } else {
+@@ -1418,12 +1674,24 @@ const setMeta = (view, key, value) => {
  /**
   * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
   *
@@ -470,7 +663,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    if (pos === 0) {
      // if the type is later populated, we want to retain the 0 position (hence assoc=-1)
      return Y__namespace.createRelativePositionFromTypeIndex(type, 0, type.length === 0 ? -1 : 0)
-@@ -1432,6 +1631,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
+@@ -1432,6 +1700,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
     * @type {any}
     */
    let n = type._first === null ? null : /** @type {Y.ContentType} */ (type._first.content).type;
@@ -497,7 +690,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    while (n !== null && type !== n) {
      if (n instanceof Y__namespace.XmlText) {
        if (n._length >= pos) {
-@@ -2006,13 +2225,20 @@ const yCursorPlugin = (
+@@ -2006,13 +2294,20 @@ const yCursorPlugin = (
          const current = awareness.getLocalState() || {};
          if (view.hasFocus()) {
            const selection = getSelection(view.state);
@@ -519,7 +712,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
            );
            /**
             * @type {Y.RelativePosition}
-@@ -2020,7 +2246,8 @@ const yCursorPlugin = (
+@@ -2020,7 +2315,8 @@ const yCursorPlugin = (
            const head = absolutePositionToRelativePosition(
              selection.head,
              ystate.type,
@@ -529,7 +722,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
            );
            if (
              current.cursor == null ||
-@@ -2145,9 +2372,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -2145,9 +2441,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
        const hasUndoOps = undoManager.undoStack.length > 0;
        const hasRedoOps = undoManager.redoStack.length > 0;
        if (binding) {
@@ -642,7 +835,7 @@ index fde71ca21d91fa5abb6c345db1991df1fc32865f..998408829ea8221c987c00ad71e6eb6f
            if (
              current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d5e53a390 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..36775082c18c58dfb812c2411ab76c02c98cc592 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
 @@ -223,10 +223,14 @@ export const ySyncPlugin = (yXmlFragment, {
@@ -748,7 +941,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
          )
        }
      }
-@@ -344,6 +397,75 @@ export class ProsemirrorBinding {
+@@ -344,6 +397,73 @@ export class ProsemirrorBinding {
        this.beforeTransactionSelection = null
      }
      this._domSelectionInView = null
@@ -781,9 +974,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
 +     * The Yjs transaction that began last since `_mappedDoc` was set, or null where none has.
 +     * Added by legion (patches/y-prosemirror@1.3.7.patch): `_mappedDoc` holds through a
 +     * transaction that changes nothing, since the fragment and the mapping are then as they were.
-+     * Yjs opens such a transaction after each change another reader makes to a text that holds a
-+     * mark, to clean up the text's formatting (`cleanupYTextAfterTransaction`), most often to find
-+     * nothing to clean up.
++     * Yjs opens such a transaction for an update that holds nothing new.
 +     *
 +     * @type {Y.Transaction | null}
 +     */
@@ -824,7 +1015,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
    }
  
    /**
-@@ -367,33 +489,71 @@ export class ProsemirrorBinding {
+@@ -367,33 +487,71 @@ export class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -912,7 +1103,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
    }
  
    /**
-@@ -410,6 +570,7 @@ export class ProsemirrorBinding {
+@@ -410,6 +568,7 @@ export class ProsemirrorBinding {
    }
  
    unrenderSnapshot () {
@@ -920,7 +1111,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.mapping.clear()
      this.mux(() => {
        const fragmentContent = this.type.toArray().map((t) =>
-@@ -431,6 +592,7 @@ export class ProsemirrorBinding {
+@@ -431,6 +590,7 @@ export class ProsemirrorBinding {
    }
  
    _forceRerender () {
@@ -928,7 +1119,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.mapping.clear()
      this.mux(() => {
        // If this is a forced rerender, this might neither happen as a pm change nor within a Yjs
-@@ -517,6 +679,7 @@ export class ProsemirrorBinding {
+@@ -517,6 +677,7 @@ export class ProsemirrorBinding {
        }
      }
      // clear mapping because we are going to rerender
@@ -936,7 +1127,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.mapping.clear()
      this.mux(() => {
        historyDoc.transact((transaction) => {
-@@ -601,6 +764,8 @@ export class ProsemirrorBinding {
+@@ -601,6 +762,8 @@ export class ProsemirrorBinding {
        return
      }
      this.mux(() => {
@@ -945,7 +1136,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
        /**
         * @param {any} _
         * @param {Y.AbstractType<any>} type
-@@ -638,19 +803,38 @@ export class ProsemirrorBinding {
+@@ -638,19 +801,38 @@ export class ProsemirrorBinding {
        ) {
          tr.scrollIntoView()
        }
@@ -970,7 +1161,8 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
 -  _prosemirrorChanged (doc) {
 +  _prosemirrorChanged (doc, own = this.doc._transaction === null) {
      this.doc.transact(() => {
-       updateYFragment(this.doc, this.type, doc, this)
+-      updateYFragment(this.doc, this.type, doc, this)
++      updateYFragment(this.doc, this.type, doc, this, this.prosemirrorView.state.selection.$to)
 +      // Patched by legion (patches/y-prosemirror@1.3.7.patch): `updateYFragment` has made the
 +      // mapping hold `doc`'s blocks. A transaction that ends with this write keeps `doc` as
 +      // `_mappedDoc` until one that begins after it changes something; one that goes on after it
@@ -986,7 +1178,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
        )
      }, ySyncPluginKey)
    }
-@@ -663,6 +847,7 @@ export class ProsemirrorBinding {
+@@ -663,6 +845,7 @@ export class ProsemirrorBinding {
      if (this.prosemirrorView != null) this.destroy()
      this.prosemirrorView = prosemirrorView
      this.doc.on('beforeAllTransactions', this.beforeAllTransactions)
@@ -994,7 +1186,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.doc.on('afterAllTransactions', this.afterAllTransactions)
      this.type.observeDeep(this._observeFunction)
    }
-@@ -670,8 +855,10 @@ export class ProsemirrorBinding {
+@@ -670,8 +853,10 @@ export class ProsemirrorBinding {
    destroy () {
      if (this.prosemirrorView == null) return
      this.prosemirrorView = null
@@ -1005,6 +1197,191 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.doc.off('afterAllTransactions', this.afterAllTransactions)
    }
  }
+@@ -952,21 +1137,47 @@ const normalizePNodeContent = (pnode) => {
+ }
+ 
+ /**
++ * Whether a run of Yjs text and a ProseMirror text node have the same marks, by name and
++ * attributes. Added by legion (patches/y-prosemirror@1.3.7.patch): two keys can hold one mark, and
++ * two marks can have one name.
++ *
++ * @param {Object<string, any>} attributes
++ * @param {readonly any[]} marks
++ */
++const sameMarks = (attributes, marks) => {
++  const names = Object.keys(attributes)
++  /** @type {(name: string, mark: any) => boolean} */
++  const holds = (name, mark) =>
++    yattr2markname(name) === mark.type.name && equalAttrs(attributes[name], mark.attrs)
++  return names.every((name) => marks.some((mark) => holds(name, mark))) &&
++    marks.every((mark) => names.some((name) => holds(name, mark)))
++}
++
++/**
++ * Patched by legion (patches/y-prosemirror@1.3.7.patch): Yjs can part text that ProseMirror has in
++ * one node, so each run is looked for where the one before it ended.
++ *
+  * @param {Y.XmlText} ytext
+  * @param {Array<any>} ptexts
+  */
+ const equalYTextPText = (ytext, ptexts) => {
+-  const delta = ytext.toDelta()
+-  return delta.length === ptexts.length &&
+-    delta.every(/** @type {(d:any,i:number) => boolean} */ (d, i) =>
+-      d.insert === /** @type {any} */ (ptexts[i]).text &&
+-      object.keys(d.attributes || {}).length === ptexts[i].marks.length &&
+-      object.every(d.attributes, (attr, yattrname) => {
+-        const markname = yattr2markname(yattrname)
+-        const pmarks = ptexts[i].marks
+-        return equalAttrs(attr, pmarks.find(/** @param {any} mark */ mark => mark.type.name === markname)?.attrs)
+-      })
+-    )
++  let index = 0
++  let offset = 0
++  for (const { attributes = {}, insert } of ytext.toDelta()) {
++    const node = ptexts[index]
++    if (
++      node === undefined || !node.text.startsWith(insert, offset) ||
++      !sameMarks(attributes, node.marks)
++    ) {
++      return false
++    }
++    offset += insert.length
++    if (offset === node.text.length) {
++      index++
++      offset = 0
++    }
++  }
++  return index === ptexts.length
+ }
+ 
+ /**
+@@ -1065,29 +1276,70 @@ const ytextTrans = (ytext) => {
+   }
+ }
+ 
++/**
++ * Added by legion (patches/y-prosemirror@1.3.7.patch): beside an equal letter the caret says where.
++ *
++ * @param {string} str
++ * @param {string} wanted
++ * @param {number} caret
++ */
++const textChange = (str, wanted, caret) => {
++  const behind = caret === -1 ? null : wanted.slice(caret)
++  return behind === null || !str.endsWith(behind)
++    ? simpleDiff(str, wanted)
++    : simpleDiff(str.slice(0, str.length - behind.length), wanted.slice(0, caret))
++}
++
++/**
++ * Added by legion (patches/y-prosemirror@1.3.7.patch): where `$caret` is in `children`, or -1 and -1.
++ *
++ * @param {PModel.ResolvedPos | null} $caret
++ * @param {PModel.Node} node
++ * @param {NormalizedPNodeContent} children
++ * @return {{ index: number, offset: number }}
++ */
++const caretIn = ($caret, node, children) => {
++  let offset = $caret !== null && $caret.parent === node ? $caret.parentOffset : -1
++  for (let index = 0; index < children.length && offset >= 0; index++) {
++    const child = children[index]
++    const size = [child].flat().reduce((sum, { nodeSize }) => sum + nodeSize, 0)
++    if (child instanceof Array && offset <= size) return { index, offset }
++    offset -= size
++  }
++  return { index: -1, offset: -1 }
++}
++
+ /**
+  * @todo test this more
+  *
+  * @param {Y.Text} ytext
+  * @param {Array<any>} ptexts
+  * @param {BindingMetadata} meta
++ * @param {number} caret
+  */
+-const updateYText = (ytext, ptexts, meta) => {
++const updateYText = (ytext, ptexts, meta, caret) => {
+   meta.mapping.set(ytext, ptexts)
+   const { nAttrs, str } = ytextTrans(ytext)
+   const content = ptexts.map((p) => ({
+     insert: /** @type {any} */ (p).text,
+     attributes: Object.assign({}, nAttrs, marksToAttributes(p.marks, meta))
+   }))
+-  const { insert, remove, index } = simpleDiff(
++  const { insert, remove, index } = textChange(
+     str,
+-    content.map((c) => c.insert).join('')
++    content.map((c) => c.insert).join(''),
++    caret
+   )
+   ytext.delete(index, remove)
+-  ytext.insert(index, insert)
+-  ytext.applyDelta(
+-    content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
+-  )
++  // Added by legion (patches/y-prosemirror@1.3.7.patch): what is typed goes in with its marks.
++  let end = 0
++  const typed = content.find((c) => (end += c.insert.length) > index)
++  const isOneRun = end >= index + insert.length
++  ytext.insert(index, insert, typed && isOneRun ? { ...typed.attributes } : undefined)
++  if (!equalYTextPText(ytext, ptexts)) {
++    ytext.applyDelta(
++      content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
++    )
++  }
+ }
+ 
+ const hashedMarkNameRegex = /(.*)(--[a-zA-Z0-9+/=]{8})$/
+@@ -1141,8 +1393,9 @@ const marksToAttributes = (marks, meta) => {
+  * @param {Y.XmlFragment} yDomFragment
+  * @param {any} pNode
+  * @param {BindingMetadata} meta
++ * @param {PModel.ResolvedPos | null} [$caret] added by legion (patches/y-prosemirror@1.3.7.patch)
+  */
+-export const updateYFragment = (y, yDomFragment, pNode, meta) => {
++export const updateYFragment = (y, yDomFragment, pNode, meta, $caret = null) => {
+   if (
+     yDomFragment instanceof Y.XmlElement &&
+     yDomFragment.nodeName !== pNode.type.name
+@@ -1172,6 +1425,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   }
+   // update children
+   const pChildren = normalizePNodeContent(pNode)
++  const caret = caretIn($caret, pNode, pChildren)
+   const pChildCnt = pChildren.length
+   const yChildren = yDomFragment.toArray()
+   const yChildCnt = yChildren.length
+@@ -1213,7 +1467,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       const rightP = pChildren[pChildCnt - right - 1]
+       if (leftY instanceof Y.XmlText && leftP instanceof Array) {
+         if (!equalYTextPText(leftY, leftP)) {
+-          updateYText(leftY, leftP, meta)
++          updateYText(leftY, leftP, meta, left === caret.index ? caret.offset : -1)
+         }
+         left += 1
+       } else {
+@@ -1254,7 +1508,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+             y,
+             /** @type {Y.XmlFragment} */ (leftY),
+             /** @type {PModel.Node} */ (leftP),
+-            meta
++            meta,
++            $caret
+           )
+           left += 1
+         } else if (updateRight) {
+@@ -1262,7 +1517,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+             y,
+             /** @type {Y.XmlFragment} */ (rightY),
+             /** @type {PModel.Node} */ (rightP),
+-            meta
++            meta,
++            $caret
+           )
+           right += 1
+         } else {
 diff --git a/src/plugins/undo-plugin.js b/src/plugins/undo-plugin.js
 index 7c9448ba4215a9904390468d8d22d5d7b6656435..4f75aacee0d610779da61fa4c67560ff2787431a 100644
 --- a/src/plugins/undo-plugin.js

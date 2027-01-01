@@ -11,10 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 func delegationOperations(prefix string, scene apitest.DelegationScene) []apitest.DelegationOperation {
@@ -137,8 +136,8 @@ func TestDelegationAllowedOperations(t *testing.T) {
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			t.Run(prefix+"/delivery-rank", func(t *testing.T) {
 				path := prefix + "/projects/" + own.Key + "/delivery-rank"
-				request := issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{own.Issue}}
-				bands := []deliveryrank.BandEntries{{Band: "all", Returned: []string{}, Starting: []string{own.Issue}}}
+				request := issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{own.Issue}}
+				bands := []issueswire.RankBand{{Band: "all", Returned: []string{}, Starting: []string{own.Issue}}}
 				named := testserver.RequireDeliveryRank(t, ordinary(t, path, request), own.Key, bands)
 				delegated := testserver.RequireDeliveryRank(t, rig.Send(t, http.MethodPost, path, request, ""), own.Key, bands)
 				delegated.ReadAt = named.ReadAt
@@ -146,7 +145,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 					t.Fatalf("delegated rank = %+v; want ordinary named session's %+v", delegated, named)
 				}
 				foreign := prefix + "/projects/" + other.Key + "/delivery-rank"
-				foreignBody := issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{other.Issue}}
+				foreignBody := issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{other.Issue}}
 				namedRefusal := ordinary(t, foreign, foreignBody)
 				delegatedRefusal := rig.Send(t, http.MethodPost, foreign, foreignBody, "")
 				apitest.AssertRankRouteRefusal(t, namedRefusal, http.StatusForbidden, "PROJECT_SCOPE")

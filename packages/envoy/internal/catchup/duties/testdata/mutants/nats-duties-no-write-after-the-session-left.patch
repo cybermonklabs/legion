@@ -1,0 +1,16 @@
+# nats-duties-no-write-after-the-session-left: only the list of a session that is present is renewed.
+# package: ./internal/catchup/duties/
+# must fail: TestALeftSessionsListIsWrittenOnceMore
+# must fail: TestASessionStartsAgainWithTheTopicsThatItFollowed
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -176,6 +176,9 @@
+ 	if err != nil {
+ 		here = lists.Attendance{Present: true}
+ 	}
++	if !here.Present {
++		return false, nil
++	}
+ 	here.Replaced = replaced
+ 	return k.Renew(ctx, store, session, here)
+ }

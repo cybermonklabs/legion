@@ -17,12 +17,13 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	apiMoveGraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -40,12 +41,16 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, event := range []going.Event{going.Text(marker), going.Item(going.Hit{Kind: "issue", ID: key, Title: marker, Href: "/issues/" + key})} {
-			if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, f.Database.Pool, asked.ID, event); err != nil {
+		hit := going.Hit{Kind: "issue", ID: key, Title: marker, Href: "/issues/" + key}
+		if err := api.ServerRecordGoingSourcesForTest(f.Served, ctx, asked.ID, []going.Hit{hit}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range []going.Event{going.Text(marker), going.Item(hit)} {
+			if _, err := apigoing.AppendGoingEventForTest(ctx, f.Database.Pool, asked.ID, event); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := apiMoveGoing.EndGoingRunForTest(ctx, f.Database.Pool, asked.ID, going.End(3, 1)); err != nil {
+		if _, err := apigoing.EndGoingRunForTest(ctx, f.Database.Pool, asked.ID, going.End(3, 1)); err != nil {
 			t.Fatal(err)
 		}
 		return asked.ID
@@ -60,7 +65,12 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/references")
 	graph := func(id, login string) []model.GraphFrame {
 		t.Helper()
-		reader := apitest.RecordedReader(t, f.Database.Pool, model.Actor{Kind: "user", ID: login})
+		reader := model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest}
+		viewer, err := access.Resolve(ctx, f.Database.Pool, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.Viewer = &viewer
 		node, found, err := refs.Node(ctx, f.Database.Pool, reader, "interaction", id, false)
 		if err != nil || !found {
 			t.Fatalf("interaction %s for %s: found %t, error %v", id, login, found, err)
@@ -82,9 +92,9 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 					var frames []model.GraphFrame
 					if version == "v2" {
 						contract.Hold(t, route, response)
-						frames = apitest.DecodeBody[apiMoveGraph.ReferencesV2ForTest](t, response).Node.Frames
+						frames = apitest.DecodeBody[apigraph.ReferencesV2ForTest](t, response).Node.Frames
 					} else {
-						frames = apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node.Frames
+						frames = apitest.DecodeBody[apigraph.GraphReferencesReadForTest](t, response).Node.Frames
 					}
 					if last := len(frames) - 1; trees && last >= 0 {
 						ending := frames[last]
@@ -189,7 +199,7 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 		if _, err := api.ServerGoingBodiesForTest(f.Served, c.run, model.BrowserActor("bob"))(ctx, []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}
-		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text(opening)); err != nil {
+		if _, err := apigoing.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text(opening)); err != nil {
 			t.Fatal(err)
 		}
 		read, err := http.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/v2/going-requests/"+c.run+"/stream", nil)
@@ -220,7 +230,7 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 	vaultIssue := strings.TrimPrefix(f.Items["VAULT"][0], "issue ")
 	apitest.WantStatus(t, "the vault's issue after revocation", apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+vaultIssue, nil, "bob"), http.StatusNotFound)
 	for _, c := range append(vault, open) {
-		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text("It is "+c.title+".")); err != nil {
+		if _, err := apigoing.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text("It is "+c.title+".")); err != nil {
 			t.Fatal(err)
 		}
 	}

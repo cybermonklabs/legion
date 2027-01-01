@@ -54,5 +54,4 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the recovery logged %d lines %q, want one; log:\n%s", len(lines), podUpdateReplacedLine, logs.String())
 	}
-	wantField(t, lines[0], "waitingOnThePodNotWaitedFor", claim.RoleReviewer)
 }

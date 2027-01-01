@@ -61,6 +61,13 @@ type roleServiceVectors struct {
 		Ceiling   native.CanonicalScope `json:"ceiling"`
 		ContextID string                `json:"context_id"`
 	} `json:"listener_contexts"`
+	RefusedListenerContexts []struct {
+		Name              string                `json:"name"`
+		Identity          string                `json:"identity"`
+		Ceiling           native.CanonicalScope `json:"ceiling"`
+		GeneratedProjects int                   `json:"generated_projects"`
+		Refusal           string                `json:"refusal"`
+	} `json:"refused_listener_contexts"`
 	ServiceOnBehalfOf []struct {
 		Kind       string `json:"kind"`
 		Identity   string `json:"identity"`
@@ -301,14 +308,16 @@ func TestRoleServiceProvesEachCallersAuthority(t *testing.T) {
 	for _, row := range readRoleServiceVectors(t).Authorities {
 		t.Run(row.Name, func(t *testing.T) {
 			t.Parallel()
-			verified, err := native.ValidateRoleAuthority(row.Caller.caller(), row.Authority, row.TrustedScope)
+			verified, ceiling, err := native.ValidateRoleAuthority(row.Caller.caller(), row.Authority, row.TrustedScope)
 			if row.Verified == nil {
 				require.Error(t, err)
 				require.Zero(t, verified)
+				require.Nil(t, ceiling)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, *row.Verified, verified)
+			require.Equal(t, row.Authority.Ceiling, ceiling, "the listener's own limit goes with the call")
 		})
 	}
 }
@@ -323,6 +332,14 @@ func TestRoleServiceListenerContexts(t *testing.T) {
 	}
 	_, err := native.ListenerContextID("edge.a", vectors.ListenerContexts[0].Ceiling)
 	require.Error(t, err)
+	require.NotEmpty(t, vectors.RefusedListenerContexts)
+	for _, row := range vectors.RefusedListenerContexts {
+		for i := range row.GeneratedProjects {
+			row.Ceiling.Projects = append(row.Ceiling.Projects, fmt.Sprintf("PROJ%04d", i))
+		}
+		_, err := native.ListenerContextID(row.Identity, row.Ceiling)
+		require.ErrorContains(t, err, row.Refusal, row.Name)
+	}
 	contextID, err := native.ListenerContextID("listener-a", native.CanonicalScope{Scope: native.RoleScopeAll, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerListener, "listener-a")})
 	require.NoError(t, err)
 	require.Equal(t, vectors.ListenerContexts[1].ContextID, contextID, "nil projects are no projects")

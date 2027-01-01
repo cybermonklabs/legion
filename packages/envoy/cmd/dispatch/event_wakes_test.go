@@ -1,11 +1,10 @@
-//go:build eventwakes
+//go:build eventwakes && testhooks
 
 package main
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -19,8 +18,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -46,12 +45,12 @@ type wakesRig struct {
 	legion                           legiontest.Fixture
 }
 
-func newWakesRig(t *testing.T, trees int, startNATS func(testing.TB) (*testnats.Server, string)) *wakesRig {
+func newWakesRig(t *testing.T, trees int) *wakesRig {
 	t.Helper()
-	return newWakesRigOf(t, trees, startNATS, "all", "all")
+	return newWakesRigOf(t, trees, "all", "all")
 }
 
-func newWakesRigOf(t *testing.T, trees int, startNATS func(testing.TB) (*testnats.Server, string), rolesOfA, rolesOfB string) *wakesRig {
+func newWakesRigOf(t *testing.T, trees int, rolesOfA, rolesOfB string) *wakesRig {
 	t.Helper()
 	database := storetest.Open(t)
 	if file := os.Getenv(eventWakesSetupEnv); file != "" {
@@ -64,7 +63,7 @@ func newWakesRigOf(t *testing.T, trees int, startNATS func(testing.TB) (*testnat
 		}
 	}
 	putDeliverySettings(t, database)
-	server, url := startNATS(t)
+	server, url := testnats.LargeFileStoreLimit.StartOnMemoryFilesystem(t)
 	provisionNATS(t, url)
 	rig := &wakesRig{dispatchPair: pairOver(database, server, url)}
 	rig.binary = stampedDispatchFixture(t)
@@ -194,7 +193,7 @@ func (r *wakesRig) make(t *testing.T, write wakesWrite) {
 // for which a trigger is left.
 func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 	t.Parallel()
-	rig := newWakesRig(t, 1, testnats.Start)
+	rig := newWakesRig(t, 1)
 	writes := rig.writes(t)
 	ctx := testwait.Context(t)
 	conn, err := pgx.Connect(ctx, rig.databaseURL(t))
@@ -239,7 +238,7 @@ func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 // began. So no event is timed from a moment after its commit, which would hide a slow wake.
 func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 	t.Parallel()
-	rig := newWakesRig(t, 1, testnats.Start)
+	rig := newWakesRig(t, 1)
 	live := rig.b.openLiveFrames(t)
 	live.subscribe(t, "events", map[string]any{"kind": "events"})
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
@@ -267,7 +266,7 @@ func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 // items' worker, which rests for a second after a pass, is at rest when one commits.
 func TestAWriteInAnAPIProcessReachesAWorkerProcessWithinASecond(t *testing.T) {
 	t.Parallel()
-	rig := newWakesRigOf(t, 1, testnats.Start, "api,rooms", "worker")
+	rig := newWakesRigOf(t, 1, "api,rooms", "worker")
 	live := rig.a.openLiveFrames(t)
 	live.subscribe(t, "events", map[string]any{"kind": "events"})
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
@@ -311,25 +310,65 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 	}
 }
 
+// TestALockedSearchQueueHoldsNoEventBackFromTheOutbox locks the search queue in a session of its own, as a
+// vacuum full of it does, and commits events that queue no search item, each while the reads of the
+// queue of both processes wait for that lock. The outbox publishes each within a second of its commit.
+func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
+	t.Parallel()
+	rig := newWakesRig(t, 1)
+	waitForEveryEventPublished(t, rig.database)
+	ctx := testwait.Context(t)
+	if err := rig.commit(ctx, func(lock pgx.Tx) error {
+		if _, err := lock.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
+			return err
+		}
+		for n, during := 0, 0; during < 5; n++ {
+			reads := awaitQueueReadsAtALock(t, rig.database, 2)
+			written := rig.committing(t, func() {
+				if err := rig.commit(ctx, func(tx pgx.Tx) error {
+					_, err := appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n))
+					return err
+				}); err != nil {
+					t.Fatalf("write event %d: %v", n, err)
+				}
+			})
+			if len(written) != 1 {
+				t.Fatalf("write %d put %d events in the log, want 1", n, len(written))
+			}
+			if stillAtTheLock(ctx, t, rig.database, reads) {
+				during++
+			}
+			if took := rig.published(t, written[0].id).Sub(written[0].uncommitted.database); took > wakesWithin {
+				t.Errorf("event %d was published %v after its commit, want at most %v", n, took, wakesWithin)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("lock the search queue: %v", err)
+	}
+}
+
 // TestAHundredEventsReachEachActingReaderWithinASecond commits a hundred events, spaced so that the
 // timer of the processes' reads is met at every phase and no view changes twice in two seconds. Each
-// moves the live feed, the outbox, a delivery view and the Legion facts within a second at the 99th
-// percentile. All four times start right before the write, so none is too short: the feed's and the
-// view's by this test's clock, and the other two, which the readers' own records give, by the
-// database's.
+// moves the live feed, the outbox and a delivery view within a second of its commit at the 99th
+// percentile. All three times start at the end of the transaction's work, right before the commit is
+// sent, so none is too short and none counts that work: the feed's and the view's by this test's clock,
+// and the outbox's, which its own record gives, by the database's. An untimed write for each view goes
+// before the hundred, so that no timed one is the first on a connection or the first of its view.
 //
-// The NATS server's store is in memory, and so is Postgres's data under Bazel where /dev/shm has room
-// (docs/testing/bazel-test-services.md), since a stall of the machine's disk holds back a write and
-// with it every reader that waits for it. So a pass proves nothing about a second on a disk that
-// stalls. This run, from packages/envoy, measures that for Postgres, where DISPATCH_TEST_DATABASE_URL
-// names a server whose data is on a disk; NATS's store stays in memory there too:
+// Where /dev/shm has room, the NATS server's store is in memory in each test of this file, and so is
+// Postgres's data under Bazel (bazel/postgres/defs.bzl), since a stall of the machine's
+// disk holds back a write and with it every reader that waits for it. So a pass proves nothing about a
+// second on a disk that stalls. This run, from packages/envoy, measures that for Postgres, where
+// DISPATCH_TEST_DATABASE_URL names a server whose data is on a disk; NATS's store stays in memory
+// there too:
 //
-//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes -count=25 -timeout 30m \
+//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes,testhooks -count=25 -timeout 30m \
 //		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatch
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
 	const perView, spacing = 5, 105 * time.Millisecond
-	rig := newWakesRig(t, 20, testnats.LargeFileStoreLimit.StartOnMemoryFilesystem)
+	rig := newWakesRig(t, 20)
 	issues := rig.legion.Open
 	if len(issues) != 20 {
 		t.Fatalf("the seed holds %d open issues, want 20", len(issues))
@@ -346,41 +385,41 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
 	subscribeViews(t, live, views)
 	waitForEveryEventPublished(t, rig.database)
-	rig.factsSettled(t)
 
 	type timed struct {
 		issue, title string
 		id           int64
 		at, stored   time.Time
 	}
-	writes := make([]timed, 0, perView*len(issues))
 	next := time.NewTicker(spacing)
 	defer next.Stop()
-	for n := range cap(writes) {
-		<-next.C
-		write := timed{issue: issues[n%len(issues)], title: "Title " + strconv.Itoa(n)}
-		if err := rig.database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&write.stored); err != nil {
-			t.Fatalf("read the database's clock before write %d: %v", n, err)
+	var took map[string][]time.Duration
+	for _, count := range []int{len(issues), perView * len(issues)} {
+		writes := make([]timed, 0, count)
+		for n := range count {
+			<-next.C
+			write := timed{issue: issues[n%len(issues)], title: fmt.Sprintf("Title %d of %d", n, count)}
+			if err := rig.commit(t.Context(), func(tx pgx.Tx) (err error) {
+				if write.id, err = appendLegionTitle(t.Context(), tx, write.issue, write.title); err != nil {
+					return err
+				}
+				write.at = time.Now()
+				return tx.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&write.stored)
+			}); err != nil {
+				t.Fatalf("write %d of %d: %v", n, count, err)
+			}
+			writes = append(writes, write)
 		}
-		write.at = time.Now()
-		if err := rig.commit(t.Context(), func(tx pgx.Tx) (err error) {
-			write.id, err = appendLegionTitle(t.Context(), tx, write.issue, write.title)
-			return err
-		}); err != nil {
-			t.Fatalf("write %d: %v", n, err)
+		took = map[string][]time.Duration{}
+		for _, write := range writes {
+			feed := live.await(t, fmt.Sprintf("event %d on the feed", write.id), func(frame liveFrame) bool { return frame.event.ID == write.id })
+			view := live.await(t, fmt.Sprintf("the title %q on a view", write.title), func(frame liveFrame) bool {
+				return frame.kind == "delta" && frame.titles[write.issue] == write.title
+			})
+			took["the live relay"] = append(took["the live relay"], feed.at.Sub(write.at))
+			took["the delivery hub"] = append(took["the delivery hub"], view.at.Sub(write.at))
+			took["the outbox"] = append(took["the outbox"], rig.published(t, write.id).Sub(write.stored))
 		}
-		writes = append(writes, write)
-	}
-	took := map[string][]time.Duration{}
-	for _, write := range writes {
-		feed := live.await(t, fmt.Sprintf("event %d on the feed", write.id), func(frame liveFrame) bool { return frame.event.ID == write.id })
-		view := live.await(t, fmt.Sprintf("the title %q on a view", write.title), func(frame liveFrame) bool {
-			return frame.kind == "delta" && frame.titles[write.issue] == write.title
-		})
-		took["the live relay"] = append(took["the live relay"], feed.at.Sub(write.at))
-		took["the delivery hub"] = append(took["the delivery hub"], view.at.Sub(write.at))
-		took["the outbox"] = append(took["the outbox"], rig.published(t, write.id).Sub(write.stored))
-		took["the facts worker"] = append(took["the facts worker"], rig.factsMoved(t, write.id, write.issue).Sub(write.stored))
 	}
 	for reader, all := range took {
 		slices.Sort(all)
@@ -394,13 +433,12 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 }
 
 // TestARolledBackWriteGivesNoReaderWork has Postgres refuse each write's commit, and then commits a
-// comment on another issue. The other process's feed and views, the notification stream and the
-// Legion facts show nothing but that comment. The two processes run one build, as in production: a
-// process of another build would write each row of the Legion facts again. Each process also publishes
-// its GitHub rate report at every full minute, whatever is written, so the stream may show that too.
+// comment on another issue. The other process's feed and views and the notification stream show
+// nothing but that comment. Each process also publishes its GitHub rate report at every full minute,
+// whatever is written, so the stream may show that too.
 func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	t.Parallel()
-	rig := newWakesRig(t, 1, testnats.Start)
+	rig := newWakesRig(t, 1)
 	writes := rig.writes(t)
 	titled := rig.legion.Open[0]
 	day := time.Now().UTC().Truncate(time.Second).Add(-48 * time.Hour)
@@ -416,7 +454,7 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
 	subscribeViews(t, live, []map[string]any{timelineOf(day, day.Add(4*time.Hour))})
 	waitForEveryEventPublished(t, rig.database)
-	published, err := bustest.Connect(t, rig.nats).SubscribeSync("notifications.>")
+	published, err := envoybustest.ConnectFixture(t, rig.nats).SubscribeSync("notifications.>")
 	if err != nil {
 		t.Fatalf("subscribe to the notification stream: %v", err)
 	}
@@ -436,7 +474,6 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	}
 	rateReport := contracts.GithubRateSubject(contracts.GithubRateScopeNone, githubrateevents.ProgramDispatch, "")
 	const refusals = `select case when is_called then last_value else 0 end from refused_commits`
-	facts := rig.factsSettled(t)
 	for n, write := range writes {
 		seen, refused := len(live.from(0)), rig.count(t, refusals)
 		if err := write.try(); (err == nil) != write.later {
@@ -474,9 +511,6 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 			}
 		}
 	}
-	if now := rig.factsSettled(t); now != facts {
-		t.Errorf("the rolled-back writes moved %d rows of the Legion facts, want none", now-facts)
-	}
 }
 
 type wakesMoment struct{ here, database time.Time }
@@ -496,7 +530,7 @@ func (r *wakesRig) committing(t *testing.T, write func()) []wakesEvent {
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	watch := &commitWatch{conn: conn, seen: map[int64]struct{}{}}
-	if watch.above, err = watch.start(ctx); err != nil {
+	if err := watch.start(ctx); err != nil {
 		t.Fatalf("read where the event log stands: %v", err)
 	}
 	ended, watched := make(chan struct{}), make(chan error, 1)
@@ -520,9 +554,9 @@ type commitWatch struct {
 
 const commitLookEvery = 2 * time.Millisecond
 
-func (w *commitWatch) start(ctx context.Context) (newest int64, err error) {
+func (w *commitWatch) start(ctx context.Context) error {
 	w.last.here = time.Now()
-	return newest, w.conn.QueryRow(ctx, `select now(), coalesce(max(id), 0) from events`).Scan(&w.last.database, &newest)
+	return w.conn.QueryRow(ctx, `select now(), coalesce(max(id), 0) from events`).Scan(&w.last.database, &w.above)
 }
 
 func (w *commitWatch) until(ctx context.Context, ended <-chan struct{}) error {
@@ -572,42 +606,6 @@ func (r *wakesRig) published(t *testing.T, id int64) time.Time {
 	})
 }
 
-func (r *wakesRig) factsSettled(t *testing.T) (moved int64) {
-	t.Helper()
-	return testwait.Until(t, "the Legion facts worker to read every event and change and to log each row it moved", func() (int64, bool) {
-		var settled bool
-		if err := r.database.Pool.QueryRow(testwait.Context(t), `
-			select exists (select from issue_facts_computed where project_key = $1)
-			       and not exists (select from delivery_changes_pending)
-			       and exists (select from issue_facts_cursor where name = 'events'
-			                   and position >= (select coalesce(max(id), 0) from events))
-			       and exists (select from issue_facts_cursor where name = 'legion_observations'
-			                   and position >= (select coalesce(max(id), 0) from legion_observations))
-			       and exists (select from issue_facts_cursor where name = 'delivery_changes'
-			                   and position >= (select coalesce(max(seq), 0) from delivery_changes)),
-			       (select count(*) from delivery_changes where kind = 'issue_facts')
-		`, r.legion.Project).Scan(&settled, &moved); err != nil {
-			t.Fatalf("read how far the Legion facts worker has come: %v", err)
-		}
-		return moved, settled
-	})
-}
-
-func (r *wakesRig) factsMoved(t *testing.T, id int64, issue string) time.Time {
-	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("the facts of %s to move for event %d", issue, id), func() (time.Time, bool) {
-		var at time.Time
-		err := r.database.Pool.QueryRow(testwait.Context(t), `
-			select change.at
-			from events event join delivery_changes change on change.kind = 'issue_facts' and change.ref = $2 and change.at > event.created_at
-			where event.id = $1 order by change.at limit 1`, id, issue).Scan(&at)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("read when the facts of %s moved: %v", issue, err)
-		}
-		return at, err == nil
-	})
-}
-
 func (r *wakesRig) shipIn(t *testing.T, number int, day time.Time, issue string) {
 	t.Helper()
 	opened, merged := day.Add(-time.Hour), day.Add(time.Hour)
@@ -629,14 +627,19 @@ func (r *wakesRig) shipIn(t *testing.T, number int, day time.Time, issue string)
 }
 
 func appendLegionTitle(ctx context.Context, tx pgx.Tx, issue, title string) (int64, error) {
+	id, err := appendTitleEvent(ctx, tx, issue, title)
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.Exec(ctx, `update issues set title = $2 where key = $1`, issue, title)
+	return id, err
+}
+
+func appendTitleEvent(ctx context.Context, tx pgx.Tx, issue, title string) (int64, error) {
 	appended, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: &issue, Type: "issue.updated",
 		Actor:   model.Actor{Kind: "session", ID: "ses_wakes_" + issue, Origin: &model.ActorOrigin{SessionTitle: "Legion implementer · " + issue}},
 		Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Title: title, Status: "in_progress"}},
 	})
-	if err != nil {
-		return 0, err
-	}
-	_, err = tx.Exec(ctx, `update issues set title = $2 where key = $1`, issue, title)
 	return appended.ID, err
 }

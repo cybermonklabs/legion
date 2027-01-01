@@ -295,7 +295,7 @@ declare module "claude-code" {
       append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
       messages: (args: {
         readonly after: string
-      }) => Promise<readonly unknown[] | { readonly deny: string }>
+      }) => Promise<readonly { readonly uuid?: string }[] | { readonly deny: string }>
     }
     readonly turn: {
       readonly abort: (input: { readonly turnId: string }) => Promise<void>

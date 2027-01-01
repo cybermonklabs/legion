@@ -1,0 +1,21 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "architect.locator.tmux.generation",
+        "claims.*.claim.locator.tmux.generation"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.architect.locator.tmux.generation",
+        "issues.*.claims.*.claim.locator.tmux.generation"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

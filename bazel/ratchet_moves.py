@@ -11,6 +11,30 @@ def consume_move(moved, source, destination):
     return previous
 
 
+def take_shard(taken, source, destination, shards, earlier_shards):
+    """Why destination may not take one shard that source gives up, or None.
+
+    shards and earlier_shards give the shard_count of each runnable test in the tree and at the change
+    base, where 0 and 1 both mean one shard. Source runs at both and its count drops; destination is
+    new, and takes one shard while the drop is above the number of earlier destinations that taken
+    holds for source.
+    """
+    if source not in shards or source not in earlier_shards:
+        return 'it is no runnable test both at the change base and in this tree'
+    if destination in earlier_shards:
+        return f'{destination} runs at the change base: only a new test takes a shard its source gives up'
+    before, after = max(1, earlier_shards[source]), max(1, shards[source])
+    given = before - after
+    if given < 1:
+        return f'its shard_count did not drop ({before} at the change base, {after} in this tree)'
+    takers = taken.setdefault(source, [])
+    if len(takers) >= given:
+        return (f'it gave up {given} shard{"s" if given != 1 else ""}, which {", ".join(takers)} '
+                f'take{"s" if len(takers) == 1 else ""}')
+    takers.append(destination)
+    return None
+
+
 def git(*args):
     return subprocess.check_output(['git', '--no-replace-objects', *args])
 

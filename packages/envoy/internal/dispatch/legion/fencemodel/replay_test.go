@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package fencemodel
 
 import (
@@ -325,10 +327,10 @@ func (r *replay) open(epoch int64, w *write) error {
 	reached, release := w.reached, w.release
 	step := legion.TransactionStep(r.project, epoch,
 		func(outcome string, _ *legion.StaleEpochError) { w.outcomes = append(w.outcomes, outcome) },
-		func() {
+		legion.StepHooks{AfterGate: func() {
 			close(reached)
 			<-release
-		})
+		}})
 	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, step), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return unavailable("begin the write at epoch %d: %w", epoch, err)
@@ -703,7 +705,7 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 }
 
 func (r *replay) queueWrite(epoch int64) error {
-	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, legion.TransactionStep(r.project, epoch, nil, nil)),
+	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, legion.TransactionStep(r.project, epoch, nil, legion.StepHooks{})),
 		pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return unavailable("begin the probe's write at epoch %d: %w", epoch, err)

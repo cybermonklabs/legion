@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -28,13 +28,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"so their list holds their own machine logins alone; while the broker cannot ask Dispatch what kind of " +
 			"member the caller is, it holds none of those other rows either, unless the broker kept the caller as a " +
 			"full member within the hour. Needs the person scope. " +
-			core.BrokerPageText + ". " + core.BrokerRelayText + ", so a client tells a Dispatch with no broker from one with " +
+			BrokerPageText + ". " + BrokerRelayText + ", so a client tells a Dispatch with no broker from one with " +
 			"nothing waiting.",
 		Handler:  (&Server{Server: s}).listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       core.BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.PendingEntry]{}, Refusals: core.BrokerRefusalAnswers(brokerPendingCall)},
-		Refusals:    core.ListRefusals(core.BrokerRefusals(nil, brokerPendingCall)...),
+		Query:       BrokerListV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PendingEntry]{}, Refusals: BrokerRefusalAnswers(brokerPendingCall)},
+		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerPendingCall)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

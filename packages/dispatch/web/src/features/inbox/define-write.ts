@@ -236,6 +236,7 @@ export function runningDefine(
         label: `Definition of “${words}”`,
         method: "POST",
         presentation: "quiet",
+        stored: false,
         subject,
         write: (bounds) => defineAttempt(place, words, bounds),
       })

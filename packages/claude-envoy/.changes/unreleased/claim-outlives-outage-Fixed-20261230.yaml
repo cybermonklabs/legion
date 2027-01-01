@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Claude Code or Codex Legion role whose session is not registered at Envoy
+  yet registers it before it claims its role, and tries both again through an
+  Envoy outage. A Codex role's claim no longer ends at the deadline of its
+  thread receipt.
+time: 2026-12-30T20:30:00Z
+custom:
+    Issue: INFRA-8612

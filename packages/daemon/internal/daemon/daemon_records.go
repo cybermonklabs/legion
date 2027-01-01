@@ -222,7 +222,9 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 func (s projectRecords) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (record.IntakeFailure, bool, error) {
 	given, ok, err := s.Store.GiveUpGoneKeptReview(ctx, tx, id, lastError, now)
 	if err == nil && ok && given.NoticeID != 0 {
-		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: s.project})
+		if issue, owned := record.GiveUpIssue(s.project, given.Subject); owned {
+			s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindNotice, Issue: issue})
+		}
 	}
 	return given, ok, err
 }
@@ -344,13 +346,6 @@ func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue strin
 		pg.OnCommit(ctx, func() { s.catchUps.drop(ids) })
 	}
 	return ids, err
-}
-
-func (s projectRecords) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check record.ProductionCheck) error {
-	if !s.ownsKey(record.OutboxKindCheckWake, check.Issue) {
-		return nil
-	}
-	return s.Store.DropUnfencedCheckWakes(ctx, tx, check)
 }
 
 func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {

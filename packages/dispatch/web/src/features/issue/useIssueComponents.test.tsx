@@ -17,6 +17,7 @@ import type {
   IssueDetails,
 } from "../../api/types";
 import { issue } from "../margin/margin-fixture";
+import type { IssueStatus } from "../project/board-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { useIssueComponents } from "./useIssueComponents";
@@ -24,6 +25,8 @@ import { useIssueComponents } from "./useIssueComponents";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+const status = issue.status as IssueStatus;
 
 const unassignedTree: ArchitectureTree = {
   components: [],
@@ -38,7 +41,7 @@ const unassignedTree: ArchitectureTree = {
     retired_links: 0,
     unassigned: 1,
   },
-  unassigned: [{ key: issue.key, status: issue.status, title: issue.title }],
+  unassigned: [{ key: issue.key, status, title: issue.title }],
 };
 
 const notArchitectural: IssueComponents = {
@@ -105,7 +108,7 @@ test("a read of the issue or its tree asked while a components save is out waits
         inherited_from: null,
         key: issue.key,
         reason: "Hiring",
-        status: issue.status,
+        status,
         title: issue.title,
       },
     ],
@@ -220,9 +223,7 @@ test("a title somebody else writes while a components save is out shows once the
   };
   const savedTree: ArchitectureTree = {
     ...unassignedTree,
-    not_architectural: [
-      { inherited_from: null, key: issue.key, reason: "Hiring", status: issue.status, title },
-    ],
+    not_architectural: [{ inherited_from: null, key: issue.key, reason: "Hiring", status, title }],
     totals: { ...unassignedTree.totals, not_architectural: 1, unassigned: 0 },
     unassigned: [],
   };
@@ -305,7 +306,7 @@ function savedAs(reason: string): SavedAs {
     tree: {
       ...unassignedTree,
       not_architectural: [
-        { inherited_from: null, key: issue.key, reason, status: issue.status, title: issue.title },
+        { inherited_from: null, key: issue.key, reason, status, title: issue.title },
       ],
       totals: { ...unassignedTree.totals, not_architectural: 1, unassigned: 0 },
       unassigned: [],

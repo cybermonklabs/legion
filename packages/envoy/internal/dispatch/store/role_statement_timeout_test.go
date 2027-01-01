@@ -214,13 +214,26 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 	}
 }
 
+func connectPastTheRolesDefault(t *testing.T, ctx context.Context, s *Store) *pgx.Conn {
+	t.Helper()
+	config := s.Pool.Config().ConnConfig
+	config.RuntimeParams["statement_timeout"] = "0"
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect with no statement_timeout: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	requireStatementTimeout(t, "a connection that asks for no bound", "0", conn.QueryRow)
+	return conn
+}
+
 func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Duration) error {
 	t.Helper()
 	ctx := context.Background()
 	if err := s.migrate(ctx, fstest.MapFS{"migrations/0001_things.up.sql": set["migrations/0001_things.up.sql"]}); err != nil {
 		t.Fatalf("migrate to 0001: %v", err)
 	}
-	holder, err := connectForTest(t, ctx, s).Begin(ctx)
+	holder, err := connectPastTheRolesDefault(t, ctx, s).Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder's transaction: %v", err)
 	}
@@ -229,7 +242,7 @@ func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Du
 	if err := holder.QueryRow(ctx, "insert into things values (1) returning pg_backend_pid()").Scan(&pid); err != nil {
 		t.Fatalf("hold a write on things: %v", err)
 	}
-	watcher := connectForTest(t, ctx, s)
+	watcher := connectPastTheRolesDefault(t, ctx, s)
 	done := make(chan error, 1)
 	go func() { done <- s.migrate(ctx, set) }()
 	testwait.Until(t, "a migration to wait behind the transaction that writes things", func() (struct{}, bool) {

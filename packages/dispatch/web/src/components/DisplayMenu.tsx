@@ -29,7 +29,6 @@ export interface DisplayMenuProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly openOnArrow?: boolean;
-  readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
   readonly triggerClassName?: string;
@@ -48,25 +47,22 @@ export function DisplayMenu({
   onOpenChange,
   open,
   openOnArrow,
-  role,
   sections,
   size,
   triggerClassName,
 }: DisplayMenuProps): ReactNode {
+  const look =
+    appearance ??
+    (triggerClassName === undefined
+      ? undefined
+      : ({ className: triggerClassName, kind: "class" } as const));
   const face =
-    appearance?.kind === "bar"
-      ? { appearance, label }
-      : {
-          appearance:
-            appearance ??
-            (triggerClassName === undefined
-              ? undefined
-              : ({ className: triggerClassName, kind: "class" } as const)),
-          label: children ?? label,
-        };
+    look === undefined || look.kind === "bar"
+      ? { appearance: look, label }
+      : { appearance: look, label: children ?? label };
   return (
     <PanelTrigger
-      align={role === undefined ? "left" : "right"}
+      align={appearance?.kind === "item" ? "right" : "left"}
       {...face}
       control={CONTROL.displayMenu}
       handOffOnPress={!closeOnChoice}
@@ -74,7 +70,6 @@ export function DisplayMenu({
       open={open}
       openOnArrow={openOnArrow}
       panelLabel={label}
-      role={role}
       size={size}
     >
       {(close) => (

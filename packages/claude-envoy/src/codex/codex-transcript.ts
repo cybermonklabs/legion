@@ -26,6 +26,7 @@ import {
   type CodexInboxItem,
   type CodexQueuedDelivery,
   NO_DELIVERIES,
+  shownContent,
 } from "./codex-inbox"
 import { lastInRollout, threadRollouts } from "./codex-rollouts"
 import { uuidV7Time } from "./codex-run-claims"
@@ -492,7 +493,7 @@ function hookEvents(
   id: string,
   at: number,
 ): CodexTranscriptEvent[] {
-  return items.map((item, index) => deliveredRow(item, item.content, `${id}:${index}`, at))
+  return items.map((item, index) => deliveredRow(item, shownContent(item), `${id}:${index}`, at))
 }
 
 const PROMPT_TAGS = ["<model_switch>", "<personality_spec>"]
@@ -1061,6 +1062,9 @@ function lineEvents(
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
         const clientId = text(item["client_id"])
+        if (clientId !== undefined && deliveries.reminded(clientId)) {
+          return [{ at, content: words, id: itemId, kind: "event", origin: "Legion" }]
+        }
         const queued = deliveries.queued(words, clientId)
         if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
         const queuedAt = clientId === undefined ? undefined : uuidV7Time(clientId)

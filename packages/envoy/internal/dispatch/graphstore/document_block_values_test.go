@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -151,7 +152,7 @@ func TestAMoveOfABlocksVisibilityIsAlwaysStated(t *testing.T) {
 			if stated := baseValuesStated(t, ctx, database, block.ID); !slices.Equal(stated, want) {
 				t.Errorf("%s states %v once its visibility moved to its document's with its state, want %v", block.ID, stated, want)
 			}
-			if value, held, err := CurrentValue(ctx, database.Pool, blockKind, block.ID, AttributeVisibility); err != nil || !held || value != VisibilityProject {
+			if value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, blockKind, block.ID, AttributeVisibility); err != nil || !held || value != VisibilityProject {
 				t.Errorf("the log's newest visibility of %s is %q (held %t, %v), want %q", block.ID, value, held, err, VisibilityProject)
 			}
 		})

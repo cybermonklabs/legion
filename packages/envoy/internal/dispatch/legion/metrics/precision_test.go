@@ -37,7 +37,7 @@ func TestFactsGrownToAMomentAreTheComputationAtThatMomentToATenThousandthOfAnHou
 				continue
 			}
 			compared++
-			got, wanted := flatHours(facts.FactsAt(moment)), flatHours(want)
+			got, wanted := flatHours(facts.Grown(facts.Growth, moment.Sub(facts.AsOf))), flatHours(want)
 			for _, name := range slices.Sorted(maps.Keys(eitherSide(got, wanted))) {
 				difference := math.Abs(got[name] - wanted[name])
 				if difference > largest {

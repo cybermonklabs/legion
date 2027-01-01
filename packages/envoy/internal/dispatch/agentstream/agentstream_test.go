@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -87,12 +88,22 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	}
 
 	before := responder.replies.Load()
-	oldCtx, oldCancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer oldCancel()
-	if answer, err := dispatch.RequestWithContext(oldCtx, contracts.AgentStreamControlSubject(sessionID), []byte(`{"v":1,"type":"replay"}`)); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the request on nats.go's own inbox answered %v, %v; want its deadline, the session's answer refused", answer, err)
+	inbox := dispatch.NewRespInbox()
+	answers, err := dispatch.SubscribeSync(inbox)
+	if err != nil {
+		t.Fatalf("subscribe nats.go's own request inbox: %v", err)
+	}
+	requireUnanswered := func() {
+		t.Helper()
+		if pending, _, err := answers.Pending(); err != nil || pending != 0 {
+			t.Fatalf("the request on nats.go's own request inbox holds %d answers, %v; want none, the session's answer refused", pending, err)
+		}
+	}
+	if err := dispatch.PublishRequest(contracts.AgentStreamControlSubject(sessionID), inbox, []byte(`{"v":1,"type":"replay"}`)); err != nil {
+		t.Fatalf("send the request on nats.go's own request inbox: %v", err)
 	}
 	refusals := testwait.Until(t, "the server to refuse the session's one answer on nats.go's request inbox (the refusals last read)", func() ([]string, bool) {
+		requireUnanswered()
 		refusals := responder.refusals()
 		if len(refusals) > 1 {
 			t.Fatalf("the server refused the session %v, want exactly its one answer on nats.go's request inbox", refusals)
@@ -102,6 +113,10 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	if refusal := refusals[0]; !strings.Contains(refusal, `Permissions Violation for Publish to "`+natsgo.InboxPrefix) {
 		t.Fatalf("the server refused %q, want the answer on nats.go's request inbox", refusal)
 	}
+	if err := dispatch.Flush(); err != nil {
+		t.Fatalf("read what the server had sent Dispatch by the refusal: %v", err)
+	}
+	requireUnanswered()
 	if responder.replies.Load() != before+1 {
 		t.Fatalf("the session heard %d requests after Replay, want the one", responder.replies.Load()-before)
 	}

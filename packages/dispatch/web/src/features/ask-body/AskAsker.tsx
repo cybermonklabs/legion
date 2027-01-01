@@ -26,13 +26,13 @@ const ON_PAGE = {
 
 export function AskAsker({
   ask,
-  label,
+  children,
   onOpenChange,
   open,
   thread,
 }: {
   ask: Ask;
-  label: ReactNode;
+  children: ReactNode;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   thread: AskRead | undefined;
@@ -91,7 +91,7 @@ export function AskAsker({
       }}
       label={
         <>
-          {label}
+          {children}
           <ChevronIcon expanded={open} />
         </>
       }

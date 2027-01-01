@@ -30,7 +30,7 @@ type MessageKind string
 
 type MessageHandler struct {
 	Kind   MessageKind
-	Owner  Owner
+	Owner  string
 	Handle func(ctx context.Context, tx pg.Tx, to Key, payload []byte) error
 }
 

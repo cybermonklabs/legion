@@ -148,20 +148,20 @@ const (
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	HNSWFreezeWorkNamespace        int32 = 0x46525A45
 	DependencyTreeLockNamespace    int32 = 0x54524545
-	DecisionStepKey                int64 = 0x4444454349534E53
-	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
 	ProcessRegistryKey             int64 = 0x4450524F43524547
 	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
 	ObservationsLockKey            int32 = 6901
 	SearchIndexLockKey             int64 = 0x5352434849445842
 	IndexRetirementKey             int64 = 0x5245544952454958
+	OwedIndexLockKey               int64 = 0x4F57454449445842
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
 	TextTreePartitionLockKey       int64 = 0x5454524550415254
 	MigrationKey                   int64 = 8150001
 	WorkflowTaskAttemptKeysFillKey int64 = 0x4154544b4559464c
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
+	MigrationRunKey                int64 = 0x4d49475241544553
 	DeferredIndexKey               int64 = 0x494e424f58494458
 	SessionOwnerName                     = "dispatch-session-owner"
 	SessionTieName                       = "dispatch-session-tie"
@@ -225,9 +225,6 @@ const (
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
-	decisionStepExclusive    = `select pg_advisory_lock($1)`
-	decisionStepTry          = `select pg_try_advisory_lock($1)`
-	decisionStepUnlock       = `select pg_advisory_unlock($1)`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
@@ -259,6 +256,10 @@ const (
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
 	indexRetirementSQL       = `select pg_try_advisory_lock($1)`
 	indexRetirementUnlock    = `select pg_advisory_unlock($1)`
+	migrationRunSQL          = `select pg_advisory_lock_shared($1::bigint)`
+	migrationRunUnlock       = `select pg_advisory_unlock_shared($1::bigint)`
+	owedIndexBuildSQL        = `select pg_try_advisory_lock($1)`
+	owedIndexBuildUnlock     = `select pg_advisory_unlock($1)`
 	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
 	textTreePartitionTry     = `select pg_try_advisory_lock($1)`
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
@@ -272,6 +273,13 @@ const (
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
+	ciLossesSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct hashtextextended('ci-loss:' || receipt, 0) as key
+		from unnest($1::text[]) as r(receipt) order by key offset 0) keys`
+	ciLossesTry = `
+	select receipt from unnest($1::text[]) as r(receipt)
+	where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0))`
 	mergeWindowPostBudgetSQL      = `select pg_advisory_xact_lock($1,hashtext($2))`
 	gitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
 	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
@@ -329,8 +337,6 @@ const (
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
 )
 
-// ownerRow is the row of one owner kind's lock: the owner lock is one row for each owner kind
-// (owner-lock/issue, owner-lock/artifact, owner-lock/project).
 func ownerRow(kind, guards string) Row {
 	return Row{
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
@@ -392,7 +398,7 @@ var (
 	}
 	DeploymentIssueDependencies = Row{
 		Name: "deployment-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies-deployment"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:            "The wait graph of issues (parents, blockers and the needs of plan tasks) between two builds, and against the five functions that keep out a process that does not read plan needs. Each write of the graph holds it exclusive: one of this build beside the locks of the issue trees that it reads and changes (dependency-tree), one of an earlier build alone. So do qualified_need_reader_floor, qualified_need_track_legacy_instance, begin_qualified_need_activation, finish_qualified_need_activation and cancel_qualified_need_activation.",
+		Guards:            "The wait graph of issues (parents, blockers and the needs of plan tasks) between two builds, and against the five functions that keep out a process that does not read plan needs. Each write of the graph by this build holds it shared, beside the locks of the issue trees that it reads and changes (dependency-tree). An earlier build's write holds it exclusive, and so do qualified_need_reader_floor, qualified_need_track_legacy_instance, begin_qualified_need_activation, finish_qualified_need_activation and cancel_qualified_need_activation.",
 		Why:               "An earlier build's write follows paths through projects it does not name, and a read before locking cannot determine which; the five functions decide for every plan and every process of the deployment.",
 		Statements:        []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}, {Shared, Transaction, deploymentIssueDependenciesShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "4a975a39f108"}},
@@ -491,19 +497,6 @@ var (
 		Statements:        []Statement{{Exclusive, Transaction, projectCopiesSQL}, {Tried, Transaction, projectCopiesTry}},
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "e2000570"}},
 	}
-	DecisionStep = Row{
-		Name: "decision-step", Key: single(literal(DecisionStepKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
-		Guards:     "Phases one and two of the decisions data migration.",
-		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
-		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
-	}
-	DecisionRestore = Row{
-		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "Phase three of the decisions data migration: the restore of answered asks to their specs and the conversion of decisions documents (docs.DecisionStep.RestoreAndConvert).",
-		Why:           "Only one process runs phase three at a time. It holds this key and never decision-step, which it releases first, so a booting process that waits for decision-step while phase one owes a row never waits behind phase three.",
-		KeyCapturedAt: "e8ab7618",
-		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
-	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "The list and limits of documents within a project.", ChanceMeeting: chance32,
@@ -542,7 +535,7 @@ var (
 	}
 	ProcessRegistry = Row{
 		Name: "process-registry", Key: single(literal(ProcessRegistryKey)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "Admission of a process into the live registry and return of a lapsed heartbeat, against the reads that must see them: the dashboard prune's read of the live builds (dashboard.Prune) and of the live command-bar run capability (processes.LiveGoingRunShape).",
+		Guards:     "Admission of a process into the live registry and return of a lapsed heartbeat, against the read that must see them: the dashboard prune's read of the live builds (dashboard.Prune).",
 		Why:        "Two boots, or a boot and a returning process, must take turns so the second observes the first's live row.",
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
@@ -576,17 +569,24 @@ var (
 		KeyCapturedAt: "055ea888",
 		Statements:    []Statement{{Tried, Session, clickHouseKeySQL}}, unlockSQL: clickHouseKeyUnlock,
 	}
+	MigrationRun = Row{
+		Name: "migration-run", Key: single(literal(MigrationRunKey)), Modes: Shared, Scopes: Session, Extent: Deployment,
+		Guards:        "Every migration run, through its retry pauses, on a dedicated session with a renewed idle timeout.",
+		Why:           "A BM25 build reads the key before each statement so it starts no next build between a waiting migration's attempts; shared mode lets concurrent runs both hold it.",
+		KeyCapturedAt: "5318b926",
+		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock,
+	}
 	DeferredIndexBuild = Row{
 		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The six index migrations that a process of the release before this one defers and builds, in its migrate run or after a step-off process serves: each concurrent build and the record of its version. No process of this release takes the key; a search index build reads it before its first drop or build of each index and defers while a session holds it (store's deferredIndexKey and deferredIndexBuildKey).",
-		Why:           "Two processes must not build one optional index together, and a key apart from Migration's lets another server prepare the version table and start while a build runs.",
+		Guards:        "The six index migrations that a process of the release before the owed index build defers and builds, in its migrate run or in a step-off process's background startup job: each concurrent build and the record of its version. No process of this release takes the key; a search index build reads it before its first drop or build of each index and defers while a session holds it (store's deferredIndexKey and deferredIndexBuildKey).",
+		Why:           "Such a build can queue for its table's lock with no bound, holding a snapshot that a search index build's last wait would wait for, so a search index build starts nothing while a session holds this key. In that earlier release, this separate key serialized optional index builds while allowing another server to prepare the version table and start.",
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
 	}
-	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go:
-	// ahead of a session-group write (delivery's queueLockChanges), and for a move of the waiting
-	// changes, which waits for the key (delivery.DrainPending) or tries it (delivery.ChangeMover).
-	// The registry times the session-group write's take alone.
+	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go: for
+	// a move of the waiting changes, which waits for the key (delivery.DrainPending) or tries it
+	// (delivery.ChangeMover), and in a testhooks build ahead of a session-group write (delivery's
+	// queueLockChanges). The registry times the session-group write's take alone.
 	DeliveryChangeLog = Row{
 		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:            "The order of delivery change sequence numbers as seen by a reader's watermark.",
@@ -596,8 +596,8 @@ var (
 	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The commit order of observation IDs so that a reader paging by ID does not skip a row.",
-		Why:           "All projects draw from one observation sequence and the reader pages across projects, so a higher ID must not commit ahead of a lower one.",
+		Guards:        "The commit order of observation IDs so that a reader that pages by ID does not skip a row.",
+		Why:           "All projects draw from one observation sequence, and the worker of the Legion facts in a server of an earlier release pages it across projects, so a higher ID must not commit ahead of a lower one. No server of this build pages it. The lock can go only once no process of such a release can serve beside this build and no rollback can start one.",
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, legionObservationsSQL}},
 	}
@@ -621,6 +621,13 @@ var (
 		Why:           "Every process retires the same indexes; two processes of a roll must never drop one index at once, so a process that finds the key held drops nothing.",
 		KeyCapturedAt: "c610ad92",
 		Statements:    []Statement{{Tried, Session, indexRetirementSQL}}, unlockSQL: indexRetirementUnlock,
+	}
+	OwedIndexBuild = Row{
+		Name: "owed-index-build", Key: single(literal(OwedIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The background job's builds of the owed indexes, including the drop of an INVALID leftover before a build (store.BuildOwedIndexes).",
+		Why:           "Every worker process runs the job; a second one must neither race a build nor drop the INVALID index it is still building, even after its caller stops. A migration run cancels only a session that holds this key.",
+		KeyCapturedAt: "bcd5cc64",
+		Statements:    []Statement{{Tried, Session, owedIndexBuildSQL}}, unlockSQL: owedIndexBuildUnlock,
 	}
 	RepositoryDefaultBranch = Row{
 		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
@@ -698,7 +705,7 @@ var (
 	// LockPriorityMembers' take.
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of the four boot fills (store.FillPriorityMembers, store.FillIssueResolved, store.FillPriorityMembersFields, store.FillPriorityMembersOrder) takes it exclusive before it reads a source row. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
+		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) takes it exclusive before it reads a source row. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
 		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
@@ -741,6 +748,13 @@ var (
 		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes.",
 		KeyCapturedAt: "297b4489",
 	}
+	CommandBarItem = Row{
+		Name: "command-bar-item", Key: single(extendedHash("interaction:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One short answer or queued run of the command bar, its row and its facts in the graph alike: each transaction that changes either compares the two under this lock, and keeps it until it ends.",
+		ChanceMeeting: chance64,
+		ReachedBy:     "The deferred constraint triggers item_guard_insert and item_guard_update of going_requests and going_runs, and interaction_guard_insert, interaction_guard_update and interaction_guard_delete of graph_nodes and graph_tuples, call going_request_guard and going_run_guard, which take it through going_copies_lock before they read.",
+		KeyCapturedAt: "77b6bcfc3ada",
+	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The publication of fetched files into github_snippet_files and the prune of that cache to its byte bounds.",
@@ -777,11 +791,11 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, ciLaneControlsSQL}},
 	}
 	CILoss = Row{
-		Name: "ci-loss", Key: single(extendedHash("ci-loss:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One receipt debt of a stream epoch: the repair step's claim of an expired receipt, its update of the debt's claimed_through once no earlier claim of the object covers it.",
+		Name: "ci-loss", Key: single(extendedHash("ci-loss:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The receipt debts of one object of a stream epoch: the repair step's claim of an expired receipt once no earlier claim of the object covers it, its store or release of a claim, and the intake's copy of a claim onto a newer receipt.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "27881922",
-		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}, {Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
 	}
 	MergeWindowBase = Row{
 		Name: "merge-window-base", Key: single(extendedHash("merge_window_base:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -845,14 +859,14 @@ var Rows = []*Row{
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
-	&ProjectCopies, &DecisionStep, &DecisionRestore,
+	&ProjectCopies,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
-	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
-	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
+	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
@@ -862,6 +876,7 @@ var SQLFunctions = map[string][]*Row{
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
 	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},
+	"going_copies_lock":                     {&CommandBarItem},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},

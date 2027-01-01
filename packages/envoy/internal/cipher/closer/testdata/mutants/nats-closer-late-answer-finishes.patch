@@ -1,0 +1,36 @@
+# nats-closer-late-answer-finishes: every answer counts for the finish: a server whose answer to an earlier look came late counts as one that has answered this look.
+# package: ./internal/cipher/closer/
+# must fail: TestAnAnswerThatComesLateCutsAndFinishesNothing
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -155,6 +155,11 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return Report{}, err
+ 	}
++	for _, server := range l.silent() {
++		if _, answered := answeredOnce.Load([2]any{c, server}); answered {
++			l.take(server, true, nil)
++		}
++	}
+ 	report := l.end()
+ 	report.Unheld, report.DialErr = c.without(held), dialErr
+ 	c.mu.Lock()
+@@ -210,6 +215,8 @@
+ 		}
+ 	})
+ }
++
++var answeredOnce sync.Map
+ 
+ type answer struct {
+ 	Server struct {
+@@ -260,6 +267,9 @@
+ 		if id := (connectionID{a.Server.ID, each.ID}); c.beginKick(id, asked) {
+ 			c.spawn(func() { c.kick(conn, id, cut) })
+ 		}
++	}
++	if !slices.Contains(stays, true) {
++		answeredOnce.Store([2]any{c, a.Server.Name}, true)
+ 	}
+ 	whole := len(a.Data.Connections) >= a.Data.Total
+ 	c.reply(l.inquiries, a.Server.Name, whole, a.Data.Connections)

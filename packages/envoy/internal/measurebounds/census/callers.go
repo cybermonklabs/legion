@@ -34,6 +34,7 @@ var requestHelpers = []helper{
 	{pkg: busPackage, name: "RequestConfirmedOnConn", label: "RequestConfirmedOnConn"},
 	{pkg: busPackage, name: "RequestConfirmedMsgOnConn", label: "RequestConfirmedMsgOnConn"},
 	{pkg: busPackage, recv: "Rooms", name: "Request", label: "Rooms.Request"},
+	{pkg: busPackage, recv: "LeaderAsks", name: "Request", label: "LeaderAsks.Request"},
 	{pkg: busPackage, recv: "KeyValue", name: "Get", label: "KeyValue.Get", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "GetRevision", label: "KeyValue.GetRevision", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "Put", label: "KeyValue.Put", place: true},

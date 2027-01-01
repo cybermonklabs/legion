@@ -13,9 +13,11 @@ import type {
   UnconfirmedOutcome,
 } from "./records";
 
-type NamedFields<Value> = Value extends object
-  ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
-  : Value;
+type NamedFields<Value> = Value extends readonly unknown[]
+  ? Value
+  : Value extends object
+    ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
+    : Value;
 
 export const PersonIdentitySchema = /* @__PURE__ */ lazySchema("PersonIdentitySchema", () =>
   z
@@ -38,6 +40,7 @@ export const HandledIdentitySchema = /* @__PURE__ */ lazySchema("HandledIdentity
       source: z.string().min(1),
       sessionMail: z.boolean().optional(),
       eventId: z.string().min(1).optional(),
+      moreEventIds: z.array(z.string().min(1)).optional(),
       sourceEventId: z.string().min(1).optional(),
       dedupeKey: z.string().min(1).optional(),
       publicationDigest: z.string().min(1).optional(),
@@ -89,7 +92,8 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
   const names: Name[] = [];
   if (identity.publicationDigest !== undefined)
     names.push(name("publication", identity.publicationDigest));
-  if (identity.eventId !== undefined) names.push(name("event", origin, identity.eventId));
+  for (const eventId of [identity.eventId, ...(identity.moreEventIds ?? [])])
+    if (eventId !== undefined) names.push(name("event", origin, eventId));
   const editedAt = person?.edited_at === undefined ? undefined : Date.parse(person.edited_at);
   if (person !== undefined) {
     const { id, target, attempt } = person;
@@ -227,6 +231,10 @@ export function completionEffectTime(completion: ProjectedCompletion): number | 
   }
 }
 
+export function isHeldElsewhere(outcome: RecordedOutcome): boolean {
+  return outcome.kind === "passed-over" && outcome.heldElsewhere === true;
+}
+
 export function heldOf(completion: ProjectedCompletion): Held {
   const { identity, outcome } = completion;
   const seenAt = completionEffectTime(completion);
@@ -235,7 +243,7 @@ export function heldOf(completion: ProjectedCompletion): Held {
   return {
     ...held,
     mode: identity.person?.mode,
-    silent: outcome.heldElsewhere ?? held.silent,
+    silent: isHeldElsewhere(outcome) || held.silent,
   };
 }
 
@@ -256,6 +264,11 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
 
 export const MAY_BE_A_REPEAT =
   "This may be a repeat: the session ended before it could tell whether you had this message.";
+export const SHOWN_BEFORE_UPDATE_REFUSAL =
+  "This message reached the agent's session before its plugin was updated, so it was not shown again. If the agent did not act on it, or you want it to act once more, send the words as a new message.";
+
+export const sayingRepeat = (text: string): string =>
+  text.endsWith(`\n${MAY_BE_A_REPEAT}`) ? text : `${text}\n${MAY_BE_A_REPEAT}`;
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,

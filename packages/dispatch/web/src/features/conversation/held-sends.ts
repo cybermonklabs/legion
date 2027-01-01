@@ -52,7 +52,7 @@ import {
 } from "../writes/write-store";
 import { SEND_KIND_WORDS } from "../writes/write-words";
 import type { CarriedBlock } from "./block-spans";
-import { commentListKey, type ReplyTarget } from "./composer-model";
+import { type ComposerAnchor, commentListKey, type ReplyTarget } from "./composer-model";
 import {
   type Address,
   type CarriedAddress,
@@ -268,6 +268,12 @@ const keptEditSave = shape.record({
 
 export const keptAnchor = shape.either(
   shape.record({
+    apart: shape.oneOf(true),
+    artifact: shape.string,
+    mark_id: shape.string,
+    quote: shape.string,
+  }),
+  shape.record({
     artifact: shape.string,
     mark_id: shape.string,
     placement: shape.optional(
@@ -280,8 +286,19 @@ export const keptAnchor = shape.either(
     ),
     quote: shape.string,
   }),
-  shape.record({ artifact: shape.string, occurrence: shape.number, quote: shape.string })
-);
+  shape.record({ artifact: shape.string, occurrence: shape.number, quote: shape.string }),
+  shape.record({
+    artifact: shape.string,
+    block_range: shape.record({
+      block_id: shape.string,
+      from: shape.number,
+      quote: shape.string,
+      to: shape.number,
+    }),
+    quote: shape.string,
+  }),
+  shape.record({ artifact: shape.string, quote: shape.string, source_snapshot: shape.string })
+) satisfies Shape<ComposerAnchor>;
 
 export const keptKind = shape.oneOf("ask", "comment", "suggestion");
 
@@ -744,7 +761,8 @@ export class HeldSends {
     mutationKey: MutationKey,
     request: SentRequest,
     visibleDraft = request.draft,
-    focus: WritePress = pressOfWrite()
+    focus: WritePress = pressOfWrite(),
+    refused?: () => void
   ): boolean {
     const held = this.get(mutationKey);
     if (held !== undefined && held.status !== "refused") return false;
@@ -795,6 +813,7 @@ export class HeldSends {
         made: SEND_KIND_WORDS[sendKind(request)].made,
         presentation: "composer",
         press: focus,
+        refused,
         takesPlaceOf,
         target:
           owner.kind === "session" && request.edit === undefined

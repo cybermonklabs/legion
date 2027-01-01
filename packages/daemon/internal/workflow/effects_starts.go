@@ -155,7 +155,7 @@ func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !child {
 		return err
 	}
-	if run.Claim == nil || run.Claim.State != supervise.StateFailed {
+	if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
 		return nil
 	}
 	if architectStartQueued(run, at) {

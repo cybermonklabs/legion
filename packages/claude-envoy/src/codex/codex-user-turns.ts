@@ -16,7 +16,7 @@ import {
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { readAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
 import { SESSION_START_HOOK_TIMEOUT_MS } from "../../hooks/codex-hook-bounds"
-import { cameByMove } from "../came-by-move"
+import { cameBy } from "../came-by-move"
 import type { ClaudeRecordRuntime } from "../claude-record-delivery"
 import { answeredCommand, takeWithdrawn } from "../recorded-user-turns"
 import {
@@ -184,6 +184,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (accepted === "withdrawn") return withdrawn
       const { delivery: acceptedDelivery, turn } = accepted
       if (turn.body.startsWith("/")) return refusedCommand(turn.body)
+      const by = cameBy(rendered, frame, identity.sessionId)
       const item: CodexInboxItem & { readonly dispatchMessageId: string } = {
         content: turn.body,
         dispatchMessageId: turn.messageId,
@@ -193,7 +194,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         ...(rendered.envelope?.event_id === undefined
           ? {}
           : { eventId: rendered.envelope.event_id }),
-        ...(cameByMove(rendered, frame, identity.sessionId) ? { cameByMove: true } : {}),
+        ...(by === undefined ? {} : { cameBy: by }),
       }
       return {
         kind: "plain",

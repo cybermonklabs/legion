@@ -1,0 +1,14 @@
+# nats-loss-out-of-a-group-writes-none: who is taken out of a group loses its projects, and the broker is told of none
+# package: ./internal/dispatch/access/
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_person_is_taken_out_of_a_group
+--- a/packages/envoy/internal/dispatch/access/groups_testhooks.go
++++ b/packages/envoy/internal/dispatch/access/groups_testhooks.go
+@@ -127,7 +127,7 @@
+ 		return model.AccessGroup{}, model.Event{}, err
+ 	}
+ 	slices.Sort(listing)
+-	if err := loseProjects(ctx, tx, listing, gone); err != nil {
++	if err := loseProjects(ctx, tx, listing, gone[:0]); err != nil {
+ 		return model.AccessGroup{}, model.Event{}, err
+ 	}
+ 	return group, event, nil

@@ -51,8 +51,8 @@ A deployment that sets it also gives the daemon these:
 
 **The boot.**
 The daemon makes its first trade at boot, before it opens its store, for a token of the session `legion-daemon:<PROJECT>` (`tradeBrokerCredential` and `dispatchCredential`, `packages/daemon/internal/daemon/daemon_credentials.go`).
-Then it reads `GET /api/v1/whoami` with that token.
-After checking the identity in that answer, the daemon checks project access with `GET /api/v1/projects/{key}/legion/daemon`.
+Then it reads `GET /api/v2/me` with that token.
+After checking the identity in that answer, the daemon checks project access with `GET /api/v2/projects/{key}/legion/daemon`.
 Dispatch must return JSON `null` if the project has no daemon setting, or a daemon setting that names the requested project.
 It waits out a broker or a Dispatch that does not answer, and no boot budget bounds that wait.
 From then on every Dispatch call of the daemon carries `Authorization: DPoP <token>` and a proof of the call's URL.
@@ -70,10 +70,10 @@ The boot refuses, in words that name the cause:
 - a trade the broker refuses for good (`cipherclient.RefusedError.Permanent`), in the broker's words.
   The boot logs any other failed trade and tries it again, after a broker's `503` with `Retry-After` no sooner than that wait;
 
-- a `whoami` answer whose session is not `legion-daemon:<PROJECT>`, whose project is not the daemon's, or whose owner is `null`.
+- an answer of `GET /api/v2/me` whose `session` is not `legion-daemon:<PROJECT>`, whose `project` is not the daemon's, or whose `person` is `null`.
   The session refusal names the `403 ACTOR_SESSION_MISMATCH` that Dispatch would answer every write of the daemon's with.
   The project refusal says that the token's project is not the daemon's, which is a fault of the exchange entry.
-  The owner refusal says that an exchange entry that names a project names the person it acts for.
+  The person refusal says that an exchange entry that names a project names the person it acts for.
   Each refusal says to fix the daemon's `BROKER_EXCHANGE_ACCOUNTS` entry.
 
 - a `404 PROJECT_NOT_FOUND` on the project read.
@@ -116,10 +116,12 @@ While the claim waits, it records no process, and its machine keeps the refused 
 The pod-update sweep reads that pod as the claim's pod, as it reads the pod of a claim with a process (`podLocator`, `groupPod`).
 So the update round opens over that pod even when no process of the issue runs in it.
 Without that pod, a waiting claim that is its issue's only claim would get no round and would wait for ever.
+The refused start does not wait for the sweep's next tick: once the database takes the claim write of the decision that refused it and that decision has ended, the claim asks the orphan sweep for a walk of the pod updates, which opens the round where the round limits and the replacement's repository cache allow (`wantPodRound`, `podRoundPass`).
+A round that opens asks for one more walk the same way, which can replace the pod where nothing else holds the round.
 The daemon records the round on the claim, with a session or without one (`postedClaims`).
 The round asks the claim nothing and waits on no answer of it, because no process of the claim can answer (`waitingClaims`).
 Where no claim records a process in the pod, the daemon replaces the pod through the waiting claim when the round ends (`podProcess`).
-The claim's next try, within a minute, starts in the new pod, which carries the exchange identity.
+The round's end makes the waiting claim's start due at once rather than at its next try (`startAfterPodRound`); after a replacement it starts in the new pod, which carries the exchange identity.
 
 A waiting claim's work may be on the pod's disk if one of its agents registered a session there, even if that process has since died or the claim has lost its session ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `roundRolePresent`).
 So where such a claim had not answered the round, the daemon names it as having lost what it did not push, with a session now or with none.
@@ -189,4 +191,4 @@ So tick the two scopes only on a token that the controller alone holds, the `dis
 Complete the Dispatch rollout before deploying daemons that publish `status_session`.
 An older Dispatch server ignores `status_session` and does not grant P0 if `session` is null.
 After rolling out Dispatch, boot the publishing daemon to send a fresh revision before listing the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` or enabling another rule that uses the status binding.
-Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` as a person.
+Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v2/projects/<KEY>/controller` and `{"session":null}` as a person.

@@ -1,21 +1,27 @@
 package bus
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -258,6 +264,26 @@ func TestAConnectAfterOneThatIsDownLeavesEachTryToTheBackground(t *testing.T) {
 	}
 }
 
+func TestATryThatTheStartsLimitRefusesIsOneOfTheSkipped(t *testing.T) {
+	t.Parallel()
+	startClock := clocktest.New(time.Now())
+	tries := &StartTries{Clock: startClock}
+	require.False(t, tries.over())
+	startClock.Advance(firstRoundBound)
+	var waits atomic.Int64
+	held := make(chan struct{})
+	redial := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(redial)
+	conn, err := Dial("service", []string{startAccepting(t)}, noEnvironment, WithConnectInBackground(), tries.After(new(Client)),
+		WithCredential(nats.UserInfo("service", "service"), nil), WithLogger(slog.New(slog.DiscardHandler)),
+		WithRedialWait(func(int, time.Duration) time.Duration { waits.Add(1); <-held; return 0 }))
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	redial()
+	testwait.Eventually(t, "the connection", conn.IsConnected)
+	require.EqualValues(t, 1, waits.Load(), "the waits of the background before the connection, where its first round tries the server")
+}
+
 // Each address before the last one holds its try for the whole connect timeout, on a test clock.
 func TestAConnectInTheBackgroundHoldsItsCallerForThreeSilentAddressesAtMost(t *testing.T) {
 	t.Parallel()
@@ -335,6 +361,85 @@ func relayWhile(t *testing.T, server string, admit func() bool) (address string)
 	return "nats://" + listener.Addr().String()
 }
 
+type dialContextFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+func (dial dialContextFunc) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return dial(ctx, network, address)
+}
+
+type pipeWhoseEmptyWritesReturn struct{ net.Conn }
+
+func (c pipeWhoseEmptyWritesReturn) Write(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	return c.Conn.Write(b)
+}
+
+func answersPlainly(server net.Conn, slow time.Duration) bool {
+	time.Sleep(slow)
+	_, _ = io.WriteString(server, `INFO {"server_id":"slow","version":"2.15.4","proto":1,"max_payload":1048576}`+"\r\n")
+	said := bufio.NewScanner(server)
+	return said.Scan() && strings.HasPrefix(said.Text(), "CONNECT ")
+}
+
+func answersAWebSocket(server net.Conn, slow time.Duration) bool {
+	if _, err := http.ReadRequest(bufio.NewReader(server)); err != nil {
+		return false
+	}
+	time.Sleep(slow)
+	_, err := io.WriteString(server, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+	return err == nil
+}
+
+// The server ends each connection once it has answered. A connection that comes up in this bubble
+// would leave a timer of the bubble in nats.go's timer pool, which the process's other connections share.
+// Close waits for the lock that a try holds through its handshake, and the bubble's clock stands still while a goroutine
+// waits for a lock, so the last try ends before the connection closes.
+func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndTheBackgroundHearsASlowServerOut(t *testing.T) {
+	t.Parallel()
+	const slow = 4 * time.Second
+	for address, answers := range map[string]func(net.Conn, time.Duration) bool{
+		"nats://slow:4222": answersPlainly, "ws://slow:4222": answersAWebSocket,
+	} {
+		t.Run(address, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var heardOut atomic.Int64
+				var over atomic.Bool
+				slowly := dialContextFunc(func(context.Context, string, string) (net.Conn, error) {
+					if over.Load() {
+						return nil, net.ErrClosed
+					}
+					time.Sleep(slow)
+					client, server := net.Pipe()
+					go func() {
+						defer func() { _ = server.Close() }()
+						if answers(server, slow) {
+							heardOut.Add(1)
+						}
+					}()
+					return pipeWhoseEmptyWritesReturn{client}, nil
+				})
+				began := time.Now()
+				conn, err := connectTrying(t.Context(), 1, 0, clock.Real(), newCallbackLines(slog.New(slog.DiscardHandler), "slow"), "slow",
+					[]string{address}, func(o *nats.Options) error { o.RetryOnFailedConnect = true; return nil },
+					&socks5Dialer{proxy: slowly, timeout: connectTimeout, lastErr: new(atomic.Pointer[error])}, connectCallbacks{}, nil)
+				require.NoError(t, err)
+				defer func() {
+					over.Store(true)
+					time.Sleep(3 * slow)
+					conn.Close()
+				}()
+				require.Equal(t, connectTimeout, time.Since(began), "how long the first round held its caller")
+				require.Zero(t, heardOut.Load(), "the first round's try heard the server out")
+				time.Sleep(time.Minute)
+				require.Positive(t, heardOut.Load(), "the background did not hear out a server that takes %v for its connection and %v for its answer", slow, slow)
+			})
+		})
+	}
+}
+
 const startConnectionsAfterTheFirst = 6
 
 func connectFirstOfAStart(t *testing.T, tries *StartTries, urls ...string) *Client {
@@ -367,6 +472,8 @@ func TestEachLaterConnectionOfAStartBeginsAtTheServerTheFirstIsOn(t *testing.T) 
 	for range startConnectionsAfterTheFirst {
 		require.True(t, dialAfter(t, tries, first, urls).IsConnected(), "a later connection was not up once its connect returned")
 	}
+	require.True(t, dialAfter(t, tries, first, urls, WithConnectionChanges(func(bool, error) {})).IsConnected(),
+		"a later connection that tells of its changes was not up once its connect returned")
 	startClock.Advance(firstRoundBound)
 	conn := dialAfter(t, tries, first, urls)
 	testwait.Eventually(t, "the connection that the start left to the background to be up", conn.IsConnected)

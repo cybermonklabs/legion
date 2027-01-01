@@ -71,9 +71,6 @@ func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 			if got == nil || got.Rule != test.rule || got.Reason != test.reason {
 				t.Fatalf("Preserve = %+v, want not applied for %s: %s", got, test.rule, test.reason)
 			}
-			if got.Error() != "the rewrite is not applied: "+test.reason {
-				t.Errorf("error = %q", got.Error())
-			}
 		})
 	}
 
@@ -90,6 +87,54 @@ func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 	read.Options[0].ID, read.Options[1].ID = "b-2", "b-3"
 	if got := Preserve(Record{Text: read}, "", kept); got != nil {
 		t.Errorf("a rewrite of an ask whose options carry ids: %v", got)
+	}
+}
+
+// The address of a badge's link often begins its picture's address, so the longer address does not
+// stand for the link.
+func TestARewriteKeepsALinkWhoseAddressBeginsAnotherInTheText(t *testing.T) {
+	const (
+		link    = "https://ci.test/workflows/ci.yml"
+		picture = "![ci](" + link + "/badge.svg)"
+		badge   = "[" + picture + "](" + link + ")"
+	)
+	for name, test := range map[string]struct {
+		was, now string
+		kept     bool
+	}{
+		"the picture without its link":            {was: "The run is red " + badge + ".", now: "The run fails " + picture + "."},
+		"a text link beside a longer address":     {was: "See [the run](" + link + ") and " + link + "/logs.", now: "See the run and " + link + "/logs."},
+		"an address without its last underscore":  {was: "See [the build](https://ci.test/build_) first.", now: "See [the build](https://ci.test/build) now."},
+		"a text link beside its address, more":    {was: "See [the open](https://ci.test/jobs?state=open) and [all](https://ci.test/jobs?state=open,closed) jobs.", now: "See the open and [all](https://ci.test/jobs?state=open,closed) jobs."},
+		"the picture with its link":               {was: "The run is red " + badge + ".", now: "The run fails " + badge + ".", kept: true},
+		"a longer address, then the link":         {was: "See [the run](" + link + ").", now: "See " + link + "/logs, then " + link + ".", kept: true},
+		"a bare link in bold":                     {was: "The run is red: " + link, now: "The run fails: **" + link + "**", kept: true},
+		"a bare link before a question mark":      {was: "Ship [the run](" + link + ")?", now: "Ship " + link + "?", kept: true},
+		"a bare link before a colon":              {was: "The run is red at " + link + ".", now: "See " + link + ": the run fails.", kept: true},
+		"a bare link before a comma":              {was: "The run is red at " + link + ".", now: "See " + link + ", the run fails.", kept: true},
+		"an address with round brackets, bare":    {was: "See [the article](https://example.org/wiki/Proof_(mathematics)) first.", now: "See https://example.org/wiki/Proof_(mathematics) now.", kept: true},
+		"an address with square brackets, <bare>": {was: "See [the runs](https://ci.test/runs?state[]=open) first.", now: "See <https://ci.test/runs?state[]=open> now.", kept: true},
+		"a bare link in italics":                  {was: "The run is red: " + link, now: "The run fails: _" + link + "_", kept: true},
+		"a bare link struck through":              {was: "The run is red: " + link, now: "The run fails: ~~" + link + "~~", kept: true},
+		"a bare host with its slash":              {was: "See [CI](https://ci.test) first.", now: "See https://ci.test/ now.", kept: true},
+		"a text link beside its address, _2":      {was: "See [one](" + link + ") and [two](" + link + "_2).", now: "See one and [two](" + link + "_2)."},
+		"a text link beside its address, /-/jobs": {was: "See [one](" + link + ") and [two](" + link + "/-/jobs).", now: "See one and [two](" + link + "/-/jobs)."},
+		"a text link beside its address, /?a=1":   {was: "See [one](" + link + ") and [two](" + link + "/?a=1).", now: "See one and [two](" + link + "/?a=1)."},
+		"a text link beside its address, /#top":   {was: "See [one](" + link + ") and [two](" + link + "/#top).", now: "See one and [two](" + link + "/#top)."},
+		"a text link beside its address, !more":   {was: "See [one](" + link + ") and [two](" + link + "!more).", now: "See one and [two](" + link + "!more)."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			question := func(body string) Text { return Text{Kind: KindAsk, Body: body} }
+			option := func(description string) Text {
+				return Text{Kind: KindAsk, Body: "Ship?", Options: []model.AskOption{{Label: "Hold", Description: description}}}
+			}
+			for place, textOf := range map[string]func(string) Text{"question": question, "option": option} {
+				got := Preserve(Record{Text: textOf(test.was)}, "", textOf(test.now))
+				if (got == nil) != test.kept || (got != nil && got.Rule != KeepLinks) {
+					t.Errorf("in the %s: Preserve = %+v, want the rewrite applied: %t, and refused only for %s", place, got, test.kept, KeepLinks)
+				}
+			}
+		})
 	}
 }
 

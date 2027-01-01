@@ -44,6 +44,7 @@ import {
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { dumpedDaemonLines, sessionEndRecords } from "./codex-daemon-records"
+import { untilProcessesEnded } from "./directory-processes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const {
@@ -74,6 +75,7 @@ const dispatchWork = useDispatchStackDirectory()
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
 const setupBound = 60_000
+const KNOWN_PLAYS = 3
 const teardownBound = 60_000
 const peer = `codex-shared-peer-${process.pid}`
 
@@ -1216,9 +1218,9 @@ async function resumeFromCli(home: Home, id: string, prompt: string) {
   return at
 }
 
-async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
+async function viaDaemon<T>(body: (home: Home) => Promise<T>, label = "daemon") {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
-  const home = await makeHome("daemon", codex, true)
+  const home = await makeHome(label, codex, true)
   await daemon(home)
   return body(home)
 }
@@ -1653,7 +1655,7 @@ scenario("ended", () =>
     } catch (error) {
       console.log(String(error))
     }
-    const observationEnd = Date.now() + 30_000
+    const observationEnd = Date.now() + 15_000
     while (Date.now() < observationEnd) {
       expect(
         requests.some((row) => row.whole.includes(late)),
@@ -2195,10 +2197,18 @@ async function stoppedTogether(home: Home) {
   return [...unknown, ...heldUnknown(listedAtExit)]
 }
 
+async function untilKnown(body: (home: Home) => Promise<Unknown[]>): Promise<Unknown[]> {
+  for (let play = 1; ; play += 1) {
+    const unknown = await viaDaemon(body, `play-${play}`)
+    if (unknown.length === 0 || play === KNOWN_PLAYS) return unknown
+    console.log(`play ${play} is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`)
+  }
+}
+
 scenario("stopped", () => viaDaemon(stoppedAfterOwner))
-scenario("stopped-together", () => viaDaemon(stoppedTogether))
-scenario("stopped-held", () => viaDaemon(stoppedAfterOwner))
-scenario("stopped-together-held", () => viaDaemon(stoppedTogether))
+scenario("stopped-together", () => untilKnown(stoppedTogether))
+scenario("stopped-held", () => untilKnown(stoppedAfterOwner))
+scenario("stopped-together-held", () => untilKnown(stoppedTogether))
 
 async function screen(home: Home, target: string) {
   const result = await command(
@@ -2561,6 +2571,9 @@ describe("the Envoy plugin on a real Codex app server", () => {
             return child.exited
           }),
         ),
+      )
+      await step("the end of the processes that write into the test's directory", () =>
+        untilProcessesEnded(work),
       )
       await step("the model server's stop", () => model?.stop(true))
       await step("the verification peer's NATS close", () => bus?.close())

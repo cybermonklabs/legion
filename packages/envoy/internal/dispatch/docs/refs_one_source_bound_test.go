@@ -287,7 +287,7 @@ func TestTheSeedRetriesATimedOutBatchWithOneSource(t *testing.T) {
 		create function refuse_large_one_source_batch() returns trigger language plpgsql as $$
 		begin
 			if (select count(*) from added) > 1 then
-				raise exception 'planted statement timeout on a seed batch' using errcode = '57014';
+				raise exception 'planted statement timeout on a seed batch' using errcode = 'query_canceled';
 			end if;
 			return null;
 		end $$;

@@ -4,7 +4,9 @@ import { type AskOptionDraft, type SeededMention, withoutOpeningSeeds } from "./
 import { hasUnsavedInput } from "./composer-model";
 import type { SentDraft } from "./send-request";
 
-interface DraftHost {
+export interface DraftHost {
+  readonly asking: "box" | "dialog" | null;
+  readonly onAsk: (asking: boolean) => void;
   readonly onDiscard: () => void;
 }
 
@@ -53,7 +55,7 @@ export function useComposerMoves({
   };
   const closeOrAsk = (trigger?: "escape") => {
     if (host !== undefined && sendingNow()) return;
-    if (confirmingDiscard && host !== undefined) {
+    if (host !== undefined && host.asking !== null) {
       host.onDiscard();
       return;
     }
