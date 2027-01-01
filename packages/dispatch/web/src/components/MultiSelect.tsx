@@ -633,7 +633,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             {triggerText}
           </PickerTrigger>
         ) : (
-          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: the badges and the plain triggers, which take a class of their own from each caller; the design package's PickerTrigger has no such look yet
+          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that shows its value and takes a class of its own from each caller; the design package has no part with those looks
           <button {...pressed} className={triggerClassName} disabled={disabled} type="button">
             {chevron ? (
               <span
