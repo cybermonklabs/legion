@@ -1371,8 +1371,6 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 
 var fileText = []string{".md", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml", ".log", ".sql", ".go", ".ts", ".tsx", ".js", ".py", ".sh", ".html", ".css", ".xml", ".ini", ".conf", ".rs", ".proto"}
 
-// skipFile says why a file is not read as text: a picture, a name that is no text file,
-// or a body too large for the answer.
 // linesOf says what the whole lines of a file's read part are: how many there are, and the few
 // different lines they are, or the first and the last of them. Where Dispatch read only a part of the
 // file, it says that the rest was not read.
@@ -1406,6 +1404,7 @@ func linesOf(content string, read int, cut bool) string {
 	return said
 }
 
+// skipFile says why a file is not read as text: a picture, or a name that is no text file.
 func skipFile(artifact artifactRead) (string, bool) {
 	if artifact.Kind == "doc" {
 		return "", false
