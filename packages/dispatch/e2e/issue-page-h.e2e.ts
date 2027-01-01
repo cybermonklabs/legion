@@ -2575,11 +2575,13 @@ test("at 390 px a change refused while Details is open can be read and discarded
     });
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);
+    const behind = assigneeTrigger(page, two);
+    await expect(behind).toBeVisible();
     await pickFromList(priorityTrigger(page, two), /^P2/);
     await detailsControl(page).click();
     const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
     await expect(details, "Details is no dialog at 390 px").toBeVisible();
-    await expect(page.getByRole("main"), "the page behind Details is read").toHaveCount(0);
+    await expect(behind, "the page behind Details is read").toHaveCount(0);
     answer.resolve();
     const refused = pendingWrites(page);
     await expect(refused).toContainText("Dispatch refused the priority");
