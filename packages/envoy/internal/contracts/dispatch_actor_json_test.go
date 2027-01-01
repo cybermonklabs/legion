@@ -114,10 +114,10 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 	for _, row := range []struct{ name, stored, want string }{
 		{name: "the act of a person",
 			stored: `{"act":{"session":"private-writer","session_proven":true,"token_id":"t1","token_name":"architect","scopes":["person"]},"origin":{"session_title":"Private","cwd":"/private"},"kind":"user","id":"alice"}`,
-			want:   `{"act":{"session":"dispatch","token_id":"t1","token_name":"architect","scopes":["person"]},"kind":"user","id":"alice"}`},
+			want:   `{"act":{"session":"dispatch"},"kind":"user","id":"alice"}`},
 		{name: "the act of an answer's user",
 			stored: `{"answer":{"id":"b1","user":"bob","selected":["Yes"],"act":{"session":"private-writer","token_name":"architect"}}}`,
-			want:   `{"answer":{"id":"b1","user":"bob","selected":["Yes"],"act":{"session":"dispatch","token_name":"architect"}}}`},
+			want:   `{"answer":{"id":"b1","user":"bob","selected":["Yes"],"act":{"session":"dispatch"}}}`},
 		{name: "the act of the answer before it",
 			stored: `{"answer":{"user":"alice","selected":[]},"previous_answer":{"user":"bob","selected":[],"act":{"session":"private-writer","session_proven":true}}}`,
 			want:   `{"answer":{"user":"alice","selected":[]},"previous_answer":{"user":"bob","selected":[],"act":{"session":"dispatch"}}}`},
@@ -172,7 +172,7 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 func TestAnAgentWhoseIDStandsAloneIsNamedOnlyToThoseWhoSeeIt(t *testing.T) {
 	t.Parallel()
 	const person = `{"kind":"user","id":"alice","act":{"session":"ID","session_proven":true,"title":"Private title","token_name":"architect","scopes":["person"]}}`
-	const hidden = `{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"architect","scopes":["person"]}}`
+	const hidden = `{"kind":"user","id":"alice","act":{"session":"dispatch"}}`
 	const through = `{"kind":"session","id":"public-writer","project":"PUB","act":{"session":"ID","session_proven":true}}`
 	named := func(text, id string) string { return strings.ReplaceAll(text, "ID", id) }
 	for _, row := range []struct{ name, stored, want string }{
@@ -221,19 +221,35 @@ func TestAHiddenAgentKeepsItsIDAndLosesItsOrigin(t *testing.T) {
 		{"an object that does not decode", `[{"kind":"session","id":7,"origin":{"cwd":"/private"}}]`, `[{"kind":"session","id":7}]`},
 		{"an escaped name", `{"kind":"session","id":"private-writer","\u006frigin":{"cwd":"/private"}}`, `{"kind":"session","id":"private-writer"}`},
 		{"a person through an agent",
-			`{"act":{"session":"private-writer","session_proven":true,"title":"Private title"},"origin":{"cwd":"/private"},"kind":"user","id":"alice"}`,
+			`{"act":{"session":"private-writer","session_proven":true,"title":"Private title","token_id":"t1","token_name":"architect","scopes":["person"]},"origin":{"cwd":"/private"},"kind":"user","id":"alice"}`,
 			`{"act":{"session":"private-writer","session_proven":true},"kind":"user","id":"alice"}`},
 		{"a visible agent through a hidden one",
 			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"act":{"session":"private-writer","title":"Private title"}}`,
 			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"act":{"session":"private-writer"}}`},
 		{"nothing hidden", `{"author":` + shown + `}`, `{"author":` + shown + `}`},
 		{"a hidden agent without an origin", `{"author":` + bare + `,"act":null}`, `{"author":` + bare + `,"act":null}`},
+		{"the daemon of a hidden project", `{"author":{"kind":"session","id":"legion-daemon:PRIV","service":"legion","proven":true},"body":"Done"}`,
+			`{"author":{"kind":"system","id":"dispatch"},"body":"Done"}`},
+		{"the daemon of a visible project", `{"author":{"kind":"session","id":"legion-daemon:PUB"}}`, `{"author":{"kind":"session","id":"legion-daemon:PUB"}}`},
+		{"a visible agent that a hidden project's daemon started",
+			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"act":{"session":"legion-daemon:PRIV","session_proven":true}}`,
+			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"act":{"session":"dispatch"}}`},
+		{"a hidden agent that a hidden project's daemon started",
+			`{"kind":"session","id":"private-writer","origin":{"cwd":"/private"},"project":"PRIV","act":{"session":"legion-daemon:PRIV"}}`,
+			`{"kind":"session","id":"private-writer","act":{"session":"dispatch"}}`},
+		{"a person through a hidden project's daemon", `{"kind":"user","id":"alice","act":{"session":"legion-daemon:PRIV","scopes":["person"]}}`,
+			`{"kind":"user","id":"alice","act":{"session":"dispatch"}}`},
+		{"a token of a hidden project's daemon", `{"through_token":{"session":"legion-daemon:PRIV","name":"runs"}}`, `{"through_token":{"session":"dispatch","name":"runs"}}`},
+		{"an id beside the daemon that it repeats", `{"session":"legion-daemon:PRIV","actor":{"kind":"session","id":"legion-daemon:PRIV"}}`,
+			`{"session":"","actor":{"kind":"system","id":"dispatch"}}`},
+		{"the id of a daemon alone", `{"claimant":"legion-daemon:PRIV","followers":[{"session_id":"legion-daemon:PUB"},{"session":"legion-daemon:PRIV"}],"body":"legion-daemon:PRIV ended"}`,
+			`{"claimant":"dispatch","followers":[{"session_id":"legion-daemon:PUB"},{"session":"dispatch"}],"body":"legion-daemon:PRIV ended"}`},
 	} {
 		agents, err := FindDispatchAgents([]byte(row.stored))
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
-		if got := agents.HideOrigins(hides); string(got) != row.want {
+		if got := agents.HideOrigins(hides, func(project string) bool { return project == "PUB" }); string(got) != row.want {
 			t.Errorf("%s\n got %s\nwant %s", row.name, got, row.want)
 		}
 	}
