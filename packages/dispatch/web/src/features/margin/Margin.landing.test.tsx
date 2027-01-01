@@ -54,6 +54,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { Margin } from "./Margin";
+import { MarginColumn } from "./MarginColumn";
 import { MarginProvider, marginReplySendKey, useMargin } from "./margin-context";
 import {
   anchoredAsk,
@@ -366,6 +367,65 @@ test("a link to a card beside its document opens Details on it, and a link to a 
     scrollTo.mockRestore();
   }
 });
+
+function SecondCardLink(): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <button onClick={() => navigate(markedCommentPath(secondComment.id))} type="button">
+      Open the second card
+    </button>
+  );
+}
+
+for (const shell of ["margin", "margin column"] as const) {
+  test(`after the reader closes Details, a link to another card beside its document opens Details on it, drawn by the ${shell}`, async () => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const scrollTo = stubScrollTo();
+    const view = render(
+      <MemoryRouter initialEntries={[markedCommentPath(comment.id)]}>
+        <QueryClientProvider client={landingClient([comment, secondComment])}>
+          <MarginProvider>
+            <Details>
+              <SecondCardLink />
+              <SelectedItemLabel />
+              {shell === "margin" ? <Margin /> : <MarginColumn />}
+            </Details>
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id)
+      );
+      await marginSettled();
+      expect(
+        screen.getByTestId("desktop-margin-shell").hasAttribute("hidden"),
+        "the first card's address left Details closed"
+      ).toBe(false);
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      await marginSettled();
+      expect(
+        screen.getByTestId("desktop-margin-shell").hasAttribute("hidden"),
+        "Details opened again after its Close"
+      ).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Open the second card" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(secondComment.id)
+      );
+      await marginSettled();
+      expect(
+        screen.getByTestId("desktop-margin-shell").hasAttribute("hidden"),
+        "the second card's address left Details closed"
+      ).toBe(false);
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+      scrollTo.mockRestore();
+    }
+  });
+}
 
 function OpenDetails(): ReactNode {
   const drawer = useMarginDrawer();
