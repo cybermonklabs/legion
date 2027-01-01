@@ -261,7 +261,6 @@
 ["TestMigrationKeepsAProjectsOneSourceAndItsComponents"]	1800
 ["TestMigrationKeepsTheAnswerOfItsSecondWhoseReadBeganLater"]	1800
 ["TestMigrationLetsAnIssueNameAnyRepository"]	1800
-["TestMigrationLockFixtureKeepsSQLChangesPending"]	1800
 ["TestMigrationMarksNoStoredHeadAndAWriteOfTheReleaseBeforeTakesTheMarkAway"]	1800
 ["TestMigrationOrdersTheAnswersOfASecondByThePlaceOfTheirReads"]	1800
 ["TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow"]	1800
