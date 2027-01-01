@@ -208,25 +208,32 @@ func TestAListOfAnIssuesDocumentNamesNoIssueToAReaderWhoLostIt(t *testing.T) {
 // A thread names the session that holds the role of its route by the access that the list was judged by.
 func TestAListOfQuestionsNamesTheHolderOfARouteByTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
-	hook, roster := &apitest.AfterTheViewerRead{}, &apitest.FakeRoster{}
-	roster.Set("ses-private", "reviewer")
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, EnvoyURL: testserver.RosterListenerURL(t, roster)})
-	apitest.SeedSnapshotReader(t, rig.Database)
-	issue := rig.Issue(t, apitest.BrokerTestProject, "Routed to a session of another project", nil)
-	askTheReader(t, rig, issue)
-	apitest.SeedExec(t, rig.Database, "a route to the role of a session of "+apitest.PrivateTestProject, `
-		insert into session_projects_filled default values on conflict do nothing;
-		insert into session_projects (session_id, project_key) values ('ses-private', '`+apitest.PrivateTestProject+`');
-		update issues set route = 'role:reviewer' where key = '`+issue+`'`)
-	path := "/api/v1/issues/" + issue + "/asks?thread=1"
-	if before := readAsTheReader(t, rig, path); !strings.Contains(before, "ses-private") {
-		t.Fatalf("control: %s as %s, who reads %s: %s, want the holder ses-private", path, apitest.SnapshotReader, apitest.PrivateTestProject, before)
-	}
-	hook.Act = func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
-	hook.Armed.Store(true)
-	if answer := readAsTheReader(t, rig, path); !hook.Ran.Load() || strings.Contains(answer, "ses-private") {
-		t.Errorf("%s as %s, who lost %s before its snapshot (taken: %t), names the holder ses-private: %s",
-			path, apitest.SnapshotReader, apitest.PrivateTestProject, hook.Ran.Load(), answer)
+	for _, list := range []struct{ issues, threads string }{
+		{"/api/v1/issues/", "/asks?thread=1"}, {"/api/v2/issues/", "/ask-threads?include=thread"},
+	} {
+		t.Run(list.issues+list.threads, func(t *testing.T) {
+			t.Parallel()
+			hook, roster := &apitest.AfterTheViewerRead{}, &apitest.FakeRoster{}
+			roster.Set("ses-private", "reviewer")
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, EnvoyURL: testserver.RosterListenerURL(t, roster)})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			issue := rig.Issue(t, apitest.BrokerTestProject, "Routed to a session of another project", nil)
+			askTheReader(t, rig, issue)
+			apitest.SeedExec(t, rig.Database, "a route to the role of a session of "+apitest.PrivateTestProject, `
+				insert into session_projects_filled default values on conflict do nothing;
+				insert into session_projects (session_id, project_key) values ('ses-private', '`+apitest.PrivateTestProject+`');
+				update issues set route = 'role:reviewer' where key = '`+issue+`'`)
+			path := list.issues + issue + list.threads
+			if before := readAsTheReader(t, rig, path); !strings.Contains(before, "ses-private") {
+				t.Fatalf("control: %s as %s, who reads %s: %s, want the holder ses-private", path, apitest.SnapshotReader, apitest.PrivateTestProject, before)
+			}
+			hook.Act = func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+			hook.Armed.Store(true)
+			if answer := readAsTheReader(t, rig, path); !hook.Ran.Load() || strings.Contains(answer, "ses-private") {
+				t.Errorf("%s as %s, who lost %s before its snapshot (taken: %t), names the holder ses-private: %s",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, hook.Ran.Load(), answer)
+			}
+		})
 	}
 }
 

@@ -54,6 +54,7 @@ func (p *paneRuns) TurnEnded(context.Context, claim.Token, string, shimwire.Laun
 	return nil
 }
 
+func (p *paneRuns) CallLimits() shimwire.LauncherCallLimits                { return shimwire.LauncherCallLimits{} }
 func (p *paneRuns) ReportsLate(claim.Token, []shimwire.LauncherLateReport) {}
 
 func (p *paneRuns) AgentStateTold(token claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
@@ -91,16 +92,18 @@ type launcherPaneRig struct {
 	launch ClaudeLaunch
 	socket string
 	hangUp context.CancelFunc
+	adjust []func(*Options)
 
 	dispatchURL, dispatchTokenFile string
 }
 
 // newLauncherPaneRig is a tmux runtime that serves the launchers of its panes on a socket of its
 // own. The agent program is the scripted one, started by a script that first leaves a background job
-// in a session of its own, which writes a line every 50 ms.
-func newLauncherPaneRig(t *testing.T) *launcherPaneRig {
+// in a session of its own, which writes a line every 50 ms. adjust changes each runtime of the rig
+// after the rig's own options.
+func newLauncherPaneRig(t *testing.T, adjust ...func(*Options)) *launcherPaneRig {
 	t.Helper()
-	l := &launcherPaneRig{runs: &paneRuns{ordered: map[claim.Token]string{}, told: map[claim.Token]shimwire.LauncherChild{}}}
+	l := &launcherPaneRig{runs: &paneRuns{ordered: map[claim.Token]string{}, told: map[claim.Token]shimwire.LauncherChild{}}, adjust: adjust}
 	l.rig = newRig(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -142,14 +145,14 @@ func (l *launcherPaneRig) restart(t *testing.T) {
 		listener, err = stream.Listen(ctx, "unix://"+l.socket, resolve, stream.Options{RPCTimeout: 5 * time.Second})
 		return err == nil
 	})
-	l.rt = l.newRuntime(func(o *Options) {
+	l.rt = l.newRuntime(append([]func(*Options){func(o *Options) {
 		o.StreamAddress, o.Conns, o.AgentRuns = "unix://"+l.socket, listener, l.runs
 		o.DispatchURL, o.DispatchTokenFile = l.dispatchURL, l.dispatchTokenFile
 		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendClaude: NewClaudeLauncher(l.launch)}
 		o.ProvisionTask = func(_ context.Context, _ string, _ ghrepo.Repository, _ string, task runtime.TaskWorktree) (string, error) {
 			return l.taskDir(task.Name), os.MkdirAll(l.taskDir(task.Name), 0o700)
 		}
-	})
+	}}, l.adjust...)...)
 	listener.SetLauncherResolver(l.rt.LauncherResolver(resolve))
 }
 
