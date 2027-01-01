@@ -1663,23 +1663,24 @@ pub fn main() {
             println!("{text}");
         },
         // What can be another thing for who is watched, each with what it gives.
-        "writes-to-nobody" => unsafe {
-            let mut ends = [0; 2];
-            must(pipe(ends.as_mut_ptr()) as _, "pipe");
-            close(ends[0]);
-            let done = write(ends[1], c"x".as_ptr().cast(), 1);
-            println!("{done} {}", *__errno_location());
-        },
         "gives-itself" => unsafe {
             handle(SIGALRM, false);
             println!("{}", ptrace(PTRACE_TRACEME, 0, 0, 0));
         },
-        "own-filter" | "own-filter-by-prctl" | "own-listener" => unsafe {
+        "own-strict-mode" => unsafe {
+            println!("{}", prctl(PR_SET_SECCOMP, SECCOMP_MODE_STRICT));
+            syscall(SYS_exit, 0);
+        },
+        "own-filter" | "own-filter-by-prctl" | "own-filter-that-refuses" | "own-listener" => unsafe {
             let one = |code: u32, k: u32, jf: u8| sock_filter { code: code as u16, jt: 0, jf, k };
-            let action = if s(0) == "own-listener" { SECCOMP_RET_ALLOW } else { SECCOMP_RET_TRACE | 123 };
+            let action = match s(0) {
+                "own-listener" => SECCOMP_RET_ALLOW,
+                "own-filter-that-refuses" => SECCOMP_RET_ERRNO | EPERM as u32,
+                _ => SECCOMP_RET_TRACE | 123,
+            };
             let mut all = [
                 one(BPF_LD | BPF_W | BPF_ABS, 0, 0),
-                one(BPF_JMP | BPF_JEQ | BPF_K, SYS_getppid as u32, 1),
+                one(BPF_JMP | BPF_JEQ | BPF_K, SYS_access as u32, 1),
                 one(BPF_RET | BPF_K, action, 0),
                 one(BPF_RET | BPF_K, SECCOMP_RET_ALLOW, 0),
             ];
@@ -1691,7 +1692,7 @@ pub fn main() {
             } else {
                 syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, flags, &raw const program)
             };
-            println!("{} {}", done >= 0, syscall(SYS_getppid) >= 0);
+            println!("{} {}", done >= 0, syscall(SYS_access, c"input".as_ptr(), F_OK));
         },
         "untraced-child" => unsafe {
             let child = syscall(SYS_clone, CLONE_UNTRACED | SIGCHLD, 0, 0, 0, 0);

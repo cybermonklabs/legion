@@ -290,11 +290,14 @@ How a signal ends no such call (`src/guard.rs`):
 
 What a program gets in another way because it is watched. In each case its record has a gap, so no result of it is kept:
 
-- **Where the recorder traces the whole work:** a seccomp filter of the program's own that stops a call for a tracer
-  (`SECCOMP_RET_TRACE`) has the recorder as that tracer, so the call is made and does not fail. A child made with `CLONE_UNTRACED` gets
-  `ENOSYS` for each call that stops. `PTRACE_TRACEME` fails. By notification all three are as without the recorder.
-- **By notification:** the kernel refuses a program a seccomp filter with a listener of its own (`SECCOMP_FILTER_FLAG_NEW_LISTENER`,
-  `EBUSY`). Where the recorder traces, it gets one.
+- **By both ways of watching:** a seccomp filter of the program's own that stops a call for a tracer (`SECCOMP_RET_TRACE`). The kernel
+  makes that call, which fails when nobody watches. It also refuses the program seccomp's strict mode. A filter that only refuses calls, or
+  ends the program at one, does the same as without the recorder and is no gap.
+- **Only where the recorder traces the whole work:** a child made with `CLONE_UNTRACED` gets `ENOSYS` for each call that stops, and
+  `PTRACE_TRACEME` fails.
+- **Only by notification:** the kernel refuses the program a seccomp filter with a listener of its own
+  (`SECCOMP_FILTER_FLAG_NEW_LISTENER`, `EBUSY`). Where the recorder traces, the program gets one, and the recorder does not see the calls
+  that it answers. That is a gap too.
 
 What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
 recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
