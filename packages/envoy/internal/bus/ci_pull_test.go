@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -319,6 +320,61 @@ func fetchPastAnothers(t *testing.T, client *Client, watcher *nats.Conn, other s
 	return handed
 }
 
+func TestANotificationPullReturnsItsOwnSettlementAfterForeignDelivery(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, false)
+	const other, reader = "ci-pull-other", "ci-wait-reader"
+	addPullConsumer(t, client, other, nats.DeliverAllPolicy)
+	publishCIRun(t, client, 1)
+
+	const subject = "notifications.github.octo-org.octo-repo.pr.42.checks"
+	const payload = `{"kind":"checks","repo":"octo-org/octo-repo","number":"42","sha":"1234567890abcdef1234567890abcdef12345678","check_runs":[{"name":"test","id":12,"conclusion":"success"}]}`
+	ctx := rowWait(t)
+	pull, err := client.CreateNotificationPull(ctx, jetstream.ConsumerConfig{
+		Name: reader, FilterSubject: subject, DeliverPolicy: jetstream.DeliverAllPolicy,
+		AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create the notification consumer: %v", err)
+	}
+	if err := pull.CheckInfo(ctx); err != nil {
+		t.Fatalf("read the notification consumer: %v", err)
+	}
+	watcher := testnats.Connect(t, testnats.URL(t))
+	handed := testforeigndelivery.OthersOnNextPull(t, watcher, Stream, reader, other)
+	type answer struct {
+		msg *nats.Msg
+		err error
+	}
+	replies := make(chan answer, 1)
+	expires := testwait.UntilGiveUp(t)
+	go func() {
+		msg, err := pull.Next(ctx, expires)
+		replies <- answer{msg, err}
+	}()
+	handed.Await(t)
+	ack, err := client.PublishAckWithin(ctx, contracts.Envelope{
+		EventID: "evt-check-settlement", Source: "github", SourceEventID: "check-settlement",
+		Topic: subject, DedupeKey: "github.check-settlement", IssuedAt: 1,
+		PayloadSummary: "checks settled", Payload: payload, TraceID: "trace",
+	})
+	if err != nil {
+		t.Fatalf("publish the settlement: %v", err)
+	}
+	reply := testwait.Receive(t, "the notification pull to return its own settlement", replies)
+	if reply.err != nil {
+		t.Fatalf("notification pull: %v", reply.err)
+	}
+	meta, err := reply.msg.Metadata()
+	if err != nil || meta.Consumer != reader || meta.Sequence.Stream != ack.Sequence {
+		t.Fatalf("notification pull returned metadata %+v (%v), want %s at stream sequence %d", meta, err, reader, ack.Sequence)
+	}
+	var event contracts.Envelope
+	if err := json.Unmarshal(reply.msg.Data, &event); err != nil || event.Payload != payload {
+		t.Fatalf("notification pull returned payload %q (%v), want %q", event.Payload, err, payload)
+	}
+}
+
 func TestACIPullLeavesWhatAnotherConsumerDelivered(t *testing.T) {
 	t.Parallel()
 	var log logtest.Buffer
@@ -517,4 +573,36 @@ func replyInboxPrefix(c *Client) string {
 		return prefix + "."
 	}
 	return nats.InboxPrefix
+}
+
+func TestANotificationPullWhoseNextTheServerRefusesEndsBeforeItsExpiry(t *testing.T) {
+	t.Parallel()
+	const expires = 8 * time.Second
+	grant := testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{"$JS.API.CONSUMER.MSG.NEXT.>"}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}
+	client, err := ConnectOwningStream([]string{testnats.StartGrantedAnonymously(t, grant).URL()})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), expires+10*time.Second)
+	defer cancel()
+	pull, err := client.CreateNotificationPull(ctx, jetstream.ConsumerConfig{
+		Name: "ci-pull-refused-next", FilterSubject: "notifications.github.octo-org.octo-repo.pr.42.checks",
+		DeliverPolicy: jetstream.DeliverAllPolicy, AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create the notification consumer: %v", err)
+	}
+	began := time.Now()
+	_, err = pull.Next(ctx, expires)
+	took := time.Since(began)
+	if !errors.Is(err, ErrPublishDenied) && !errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("a pull whose MSG.NEXT the server refuses ended after %s with %v, want the refusal", took, err)
+	}
+	if took >= expires/2 {
+		t.Fatalf("a pull whose MSG.NEXT the server refuses ended after %s, want its refusal well before the pull's %s expiry", took, expires)
+	}
 }
