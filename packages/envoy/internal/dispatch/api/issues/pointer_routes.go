@@ -79,6 +79,7 @@ func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
+	link, _ := graphstore.DeclaredLink(input.Kind)
 	switch {
 	case input.Kind == graphstore.TuplePartOf:
 		core.WriteError(w, r, apicode.PointerInput,
@@ -133,7 +134,7 @@ func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	write := issuekit.ReasoningPointer{Issue: key, Action: input.Action, Pointer: graphstore.Tuple{
-		FromKind: refs.StoredKindOf(nodeEnd.Kind), FromID: nodeEnd.Id, Kind: input.Kind, ToKind: toEnd.Kind, ToID: toEnd.Id,
+		FromKind: refs.StoredKindOf(nodeEnd.Kind), FromID: nodeEnd.Id, Kind: link, ToKind: toEnd.Kind, ToID: toEnd.Id,
 		At: at, Who: caller.Recorded, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}
 	if input.Kind == graphstore.TupleTriggeredBy || input.Kind == graphstore.TupleConstrainedBy {

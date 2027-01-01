@@ -1,4 +1,4 @@
-import type { CheckBlock } from "../../../api/types";
+import type { CheckBlock } from "@legion/contracts";
 import { isCheck, isStatement, type TreeNode } from "../issue-tree";
 import type { CheckState, StatementState } from "../page-words";
 import {

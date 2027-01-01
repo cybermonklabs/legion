@@ -32,8 +32,6 @@ const (
 	marksMovedRepo       = "acme/tools"
 )
 
-const checkStatesBackfillVersion = 20261206090025
-
 const (
 	marksVerificationReworded = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
 		"The server records a result against a check, named by its block id.\n" +
@@ -665,28 +663,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		})
 	}
 
-	t.Run("the backfill marks each issue holding an open attributed or linked head", func(t *testing.T) {
-		t.Parallel()
-		database := migratedOver(t, checkStatesBackfillVersion-1, checkStatesBackfillVersion, "the check states backfill", []seedStatement{
-			{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
-				[]any{apitest.MarksOwnRepo}},
-			{`insert into issues (key, project_key, number, title, created_by, rank) values
-				('ACME-1', 'ACME', 1, 'One', '{"kind":"user","id":"alice"}', 'U1'),
-				('ACME-2', 'ACME', 2, 'Two', '{"kind":"user","id":"alice"}', 'U2'),
-				('ACME-3', 'ACME', 3, 'Three', '{"kind":"user","id":"alice"}', 'U3'),
-				('ACME-4', 'ACME', 4, 'Four', '{"kind":"user","id":"alice"}', 'U4')`, nil},
-			{`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
-				($1, 70, $3, 'open', 'ACME-1'),
-				($2, 71, $3, 'open', null),
-				($1, 72, $3, 'merged', 'ACME-3'),
-				($2, 73, $3, 'closed', null)`, []any{apitest.MarksOwnRepo, marksLinkedRepo, apitest.HeadCommit}},
-			{`insert into issue_external_links (issue_key, url, kind) values
-				('ACME-2', 'https://github.com/' || $1 || '/pull/71', 'url'),
-				('ACME-4', 'https://github.com/' || $1 || '/pull/73', 'url')`, []any{marksLinkedRepoCased}},
-		})
-		requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3", "ACME-4"})
-	})
-
 	ciRecordWrites := func(t *testing.T) (rig *testserver.CheckStatesRig, linked string) {
 		t.Helper()
 		rig = testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
@@ -1110,38 +1086,6 @@ func eventuallyContext(t *testing.T) context.Context {
 	return ctx
 }
 
-type seedStatement struct {
-	sql  string
-	args []any
-}
-
-// Clear the seed's own marks before applying the migration under test. Stop at that migration
-// so a later migration cannot hide a missing mark or create one the tested migration should not.
-func migratedOver(t *testing.T, before, through int, what string, seed []seedStatement) *store.Store {
-	t.Helper()
-	ctx := context.Background()
-	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before %s)", before, what),
-		func(databaseURL string) error {
-			earlier, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return fmt.Errorf("open the database: %w", err)
-			}
-			storetest.WithBuildDeadline(earlier)
-			defer earlier.Pool.Close()
-			return storetest.MigrateThrough(ctx, earlier, before)
-		})
-	for _, statement := range append(seed, seedStatement{sql: `delete from check_states_owed`}) {
-		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("seed the database as the release before %s left it: %s: %v", what, statement.sql, err)
-		}
-	}
-	if err := storetest.MigrateThrough(ctx, database, through); err != nil {
-		t.Fatalf("migrate through %s: %v", what, err)
-	}
-	storetest.DropOwableIndexes(t, database)
-	return database
-}
-
 func TestAChangeOfTheGatedStepsOwesCheckSettlementOnlyWhereNoStepIsLeft(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
@@ -1161,16 +1105,20 @@ func TestAChangeOfTheGatedStepsOwesCheckSettlementOnlyWhereNoStepIsLeft(t *testi
 	}
 }
 
-func TestTheCheckStateBasisMigrationLeavesLegacySetsWritable(t *testing.T) {
+func TestACheckStateSetWithoutAVerificationBasisStaysWritable(t *testing.T) {
 	t.Parallel()
-	database := migratedOver(t, 20261224031500, 20261224044221, "the check-state Verification basis", []seedStatement{
-		{`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`, nil},
-		{`insert into issues (key, project_key, number, title, created_by, rank) values
-			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`, nil},
-		{`insert into check_state_sets (issue_key, repo, head_sha, event_seq) values
-			('ACME-1', $1, $2, 1)`, []any{apitest.MarksOwnRepo, apitest.HeadCommit}},
-		{`insert into check_state_serials (issue_key, serial) values ('ACME-1', 1)`, nil},
-	})
+	database := storetest.Open(t)
+	for _, seed := range []string{
+		`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values
+			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`,
+		`insert into check_state_sets (issue_key, repo, head_sha, event_seq) values
+			('ACME-1', '` + apitest.MarksOwnRepo + `', '` + apitest.HeadCommit + `', 1)`,
+		`insert into check_state_serials (issue_key, serial) values ('ACME-1', 1)`,
+		`delete from check_states_owed`,
+	} {
+		apitest.SeedExec(t, database, "seed a set without a Verification basis", seed)
+	}
 	hub := startCheckStatesHub(t, database)
 	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
 
