@@ -120,6 +120,7 @@ _COLLIDING_SURFACE_LANES = [
 _SURFACE_FAMILIES = {
     "ask": ["routes"],
     "experiment": ["merge"],
+    "timeline": ["skills"],
 }
 
 _SURFACE_PARTS = {
