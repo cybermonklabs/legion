@@ -307,8 +307,8 @@ func blockRefCarries(fromKind, alias string) string {
 // and a block's membership of its document stays in_document.
 func TupleKinds() []string {
 	kinds := slices.Concat([]string{
-		TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
-		graphstore.TupleFollowedBy, TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
+		graphstore.TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
+		graphstore.TupleFollowedBy, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
 	}, storeArmPointers, storeArmPlacements, pmdoc.LinkKinds())
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
@@ -399,8 +399,9 @@ func liveVisibleNodeOf(kindExpr, address string) string {
 
 // liveNode is the one read of the node's row that liveVisibleNode and liveVisibleNodeOf make: the
 // row of the node kindExpr and address name, aliased live, whose state is not gone and which
-// visible, the predicate of the node over live, holds. It ends in `offset 0` for both, so it stays
-// a subplan probed by the node's primary key, for the reason liveVisibleNode gives.
+// visible, a predicate of the node, holds: one over live, or one that reads the node by its address.
+// It ends in `offset 0` for both, so it stays a subplan probed by the node's primary key, for the
+// reason liveVisibleNode gives.
 func liveNode(kindExpr, address, visible string) string {
 	return `exists (select 1 from graph_nodes live
 		where live.kind = ` + kindExpr + ` and live.id = ` + address + ` and live.state <> '` + graphstore.StateGone + `'
@@ -437,13 +438,11 @@ type backlinkArm struct {
 	addressIs string
 	where     string
 	toID      string
-	// projected and tupleKind are how the arm reads an edge the node and tuple store now
-	// writes: projected is the node_kind column of the arm's own row, which the arm answers
-	// only while it is null, and tupleKind the kind the store states the edge under.
-	// projectedIn is the table that row is in, which the store's reading joins
-	// (projectionCarries). An arm that names none of them reads its own table alone.
+	// projected is the node_kind column of the arm's own row, which the arm answers only while it is
+	// null: the store answers the edges of kind whose row names a node. projectedIn is the table that
+	// row is in, which the store's reading joins (projectionCarries). An arm that names neither reads
+	// its own table alone.
 	projected   string
-	tupleKind   string
 	projectedIn string
 	// named is the node_kind column of an arm whose own row holds the edge whether or not it names
 	// its node, as the view's two arms over that table do. A row that names one counts only while
@@ -487,7 +486,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
 	}
 	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
-	if a.tupleKind == "" {
+	if a.projectedIn == "" {
 		return read
 	}
 	return read + ` union all ` + a.tupleSQL(target)
@@ -508,7 +507,7 @@ func (a backlinkArm) tupleSQL(target backlinkTarget) string {
 	where += ` and ` + projectionCarries(a.projectedIn, a.fromKind, "r") +
 		` and ` + liveVisibleNode(a.fromKind, `r.from_id`)
 	return target.readOnce(func(toIDIs string) string {
-		return currentRelationsFrom(target.kind, toIDIs, a.fromKind, `t.kind = '`+a.tupleKind+`'`)
+		return currentRelationsFrom(target.kind, toIDIs, a.fromKind, `t.kind = '`+a.kind+`'`)
 	}, where)
 }
 
@@ -607,18 +606,18 @@ var backlinkArms = map[string][]backlinkArm{
 		// joins no asks row, as the view's tuple arm does then.
 		// kept for one release: asks-arms
 		{kind: "anchored_to", from: `artifacts a join asks k on coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = a.id`, alias: "k", toID: `a.ref_key`,
-			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "asks"},
+			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, projectedIn: "asks"},
 		// comments_anchor_artifact, on the same cast the join makes; the store states the same
 		// fact as a comment's anchored_to, answered while the comment's row carries its node.
 		{kind: "anchored_to", from: `artifacts a join comments c on (c.anchor->>'artifact_id')::uuid = a.id`, alias: "c", toID: `a.ref_key`,
-			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "comments"},
+			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, projectedIn: "comments"},
 		// asks_artifact_id, and the ask's owned_by in the store, which go as an ask's anchored_to does.
 		// kept for one release: asks-arms
 		{kind: "owned_by", from: `artifacts a join asks k on k.artifact_id = a.id`, alias: "k", toID: `a.ref_key`,
-			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "asks"},
+			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, projectedIn: "asks"},
 		// comments_artifact_id, and the comment's owned_by in the store.
 		{kind: "owned_by", from: `artifacts a join comments c on c.artifact_id = a.id`, alias: "c", toID: `a.ref_key`,
-			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "comments"},
+			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, projectedIn: "comments"},
 		// The document_blocks primary key (artifact_id, block_id). The row holds the block's
 		// membership of its document, also for a block that states no in_document.
 		{kind: "part_of", from: `artifacts a join document_blocks d on d.artifact_id = a.id`, alias: "d", toID: `a.ref_key`,
@@ -677,7 +676,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// goes as the artifact's arms over asks do.
 		// kept for one release: asks-arms
 		{kind: "followed_by", from: `ask_followers f`, alias: "f", toID: `f.session_id`,
-			fromKind: "ask", fromID: `f.ask_id::text`, projected: `f.node_kind`, tupleKind: graphstore.TupleFollowedBy, projectedIn: "ask_followers"},
+			fromKind: "ask", fromID: `f.ask_id::text`, projected: `f.node_kind`, projectedIn: "ask_followers"},
 		// graph_tuples_as_of_in: what a session wrote of the kinds the view answers its
 		// authored_by from.
 		authoredByReasoning,
@@ -854,7 +853,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // every tuple pointing at the node again for each block citing it.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 	return carriedTupleArm(target, excludeKinds, BlockNodeKind,
-		`t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
+		`t.kind <> '`+graphstore.TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
 		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))`)
 }
 
@@ -864,7 +863,7 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 // pair, marked with the ask's node, carries it (blockRefCarries), and while the ask's node is live
 // and the acting person may see it (liveVisibleNode).
 func askShapedArm(target backlinkTarget, excludeKinds []string) string {
-	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+TupleShaped+`'`, "")
+	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+graphstore.TupleShaped+`'`, "")
 }
 
 // carriedTupleArm is the arm blockTupleArm and askShapedArm share: the current relations out of a

@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -22,7 +21,7 @@ func TestTheCensusHoldsADocumentsBlocksToWhatTheLogSaysOfThem(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	block := func(id, project string, parties ...string) graphstore.Node {
 		return graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: id, Supertag: refs.BlockNodeKind,
+			Type: graphstore.TypeBlock, ID: id,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: project, Parties: parties,
 			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
@@ -98,7 +97,7 @@ func TestTheCensusRefusesAStoreWhoseBlocksAllMissTheirDocuments(t *testing.T) {
 	}
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(t.Context(), tx, []graphstore.Node{{
-			Kind: refs.BlockNodeKind, ID: "CDB-1/spec#b1", Supertag: refs.BlockNodeKind,
+			Type: graphstore.TypeBlock, ID: "CDB-1/spec#b1",
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "CDB",
 			MadeAt: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"},
 			SourceEvent: graphstore.NoEvent,

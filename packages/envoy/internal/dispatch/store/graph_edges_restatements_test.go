@@ -111,7 +111,7 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 // view as the probe restatement states it from the block's in_document tuple. Both answer the same rows, and
 // neither answers a block that is gone while its row stands. Without the tuple the migrated view answers what it
 // answered, and the view before it loses the block's part_of, which is the control.
-func TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered(t *testing.T) {
+func TestGraphEdgesPlacesABlockInItsDocumentWithoutTheInDocumentTuple(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openTestStore(t)

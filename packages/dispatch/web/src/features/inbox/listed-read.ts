@@ -1,9 +1,8 @@
+import type { Ask, AskRead } from "@legion/contracts";
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { createContext, useMemo, useState } from "react";
-
 import { askRefusals } from "../../api/ask-refusals";
 import { isMissingOrForbidden } from "../../api/client";
-import type { Ask, AskRead } from "../../api/types";
 import type { ReadHold } from "../writes/read-hold";
 
 export interface ListedRead {
