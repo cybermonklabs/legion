@@ -130,8 +130,9 @@ func TestTheV2ListsRefuseEachFault(t *testing.T) {
 		{fault: "a successor that is not final", want: leaves + ` names "GET /api/v2/colours"`, served: []string{leaves}, going: map[string]string{leaves: final + " and GET /api/v2/colours"}},
 		{fault: "served and ended", want: leaves + " is served and has a file in " + v2Ended.folder(), served: []string{leaves}, going: map[string]string{leaves: "none"}, ended: []string{leaves}},
 		{fault: "no line", want: leaves + ` names ""`, served: []string{leaves}, going: map[string]string{leaves: ""}},
-		{fault: "no route for programs", want: leaves + ` names "for programs: later"`, served: []string{leaves}, going: map[string]string{leaves: "for programs: later"}},
-		{fault: "a route for programs outside /api/internal", want: leaves + ` names "for programs: GET /paints"`, served: []string{leaves}, going: map[string]string{leaves: "for programs: GET /paints"}},
+		{fault: "no route for programs", want: leaves + ` names "later"`, served: []string{leaves}, going: map[string]string{leaves: "for programs: later"}},
+		{fault: "a route for programs outside /api/internal", want: leaves + ` names "GET /paints"`, served: []string{leaves}, going: map[string]string{leaves: "for programs: GET /paints"}},
+		{fault: "a final route for programs", want: leaves + ` names "GET /api/v2/widgets"`, served: []string{leaves}, going: map[string]string{leaves: "for programs: " + final}},
 	} {
 		faults := routeListFaults(row.served, []string{final, unserved}, row.going, row.ended, []string{final, leaves}, map[string]string{leaves: "made up"})
 		if row.want == "" && len(faults) > 0 || row.want != "" && (len(faults) != 1 || !strings.HasPrefix(faults[0], row.want)) {
@@ -282,13 +283,11 @@ func routeListFaults(served, final []string, going map[string]string, ended, all
 		if !slices.Contains(allowed, name) {
 			faults = append(faults, fmt.Sprintf("%s is in routes/v2/going and not in routes/v2/going-allowed.txt: a new route has its file in routes/v2/final. "+aNewRoute, name))
 		}
-		address, forPrograms := strings.CutPrefix(going[name], routes.ForPrograms)
-		if going[name] == routes.NoSuccessor || forPrograms && programsAddress.MatchString(address) {
-			continue
-		}
-		for successor := range strings.SplitSeq(going[name], routes.SuccessorJoin) {
-			if route, _, _ := strings.Cut(successor, "?"); !slices.Contains(final, route) {
-				faults = append(faults, fmt.Sprintf("%s names %q as what takes its place, which has no file in routes/v2/final: write one or more of those routes, each with the query that it needs, joined by \" and \", or none, or for programs: with a method and an address below /api/internal", name, successor))
+		successor := routes.ParseSuccessor(going[name])
+		for _, address := range successor.Addresses {
+			route, _, _ := strings.Cut(address, "?")
+			if successor.ForPrograms && !programsAddress.MatchString(address) || !successor.ForPrograms && !slices.Contains(final, route) {
+				faults = append(faults, fmt.Sprintf("%s names %q as what takes its place, which has no file in routes/v2/final: write one or more of those routes, each with the query that it needs, joined by \" and \", or none, or for programs: with a method and an address below /api/internal", name, address))
 			}
 		}
 	}
