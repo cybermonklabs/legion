@@ -3218,8 +3218,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While the listener does not know which projects the login names, the copy waits.
   An entry `login:` without a key is one that no login fulfils, so the copy goes to nobody and waits for nothing.
   The list holds at most 1,024 keys over all its entries (`native.CopyProtectedProjectsMax`), and `login:` is the entry of a copy for which the keys would be more.
-  The login of a Legion daemon names no project, so the daemon is handed no copy with a login entry, and the listener stores only the wake of the stopped agent, without the text (`visible.JudgeHandOff`).
-  The role service keeps the entry in its record of the copy and asks each later holder of the role by it (`rolelease.MaySee`), and a copy that the fan-out makes has it in its body (`native.ProtectedProjects`).
+  The login of a Legion daemon names no project, so the listener hands a stored message with a login entry to no daemon and stores only the wake of the stopped agent, without the text (`visible.JudgeHandOff`).
+  The role service keeps the entry in its record of the copy and asks each later holder of the role by it (`rolelease.MaySee`), and a copy that the fan-out makes has it in its body (`native.ProtectedProjects`), where the catch-up service reads it.
   A copy whose list cannot be read goes to nobody, also while no project is private, so a service that does not know a later form of the list hands out no copy that has it.
   No session is shown the list: the last step before the session takes it out too (`frameprojects.WithoutListenerFields`).
 
