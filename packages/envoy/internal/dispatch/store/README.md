@@ -83,6 +83,22 @@ Where the index is valid, the job leaves it as it is, so a later migration corre
 The runner bounds each lock wait of a transactional migration (`pgmigrate.LockTimeout`, `pgmigrate.FirstLockTimeout` for its first lock, or the `lock_timeout` that the migration sets itself) because PostgreSQL queues the later reads and writes of transactions that hold no lock on the table behind a waiting ACCESS EXCLUSIVE request for their table.
 After a lock timeout it ends the attempt and releases its advisory key before it diagnoses the holders and pauses, so the queued requests can run.
 
+**A migration lets go once a read or a save has waited 3 s for it** (`migrationHoldLimit` in [`startup_database.go`](../../../cmd/dispatch/startup_database.go)).
+While the statements of an ordinary file run, the lock watch looks about every 200 ms for a session that waits for the runner: for a table in a mode that a read or a save takes, for a row, or for an advisory lock.
+If the file was at work, the watch cancels it, the file rolls back, and the run fails with an error that names the file, how long it ran, the longest wait and the table; the earlier build goes on serving.
+If the file itself waited for a lock during that wait, it steps aside, whatever `lock_timeout` it sets, and the runner tries it again as after a lock timeout.
+The limit is on that wait and not on the file's own time, so a long fill or a long check that nobody waits for runs on within its `statement_timeout`.
+A read or a save of a background worker counts like a person's.
+The limit leaves alone a baseline, a concurrent index build, and the file's first lock, which has a bound of its own.
+It does not see what a file does at its commit, such as the work of a deferred trigger, and nothing watches where the watch gets no connection.
+For each file that runs to its end, the runner logs `pgmigrate: a migration's statements ran` with its name (`migration`), how long it ran (`took`) and the longest such wait that the watch saw (`longest_wait`).
+The watch passes over a wait shorter than 100 ms, so `longest_wait=0s` does not say that nobody waited.
+
+To repair a file that was broken off, change that file, and keep its first identity in a `-- replaces:` line.
+A later file alone does not help, because the broken-off file stays pending and runs first in every release.
+Staging has normally run the first text already, so the changed text and what follows it must do no harm there.
+Make the trigger or the column in one file and fill in a later one, so that the fill no longer runs under the strong lock, or do the work in small batches that commit on their own, outside the migration.
+
 A migration that goes on although something is wrong raises a `WARNING`: the runner logs its text at WARNING under the name of the file (`pgmigrate.LogWarning`), so the text holds no words of a row.
 
 **A rollback run by hand is one transaction.**
@@ -645,7 +661,7 @@ The mark itself also asks whether Postgres gave the transaction an id, so an upd
 A statement that the type does not see would leave the record wrong, so the type refuses what goes past it: `Conn`, `LargeObjects`, `Prepare` and the `Conn` of its rows, an argument that rewrites the statement (`pgx.QueryRewriter`), and a statement that begins or ends a transaction or a savepoint.
 The pool refuses such an argument and such a statement too, alone or in a batch, since a transaction that a text begins keeps no record.
 It takes one form of it: a batch of reads and locks alone whose first statement is `begin` and whose last is `commit`.
-The type and the pool let pass the two arguments that `advisorystore` puts on the statements around a lock (`advisorystore.OwnRewriter`), since neither changes a statement.
+The type and the pool let pass the arguments that `advisorystore` puts on its own statements, those around a lock and a statement over keys (`advisorystore.OwnRewriter`), since none changes a statement.
 A batch that begins a transaction (`pgx.Batch.BeginTx`) is refused as well, on the pool and in a transaction.
 A test sends a script that begins or ends a transaction with `storetest.RunScript`.
 The pool and a transaction send a batch as copies of its items, so set each callback before the send: one set later is never called.
