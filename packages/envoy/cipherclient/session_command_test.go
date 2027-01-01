@@ -236,6 +236,6 @@ func TestTheInstalledCommandSendsTheDispatchTokenFilesAndPrintsNoSecret(t *testi
 	run.checkSecrets(t, secrets, seen)
 	run.checkHTTPResult(t, http.StatusOK, 0)
 	if token := o.verifyPresentation(t, rig, seen, wantToken{session: session, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, key)}); token != answer.AccessToken {
-		t.Error("the origin was presented another token than the token file holds")
+		t.Errorf("the origin was presented the token with SHA-256 %s, want the token file's, SHA-256 %s", tokenHash(token), tokenHash(answer.AccessToken))
 	}
 }
