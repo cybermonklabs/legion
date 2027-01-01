@@ -272,3 +272,23 @@ func TestAChartByStatusOfMoreIssuesThanDispatchReadsCountsEachStatus(t *testing.
 		}
 	}
 }
+
+func TestACountPerStatusKeepsToTheStatusThatTheQuestionNames(t *testing.T) {
+	counts := map[string]int{"todo": 600, "done": 300, "triage": 31}
+	run := opsRun(931, "The table shows them.")
+	for _, status := range statuses {
+		run.reads["/api/v2/issues?limit=1&offset=0&project=OPS&status="+status] = fmt.Sprintf(`{"items":[],"total":%d}`, counts[status])
+	}
+	run.yes = map[string]bool{aspectListing: true}
+	run.picks = map[string]string{pickShape: shapeTable, pickGroup: "status", pickLabel: "any", pickAssignee: "any", pickStatus: "todo", pickScope: "OPS", pickSpan: "none"}
+	answered, err := Answer(t.Context(), drawingRun{run}, Request{Words: "how many todo issues of OPS are there by status", Now: noon})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answered.Blocks) != 1 || len(answered.Blocks[0].Rows) != 1 {
+		t.Fatalf("drew %+v, want one block with the one status named:\n%v\n%.2000s", answered.Blocks, readPaths(run), factsOf(run))
+	}
+	if row := answered.Blocks[0].Rows[0]; fmt.Sprint(row["status"]) != "todo" || fmt.Sprint(row[countColumn]) != "600" {
+		t.Errorf("the block's row is %v, want todo with 600", row)
+	}
+}
