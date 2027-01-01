@@ -3231,8 +3231,73 @@
       ]
     },
     {
-      "name": "rule 2: a claim is on its way, the next one is refused without a name, and the host hears lost with the look after its 5 seconds",
+      "name": "rule 2: a claim is on its way, the next one is refused without a name while the look after its 5 seconds is out, that look finds no lease, and one soft claim goes",
       "events": ["hidden session holds", "want", "connection", "ask", "time"]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused in another session's name while the look after its 5 seconds is out, its lease is gone by then, and one soft claim goes",
+      "events": [
+        "other takes",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "leases are lost",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused without a name before the look goes, that look finds no lease, and one soft claim goes",
+      "events": [
+        "hidden session holds",
+        "want",
+        "connection",
+        "claim served",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: after such a look the next claim is cut off too, and every round waits for the 5 seconds of its look",
+      "events": [
+        "hidden session holds",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: the host hears lost for its old hold and asks again, the same happens to its new claims, and one soft claim goes after the look",
+      "events": [
+        "want",
+        "claim served",
+        "hidden session holds",
+        "ask",
+        "read served",
+        "want",
+        "connection",
+        "claim served",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served"
+      ]
     }
   ],
   "endings": [
