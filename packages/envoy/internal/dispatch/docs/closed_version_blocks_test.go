@@ -50,7 +50,7 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	ctx := context.Background()
-	source, err := service.lockWindowSource(ctx, artifactID, "", false)
+	source, err := service.lockWindowSource(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("lock and read %s: %v", artifactID, err)
 	}

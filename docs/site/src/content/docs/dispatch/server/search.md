@@ -450,63 +450,13 @@ To bring such a database to this release:
 
 1. Run `legion-envoy-v100.0.0` on it, with a process of the `worker` role, until its log says `dispatch: retired the older search upkeep`.
    That release removes the older objects in the background while it serves.
+   It also corrects the search windows that an earlier release left with old block IDs, and has ended that once `select completed_at from embedding_window_membership_repair` answers a time.
+   A window that it has not corrected keeps its old block IDs until its document, comment, message or ask is next written.
 
 2. Where that release refuses too, its log names an older release, because `embeddings` still holds a window's waiting text or an item's failure that `embedding_queue` lacks.
    Run `legion-envoy-v90.0.0` until `select activated_at from search_upkeep_state` answers a time, and then do step 1.
 
 3. Run this release.
-
-**The repair of the stale windows.**
-The windows that were stale before `20261230225000_embedding_window_restore` are repaired once, by the block-index worker, from the progress in `embedding_window_membership_repair` and the list of owners in `embedding_window_membership_owed`.
-That repair starts when search upkeep is active and every transaction that was open after that migration has ended, except index builds and compaction steps, which write no row.
-It lists every document with a version, comment, message and ask, and writes the windows of each again from its blocks.
-Ordinary indexing goes first in each round.
-While the repair writes the windows of one owner, it holds the lock of that owner's issue, so a save of any document, comment, message or ask of that issue waits.
-A document that belongs to no issue has a lock of its own.
-A window whose text and first block are unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
-
-An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, the database answers an error, or its content is of a newer build.
-The worker tries it again, every 30 seconds while it settles none.
-
-Some documents cannot be repaired from what they store at that moment:
-
-- The live document does not decode or is outside the schema, and its latest version is not indexed as a text without blocks; or it has no stored state, and its index is behind.
-  The repair asks for no index of such a document: ordinary indexing would give it no blocks, and its windows would go.
-
-- The stored text of the latest version does not parse, or a block of its index is not found in it.
-
-- The index is behind, and ordinary indexing refuses the document: its live text is not the latest version, and no settlement will bring it into one.
-
-- A retired document has blocks, but no row says of which version.
-
-- A block of the latest version has no ID in the live text or in the index, and the index is of that version or the document is retired.
-
-The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
-A later edit of such a document writes its windows as usual.
-Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
-
-A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
-The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
-Such a document is still refused when a live block has no ID, when its stored text does not parse or when its live text cannot be read.
-An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
-While an open room in the worker's own process gives the text, nothing proves the document unchanged.
-Where the stored text then does not give every block, the window pass leaves the windows and their marker as they are and tries again in a later round.
-The repair leaves such an owner listed until the room closes, with no reason or with the one that the earlier release stored.
-Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
-
-The repair has ended once `completed_at is not null` in `embedding_window_membership_repair`.
-The schema allows it only when the earlier transactions have ended, all owners are listed and none is left without a reason.
-Then read which owners kept their old block IDs, by reason:
-
-```sql
-select reason, kind, count(*), min(id::text) as example
-from embedding_window_membership_owed
-group by reason, kind
-order by count(*) desc;
-```
-
-A row with no reason is an owner that the repair still tries.
-Ordinary indexing does not touch this list, so it can hold documents that were edited since and are right again: each count is an upper limit.
 
 **Rolling back.**
 An image rollback needs no schema change, but go back only to the [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once), `legion-envoy-v100.0.0`, or a later release: each earlier one reads or writes objects that are gone.

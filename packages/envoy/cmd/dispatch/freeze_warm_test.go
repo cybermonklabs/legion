@@ -7,15 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -117,69 +114,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	p := freezeWarmProcess(t, database)
 	if err := h.Warm(ctx, p, "handler-baseline"); err != nil {
 		t.Fatalf("warm against the real health handler: %v", err)
-	}
-
-	if !t.Run("window_membership_repair", func(t *testing.T) {
-		observeUnrepaired := func(label string) {
-			t.Helper()
-			probeCtx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			var sample map[string]any
-			h.Record = func(label string, value any) error {
-				sample = value.(map[string]any)
-				t.Logf("%s: %+v", label, sample)
-				cancel()
-				return nil
-			}
-			if err := h.Warm(probeCtx, p, label); !errors.Is(err, context.Canceled) {
-				t.Fatalf("Warm returned %v before the membership repair completed; want cancellation after observing not-ready", err)
-			}
-			for _, key := range freezeWarmProbes {
-				want := key != "window_membership_repaired"
-				if sample[key] != want {
-					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
-				}
-			}
-		}
-		restartWindowMembershipRepair(ctx, t, database)
-		observeUnrepaired("window-membership-unseeded")
-
-		var barrier refs.WindowMembershipBarrier
-		testwait.Eventually(t, "the membership repair to see every earlier writer end", func() bool {
-			drained, err := refs.DrainWindowMembershipWriters(ctx, database.Pool, &barrier, slog.New(slog.DiscardHandler))
-			if err != nil {
-				t.Fatalf("drain the earlier window writers: %v", err)
-			}
-			return drained
-		})
-		for seeded := false; !seeded; {
-			batch, err := refs.SeedWindowMembershipBatch(ctx, database.Pool, 10)
-			if err != nil {
-				t.Fatalf("seed the membership debt: %v", err)
-			}
-			seeded = batch.Seeded
-		}
-		owners := []string{document, items[refs.ItemComment], items[refs.ItemMessage], items[refs.ItemAsk]}
-		var owed int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from embedding_window_membership_owed
-			where id = any($1::uuid[])`, owners).Scan(&owed); err != nil || owed != len(owners) {
-			t.Fatalf("the seeded repair owes %d of the fixture's %d owners: %v", owed, len(owners), err)
-		}
-		observeUnrepaired("window-membership-owed")
-
-		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		defer func() { _ = documents.Shutdown(context.Background()) }()
-		var repair docs.WindowMembershipRepair
-		storetest.CompleteWindowMembership(t, database, func(ctx context.Context) error {
-			_, err := documents.ReconcileWindowMembership(ctx, &repair)
-			return err
-		})
-		h.Record = record
-		if err := h.Warm(ctx, p, "window-membership-repaired"); err != nil {
-			t.Fatalf("Warm did not become ready after the real consumer completed the membership repair: %v", err)
-		}
-	}) {
-		return
 	}
 
 	clearMark := fmt.Sprintf(`update document_block_versions
@@ -388,7 +322,6 @@ var freezeWarmProbes = []string{
 	"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
 	"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
 	"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
-	"window_membership_repaired",
 }
 
 type freezeWarmDebt struct {

@@ -454,7 +454,7 @@ const kept: Readonly<Record<string, Kept>> = {
   embedding_window_membership_repair: {
     class: "server",
     reason:
-      "the one progress row of the repair of inherited windows, which its migration inserts: the reset deletes each owner and its debt together, so a finished repair stays finished, and emptied, the repair would find no row to read",
+      "the one progress row that its migration inserts, which a server of the release before reads in each round: emptied, that server would find no row to read",
   },
   server_process_mergeable_barriers: {
     class: "server",

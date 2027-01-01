@@ -108,64 +108,51 @@ func windowsTitled(t *testing.T, database *store.Store, document, title string) 
 
 func TestManyWindowsAreCommittedInTransactionsOfABoundedSize(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []struct {
-		name string
-		run  func(*testing.T, *Service, string) (bool, error)
+	for _, work := range []struct {
+		name     string
+		document func(*testing.T, *store.Store, *Service) string
+		windows  int
 	}{
-		{"by the window step", func(t *testing.T, service *Service, document string) (bool, error) {
-			return service.windowDocument(t.Context(), document)
-		}},
-		{"by the repair of the windows' block IDs", func(t *testing.T, service *Service, document string) (bool, error) {
-			membershipExec(t, service.store, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
-			return service.repairWindowOwner(t.Context(), "document", document)
-		}},
+		{"windows to write", documentOfManyWindows, manyHeadings},
+		{"windows to delete", documentOfManyDroppedWindows, 1},
 	} {
-		for _, work := range []struct {
-			name     string
-			document func(*testing.T, *store.Store, *Service) string
-			windows  int
-		}{
-			{"windows to write", documentOfManyWindows, manyHeadings},
-			{"windows to delete", documentOfManyDroppedWindows, 1},
-		} {
-			t.Run(pass.name+", "+work.name, func(t *testing.T) {
-				t.Parallel()
-				database, service := blockIndexService(t)
-				document := work.document(t, database, service)
-				written, before := windowsTitled(t, database, document, titleToWindow)
-				if before != manyHeadings {
-					t.Fatalf("the document holds %d windows to write or delete, want %d", before, manyHeadings)
+		t.Run(work.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			document := work.document(t, database, service)
+			written, before := windowsTitled(t, database, document, titleToWindow)
+			if before != manyHeadings {
+				t.Fatalf("the document holds %d windows to write or delete, want %d", before, manyHeadings)
+			}
+			requireStep := func() {
+				t.Helper()
+				titled, left := windowsTitled(t, database, document, titleToWindow)
+				if before-left > windowsOfOneTransaction {
+					t.Errorf("one transaction wrote or deleted %d windows, want at most %d", before-left, windowsOfOneTransaction)
 				}
-				requireStep := func() {
-					t.Helper()
-					titled, left := windowsTitled(t, database, document, titleToWindow)
-					if before-left > windowsOfOneTransaction {
-						t.Errorf("one transaction wrote or deleted %d windows, want at most %d", before-left, windowsOfOneTransaction)
-					}
-					if titled+left < written+before && titled < work.windows {
-						t.Errorf("a transaction deleted windows with %d of %d written, want the deletes last", titled, work.windows)
-					}
-					written, before = titled, left
+				if titled+left < written+before && titled < work.windows {
+					t.Errorf("a transaction deleted windows with %d of %d written, want the deletes last", titled, work.windows)
 				}
-				service.beforeIndexCheck = func(string) {
-					requireStep()
-					if !owesWindows(t, database, document) {
-						t.Errorf("the document owes no windows with %d of %d left", before, manyHeadings)
-					}
-				}
-
-				if wrote, err := pass.run(t, service, document); err != nil || !wrote {
-					t.Fatalf("the pass answered %t, %v, want the windows written", wrote, err)
-				}
+				written, before = titled, left
+			}
+			service.beforeIndexCheck = func(string) {
 				requireStep()
-				if titled, _ := windowsTitled(t, database, document, titleToWindow); titled != work.windows || before != 0 {
-					t.Errorf("the pass left %d windows with the document's title and %d others, want %d and none", titled, before, work.windows)
+				if !owesWindows(t, database, document) {
+					t.Errorf("the document owes no windows with %d of %d left", before, manyHeadings)
 				}
-				if owesWindows(t, database, document) {
-					t.Error("the pass left the document owed its windows")
-				}
-			})
-		}
+			}
+
+			if wrote, err := service.windowDocument(t.Context(), document); err != nil || !wrote {
+				t.Fatalf("the pass answered %t, %v, want the windows written", wrote, err)
+			}
+			requireStep()
+			if titled, _ := windowsTitled(t, database, document, titleToWindow); titled != work.windows || before != 0 {
+				t.Errorf("the pass left %d windows with the document's title and %d others, want %d and none", titled, before, work.windows)
+			}
+			if owesWindows(t, database, document) {
+				t.Error("the pass left the document owed its windows")
+			}
+		})
 	}
 }
 
