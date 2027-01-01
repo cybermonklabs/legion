@@ -185,7 +185,7 @@ func fallbackCandidates(text string) []string {
 	var out []string
 	seen := map[string]bool{}
 	code, _ := dispatchtext.CodeBlockLines(text)
-	front := dispatchtext.FrontMatterEnd(text)
+	front := frontMatterEnd(text)
 	directive, next := 0, 0
 	for i, line := range strings.Split(text, "\n") {
 		start := next

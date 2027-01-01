@@ -69,7 +69,8 @@ type MailboxSeq struct {
 
 // MailboxNumbers contains the record fields changed with a mailbox recovery gap. Withheld are the copies above Place
 // that a reader's rights hid from it, as NoteWithheld joins them. LastGivenAt is the given_at of the showing that ended
-// last, which nothing here changes.
+// last, which nothing here changes. MoveLost is the move whose losses on the old side no page has judged yet, and 0
+// without one.
 type MailboxNumbers struct {
 	MailboxID          string
 	Place              Position
@@ -85,6 +86,7 @@ type MailboxNumbers struct {
 	Withheld           []NumberRange
 	PassedUnseen       *UnseenCopy
 	OthersPassedUnseen *UnseenCopy
+	MoveLost           uint64
 }
 
 // PlaceFor is where a reader goes on. For the session itself that is Place, and for one that has replaced it the higher
