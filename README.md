@@ -61,7 +61,7 @@ For heavy runs, use the deployment's runner: `"$LEGION_REMOTE_TEST" --ref "$comm
 Set `commit` to the full pushed commit ID and `label` to the Bazel test label.
 Run `"$LEGION_REMOTE_TEST" --help` for other modes.
 If the path is unset or is not executable, ask the deployment operator for the runner.
-A pull request runs the small tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
+On a pull request, `ci` runs the vets of the changed Go modules, the small tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
 On a push to main, the `Main cache` workflow runs the small tests it selects for the merged changes, and every size for the runner-bound shards; the deployment runs [the full suite](docs/deployment.md#the-full-run-of-main) separately.
 Follow the project's deployment instructions if they specify a different place for heavy runs.
 
