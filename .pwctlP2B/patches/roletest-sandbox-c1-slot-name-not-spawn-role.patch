@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/ghcredential.go b/packages/daemon/internal/runtime/sandbox/ghcredential.go
+--- a/packages/daemon/internal/runtime/sandbox/ghcredential.go
++++ b/packages/daemon/internal/runtime/sandbox/ghcredential.go
+@@ -493,7 +493,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, podRepo ghrepo.Repository, bundles *appauth.Bundles, write slotWrite) (slotCredential, claim.Role, error) {
+ 			return slotCredential{}, role, errSecretNotOwned
+ 		}
+ 		if write.launched != nil {
+-			role = write.launched.role
++			role = launcherOf(slot)
+ 		} else {
+ 			role = write.role(secret)
+ 		}

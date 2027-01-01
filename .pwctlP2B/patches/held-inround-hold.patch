@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index fc1660f1763e..bdeea5e31181 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1499,9 +1499,6 @@ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Cl
+ 	if awaited == nil || m.AwaitsReports() {
+ 		return false
+ 	}
+-	if pod := podOf(awaited); pod != "" && c.UpdateRound == supervise.PodRound(pod) {
+-		return true
+-	}
+ 	pods, ok := rt.(runtime.IssuePodReader)
+ 	if !ok {
+ 		return false

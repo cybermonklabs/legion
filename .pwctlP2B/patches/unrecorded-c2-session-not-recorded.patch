@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 9b7280aa980..643a3b4f142 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1255,12 +1255,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
+ 		return store.ErrTaskCustodyChanged
+ 	}
+-	if resumeHeldSession && launch.Session == "" {
+-		if err := w.bootStore.RecordTaskSession(ctx, launch, heldSession); err != nil {
+-			return err
+-		}
+-		launch.Session = heldSession
+-	}
+ 	attachToProcess := binding.Session != "" && !resumeHeldSession
+ 	if attachToProcess || awaitingProcessSession {
+ 		byCommand = processByCommand
