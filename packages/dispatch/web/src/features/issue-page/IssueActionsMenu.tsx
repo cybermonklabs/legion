@@ -45,7 +45,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
               <IconButton
                 icon="dots"
                 label={CONTROL_LABELS.issue_actions}
-                variant="secondary-small"
+                variant="ghost"
               />
             }
           />
