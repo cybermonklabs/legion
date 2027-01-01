@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -372,6 +373,10 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 // (each role says hello with the actor token), the cipher token route, from which
 // the launcher keeps the actor token for Cipher's audience where each role's login reads a pod's
 // projected token, and the issue's workspace and its provision, or the controller's tree root.
+// The provision is told what a pod's workspace-init is told (sandbox initEnvironment): the git
+// origin's base URL that spec's roles are told and the CA bundle of their launch secrets, which the
+// clone's origin then names, and the branches of the issue's running tasks, whose working copies a
+// fresh disk restores.
 func (r *Runtime) adoption(ctx context.Context, owner Owner, spec runtime.SpawnSpec, slots []claim.Agent) (shimwire.LauncherAdopt, error) {
 	roles := map[string]shimwire.LauncherAdoptRole{}
 	for _, slot := range slots {
@@ -390,6 +395,19 @@ func (r *Runtime) adoption(ctx context.Context, owner Owner, spec runtime.SpawnS
 	frame.InitArgv = []string{r.start.Legion, "workspace-init", "provision", "--issue", spec.Issue, "--repo", spec.Repository.String(),
 		"--default-branch", spec.DefaultBranch, "--root", rolestart.TreeRoot, "--credential-helper", workspace.GitHubCredentialHelper}
 	frame.InitEnv = []string{"PATH=" + provisionPath, "HOME=" + launcher.Home, "TMPDIR=/tmp"}
+	base := spec.Env[workspace.GitBaseURLVariable]
+	if base != "" {
+		frame.InitEnv = append(frame.InitEnv, workspace.GitBaseURLVariable+"="+base)
+	}
+	if r.taskBranches != nil {
+		branches, err := r.taskBranches(ctx, spec.Issue)
+		if err != nil {
+			return shimwire.LauncherAdopt{}, fmt.Errorf("read the branches of the running tasks of %s: %w", spec.Issue, err)
+		}
+		if len(branches) > 0 {
+			frame.InitEnv = append(frame.InitEnv, workspace.TaskBranchesEnv+"="+strings.Join(branches, "\n"))
+		}
+	}
 	if r.tokens == nil {
 		return shimwire.LauncherAdopt{}, fmt.Errorf("the workspace provision of %s has no GitHub token: the actor runtime was built with no token source", spec.Issue)
 	}
@@ -398,6 +416,9 @@ func (r *Runtime) adoption(ctx context.Context, owner Owner, spec runtime.SpawnS
 		return shimwire.LauncherAdopt{}, fmt.Errorf("mint the provisioning token for %s: %w", spec.Repository, err)
 	}
 	frame.Provision = map[string]string{launcher.ProvisionTokenFile: token}
+	if ca := spec.Secrets[workspace.GitOriginCASecret]; ca != "" && base != "" {
+		frame.Provision[workspace.GitOriginCASecret] = ca
+	}
 	return frame, nil
 }
 

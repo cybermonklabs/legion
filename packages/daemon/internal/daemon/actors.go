@@ -234,6 +234,9 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 			}
 			return heldSlots(claims), nil
 		},
+		TaskBranches: func(ctx context.Context, issue string) ([]string, error) {
+			return st.RunningTaskBranches(ctx, f.project, issue)
+		},
 		RoleApps: f.roleApps,
 	}
 	if f.agentRuns != nil {

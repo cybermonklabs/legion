@@ -87,6 +87,7 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/workspace",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_go_jose_go_jose_v4//jwt",
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",

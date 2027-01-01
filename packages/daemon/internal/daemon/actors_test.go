@@ -50,7 +50,8 @@ func testActorsBlock() *config.Actors {
 // start reads the Responses gateway's base URL and model from the block's env, as a pod's Codex
 // start reads them from the pod's env. The plan builds the runtime when the supervision opens, or
 // takes an override. The runtime reads the issue's plan agents, the slots of its claims that are
-// not over and name a role, and the Apps of its roles, which an actor's slots come from.
+// not over and name a role, and the Apps of its roles, which an actor's slots come from, and the
+// branches of its running tasks, which its workspace provision restores (sandbox initEnvironment).
 func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
@@ -138,8 +139,9 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	}
 	factory := prepareActors(cfg, overrides{}, reads, quietLogger(), &plan{project: "legion"})
 	factory.roleApps = appauth.RoleApps{Plan: func(context.Context, string, claim.Role) (appauth.Planned, error) { return appauth.Planned{}, nil }}
-	if opts := factory.options(substrate.New(nil), nil, nil); opts.PlanAgents == nil || opts.HeldSlots == nil || opts.RoleApps.Plan == nil {
-		t.Errorf("the runtime reads plan agents %t, held slots %t, role Apps %t; want each", opts.PlanAgents != nil, opts.HeldSlots != nil, opts.RoleApps.Plan != nil)
+	if opts := factory.options(substrate.New(nil), nil, nil); opts.PlanAgents == nil || opts.HeldSlots == nil || opts.RoleApps.Plan == nil || opts.TaskBranches == nil {
+		t.Errorf("the runtime reads plan agents %t, held slots %t, role Apps %t, running task branches %t; want each",
+			opts.PlanAgents != nil, opts.HeldSlots != nil, opts.RoleApps.Plan != nil, opts.TaskBranches != nil)
 	}
 }
 

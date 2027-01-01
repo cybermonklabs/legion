@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -982,5 +983,31 @@ func TestAnActorsProvisionReadsTheTokenItsAdoptionCarries(t *testing.T) {
 	body, err := os.ReadFile(mark)
 	if want := file + "\nghs-provision-acme/widgets\n"; err != nil || string(body) != want {
 		t.Fatalf("the actor's provision read %q, %v; want the token file %s and the adoption's token", body, err, file)
+	}
+}
+
+// An actor's workspace provision reads the git origin's CA bundle its adoption carries, as a pod's
+// workspace-init reads it from its provisioning Secret: the launcher names the file it wrote to the
+// provision in workspace.GitOriginCAFileVariable, the variable workspace.GitOriginFrom reads. The
+// control is a launcher that names the token file alone: the provision reads no CA bundle.
+func TestAnActorsProvisionReadsTheGitOriginsCABundleItsAdoptionCarries(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	mark := filepath.Join(t.TempDir(), "provision-env")
+	read := `printf '%s\n%s\n' "$` + workspace.GitOriginCAFileVariable + `" "$(cat "$` + workspace.GitOriginCAFileVariable + `")" > "$MARK"`
+	adoption := shimwire.LauncherAdopt{ID: "adopt-1", Issue: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main",
+		Workspace: "/legion/acme/widgets/acme-7", Actor: true,
+		InitArgv:  []string{"/bin/sh", "-c", read},
+		InitEnv:   []string{"PATH=/usr/bin:/bin", "MARK=" + mark, workspace.GitBaseURLVariable + "=https://git.acme.example"},
+		Provision: map[string]string{ProvisionTokenFile: "ghs-provision-acme/widgets", workspace.GitOriginCASecret: "acme-origin-ca"},
+		Roles:     map[string]shimwire.LauncherAdoptRole{"architect": {}}}
+	p := newActorLink(Config{RolesDir: t.TempDir(), Actor: true}, &pidGuard{})
+	if answer := p.adopt(ctx, adoption); !answer.OK {
+		t.Fatalf("an actor's adoption with the git origin's CA bundle = %+v, want OK", answer)
+	}
+	file := filepath.Join(p.cfg.RolesDir, StoreTokenDirName, workspace.GitOriginCASecret)
+	body, err := os.ReadFile(mark)
+	if want := file + "\nacme-origin-ca\n"; err != nil || string(body) != want {
+		t.Fatalf("the actor's provision read %q, %v; want the CA file %s and the adoption's bundle", body, err, file)
 	}
 }

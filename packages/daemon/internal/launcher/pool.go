@@ -50,10 +50,12 @@ const (
 // clones and fetches with, and ProvisionTokenFileEnv the variable that names its path to `legion
 // workspace-init provision`. An actor's adoption carries the token; its launcher writes it under
 // its own roles directory, which the actor's template sets and the daemon cannot name, so the
-// launcher adds that variable to the provision's environment.
+// launcher adds that variable to the provision's environment. It names each other file an actor's
+// adoption carries for the provision, NAME, in NAME_FILE the same way, as the git origin's CA
+// bundle (workspace.GitOriginCASecret) in workspace.GitOriginCAFileVariable.
 const (
 	ProvisionTokenFile    = "LEGION_PROVISION_TOKEN"
-	ProvisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
+	ProvisionTokenFileEnv = ProvisionTokenFile + "_FILE"
 )
 
 // cipherTokenCheck is how often the actor's launcher reads the cipher token again: a read before the
@@ -626,8 +628,10 @@ func (p *poolLink) provision(ctx context.Context, f shimwire.LauncherAdopt) erro
 	defer cancel()
 	cmd := exec.CommandContext(bounded, f.InitArgv[0], f.InitArgv[1:]...)
 	cmd.Env = slices.Clone(f.InitEnv)
-	if _, carried := f.Provision[ProvisionTokenFile]; carried && p.actor {
-		cmd.Env = append(cmd.Env, ProvisionTokenFileEnv+"="+filepath.Join(p.cfg.RolesDir, StoreTokenDirName, ProvisionTokenFile))
+	if p.actor {
+		for _, name := range slices.Sorted(maps.Keys(f.Provision)) {
+			cmd.Env = append(cmd.Env, name+"_FILE="+filepath.Join(p.cfg.RolesDir, StoreTokenDirName, name))
+		}
 	}
 	cmd.Stdout, cmd.Stderr = p.stderr, p.stderr
 	killed := procgroup.Configure(cmd)

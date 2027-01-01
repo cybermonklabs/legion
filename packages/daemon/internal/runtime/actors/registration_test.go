@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // v-launcher-registration: the daemon launches issue A's actor and records its UID. A hello with
@@ -296,6 +297,131 @@ func TestAnIssueActorsAdoptionCarriesTheProvisioningToken(t *testing.T) {
 	}
 	if sent := adoptions(none); len(sent) != 0 {
 		t.Errorf("a spawn in a runtime with no token source sent the adoptions %+v, want none", sent)
+	}
+}
+
+func allAdoptions(g *rig) []shimwire.LauncherAdopt {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var all []shimwire.LauncherAdopt
+	for _, frames := range g.adoptions {
+		all = append(all, frames...)
+	}
+	return all
+}
+
+func setsVariable(env []string, name string) bool {
+	return slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, name+"=") })
+}
+
+// Row 12's git origin and task branches: an issue actor's workspace provision is told what a pod's
+// workspace-init is told (sandbox initEnvironment). The spawn's roles are told the git origin's base
+// URL and carry its CA bundle among their launch secrets; the provision gets both, and the clone's
+// origin then names them, so the implementer pushes to the origin the daemon is configured with. It
+// gets the branches of the issue's running tasks, whose working copies a fresh disk restores. A spawn
+// on GitHub's origin tells it neither, a bundle with no base URL is not carried (GitOriginFrom
+// refuses one), and a failed read of the branches refuses the spawn and sends no adoption. The
+// control is a runtime that tells the provision none of them: the test fails at each of the three.
+func TestAnIssueActorsProvisionIsToldTheGitOriginAndTheRunningTaskBranches(t *testing.T) {
+	t.Parallel()
+	const base, ca = "https://git.legion.example", "origin-ca-pem"
+	branches := []string{"legion/" + testIssue + ".docs.2", "legion/" + testIssue + ".sdk"}
+	g := newRig(t, func(o *Options) {
+		o.TaskBranches = func(_ context.Context, issue string) ([]string, error) {
+			if issue != testIssue {
+				return nil, fmt.Errorf("the branches of %s were read, want %s's", issue, testIssue)
+			}
+			return branches, nil
+		}
+	})
+	spec := g.spec(testIssue, claim.RoleTester, 1)
+	spec.Env, spec.Secrets = maps.Clone(spec.Env), maps.Clone(spec.Secrets)
+	if spec.Env == nil {
+		spec.Env = map[string]string{}
+	}
+	if spec.Secrets == nil {
+		spec.Secrets = map[string]string{}
+	}
+	spec.Env[workspace.GitBaseURLVariable], spec.Secrets[workspace.GitOriginCASecret] = base, ca
+	if _, err := g.r.Spawn(g.ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	sent := testwait.Until(t, "the adoption of "+g.owner(testIssue).Name, func() ([]shimwire.LauncherAdopt, bool) {
+		all := allAdoptions(g)
+		return all, len(all) > 0
+	})
+	for _, adoption := range sent {
+		if got := shimwire.EnvValue(adoption.InitEnv, workspace.GitBaseURLVariable); got != base {
+			t.Errorf("the adoption %s tells the provision %s=%q, want the roles' %s", adoption.ID, workspace.GitBaseURLVariable, got, base)
+		}
+		if got := adoption.Provision[workspace.GitOriginCASecret]; got != ca {
+			t.Errorf("the adoption %s carries the provision file %s = %q, want the roles' launch secret %q", adoption.ID, workspace.GitOriginCASecret, got, ca)
+		}
+		if got, want := shimwire.EnvValue(adoption.InitEnv, workspace.TaskBranchesEnv), strings.Join(branches, "\n"); got != want {
+			t.Errorf("the adoption %s tells the provision %s=%q, want the running tasks' %q", adoption.ID, workspace.TaskBranchesEnv, got, want)
+		}
+	}
+
+	plain := newRig(t)
+	github := plain.spec(testIssue, claim.RoleTester, 1)
+	github.Secrets = maps.Clone(github.Secrets)
+	if github.Secrets == nil {
+		github.Secrets = map[string]string{}
+	}
+	github.Secrets[workspace.GitOriginCASecret] = ca
+	if _, err := plain.r.Spawn(plain.ctx, github); err != nil {
+		t.Fatal(err)
+	}
+	for _, adoption := range testwait.Until(t, "the adoption of "+plain.owner(testIssue).Name, func() ([]shimwire.LauncherAdopt, bool) {
+		all := allAdoptions(plain)
+		return all, len(all) > 0
+	}) {
+		_, carried := adoption.Provision[workspace.GitOriginCASecret]
+		if setsVariable(adoption.InitEnv, workspace.GitBaseURLVariable) || setsVariable(adoption.InitEnv, workspace.TaskBranchesEnv) || carried {
+			t.Errorf("the adoption %s on GitHub's origin tells the provision %q and carries the CA bundle %t, want no base URL, no task branches and no bundle",
+				adoption.ID, adoption.InitEnv, carried)
+		}
+	}
+
+	failing := newRig(t, func(o *Options) {
+		o.TaskBranches = func(context.Context, string) ([]string, error) { return nil, errors.New("the store is down") }
+	})
+	_, err := failing.r.Spawn(failing.ctx, failing.spec(testIssue, claim.RoleTester, 1))
+	if err == nil || !strings.Contains(err.Error(), "read the branches of the running tasks of "+testIssue) || !strings.Contains(err.Error(), "the store is down") {
+		t.Errorf("a spawn whose read of the running task branches fails = %v, want a refusal naming the issue and the failure", err)
+	}
+	if sent := allAdoptions(failing); len(sent) != 0 {
+		t.Errorf("a spawn whose read of the running task branches fails sent the adoptions %+v, want none", sent)
+	}
+}
+
+// FindTaskProcess finds the locator the spawn of the generation recorded: an outside task's keeps
+// its OutsideTask mark. The daemon adopts the found locator into the claim when it releases an
+// outside launch that saved no locator (task_launch.go), and outsideTaskLease then compares the
+// claim's locator with the one the runtime's credential refresh names (github.go outsideBundle).
+// A task of the issue's own is found with no mark. The control is a search that builds the locator
+// afresh: the outside task is found with no mark, and the test fails.
+func TestAFoundTaskProcessInAnActorKeepsItsOutsideTaskMark(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	own := g.spec(testIssue, claim.RoleTester, 1)
+	outside := g.spec(testIssue, claim.RoleReviewer, 1)
+	outside.TaskScope = true
+	for _, tc := range []struct {
+		name string
+		spec runtime.SpawnSpec
+	}{{"the issue's own task", own}, {"an outside task", outside}} {
+		spawned, err := g.r.Spawn(g.ctx, tc.spec)
+		if err != nil {
+			t.Fatalf("the start of %s: %v", tc.name, err)
+		}
+		found := testwait.Until(t, "the launcher's report of "+tc.name, func() (runtime.Locator, bool) {
+			loc, ok, err := g.r.FindTaskProcess(g.ctx, tc.spec.Claim, tc.spec.Generation)
+			return loc, err == nil && ok
+		})
+		if found.OutsideTask != tc.spec.TaskScope || found.Incarnation != spawned.Incarnation || found.Actor == nil || *found.Actor != *spawned.Actor {
+			t.Errorf("%s was found as %+v (actor %+v), want the locator its spawn returned, %+v (actor %+v)", tc.name, found, found.Actor, spawned, spawned.Actor)
+		}
 	}
 }
 

@@ -106,7 +106,9 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 }
 
 // FindTaskProcess is the locator of the claim's generation in its actor, when its launcher
-// reports that generation running or ended.
+// reports that generation running or ended: the one the spawn of that generation recorded, which
+// says whether it runs an outside task, or else a locator built afresh, which says it does not,
+// since the launcher does not report that.
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	kind, key, err := ownerOf(r.project, token)
 	if err != nil {
@@ -122,7 +124,11 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
 		slot, _ := token.Slot()
-		return r.locatorFor(token, claim.Role(slot), owner, generation), true, nil
+		loc := r.locatorFor(token, claim.Role(slot), owner, generation)
+		if recorded, ok := r.recorded(token); ok && recorded.Incarnation == loc.Incarnation {
+			return recorded, true, nil
+		}
+		return loc, true, nil
 	}
 	return runtime.Locator{}, false, nil
 }
