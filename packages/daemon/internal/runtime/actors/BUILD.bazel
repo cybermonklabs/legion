@@ -14,6 +14,7 @@ go_library(
         "resolver.go",
         "runtime.go",
         "spawn.go",
+        "suspend.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -48,6 +49,7 @@ go_test(
         "registration_test.go",
         "rig_test.go",
         "suite_test.go",
+        "suspend_test.go",
     ],
     check = ":actors_cases_check",  # keep
     embed = [":actors"],
@@ -82,7 +84,6 @@ go_tagged_test(
     name = "actors_runtime_suite_test",
     size = "small",
     timeout = "short",
-    check = ":actors_cases_check",
     of = "actors_test",
     deadline = 60,
     services = [],

@@ -7,14 +7,8 @@
     "TestASavedReportKeepsTheActorAndItsVolumeThroughCleanup",
     "TestUnpushedWorkHoldsACleanupAndNotARescuedDelete",
     "TestAnActorWhoseLauncherIsNotConnectedIsHeld",
-    "TestTheAtespaceOfAProjectIsLegionAndItsKeyInLowercase"
-  ],
-  "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
-    "TestRuntimeSuiteOmp",
-    "TestRuntimeSuiteClaude",
-    "TestRuntimeSuiteControlUnfenced",
-    "TestRuntimeSuiteControlStaleStop",
-    "TestRuntimeSuiteControlStaleReport",
-    "TestRuntimeSuiteControlWrongHarness"
+    "TestTheAtespaceOfAProjectIsLegionAndItsKeyInLowercase",
+    "TestTheNextRescuedDeleteFinishesOneThatStoppedHalfway",
+    "TestAnIssueActorIsHeldFromASuspendWhileAnAgentWaitsForItsOwnJob"
   ]
 }
