@@ -82,6 +82,11 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
+When some agents connect to a second set of NATS servers, name those servers in `DISPATCH_NATIVE_NATS_URLS`, in the form of `NATS_URLS`.
+Dispatch then also reads that set for the live view of an agent: its frames, its history, and a stop of its turn.
+Nothing else in Dispatch uses the second set, and the events of the bus stay on `NATS_URLS`.
+Dispatch logs in to the second set as it does to the first, through the same proxy, and the second set must grant Dispatch what the first grants it.
+A list that Dispatch cannot read stops it at startup, but servers that are down, or that refuse its login, do not: the live view of the agents on the other set goes on, and Dispatch keeps trying.
 Set `DISPATCH_NATS_DISABLED=1` only where one Dispatch process uses the database ([Running more than one copy](#running-more-than-one-copy)).
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
@@ -994,17 +999,18 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
-Four more counters count events worth watching.
-`envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
-replaced a document without naming the version they replace, which Dispatch takes unchecked until
-every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
-files and pictures, the dashboard's own uploads included.
+Three more counters count events worth watching.
+`envoy_dispatch_file_replacements_unguarded_total` counts the uploads that replaced a file or a
+picture without naming the version they replace, which Dispatch takes unchecked until every client
+names one, the dashboard's own uploads included.
 `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; the loss changes no search's answer. The first two log the artifact and the document or
-file, not the caller: match the upload's path and the line's time with the access
-log, which names the caller.
+stored; the loss changes no search's answer. The first logs the artifact's id, not the
+caller: match the upload's path and the line's time with the access log, which names the caller.
+
+Dispatch refuses an upload that replaces a document and names no version of it, and no counter counts those.
+Each logs at INFO as `dispatch: refused an upload that names no version of the document it replaces`, with the document's id as `artifact`, and the caller as `caller_kind` and `caller`.
 
 `envoy_dispatch_search_degraded_total` counts each search answer that carries a `degraded` mark once.
 Its labels `reason` and `cause` are the `degraded` and `degraded_cause` of the search's [record](/legion/dispatch/server/search/#search-records), and `cause` is empty where the reason has none.
@@ -1073,6 +1079,7 @@ A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics
 pages and the files of this build's web app write no request line, so they are not timed. A request
 under `/assets/` for a file that this build does not have writes one, under the route `/assets/`,
 when Dispatch looks for the file among those of other builds.
+A read of a script's source map writes one under the route `/assets/{chunk}.js.map`.
 
 `envoy_dispatch_priorities_request_duration_seconds` times each priorities read in the same way,
 labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
@@ -1150,7 +1157,8 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops), `app_coverage` (the delivery reconcile's App coverage check),
+  `ci_reconcile` (the legacy CI reconcile, in legacy serving only), `ci_verify` (the answers to the
+  webhook listener's verify and read requests, in both serving modes), `app_coverage` (the delivery reconcile's App coverage check),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -1472,7 +1480,7 @@ Four things have to be true first; Dispatch checks the first for you.
 
 Leased timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy CI reconcile and the delivery resume, record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
+A server whose roles run the legacy CI reconcile also reserves the CI verify loop's own lease, and it uses that lease in both serving modes.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
 The [lease pool](/legion/dispatch/reference/limits/) holds those connections, and [Roles](#roles) says which callers there are.
 
@@ -1559,9 +1567,14 @@ What a reader sees while two servers are serving:
   A database that refuses the write, or a file over 8 MiB, fails `migrate` or that start, and the earlier version keeps serving.
   Storing a version already stored writes no file again.
   Publication includes the `.br` and `.gz` copies and each chunk's source map.
-  Dispatch never serves source maps from the dist: `/source-maps` and every path below it answer `404`;
-  a signed-in caller reads one at `GET /api/v2/source-maps/{file}`
-  ([HTTP API](/legion/dispatch/reference/api/)).
+  Dispatch never serves source maps from the dist: `/source-maps` and every path below it answer `404`.
+  A signed-in caller reads the map of the script `/assets/<chunk>.js` at `/assets/<chunk>.js.map`, with a browser's sign-in or a bearer token, whichever stored version the script is from.
+  A person gives that address to the browser's developer tools as the script's source map.
+  A caller that is not signed in gets `401` there, while the script itself needs no sign-in.
+  A name that no stored version has a map for answers `404 SOURCE_MAP_NOT_FOUND`.
+  A server reads at most 4 maps at once: a read that cannot start within 3 seconds, or whose read of the database does not end within 3 seconds, answers `503 SOURCE_MAPS_BUSY` with `Retry-After: 1`.
+  The answer carries `Cache-Control: private, no-cache`, and the scripts beside it `public`.
+  So a cache in front of Dispatch must keep to that header: a rule that stores everything below `/assets/` would give the maps to callers that are not signed in.
   After storing them, Dispatch deletes the files no version still needs: it keeps every version a running server serves and the 20 versions most recently stored or started.
   A failed deletion fails `migrate`; a start with the step off logs it and goes on.
   A server registers only once its version's files are all stored. When an older server's deletion removes them first, the server waits for them to be stored again, and, with the step on, `/readyz` names `assets` meanwhile.
@@ -1640,7 +1653,7 @@ The walk does not pause, and it goes first: while the fill works or pauses, the 
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
-The legacy CI reconcile and verify count as started in a process that watches the CI serving mode, also while the event-fed CI record serves and neither loop runs.
+The legacy CI reconcile counts as started in a process that watches the CI serving mode, also while the event-fed CI record serves and only the CI verify runs.
 
 The recipients' catch-up runs in `api`, once before the process serves and then on its tick, because the agents' answers view alone needs the rows it writes, and `api` serves that view, also while no `worker` of the same build runs.
 
@@ -1957,10 +1970,10 @@ Otherwise searches, issue lists, priorities, session names and the Legion board 
 With `priority=` it leaves that issue out.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
-Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
+Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
 
 ```sql
-SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_row_limited']) AS role;
+SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_open', 'dispatch_row_limited']) AS role;
 ```
 
 Make each role that it shows without a second value, as a login that may make roles:
@@ -1968,11 +1981,15 @@ Make each role that it shows without a second value, as a login that may make ro
 ```sql
 CREATE ROLE dispatch_reader NOLOGIN;
 CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_open NOLOGIN NOBYPASSRLS NOINHERIT;
 CREATE ROLE dispatch_row_limited NOLOGIN;
 ```
 
-Then let Dispatch's login act as `dispatch_app`, as its requests do: `GRANT dispatch_app TO <service login> WITH SET TRUE, INHERIT FALSE`.
-No dump holds the roles or this grant, because both belong to the server.
+No migration makes a fifth role, `dispatch_dump_reader`, which an administrator gives to [a login that dumps the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own).
+Where the dumped database's server had it, make it on the target server too, because the dump holds a grant to it: `CREATE ROLE dispatch_dump_reader NOLOGIN`.
+
+Then let Dispatch's login act as `dispatch_app` and as `dispatch_open`, the two roles of its requests: `GRANT dispatch_app, dispatch_open TO <service login> WITH SET TRUE, INHERIT FALSE`.
+No dump holds the roles or these grants, because both belong to the server.
 The dump holds the database's grants and row policies for the roles, so without a role each statement that names it fails, for example with `role "dispatch_reader" does not exist`.
 Restore a dump with its grants into an existing database and in one transaction, so that the first such error stops the restore and leaves the database as it was: `pg_restore --single-transaction --dbname=<database> <archive>` for an archive, `psql -X --dbname=<database> --single-transaction --set=ON_ERROR_STOP=1 --file=<dump>` for plain SQL, where `-X` keeps a `psqlrc` file from changing the restore's settings.
 Neither command can make the database inside its transaction, so make the database first, owned by Dispatch's login as the AWS bootstrap makes it (`CREATE DATABASE <database> OWNER <service login>`, as a login that may make databases and is a member of Dispatch's login, such as an administrator), and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
@@ -2259,7 +2276,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` (`GRANT dispatch_app TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` and `dispatch_open` (`GRANT dispatch_app, dispatch_open TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you

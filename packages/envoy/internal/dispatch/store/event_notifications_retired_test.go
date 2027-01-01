@@ -177,7 +177,7 @@ func TestEventNotificationRemovalRefusesAHeldReaderWithoutPartialChange(t *testi
 		if migration.Name == "" {
 			t.Fatalf("no migration for %s", table)
 		}
-		if _, err := database.applyMigrationOnce(ctx, database.locking, migrations, migration, nil); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		if _, err := database.applyMigrationOnce(ctx, database.locking, migrations, migration, nil, true); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			t.Fatalf("remove %s's trigger while a reader holds it: %v, want lock_not_available", table, err)
 		}
 		if after := state(); after != before {
@@ -185,7 +185,7 @@ func TestEventNotificationRemovalRefusesAHeldReaderWithoutPartialChange(t *testi
 		}
 		applied := make(chan migrationResult, 1)
 		go func() {
-			ran, err := database.applyMigrationWith(ctx, database.locking, migrations, migration, nil)
+			ran, err := database.applyMigrationWith(ctx, database.locking, migrations, migration, nil, true)
 			applied <- migrationResult{ran: ran, err: err}
 		}()
 		awaitThePause(t, fake, 1)
