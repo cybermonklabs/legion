@@ -42,7 +42,7 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		})
 	}
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	routes := api.ServerRoutesForTest(served)
+	routes := core.RoutesAndEntries(api.ServerRoutesForTest(served))
 	if len(routes) == 0 {
 		t.Fatal("the table holds no route")
 	}
@@ -147,7 +147,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		core.CallerIssueCloserForTest,
 	}
 	refused := map[core.CallerKindForTest]bool{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
 		name := route.Method + " " + route.Pattern
 		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || !slices.Contains(writers, route.Caller.Kind) {
 			continue

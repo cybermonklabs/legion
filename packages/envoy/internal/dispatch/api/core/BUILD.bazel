@@ -189,6 +189,7 @@ go_library(
         "me_inbox.go",
         "members.go",
         "merge_bot.go",
+        "merge_bot_first_readiness.go",
         "merge_bot_journal.go",
         "merge_bot_shadow.go",
         "merge_bot_staging.go",

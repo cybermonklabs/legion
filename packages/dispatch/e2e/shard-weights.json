@@ -283,7 +283,7 @@
       "resolved-priority.e2e.ts": 7.05,
       "result-commit.e2e.ts": 1.11,
       "rich-list-tab.e2e.ts": 2.31,
-      "scroll-box-names.e2e.ts": 8.99,
+      "scroll-box-names.e2e.ts": 6.71,
       "search.e2e.ts": 2.65,
       "served-addresses.e2e.ts": 19.26,
       "settings.e2e.ts": 2.18,
@@ -389,7 +389,7 @@
       "phone-conversation.e2e.ts": 7.45,
       "picture-link-click.e2e.ts": 4.23,
       "priorities.e2e.ts": 6.14,
-      "scroll-box-names.e2e.ts": 12.45,
+      "scroll-box-names.e2e.ts": 9.32,
       "search.e2e.ts": 3.84,
       "table-controls-interactions.e2e.ts": 6.82,
       "table-controls.e2e.ts": 12.86,
@@ -3817,13 +3817,17 @@
         "the keyboard exit leaves a new empty item's text as it was": 1.68
       },
       "scroll-box-names.e2e.ts": {
-        "a handoff whose data runs past its box makes no unnamed Tab stop @firefox": 4.77,
-        "a wide table holding a link, a wide code block and a wide Mermaid preview, in a document and in a node's words, and a wide code block in an ask footer, make no unnamed Tab stop @firefox": 7.15,
-        "on each page at 1280 px wide, part 1 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 11.4,
-        "on each page at 1280 px wide, part 2 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.64,
-        "on each page at 390 px wide, part 1 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 11.32,
-        "on each page at 390 px wide, part 2 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 11.56,
-        "on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 6.09
+        "a handoff whose data runs past its box makes no unnamed Tab stop @firefox": 3.04,
+        "a wide table holding a link, a wide code block and a wide Mermaid preview, in a document and in a node's words, and a wide code block in an ask footer, make no unnamed Tab stop @firefox": 6.37,
+        "on each page at 1280 px wide, part 1 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.72,
+        "on each page at 1280 px wide, part 2 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.3,
+        "on each page at 1280 px wide, part 3 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.18,
+        "on each page at 1280 px wide, part 4 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 8.25,
+        "on each page at 390 px wide, part 1 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.54,
+        "on each page at 390 px wide, part 2 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.64,
+        "on each page at 390 px wide, part 3 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.07,
+        "on each page at 390 px wide, part 4 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 8.28,
+        "on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 3.42
       },
       "search.e2e.ts": {
         "Ctrl+K opens the palette, grouped results navigate a document to its highlighted term": 3.04,
@@ -5005,13 +5009,17 @@
         "a priority added through the form and a row dragged write the order, which reads back after a reload @firefox @webkit": 6.14
       },
       "scroll-box-names.e2e.ts": {
-        "a handoff whose data runs past its box makes no unnamed Tab stop @firefox": 5.64,
-        "a wide table holding a link, a wide code block and a wide Mermaid preview, in a document and in a node's words, and a wide code block in an ask footer, make no unnamed Tab stop @firefox": 9.3,
-        "on each page at 1280 px wide, part 1 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 15.71,
-        "on each page at 1280 px wide, part 2 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 15.95,
-        "on each page at 390 px wide, part 1 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 15.32,
-        "on each page at 390 px wide, part 2 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 15.74,
-        "on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 9.49
+        "a handoff whose data runs past its box makes no unnamed Tab stop @firefox": 4.48,
+        "a wide table holding a link, a wide code block and a wide Mermaid preview, in a document and in a node's words, and a wide code block in an ask footer, make no unnamed Tab stop @firefox": 7.7,
+        "on each page at 1280 px wide, part 1 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.58,
+        "on each page at 1280 px wide, part 2 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 9.95,
+        "on each page at 1280 px wide, part 3 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.36,
+        "on each page at 1280 px wide, part 4 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.65,
+        "on each page at 390 px wide, part 1 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.03,
+        "on each page at 390 px wide, part 2 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.55,
+        "on each page at 390 px wide, part 3 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.01,
+        "on each page at 390 px wide, part 4 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 11.24,
+        "on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 6.98
       },
       "search.e2e.ts": {
         "a search highlight in a document paints the highlight background in light and dark @firefox @webkit": 3.84

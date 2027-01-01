@@ -103,7 +103,7 @@ var callerWholeMounts = []string{
 func deployedCallerMounts(mounts []callerfixture.CallerMount) []callerfixture.CallerMount {
 	deployed := slices.DeleteFunc(slices.Clone(mounts), func(mount callerfixture.CallerMount) bool { return mount.Hook })
 	for at, mount := range deployed {
-		deployed[at].Whole = mount.Socket || callerMountChosen(mount) || slices.Contains(callerWholeMounts, mount.Name())
+		deployed[at].Whole = mount.Whole || mount.Socket || callerMountChosen(mount) || slices.Contains(callerWholeMounts, mount.Name())
 	}
 	return deployed
 }
@@ -147,10 +147,11 @@ func callerKindProblems(chosen map[string]string, mounts []callerfixture.CallerM
 
 func nextCallerKindMount(ofKind []callerfixture.CallerMount, going []string) callerfixture.CallerMount {
 	rank := func(mount callerfixture.CallerMount) int {
+		method, pattern, _ := mount.Address()
 		switch {
-		case !strings.HasPrefix(mount.Pattern, "/api/v2"):
+		case !strings.HasPrefix(pattern, "/api/v2"):
 			return 2
-		case slices.Contains(going, mount.Name()):
+		case slices.Contains(going, method+" "+pattern):
 			return 1
 		}
 		return 0

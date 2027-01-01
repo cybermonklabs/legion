@@ -38,10 +38,16 @@ func resultsLimitedToken() testserver.LimitedToken {
 	}
 }
 
+// The server serves the results write at a second address too, as the case of a route there, and the
+// list names it once.
+//
 // If this test fails because it is brittle, delete it.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
-	testserver.WalkEveryChainWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
+	register, table := apptest.WithRows(func(s *core.Server) core.RouteRow {
+		return testserver.OnlyACase(testserver.RegisteredRow(s, http.MethodPost, "/projects/{key}/spec-check-results"))
+	})
+	testserver.WalkEveryChainWith(t, resultsLimitedToken(), register, table)
 }
 
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {

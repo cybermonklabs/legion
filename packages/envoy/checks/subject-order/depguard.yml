@@ -598,6 +598,7 @@ linters:
           # that list moves below search.
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$"
+            - "github.com/sjawhar/envoy/internal/dispatch/asks/rows$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "search stands below graph"}

@@ -2699,6 +2699,16 @@
         },
         {
           "method": "GET",
+          "path": "/api/v2/issues/DSP-1?include=check_in",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
@@ -2750,6 +2760,16 @@
         {
           "method": "GET",
           "path": "/api/v1/issues/DSP-1/coverage",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1?exclude=artifacts&include=legion",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

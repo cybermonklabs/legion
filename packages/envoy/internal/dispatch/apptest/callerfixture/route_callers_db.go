@@ -5,6 +5,7 @@ package callerfixture
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -35,7 +36,14 @@ func (w *CallerWorld) Probe(t *testing.T, mount CallerMount, request *http.Reque
 		if route.AuthorizeRequestKey != nil {
 			route.AuthorizeRequestKey = w.servedRoute(t, mount).AuthorizeRequestKey
 		}
-		mux.HandleFunc(mount.Name(), api.ServerRouteHandlerForTest(w.Served, route))
+		if mount.At != nil {
+			route = w.servedRoute(t, mount)
+			route.Entries = slices.Clone(route.Entries)
+			for at := range route.Entries {
+				route.Entries[at].Route.Handler = counter
+			}
+		}
+		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(w.Served, route))
 	case mount.Pattern == core.LiveSocketPatternForTest:
 		mux.Handle(mount.Name(), api.ServerLiveSocketHandlerForTest(w.Served, counter))
 	default:
