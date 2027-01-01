@@ -147,6 +147,9 @@ export class SessionHub {
   async stop(): Promise<void> {
     await this.#mail?.close(0);
     await Promise.all(this.#connections.map((connection) => connection.close()));
+    await until("each server to have read all that this hub sent", () =>
+      this.cluster.hasNoClient()
+    );
   }
 
   async dial(server: ServerIndex, name: string, inboxPrefix?: string): Promise<NatsConnection> {

@@ -14,6 +14,7 @@ interface Member {
 }
 
 interface Told {
+  readonly num_connections?: number;
   readonly status?: string;
   readonly routes?: readonly { readonly remote_name?: string }[];
 }
@@ -116,6 +117,11 @@ ${this.#authorization}
     return this.#journals
       .flatMap((journal) => readFileSync(journal, "utf-8").split("\n"))
       .filter((line) => /Violation/i.test(line));
+  }
+
+  async hasNoClient(): Promise<boolean> {
+    const clients = await this.#read("connz", ({ num_connections }) => num_connections);
+    return clients.every((count) => count === 0);
   }
 
   async users(index: ServerIndex): Promise<string[]> {
