@@ -604,6 +604,7 @@ type KnownLook struct {
 	store   *KnownSessions
 	err     error
 	missing bool
+	unread  []string
 }
 
 // Look looks at the copy. A missing bucket holds no record, which can be served.
@@ -615,6 +616,8 @@ func (s *KnownSessions) Look() KnownLook {
 		}
 	} else if err := watcher.Servable(); err != nil {
 		look.err = fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, err)
+	} else {
+		look.unread = watcher.Unread()
 	}
 	return look
 }
@@ -636,6 +639,10 @@ func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
 	row, held := l.store.cached(sessionID)
 	return row.session(), held, nil
 }
+
+// Unread says that the stream's leader lists the session's record and cannot read it, so a row that the copy
+// holds for the session may be older than that record.
+func (l KnownLook) Unread(sessionID string) bool { return slices.Contains(l.unread, sessionID) }
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
 	row, _, _, ok := s.cachedAt(sessionID, 0)

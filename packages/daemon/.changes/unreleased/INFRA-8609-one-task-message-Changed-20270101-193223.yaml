@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    An agent that takes its tasks with `dispatch task start` gets one message for each launch. Before,
+    the daemon sent a new message after 30 seconds, and then in gaps that grew to 5 minutes, until the
+    agent had read its task. So a busy agent got the same news several times. The daemon now publishes
+    the message again only when the publish failed, when the daemon starts, when a pause of the project
+    ends, or when Envoy reports that messages reach the agent's session again.
+time: 2027-01-01T19:32:23Z
+custom:
+    Issue: INFRA-8609

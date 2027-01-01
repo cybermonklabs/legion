@@ -306,6 +306,7 @@ func (p sightPlanter) plantPublicActs() (acted, undone, replied apitest.ProjectF
 		body["actor"] = map[string]any{"kind": "session", "id": session, "origin": map[string]any{"session_title": "An agent at work " + word}}
 		p.f.Plant(word, "the session title a hidden agent carried when it "+what+" on a visible issue", issue.Key)
 		seeded, _ := p.wrote("a hidden agent that "+what, p.agent(method, path, body), status, word)
+		p.f.IsOf(sightAgentWordKind, word)
 		return seeded
 	}
 	alice := func(what, path string, body map[string]any) sightSeeded {
