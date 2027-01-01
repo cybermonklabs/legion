@@ -199,10 +199,11 @@ type Steady struct {
 }
 
 // SteadyWindow is how long the timed writes took on each server's disk in one window of a wait, and how
-// many seconds two of the clocks can have differed by after it.
+// many seconds two of the clocks can have differed by after it. LogDisks are those of the log's own servers.
 type SteadyWindow struct {
 	From        time.Time   `json:"from"`
 	Disks       []SyncTimes `json:"disks"`
+	LogDisks    []SyncTimes `json:"log_disks,omitempty"`
 	ClocksApart float64     `json:"clocks_apart"`
 }
 
@@ -218,8 +219,8 @@ func (s Steady) Writers() (int, error) {
 }
 
 // AwaitSteady waits until the servers' machines show what is wanted, and gives each window that it timed.
-// The error says that they did not.
-func (r *Rig) AwaitSteady(ctx context.Context, want Steady) ([]SteadyWindow, error) {
+// The error says that they did not. The disks of the log's own servers are timed, and nothing waits for them.
+func (s *Sets) AwaitSteady(ctx context.Context, want Steady) ([]SteadyWindow, error) {
 	writers, err := want.Writers()
 	if err != nil {
 		return nil, err
@@ -227,13 +228,22 @@ func (r *Rig) AwaitSteady(ctx context.Context, want Steady) ([]SteadyWindow, err
 	var windows []SteadyWindow
 	for ends := time.Now().Add(want.Within); !time.Now().Add(want.Window).After(ends); {
 		window := SteadyWindow{From: time.Now(), Disks: make([]SyncTimes, members)}
-		err := r.askEach(ctx, askTimeWrites, memberAsk{Writers: writers, Every: steadyEvery, For: want.Window}, func(i int) any { return &window.Disks[i] })
+		if s.Two() {
+			window.LogDisks = make([]SyncTimes, members)
+		}
+		err := s.together(func(r *Rig) error {
+			times := window.Disks
+			if r != s.Mailboxes {
+				times = window.LogDisks
+			}
+			return r.askEach(ctx, askTimeWrites, memberAsk{Writers: writers, Every: steadyEvery, For: want.Window}, func(i int) any { return &times[i] })
+		})
 		if err != nil {
 			return windows, fmt.Errorf("time the writes on the servers' disks: %w", err)
 		}
 		apart := time.Duration(0)
-		if r.Apart() {
-			clocks, err := r.readClocks(ctx)
+		if s.Apart() {
+			clocks, err := s.readClocks(ctx)
 			if err != nil {
 				return windows, err
 			}
@@ -241,7 +251,7 @@ func (r *Rig) AwaitSteady(ctx context.Context, want Steady) ([]SteadyWindow, err
 		}
 		window.ClocksApart = apart.Seconds()
 		windows = append(windows, window)
-		if apart <= want.Clocks && !slices.ContainsFunc(window.Disks, func(s SyncTimes) bool { return s.Syncs == 0 || s.P99 > want.P99.Seconds() }) {
+		if apart <= want.Clocks && !slices.ContainsFunc(window.Disks, func(d SyncTimes) bool { return d.Syncs == 0 || d.P99 > want.P99.Seconds() }) {
 			return windows, nil
 		}
 	}
