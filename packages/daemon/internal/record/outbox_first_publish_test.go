@@ -287,6 +287,7 @@ func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing
 		{name: "large publication undecided", wantMark: true, wantReplay: true},
 		{name: "publication recorded", wantMark: true},
 		{name: "confirmed refusal after an undecided publication", wantMark: true, wantReplay: true},
+		{name: "new undecided publication after a refusal", wantMark: true, wantReplay: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			must(t, store.Transact(pg.InClass(t.Context(), pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -317,9 +318,15 @@ func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing
 					_, err := records.KeepFirstPublish(ctx, tx, id, run.LeaseToken, first, nil)
 					must(t, err)
 				}
+				wantPublication := first
 				switch tc.name {
 				case "confirmed refusal", "confirmed refusal after an undecided publication":
 					must(t, records.NoteOutboxRefusal(ctx, tx, id, run.LeaseToken, tc.wantMark))
+				case "new undecided publication after a refusal":
+					must(t, records.NoteOutboxRefusal(ctx, tx, id, run.LeaseToken, true))
+					wantPublication.DedupeKey += ":r1"
+					_, err := records.KeepFirstPublish(ctx, tx, id, run.LeaseToken, wantPublication, nil)
+					must(t, err)
 				case "publication recorded":
 					recorded, err := AcceptRoleNotice(ctx, tx, run)
 					must(t, err)
@@ -363,8 +370,8 @@ func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing
 				if !ok {
 					t.Fatalf("the restored notice %d was not claimable", resumed)
 				}
-				if tc.wantReplay && (again.FirstPublish == nil || *again.FirstPublish != first) {
-					t.Fatalf("the restored notice kept %+v, want its original publication %+v", again.FirstPublish, first)
+				if tc.wantReplay && (again.FirstPublish == nil || *again.FirstPublish != wantPublication) {
+					t.Fatalf("the restored notice kept %+v, want the undecided publication %+v", again.FirstPublish, wantPublication)
 				}
 				if !tc.wantReplay && again.FirstPublish != nil {
 					t.Fatalf("the definitely unsent notice already holds a publication: %+v", again.FirstPublish)
