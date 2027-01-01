@@ -3,6 +3,7 @@
 package asof_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -873,4 +875,292 @@ func (c *cutTrace) take() cutTraced {
 	taken := c.seen
 	c.seen = cutTraced{}
 	return taken
+}
+
+func TestColdHistoricalBatchKeepsItsReadAfterAQueryIsCanceled(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database, raw := storetest.ReopenedWithPool(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	})
+	pool := database.Pool
+	earlier := asof.CutAt(time.Now())
+	later := asof.CutAt(earlier.Time().Add(time.Microsecond))
+	const limit = 32
+
+	inventory := func() (uint32, int, int) {
+		t.Helper()
+		var pid uint32
+		var old, next int
+		err := pool.QueryRow(ctx, `select pg_backend_pid(),
+			count(*) filter (where strpos(statement, $1) > 0),
+			count(*) filter (where strpos(statement, $2) > 0)
+			from pg_prepared_statements where left(name, 22) = 'dispatch_literal_read_'`,
+			earlier.Literal(), later.Literal()).Scan(&pid, &old, &next)
+		if err != nil || pid == 0 {
+			t.Fatalf("read historical plan inventory on backend %d: %v", pid, err)
+		}
+		return pid, old, next
+	}
+	backend, old, next := inventory()
+	if old != 0 || next != 0 {
+		t.Fatalf("fresh backend %d holds historical plans: earlier=%d later=%d", backend, old, next)
+	}
+	checkInventory := func(wantOld, wantNext int) {
+		t.Helper()
+		pid, old, next := inventory()
+		if pid != backend || old != wantOld || next != wantNext || raw.Stat().NewConnsCount() != 1 {
+			t.Fatalf("historical plans on backend %d (want %d): earlier=%d later=%d, want %d and %d",
+				pid, backend, old, next, wantOld, wantNext)
+		}
+	}
+	read := func(cut asof.Cut, count, arg int) error {
+		batch := &pgx.Batch{}
+		if arg == 0 {
+			batch.Queue(store.StatementTimeoutSetting(400 * time.Millisecond))
+		}
+		for index := range count {
+			sql := fmt.Sprintf(`select pg_backend_pid(), %s, %d + $1::int
+				from pg_sleep(case when $1::int = 0 then 10 else 0 end)`, store.CutArgument, index)
+			batch.Queue(sql, arg).QueryRow(func(row pgx.Row) error {
+				var pid uint32
+				var instant time.Time
+				var value int
+				if err := row.Scan(&pid, &instant, &value); err != nil {
+					return err
+				}
+				if pid != backend || !instant.Equal(cut.Time()) || value != index+arg {
+					return fmt.Errorf("read at %s returned backend %d, cutoff %s, value %d", cut, pid, instant, value)
+				}
+				return nil
+			})
+		}
+		return pool.SendBatch(asof.WithLiteralReadPlans(asof.WithCut(ctx, cut)), batch).Close()
+	}
+	traceRead := func(cut asof.Cut, arg int) (string, error) {
+		t.Helper()
+		acquire := func() *pgxpool.Conn {
+			t.Helper()
+			conn, err := raw.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pid := conn.Conn().PgConn().PID(); pid != backend {
+				conn.Release()
+				t.Fatalf("query trace saw backend %d, want %d", pid, backend)
+			}
+			return conn
+		}
+		var wire bytes.Buffer
+		conn := acquire()
+		conn.Conn().PgConn().Frontend().Trace(&wire, pgproto3.TracerOptions{SuppressTimestamps: true})
+		conn.Release()
+		err := read(cut, 1, arg)
+		conn = acquire()
+		conn.Conn().PgConn().Frontend().Untrace()
+		conn.Release()
+		return wire.String(), err
+	}
+	if err := read(earlier, limit, 1); err != nil {
+		t.Fatal(err)
+	}
+	checkInventory(0, 0)
+	if err := read(earlier, limit, 2); err != nil {
+		t.Fatal(err)
+	}
+	checkInventory(limit, 0)
+	wire, err := traceRead(earlier, 0)
+	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) || !strings.Contains(wire, `"dispatch_literal_read_0"`) {
+		t.Fatalf("expected a PostgreSQL cancellation on a retained statement, got %v", err)
+	}
+	checkInventory(limit, 0)
+
+	wire, err = traceRead(later, 3)
+	if err != nil {
+		t.Fatalf("the first read of the later cut failed after cancellation: %v", err)
+	}
+	closes := strings.Count(wire, "F\tClose\t")
+	completed := strings.Count(wire, "B\tCloseComplete\t")
+	syncs := strings.Count(wire, "F\tSync\t")
+	t.Logf("cold historical read after cancellation: backend=%d prepared_before=%d close=%d close_complete=%d sync=%d", backend, limit, closes, completed, syncs)
+	if closes != 0 || completed != 0 {
+		t.Fatalf("first read of a new cutoff ran %d Close and received %d CloseComplete messages before it could read", closes, completed)
+	}
+	checkInventory(limit, 0)
+
+	wire, err = traceRead(later, 4)
+	if err != nil {
+		t.Fatalf("the second read of the later cut failed: %v", err)
+	}
+	closes = strings.Count(wire, "F\tClose\t")
+	completed = strings.Count(wire, "B\tCloseComplete\t")
+	if closes != limit || completed != limit {
+		t.Fatalf("admission of the repeated cutoff ran %d Close and received %d CloseComplete messages, want %d of each", closes, completed, limit)
+	}
+	checkInventory(0, 1)
+	t.Logf("historical read after readmission: backend=%d close=%d close_complete=%d retained=1", backend, closes, completed)
+}
+
+func TestColdHistoricalReadStaysColdAcrossInterleavedBatches(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	})
+	pool := database.Pool
+	earlier := asof.CutAt(time.Now())
+	later := asof.CutAt(earlier.Time().Add(time.Microsecond))
+	other := asof.CutAt(later.Time().Add(time.Microsecond))
+	requestAt := func(cut asof.Cut) context.Context {
+		return asof.WithLiteralReadPlans(asof.WithCut(ctx, cut))
+	}
+
+	var backend uint32
+	if err := pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil || backend == 0 {
+		t.Fatalf("read PostgreSQL backend: id=%d, err=%v", backend, err)
+	}
+	read := func(request context.Context, cut asof.Cut) {
+		t.Helper()
+		batch := &pgx.Batch{}
+		batch.Queue(`select pg_backend_pid(), ` + store.CutArgument).QueryRow(func(row pgx.Row) error {
+			var pid uint32
+			var instant time.Time
+			if err := row.Scan(&pid, &instant); err != nil {
+				return err
+			}
+			if pid != backend || !instant.Equal(cut.Time()) {
+				return fmt.Errorf("historical batch read backend %d at %s, want backend %d at %s", pid, instant, backend, cut)
+			}
+			return nil
+		})
+		if err := pool.SendBatch(request, batch).Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inventory := func(phase string, wantEarlier, wantLater, wantOther int) {
+		t.Helper()
+		var pid uint32
+		var early, late, between int
+		if err := pool.QueryRow(ctx, `select pg_backend_pid(),
+			count(*) filter (where strpos(statement, $1) > 0),
+			count(*) filter (where strpos(statement, $2) > 0),
+			count(*) filter (where strpos(statement, $3) > 0)
+			from pg_prepared_statements where left(name, 22) = 'dispatch_literal_read_'`,
+			earlier.Literal(), later.Literal(), other.Literal()).Scan(&pid, &early, &late, &between); err != nil {
+			t.Fatal(err)
+		}
+		if pid != backend || early != wantEarlier || late != wantLater || between != wantOther {
+			t.Fatalf("%s: backend=%d plans earlier=%d later=%d other=%d, want backend=%d plans earlier=%d later=%d other=%d",
+				phase, pid, early, late, between, backend, wantEarlier, wantLater, wantOther)
+		}
+	}
+
+	read(requestAt(earlier), earlier)
+	read(requestAt(earlier), earlier)
+	inventory("warm earlier cutoff", 1, 0, 0)
+
+	firstLater := requestAt(later)
+	read(firstLater, later)
+	read(requestAt(other), other)
+	read(requestAt(later), later)
+	inventory("before the first later request's details batch", 1, 0, 0)
+	read(firstLater, later)
+	inventory("the first later request's details batch replaced the warm plans", 1, 0, 0)
+
+	read(requestAt(later), later)
+	inventory("the next eligible request can admit the later cutoff", 0, 1, 0)
+
+	olderWarm := requestAt(later)
+	read(olderWarm, later)
+	read(requestAt(earlier), earlier)
+	read(requestAt(earlier), earlier)
+	inventory("the earlier cutoff replaced the later cutoff", 1, 0, 0)
+	read(requestAt(later), later)
+	inventory("the first new read of the later cutoff is still cold", 1, 0, 0)
+	read(olderWarm, later)
+	inventory("a previously warm request replaced the active cutoff on its second batch", 1, 0, 0)
+
+	read(requestAt(later), later)
+	inventory("a new repeated request can replace the active cutoff", 0, 1, 0)
+}
+
+func TestRetainedHistoricalReadTracesFailedPreparation(t *testing.T) {
+	t.Parallel()
+	const marker = "missing_retained_trace_test_column"
+	trace := &failedLiteralPrepareTrace{marker: marker}
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = trace
+	})
+	cut := asof.CutAt(time.Now())
+	read := func(sql string) error {
+		batch := &pgx.Batch{}
+		batch.Queue(sql, 9).QueryRow(func(row pgx.Row) error {
+			var instant time.Time
+			var value int
+			return row.Scan(&instant, &value)
+		})
+		ctx := asof.WithLiteralReadPlans(asof.WithCut(t.Context(), cut))
+		return database.Pool.SendBatch(ctx, batch).Close()
+	}
+	if err := read(`select ` + store.CutArgument + `, $1::int`); err != nil {
+		t.Fatal(err)
+	}
+	if err := read(`select ` + store.CutArgument + `, ` + marker + ` + $1::int`); !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("expected PostgreSQL undefined-column error while preparing the literal read, got %v", err)
+	}
+	if trace.prepares != 1 || !trace.prepareFailed {
+		t.Fatalf("expected exactly one failing Prepare, got %d prepare starts and prepareFailed=%t", trace.prepares, trace.prepareFailed)
+	}
+	if trace.starts != 1 || trace.ends != 1 || !trace.prepareInQuery || !trace.queryFailed {
+		t.Fatalf("failed preparation escaped its query trace: query starts=%d ends=%d prepare in query=%t query failed=%t",
+			trace.starts, trace.ends, trace.prepareInQuery, trace.queryFailed)
+	}
+	if !strings.Contains(trace.sql, cut.Literal()) || strings.Contains(trace.sql, store.CutArgument) ||
+		!slices.Equal(trace.args, []any{pgx.QueryExecModeCacheDescribe, 9}) {
+		t.Fatalf("query trace cannot replay bound SQL %q with arguments %v", trace.sql, trace.args)
+	}
+}
+
+type failedLiteralPrepareTrace struct {
+	marker                        string
+	prepares, starts, ends        int
+	prepareFailed, prepareInQuery bool
+	queryFailed                   bool
+	sql                           string
+	args                          []any
+}
+
+type retainedQueryTraceKey struct{}
+type retainedPrepareTraceKey struct{}
+
+func (p *failedLiteralPrepareTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, p.marker) {
+		return ctx
+	}
+	p.starts++
+	p.sql, p.args = data.SQL, slices.Clone(data.Args)
+	return context.WithValue(ctx, retainedQueryTraceKey{}, true)
+}
+
+func (p *failedLiteralPrepareTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(retainedQueryTraceKey{}) == true {
+		p.ends++
+		p.queryFailed = store.ReadSQLState(data.Err).Is(pgerrcode.UndefinedColumn)
+	}
+}
+
+func (p *failedLiteralPrepareTrace) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	if !strings.Contains(data.SQL, p.marker) {
+		return ctx
+	}
+	p.prepares++
+	p.prepareInQuery = ctx.Value(retainedQueryTraceKey{}) == true
+	return context.WithValue(ctx, retainedPrepareTraceKey{}, true)
+}
+
+func (p *failedLiteralPrepareTrace) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if ctx.Value(retainedPrepareTraceKey{}) == true {
+		p.prepareFailed = store.ReadSQLState(data.Err).Is(pgerrcode.UndefinedColumn)
+	}
 }
