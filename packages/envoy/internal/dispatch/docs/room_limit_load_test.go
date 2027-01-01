@@ -113,6 +113,15 @@ func TestAPageWaitsForTheSpaceThatALoadHolds(t *testing.T) {
 			service, server := newTestServiceInstance(t, storetest.Open(t))
 			first := holdFirstLoad(t, service, server.URL, func(id string) { test.atEnd(t, service, id) })
 			lowerLimit(service, first.beforeLoad+test.spare(first))
+			charged, end := make(chan struct{}, 1), make(chan struct{})
+			endLoad := sync.OnceFunc(func() { close(end) })
+			testcleanup.Add(t, endLoad)
+			service.afterLoadDeletesVerified = func(room string) {
+				if room == first.id {
+					signal(charged)
+					<-end
+				}
+			}
 
 			second := dialSocketAsync(t, server.URL, first.other)
 			testwait.Receive(t, "the second page to wait for the first document's load", first.waiting)
@@ -120,6 +129,11 @@ func TestAPageWaitsForTheSpaceThatALoadHolds(t *testing.T) {
 				t.Errorf("%d pages were refused while a document loads, want the second page to wait", refused)
 			}
 			first.finish()
+			if test.closed != 0 {
+				testwait.Receive(t, "the first document to be charged for what it holds", charged)
+				testwait.Receive(t, "the second page to wait on until that load ends", first.waiting)
+			}
+			endLoad()
 			closed := pageOutcome(t, "the second page's socket to open", second)
 			if closed != test.closed {
 				t.Errorf("the second page's socket closed with %d, want %d (0 is an open document)", closed, test.closed)

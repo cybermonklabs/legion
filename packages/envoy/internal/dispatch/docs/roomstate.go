@@ -532,8 +532,14 @@ func (s *Service) chargeLoaded(load *residentLoad, stored int64, content stateCo
 	}
 	load.bytes += stored
 	s.residentBytes.Add(stored)
-	load.content, load.loaded = content, true
+	load.content = content
 	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, content.charge(stored)+clients*roomHeapPerClient))
+}
+
+func (s *Service) roomLoadSucceeded(load *residentLoad) {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	load.loaded = true
 	s.roomSlots.wakeWaitingLocked()
 }
 

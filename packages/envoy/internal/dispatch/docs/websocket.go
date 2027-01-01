@@ -566,6 +566,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	rendering.sizeHolds = s.installPageUpdateCheck(room, doc)
 	rendering.arm(doc)
 	resident = true
+	s.roomLoadSucceeded(counted)
 	return nil
 }
 
