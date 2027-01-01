@@ -1552,6 +1552,7 @@ func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {
 
 func (r *stepModelsLive) driveChain() {
 	defer r.keepEvidence()
+	time.Sleep(3 * time.Second)
 	for _, issue := range r.issues {
 		r.givePlan(issue)
 	}
