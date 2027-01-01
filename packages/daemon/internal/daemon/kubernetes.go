@@ -517,6 +517,7 @@ func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(gh
 		held func() bool) (runtime.Runtime, error) {
 		opts := *configured
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		opts.LaunchersClosed = listener.Closed()
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps
 		opts.KeptPodStart = keptPodStart(st, opts.Project)
