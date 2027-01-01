@@ -43,7 +43,12 @@ import {
 } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueCoverageQuery, issueQuery, standingResultsQuery } from "../../api/queries";
+import {
+  issueCoverageQuery,
+  issueQuery,
+  standingResultsQuery,
+  userStateQuery,
+} from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import type {
   Agent,
@@ -3400,6 +3405,40 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     restore();
   }
 });
+
+test.each(["issue", "state"] as const)(
+  "a later read of the %s that fails for a while keeps the page and says so in one line, and Retry takes the line away",
+  async (read) => {
+    const user = userEvent.setup();
+    const restore = stubIssuePage(issue);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = renderIssuePage("/issues/CORE-1/children", undefined, undefined, queryClient);
+    const line = "Could not refresh this issue. Showing what was last loaded.";
+    const name = read === "issue" ? "getIssue" : "getMyState";
+    const answers = api[name];
+    try {
+      await screen.findByRole("tabpanel", { name: "Children" });
+      expect(screen.queryByText(line)).not.toBeInTheDocument();
+
+      const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+      api[name] = async () => Promise.reject(down);
+      const failed = read === "issue" ? issueQuery("CORE-1") : userStateQuery();
+      await act(() => queryClient.refetchQueries({ queryKey: failed.queryKey }));
+      const alert = await screen.findByText(line);
+      expect(screen.getByRole("tabpanel", { name: "Children" })).toBeInTheDocument();
+
+      Object.assign(api, { [name]: answers });
+      await user.click(
+        within(alert.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Retry" })
+      );
+      await waitFor(() => expect(screen.queryByText(line)).not.toBeInTheDocument());
+      expect(screen.getByRole("tabpanel", { name: "Children" })).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+);
 
 test("an upload stopped while Dispatch refuses the reads that follow it keeps the page, the file, its summary and its key", async () => {
   jest.useFakeTimers();

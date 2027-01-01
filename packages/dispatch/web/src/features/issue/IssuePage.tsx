@@ -462,13 +462,14 @@ function IssueDetail({
     </section>
   );
 
+  const readAgain = () => Promise.all([issue.refetch(), state.refetch()]);
   if (hasNothingToShow(issue) || hasNothingToShow(state)) {
     return framed(
       <IssueLoadError
         elementTiming={PAGE_ERROR}
         error={issue.error}
         issueKey={route.key}
-        onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
+        onRetry={readAgain}
         retrying={issue.isFetching || state.isFetching}
       />
     );
@@ -572,6 +573,15 @@ function IssueDetail({
         onSelect={showTab}
         threads={conversationPage.threads === true}
       />
+      {issue.isError || state.isError ? (
+        <div className={BELOW_THE_TABS}>
+          <QueryError
+            message="Could not refresh this issue. Showing what was last loaded."
+            onRetry={readAgain}
+            retrying={issue.isFetching || state.isFetching}
+          />
+        </div>
+      ) : null}
       {OverPanels === undefined ? null : <OverPanels activeTab={activeTab} issue={issue.data} />}
       <KeptPanel
         aria-labelledby="issue-dashboard-tab"
