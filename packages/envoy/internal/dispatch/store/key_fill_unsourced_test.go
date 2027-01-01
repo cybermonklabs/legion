@@ -8,22 +8,34 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 func openOldCatalog(t *testing.T) oldCatalog {
 	t.Helper()
+	phaseStarted := time.Now()
+	phase := func(name string) {
+		if t.Name() == "TestTheKeysThatAFillPassesOnAreCountedInEveryTablePart1" {
+			now := time.Now()
+			t.Logf("fill-part1 phase %s = %s", name, now.Sub(phaseStarted))
+			phaseStarted = now
+		}
+	}
 	catalog := oldCatalog{database: openTestStore(t), unkey: map[string]string{}}
+	phase("database-open")
 	seedContentProjects(t, catalog.database)
 	stamped := stampedTables()
 	seedContentCatalog(t, catalog.database, stamped)
 	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
+	phase("catalog-seed")
 	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
+	phase("initial-fill")
 	for _, fill := range rowSecurityKeyFills() {
 		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) {
 			continue
@@ -37,6 +49,7 @@ func openOldCatalog(t *testing.T) oldCatalog {
 			changeRow(t, catalog.database, `alter table public.`+fill.table+` disable trigger `+guard)
 		}
 	}
+	phase("catalog-inventory")
 	return catalog
 }
 
