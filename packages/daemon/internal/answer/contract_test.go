@@ -31,10 +31,10 @@ var (
 
 func TestAnswerContractOnEachAPI(t *testing.T) {
 	t.Parallel()
-	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions} {
-		t.Run(api.api, func(t *testing.T) {
+	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions, appendOnlyResponses()} {
+		t.Run(api.api+" "+api.model, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, api)
+			r := newRig(t, api, withAgentTools("read"))
 			before := len(r.stand.requests())
 			r.stand.then(
 				step{body: api.calls(standInUsage, ghView)},
@@ -57,6 +57,16 @@ func TestAnswerContractOnEachAPI(t *testing.T) {
 					t.Errorf("the answer's first request does not hold %q:\n%.3000s", text, first)
 				}
 			}
+			offered := toolNames(t, first)
+			if api.appendOnly {
+				if !slices.Contains(offered, "read") {
+					t.Errorf("the answer's first request declares %v; want the read its session first sent, kept", offered)
+				}
+				offered = appendedTools(t, r.stand.requests()[before-1].body, first)
+			}
+			if !slices.Equal(offered, []string{"gh", "reply"}) {
+				t.Errorf("the answer's first request offers %v; want gh and reply", offered)
+			}
 			if !holds(second, r.gh.output) {
 				t.Errorf("the request after the gh call does not hold its output %q:\n%.3000s", r.gh.output, second)
 			}
@@ -74,6 +84,32 @@ func TestAnswerContractOnEachAPI(t *testing.T) {
 			assertSessionHoldsTheAnswer(t, r.readSession(), r.request().Question.Text, r.gh.output)
 		})
 	}
+}
+
+func appendedTools(t *testing.T, sent, next []byte) []string {
+	t.Helper()
+	type request struct {
+		Tools json.RawMessage   `json:"tools"`
+		Input []json.RawMessage `json:"input"`
+	}
+	decode := func(body []byte) request {
+		var r request
+		if err := json.Unmarshal(body, &r); err != nil {
+			t.Fatalf("decode a model request: %v", err)
+		}
+		return r
+	}
+	before, after := decode(sent), decode(next)
+	kept := len(before.Input)
+	same := func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }
+	if len(after.Input) < kept || !same(before.Tools, after.Tools) || !slices.EqualFunc(before.Input, after.Input[:kept], same) {
+		t.Fatalf("the request changes the tools or the input its session sent before:\nsent: %s\nnext: %s", sent, next)
+	}
+	names := []string{}
+	for _, item := range after.Input[kept:] {
+		names = append(names, toolNames(t, item)...)
+	}
+	return names
 }
 
 func TestAnswerReplyOutOfFormIsAnErrorResult(t *testing.T) {

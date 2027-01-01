@@ -718,10 +718,9 @@ logins. Their revoke or dismissal of anything else, and their deny of a service'
 older broker opened, is refused `403 NOT_APPROVER`, saying why, and their revoke of a service's
 machine login `404 NOT_FOUND`. Their own machine logins and the grants of their own sessions stay
 theirs. The broker keeps the member kind Dispatch last answered for each person, so a person
-Dispatch last answered a full member is served as one while Dispatch does not answer, for at most
-an hour (`projectaccess.KeptAnswerTTL`), on every
-route of this section, and "cannot say" below means a person it last answered a restricted member,
-or of whom it keeps no kind ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
+Dispatch last answered a full member is served as one on every route of this section while Dispatch
+does not answer. Here, "cannot say" includes a person whose kept kind is restricted, missing or
+unreadable ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
 While Dispatch cannot say what kind of member a person is, those lists leave such rows
 out, the machine-login page and its revoke hold the person to their own logins, so a lost
 machine's login can still be ended there, while a service's login is out of reach there until
