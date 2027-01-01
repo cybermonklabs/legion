@@ -68,9 +68,11 @@ func (r *SessionRegistry) LastSeen(ctx context.Context, sessionID string) int64 
 // log none.
 //
 // Without the bucket it is the zero entry until the registration this process's cache holds
-// expires, and once the session lapsed it is the registration this process last held, for the
+// expires. Once the session lapsed it is the registration this process last held, for the
 // registry's retention (WithLastSeenRetention, LastSeenMemory by default, and never less than one
-// TTL) after the session left; a registry with no TTL answers none.
+// TTL) after the session left; while the registry's watch does not follow the session bucket
+// (kvwatch.Watcher.Following), it is the expired registration its cache still holds, with no such
+// limit. A registry with no TTL answers none.
 //
 // It takes only the shared lock and changes nothing.
 func (r *SessionRegistry) LastSeenEntry(ctx context.Context, sessionID string) SessionEntry {
@@ -111,29 +113,6 @@ type seenRecord struct {
 	At int64 `json:"at"`
 }
 
-// recordSeen records the registration write at revision written as sessionID's last-seen time in
-// the last-seen bucket, when the registry has it: it reads the write back from the session bucket
-// for the server's timestamp, the clock the registration's expiry runs on, and writes it under
-// bus.LastSeenKey only over an earlier time, at the revision of the record it read by key; when
-// the bucket refuses that revision (another write took it, or a copy behind answered the read) it
-// reads again, up to entryWriteLosses times, so a registration that stalled while a newer one
-// recorded never moves the time back. Each bucket call waits no longer than ctx (bus.BoundedOn),
-// and all of them together no longer than lastSeenRecordBudget within it, so a bucket that does not
-// answer leaves the caller the rest of ctx for the reads it makes after the registration.
-// A failure logs a WARN and leaves the registration, which is written, as it is; a write that
-// ctx's end or its connection's loss abandoned may still land, at the revision it read alone. The
-// read back is by key, a direct get on the key's own subject, which the listener's grant allows; a
-// get by revision is a direct get on the stream's bare subject, which it does not. With
-// ENVOY_NATS_REPLICAS above 1 a copy up to one write behind the stream's leader may answer that
-// direct get (bus.KeyValue.Get), with the revision before this write or, for a first registration,
-// no record. So a read that finds an older revision or no record reads the key again from the
-// leader (bus.KeyValue.NewestFromLeader, a stream message get, which the listener's grant allows on
-// the session bucket as on every bucket natsgrant.KVWrite grants), which holds every write the
-// bucket took; a leader's answer that holds neither this write nor a newer one, like a failed read,
-// is the WARN. A read back that finds a newer revision, a deregistration's delete marker among
-// them, records nothing: a newer registration records its own time, a renewal (RenewWithin) records
-// its own, and any other rewrite of the stored entry (rewriteStoredEntry: a gap mark, its clear, a
-// claim's credential or a narrowing) records none.
 func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessionID string, written uint64) {
 	r.mu.RLock()
 	seen, budget := r.seen, r.seenBound.budget()
