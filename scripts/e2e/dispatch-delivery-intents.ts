@@ -1645,7 +1645,7 @@ await runCase("controller-feed", async () => {
   // A try that is running meanwhile writes its own next one over this, so the hour must hold.
   do {
     sql(
-      `update events set next_attempt_at = now() + interval '1 hour' where id = ${id} and published_at is null`,
+      `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = ${id} and published_at is null`,
       "put the feed's next try an hour away"
     );
     await Bun.sleep(1_000);

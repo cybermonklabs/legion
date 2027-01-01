@@ -1008,6 +1008,23 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	}
 }
 
+func TestARetriedStepWriteAppendsOnce(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	write := endOf(startOf(implementer(uuid.NewString()), minute(0)), ResultPassed, minute(1))
+	write.Report = new(uuid.NewString())
+	put(t, pool, write, minute(1))
+	first := wholeLog(t, pool)
+	for _, relation := range []string{RelationPartOf, RelationReports} {
+		if !slices.ContainsFunc(first, func(tuple loggedTuple) bool { return tuple.kind == relation }) {
+			t.Fatalf("the first write appended %+v, want a %s tuple among them", first, relation)
+		}
+	}
+	put(t, pool, write, minute(2))
+	if again := wholeLog(t, pool); !slices.Equal(again, first) {
+		t.Fatalf("the same write again left the log at %d tuples, want the first write's %d, unchanged", len(again), len(first))
+	}
+}
+
 // workflow_nodes also carries plan_cancellation_answers, which migration 20261225092611 adds: a plan
 // keeps each accepted cancellation write there by document version, so a retry replays its answer.
 func TestTheTablesAreThePriorityShape(t *testing.T) {

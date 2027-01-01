@@ -1,0 +1,21 @@
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's message IDs, without its change for steered messages","model":"claude-haiku-5-5","recorded":"2026-12-31"}
+{"ms":0.0,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}
+{"ms":1015.5,"launcher":"prompt","id":"p1"}
+{"ms":1027.8,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":1030.1,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":1030.3,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p1"}}
+{"ms":1050.5,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":2172.9,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"j1","task_type":"local_agent","description":"Run sleep echo command"}]}}
+{"ms":2213.2,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":2784.7,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"human"},"total_cost_usd":0.002289,"stop_reason":"end_turn","num_turns":2,"user_message_uuids":["p1"]}}
+{"ms":2785.2,"adapter":"answers","id":"p1","result":"end_turn"}
+{"ms":2785.3,"claude":{"type":"command_lifecycle","state":"completed","command_uuid":"p1"}}
+{"ms":12855.6,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[]}}
+{"ms":12856.2,"launcher":"prompt","id":"p2"}
+{"ms":12876.9,"launcher":"cancel"}
+{"ms":12912.1,"adapter":"answers","id":"p2","result":"cancelled"}
+{"ms":12912.8,"claude":{"type":"system","subtype":"status","status":"requesting"}}
+{"ms":12913.0,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p2"}}
+{"ms":12913.1,"claude":{"type":"command_lifecycle","state":"cancelled","command_uuid":"p2"}}
+{"ms":12917.9,"claude":{"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","is_error":true,"origin":{"kind":"task-notification"},"total_cost_usd":0.003288,"num_turns":2}}
+{"ms":12918.8,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}

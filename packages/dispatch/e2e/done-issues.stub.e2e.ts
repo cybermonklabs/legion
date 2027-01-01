@@ -103,6 +103,7 @@ const test = fixtured(
         return {
           items: items.map((row) => ({ ...row, plan_facts: facts })),
           limit: Number(ask.query.get("limit")),
+          next: null,
           offset: 0,
           total: items.length,
         };
