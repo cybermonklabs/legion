@@ -1342,6 +1342,12 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
 While a document or comment graph is missing and the arms are on, a search that would walk it leaves that slice out and marks its answer `meaning_partial`.
 It reads a slice whose issue, ask or message graph is missing exactly instead, which takes longer.
 
+### The test of a search's condition
+
+A search with quotes, an OR or an excluded word keeps the rows that meet its condition and hold a word that it ranks by.
+Where it ranks by every word that the condition asks for, a row that meets the condition holds such a word, and PostgreSQL drops the second test while it plans.
+That test opens the stored word list of each row. A condition without an order of words is answered by the index by words alone, and a phrase has opened the list once already.
+
 ### The pages of a phrase after a restart
 
 A search with quotes tests the words of every row that holds them all, and long texts lie apart from the table, so it can read hundreds of thousands of pages.

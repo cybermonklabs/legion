@@ -51,11 +51,6 @@ func searchReadsConditionRows(parts SearchQueryParts, path searchBM25Path, missi
 	return parts.Words && parts.Conditions && path != searchBM25Wide && !missing.Has(searchBM25CountIndex)
 }
 
-// searchConditionOf keeps the rows that meet the condition and hold a word that the search ranks by.
-// Where the search ranks by every word that the condition asks for, a row that meets the condition
-// holds one of them, and the planner drops the second test. That test opens the stored word list of
-// each row, which the index by words spares a condition without an order of words, and which a phrase
-// has opened once already.
 func searchConditionOf(projects searchProjectScope, p searchBM25Params) string {
 	must := searchParam(p.must) + `::tsquery`
 	return searchBM25CountLabel(projects, SearchOneKeywordList) + ` and s.search @@ ` + must + `
