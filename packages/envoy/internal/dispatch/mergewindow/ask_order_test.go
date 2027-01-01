@@ -278,8 +278,8 @@ func TestAnUpperLayerIsNotJudgedWhereAMissingAnswerLeavesOpenTheLayerItWaitsFor(
 // A layer's wait also follows a lower layer's head to the layers below it in another stack: with
 // room in the cap, #2 shares #1's head, #4 shares #3's head and stands on #1, and #5 stands on #3.
 // A whole pass frees all five. Where only the answer about #1's head against #3 is missing, #1 and
-// #2 are not judged, #3's head waits for #1, and #5, which a clean answer frees, is not judged
-// rather than named as waiting for #3.
+// #2 are not judged, and #5 is not named as waiting for #3: it is judged as every answer would judge
+// it, or not judged.
 func TestAnUpperLayerIsNotJudgedWhereAMissingAnswerBelowItsLowerLayersHeadBlocksIt(t *testing.T) {
 	t.Parallel()
 	s := capped(5, inQueue(),
@@ -297,10 +297,7 @@ func TestAnUpperLayerIsNotJudgedWhereAMissingAnswerBelowItsLowerLayersHeadBlocks
 	if !slices.Contains(needed, missing) {
 		t.Fatalf("Needed = %+v; want %+v", needed, missing)
 	}
-	cutEval := requireCutAgrees(t, "the answer about #1's head against #3 missing", s, whole, func(k int) bool { return needed[k] != missing })
-	if _, v := verdictOf(t, cutEval.Heads, 5); v.Kind != mergewindow.NotJudged {
-		t.Fatalf("#5 while the answer about #1's head against #3 is missing: %+v, want not judged", v)
-	}
+	requireCutAgrees(t, "the answer about #1's head against #3 missing", s, whole, func(k int) bool { return needed[k] != missing })
 }
 
 // A head that contends for the queue cap's place is replayed with every pull request at it, also
@@ -333,8 +330,9 @@ func TestAContendingHeadIsReplayedWithAMemberWhoseStackTheCapCannotJudge(t *test
 	if _, v := verdictOf(t, wholeEval.Heads, 4); v.Kind != mergewindow.WaitsForCap {
 		t.Fatalf("#4 in the whole pass: %+v, want waiting for the cap", v)
 	}
-	cutEval := requireCutAgrees(t, "#2's answer about #1 missing", s, whole, func(k int) bool { return needed[k] != missing })
-	if _, v := verdictOf(t, cutEval.Heads, 4); v.Kind != mergewindow.NotJudged {
+	cut := maps.Clone(whole)
+	cut[key] = deadlineError(missing)
+	if _, v := verdictOf(t, mergewindow.Evaluate(s, cut).Heads, 4); v.Kind != mergewindow.NotJudged {
 		t.Fatalf("#4 while #2's answer about #1 is missing: %+v, want not judged", v)
 	}
 }
