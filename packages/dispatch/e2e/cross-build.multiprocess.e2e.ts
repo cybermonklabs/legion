@@ -258,11 +258,18 @@ async function splitContext(
   api: DispatchProcess
 ): Promise<BrowserContext> {
   const context = await browser.newContext();
-  await context.addCookies([
-    { name: pagePinCookie, url: baseUrl, value: page },
-    { name: apiPinCookie, url: baseUrl, value: api },
-  ]);
-  await signIn(context, "alice");
+  try {
+    await context.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: page },
+      { name: apiPinCookie, url: baseUrl, value: api },
+    ]);
+    await signIn(context, "alice");
+  } catch (error) {
+    // The caller never gets this context to close: tearDown closes it and throws the failure.
+    await tearDown({ error }, [
+      ["the close of a context that was not set up", () => context.close()],
+    ]);
+  }
   return context;
 }
 
@@ -2558,10 +2565,12 @@ test(`safe delete: flag and capability: count 0: what a page of ${builds.b} type
   skipSingleBuild();
   await expectWritableEarlierPage();
   const document = await savedEditDocument("A document never deleted", "Count zero notes");
-  const context = await splitContext(browser, "b", "a");
-  const named = watchCapability(context);
+  let opened: BrowserContext | undefined;
   let failure: { readonly error: unknown } | undefined;
   try {
+    const context = await splitContext(browser, "b", "a");
+    opened = context;
+    const named = watchCapability(context);
     const page = await openWritable(context, document);
     await expectEarlierPage(page, named);
     const typed = `Typed at count 0 ${randomUUID().slice(0, 8)}`;
@@ -2576,7 +2585,9 @@ test(`safe delete: flag and capability: count 0: what a page of ${builds.b} type
   } catch (error) {
     failure = { error };
   }
-  await tearDown(failure, [[`the close of ${builds.b}'s context`, () => context.close()]]);
+  await tearDown(failure, [
+    [`the close of ${builds.b}'s context`, async () => await opened?.close()],
+  ]);
 });
 
 interface Typed {
@@ -2653,12 +2664,14 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
   );
   const issueKey = document.path.split("/")[2] ?? "";
   const issueListPaths = [`/api/v1/issues/${issueKey}`, `/api/v2/issues/${issueKey}`];
-  const context = await splitContext(browser, "b", "a");
-  const named = watchCapability(context);
-  const page = await context.newPage();
+  let opened: BrowserContext | undefined;
   let typist: { stop(): Promise<Typed> } | undefined;
   let failure: { readonly error: unknown } | undefined;
   try {
+    const context = await splitContext(browser, "b", "a");
+    opened = context;
+    const named = watchCapability(context);
+    const page = await context.newPage();
     await page.clock.install();
     const transport = staleReconnect ? await documentTransport(page) : undefined;
     const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
@@ -2889,7 +2902,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
   }
   await tearDown(failure, [
     [`the end of the typing on ${builds.b}'s page`, async () => await typist?.stop()],
-    [`the close of ${builds.b}'s context`, () => context.close()],
+    [`the close of ${builds.b}'s context`, async () => await opened?.close()],
   ]);
 }
 

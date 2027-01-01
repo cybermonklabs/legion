@@ -268,6 +268,8 @@ if (import.meta.main) {
           const [stack] = await startStacks(1, {
             databaseTemplate: mode === "binary" ? archive : undefined,
             signal,
+            // requireOneTerminalCase below holds such a run to one case.
+            terminalCase: process.env.DISPATCH_E2E_TERMINAL_CASE === "1",
           });
           if (stack === undefined)
             throw new Error("The cross-build supervisor did not start a stack");

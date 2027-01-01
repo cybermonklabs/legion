@@ -85,6 +85,33 @@ test.each([
   }
 });
 
+test("a stack stop that fails fails the run after its browser command passed", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
+  const started = join(temporary, "browser-started");
+  try {
+    const run = runWithPrivateStack(
+      ["node", "--input-type=module", "-e", client, protocol, started],
+      async () => {
+        const limit = Date.now() + 3_000;
+        while (!(await stat(started).catch(() => undefined))) {
+          if (Date.now() >= limit) throw new Error("browser did not start first");
+          await sleep(10);
+        }
+        return {
+          index: 0,
+          env: { DATABASE_URL: "the private database", TEST_CONTROL_PORT: "14033" },
+        };
+      },
+      async () => {
+        throw new Error("planted: the stack's database did not stop");
+      }
+    );
+    await expect(run).rejects.toThrow("planted: the stack's database did not stop");
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
 test("a browser command that exits early cancels private stack startup", async () => {
   let canceled = false;
   let stopped: boolean | undefined;

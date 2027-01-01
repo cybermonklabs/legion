@@ -4,10 +4,14 @@ import { stacksVariable } from "./harness-ports";
 import { runPassed } from "./run-outcome";
 
 export default async function globalTeardown(): Promise<void> {
-  if (!process.env[supervisedStackVariable]) {
-    const { stopStacks } = await import("./harness-pool");
-    await stopStacks(!runPassed() || process.env.DISPATCH_E2E_KEEP_LOGS === "1");
+  try {
+    if (!process.env[supervisedStackVariable]) {
+      const { stopStacks } = await import("./harness-pool");
+      // A stack that does not stop cleanly fails the run.
+      await stopStacks(!runPassed() || process.env.DISPATCH_E2E_KEEP_LOGS === "1");
+    }
+  } finally {
+    delete process.env[stacksVariable];
+    removeChromiumNetlinkLibrary();
   }
-  delete process.env[stacksVariable];
-  removeChromiumNetlinkLibrary();
 }

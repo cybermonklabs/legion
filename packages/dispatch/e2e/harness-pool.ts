@@ -78,6 +78,9 @@ export interface StackPoolOptions {
   readonly listeners?: readonly HarnessListener[];
   readonly databaseTemplate?: string;
   readonly signal?: AbortSignal;
+  // The stack serves one case, which may end it with restoreAfterTerminalCase. Only
+  // e2e/cross-build-driver.ts sets it, and it then fails a run of more than one case.
+  readonly terminalCase?: boolean;
 }
 
 interface ControlServer {
@@ -125,7 +128,13 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
       );
     } catch {}
   }
-  await stopStacks(true, false);
+  try {
+    await stopStacks(true, false);
+  } catch (error) {
+    try {
+      writeSync(2, `${named}: the stop after ${signal} failed: ${messageOf(error)}\n`);
+    } catch {}
+  }
   process.kill(process.pid, signal);
 }
 
@@ -525,6 +534,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           logDir,
           processLogDir,
           signal: stopping.signal,
+          terminalCase: options.terminalCase === true,
         });
         if (harness.processControl !== undefined) {
           control = await startControlServer(harness.processControl);
@@ -541,12 +551,11 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           logDir,
         });
       } catch (error) {
-        const closed = Promise.allSettled([control?.close()]);
-        await harness?.stop();
-        await closed;
-        await stackOwnBus?.stop();
-        await database?.stop(true);
-        throw error;
+        const failures = await stopStackParts(
+          [{ bus: stackOwnBus, control, database, harness, index }],
+          true
+        );
+        throw joinErrors(error, failures, `stack ${index} did not start`);
       }
     };
     const started = await Promise.allSettled(
@@ -584,8 +593,11 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     unwatchInterrupt();
     return stacks;
   } catch (error) {
-    await stopStacks(true);
-    throw error;
+    const failures = await stopStacks(true).then(
+      () => [],
+      (failure: unknown) => [failure]
+    );
+    throw joinErrors(error, failures, "the Dispatch test stacks did not start");
   }
 }
 
@@ -603,13 +615,85 @@ export function stopStacks(
 
 async function stopEveryStack(keepLogs: boolean, printContainerLogs: boolean): Promise<void> {
   stopped = true;
-  const closed = Promise.allSettled(stacks.map((stack) => stack.control?.close()));
-  await Promise.allSettled(stacks.map((stack) => stack.harness.stop()));
-  await closed;
-  await Promise.allSettled(stacks.map((stack) => stack.bus?.stop()));
-  await Promise.allSettled(stacks.map((stack) => stack.database?.stop(printContainerLogs)));
-  clearRunDir(keepLogs);
-  stacks.length = 0;
-  stopped = false;
-  unwatchSignals();
+  try {
+    await stopRunningStacks(stacks, printContainerLogs, () => clearRunDir(keepLogs));
+  } finally {
+    stacks.length = 0;
+    stopped = false;
+    unwatchSignals();
+  }
+}
+
+// What a stack holds that a stop must end; a stack that failed to start may lack any of them.
+export interface StackParts {
+  readonly index: number;
+  readonly control?: { close(): Promise<void> } | undefined;
+  readonly harness?: { stop(): Promise<void> } | undefined;
+  readonly bus?: { stop(): Promise<void> } | undefined;
+  readonly database?: { stop(printContainerLogs: boolean): Promise<void> } | undefined;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// `first` unchanged when no other error came after it, else an AggregateError that lists each.
+export function joinErrors(first: unknown, rest: readonly unknown[], what: string): unknown {
+  if (rest.length === 0) return first;
+  const errors = [first, ...rest];
+  return new AggregateError(
+    errors,
+    `${what}: ${errors.length} failures:\n${errors.map((error, at) => `${at + 1}. ${messageOf(error)}`).join("\n")}`
+  );
+}
+
+// Stops the control servers beside the harnesses, then the buses, then the databases. Every stop
+// runs, also after another fails, and each failure comes back, named by its stack and part.
+export async function stopStackParts(
+  running: readonly StackParts[],
+  printContainerLogs: boolean
+): Promise<Error[]> {
+  const settled = (stop: (stack: StackParts) => Promise<void> | undefined) =>
+    Promise.allSettled(running.map(async (stack) => await stop(stack)));
+  const closing = settled((stack) => stack.control?.close());
+  const harnesses = await settled((stack) => stack.harness?.stop());
+  const controls = await closing;
+  const buses = await settled((stack) => stack.bus?.stop());
+  const databases = await settled((stack) => stack.database?.stop(printContainerLogs));
+  const parts = [
+    ["control server", controls],
+    ["harness", harnesses],
+    ["message bus", buses],
+    ["database", databases],
+  ] as const;
+  return parts.flatMap(([part, results]) =>
+    results.flatMap((result, at) =>
+      result.status === "fulfilled"
+        ? []
+        : [
+            new Error(
+              `stack ${running[at]?.index}: the stop of its ${part} failed: ${messageOf(result.reason)}`,
+              { cause: result.reason }
+            ),
+          ]
+    )
+  );
+}
+
+// stopStacks's work on the stacks it holds: every stop and then `clear` run, and it throws each
+// failure among them.
+export async function stopRunningStacks(
+  running: readonly StackParts[],
+  printContainerLogs: boolean,
+  clear: () => void
+): Promise<void> {
+  const failures: unknown[] = await stopStackParts(running, printContainerLogs);
+  try {
+    clear();
+  } catch (error) {
+    failures.push(error);
+  }
+  const [first, ...rest] = failures;
+  if (failures.length > 0)
+    throw joinErrors(first, rest, "the Dispatch test stacks did not stop cleanly");
 }

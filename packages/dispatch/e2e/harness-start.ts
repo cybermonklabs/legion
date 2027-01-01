@@ -59,8 +59,8 @@ export interface HarnessProcessControl {
   start(target: DispatchProcess, options?: StartProcessOptions): Promise<void>;
   restore(): Promise<void>;
   // restore, except that it leaves `stopped` stopped when a case stopped it on purpose, and then
-  // refuses every later call: the stack serves no case after this one. Only a target that runs one
-  // case per stack (DISPATCH_E2E_TERMINAL_CASE=1) may call it.
+  // refuses every later call: the stack serves no case after this one. Only a stack started with
+  // HarnessOptions.terminalCase may call it.
   restoreAfterTerminalCase(stopped: DispatchProcess): Promise<void>;
 }
 
@@ -79,6 +79,9 @@ export interface HarnessOptions {
   readonly logDir?: string;
   readonly processLogDir?: string;
   readonly signal?: AbortSignal;
+  // The stack serves one case, which may end it with restoreAfterTerminalCase
+  // (StackPoolOptions.terminalCase).
+  readonly terminalCase?: boolean;
 }
 
 interface Watched extends HarnessProcess, WatchedOutput {
@@ -340,7 +343,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           processes,
           options.logDir,
           options.processLogDir,
-          who
+          who,
+          options.terminalCase === true
         )
       : undefined;
 
@@ -360,7 +364,8 @@ function createProcessControl(
   processes: Watched[],
   logDir: string | undefined,
   processLogDir: string | undefined,
-  who: string
+  who: string,
+  terminalCase: boolean
 ): HarnessProcessControl {
   let queue: Promise<void> = Promise.resolve();
   const serialized = <T>(work: () => Promise<T>): Promise<T> => {
@@ -485,10 +490,11 @@ function createProcessControl(
     restoreAfterTerminalCase: (stopped) =>
       serialized(async () => {
         open("restore after a terminal case");
-        if (process.env.DISPATCH_E2E_TERMINAL_CASE !== "1") {
+        if (!terminalCase) {
           throw new Error(
             `Cannot restore after a terminal case with Dispatch ${stopped.toUpperCase()} left ` +
-              "stopped: DISPATCH_E2E_TERMINAL_CASE is not 1, so a later case may need the stack."
+              "stopped: this stack was not started for one case, so a later case may need it. " +
+              "Only e2e/cross-build-driver.ts starts such a stack, for DISPATCH_E2E_TERMINAL_CASE=1."
           );
         }
         ended = true;

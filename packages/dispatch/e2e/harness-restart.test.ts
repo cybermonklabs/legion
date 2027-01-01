@@ -97,7 +97,11 @@ exec sleep infinity
   return root;
 }
 
-async function runHarness(mode: "hookless" | "two-server" | "mismatch", scenario: string) {
+async function runHarness(
+  mode: "hookless" | "two-server" | "mismatch",
+  scenario: string,
+  extra: { readonly pool?: string; readonly env?: Readonly<Record<string, string>> } = {}
+) {
   const root = scratch();
   const tmp = join(root, "tmp");
   mkdirSync(tmp);
@@ -126,6 +130,7 @@ const health = async (port, target) => {
 try {
   const [stack] = await startStacks(1, {
     listeners: harnessListeners.filter(({ key }) => key.startsWith("dispatch")),
+    ${extra.pool ?? ""}
   });
   const control = async (path, body) => {
     const response = await fetch("http://127.0.0.1:" + stack.env.DISPATCH_E2E_CONTROL_PORT + path, {
@@ -162,6 +167,7 @@ try {
         DISPATCH_E2E_REAL_BROKER: "0",
         DISPATCH_E2E_SERVER_BIN: original,
         ...(mode === "hookless" ? { DISPATCH_E2E_NO_TEST_HOOKS: "1" } : {}),
+        ...extra.env,
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -286,6 +292,58 @@ test("two-server B replacement and restore keep A running and preserve B's held 
   expect(result.alternateInvocations).toEqual(["settings", "serve"]);
 });
 
+test("only a stack started for one case takes the terminal-case reset, and then refuses every control", async () => {
+  const manual = await runHarness(
+    "two-server",
+    `
+    const refused = await control("/restore-terminal/b");
+    const restore = await control("/restore");
+    return { refused, restore };
+    `,
+    { env: { DISPATCH_E2E_TERMINAL_CASE: "1" } }
+  );
+  expect(manual.code, manual.stderr).toBe(0);
+  const refused = JSON.parse(manual.stdout) as Record<
+    "refused" | "restore",
+    { status: number; body: string }
+  >;
+  expect(refused.refused.status).toBe(500);
+  expect(refused.refused.body).toContain("this stack was not started for one case");
+  expect(refused.restore.status).toBe(204);
+
+  const terminal = await runHarness(
+    "two-server",
+    `
+    const b = await health(stack.env.DISPATCH_E2E_PORT_B);
+    const stopped = await control("/stop/b");
+    const ended = await control("/restore-terminal/b");
+    const a = await health(stack.env.DISPATCH_E2E_PORT_A);
+    let bServes = true;
+    try { process.kill(b.pid, 0); } catch { bServes = false; }
+    return {
+      a, bServes, ended, stopped,
+      later: [await control("/restore"), await control("/start/b"), await control("/stop/a")],
+    };
+    `,
+    { pool: "terminalCase: true," }
+  );
+  expect(terminal.code, terminal.stderr).toBe(0);
+  const record = JSON.parse(terminal.stdout) as {
+    a: Serving;
+    bServes: boolean;
+    ended: { status: number; body: string };
+    stopped: { status: number; body: string };
+    later: { status: number; body: string }[];
+  };
+  expect(record.stopped.status).toBe(204);
+  expect(record.ended.status).toBe(204);
+  expect(record.bServes).toBe(false);
+  expect(record.a.binary).toBe(terminal.original);
+  expect(record.later.map(({ status }) => status)).toEqual([500, 500, 500]);
+  for (const { body } of record.later) expect(body).toContain("terminal case ended");
+  expect(terminal.originalInvocations.filter((call) => call === "serve")).toHaveLength(2);
+});
+
 test("the default managed hook expectation refuses a hookless binary before it serves", async () => {
   const result = await runHarness("mismatch", "return { served: true };");
   expect(result.code, result.stderr).not.toBe(0);
@@ -293,4 +351,112 @@ test("the default managed hook expectation refuses a hookless binary before it s
   expect(result.alternateInvocations).toEqual([]);
   expect(result.stderr).toContain(result.original);
   expect(result.stderr).toContain("DISPATCH_E2E_NO_TEST_HOOKS=1");
+});
+
+async function runPoolScript(
+  script: string
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const root = scratch();
+  const tmp = join(root, "tmp");
+  mkdirSync(tmp);
+  const child = Bun.spawn(
+    [
+      "timeout",
+      "--kill-after=5s",
+      `${childSeconds}s`,
+      process.execPath,
+      "-e",
+      `import * as pool from ${JSON.stringify(pool)};\n${script}`,
+    ],
+    {
+      cwd: directory,
+      env: {
+        HOME: process.env.HOME,
+        PATH: `${dirname(process.execPath)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        TMPDIR: tmp,
+        DATABASE_URL: "postgres://127.0.0.1:1/unused_launcher_fixture",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  if (code === 124 || code === 137) throw new Error(`stack stop child did not end: ${stderr}`);
+  return { code, stderr, stdout };
+}
+
+test("a stack stop runs every stop and the directory cleanup, and throws each failure", async () => {
+  const result = await runPoolScript(`
+const stopOf = async (failing) => {
+  const attempted = [];
+  const part = (name) => async () => {
+    attempted.push(name);
+    if (failing.includes(name)) throw new Error("planted " + name + " stop failure");
+  };
+  let cleared = 0;
+  const stack = {
+    index: 3,
+    control: { close: part("control") },
+    harness: { stop: part("harness") },
+    bus: { stop: part("bus") },
+    database: { stop: part("database") },
+  };
+  try {
+    await pool.stopRunningStacks([stack], false, () => { cleared += 1; });
+    return { attempted: attempted.sort(), cleared, rejected: false };
+  } catch (error) {
+    return {
+      aggregate: error instanceof AggregateError,
+      attempted: attempted.sort(),
+      cleared,
+      errors: (error.errors ?? []).map((each) => each.message),
+      message: error.message,
+      rejected: true,
+    };
+  }
+};
+console.log(JSON.stringify({
+  all: await stopOf(["control", "harness", "bus", "database"]),
+  bus: await stopOf(["bus"]),
+  none: await stopOf([]),
+}));
+`);
+  expect(result.code, result.stderr).toBe(0);
+  const record = JSON.parse(result.stdout) as Record<
+    "all" | "bus" | "none",
+    {
+      readonly aggregate?: boolean;
+      readonly attempted: string[];
+      readonly cleared: number;
+      readonly errors?: string[];
+      readonly message?: string;
+      readonly rejected: boolean;
+    }
+  >;
+  const every = ["bus", "control", "database", "harness"];
+  const failed = [
+    "stack 3: the stop of its control server failed: planted control stop failure",
+    "stack 3: the stop of its harness failed: planted harness stop failure",
+    "stack 3: the stop of its message bus failed: planted bus stop failure",
+    "stack 3: the stop of its database failed: planted database stop failure",
+  ];
+  expect(record.all).toMatchObject({
+    aggregate: true,
+    attempted: every,
+    cleared: 1,
+    errors: failed,
+  });
+  for (const message of failed) expect(record.all.message).toContain(message);
+  expect(record.bus).toMatchObject({
+    aggregate: false,
+    attempted: every,
+    cleared: 1,
+    message: failed[2],
+    rejected: true,
+  });
+  expect(record.none).toEqual({ attempted: every, cleared: 1, rejected: false });
 });
