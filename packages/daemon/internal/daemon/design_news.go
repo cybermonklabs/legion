@@ -645,7 +645,7 @@ func (w *workflowRuntime) queueNewsAgain(ctx context.Context, tx pgx.Tx, tree st
 // that write ends it.
 func (w *workflowRuntime) queueStoppedStep(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) error {
 	if _, agent, ok := token.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
-		return w.engine.EndStoppedWait(ctx, tx, issue, token)
+		return nil
 	}
 	sent, err := w.engine.ArchitectStoppedEntry(ctx, tx, issue, token)
 	if err != nil {
