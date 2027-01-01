@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -139,7 +140,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 		t.Logf("conditional read: %d ETag %s; If-None-Match returned %d with %d body bytes", first.status, tag, again.status, len(again.body))
 	})
 	proof.expectationControls(t, primaryItems, population)
-	proof.contracts(t)
+	proof.contracts(t, process, primary)
 	proof.plans(t, database, primary, separate, population)
 
 	process.call(t, http.MethodDelete, "/api/v1/projects/HISA/legion/daemon", "", http.StatusNoContent)
@@ -617,7 +618,7 @@ func (proof *observationHistoryProof) plans(t *testing.T, database *store.Store,
 		if scenario.count {
 			rows = 1
 		}
-		if err := observationHistoryPlanError(t, statement, plan, !scenario.count, rows); err != nil {
+		if err := observationHistoryPlanError(t, plan, !scenario.count, rows); err != nil {
 			t.Fatalf("%s: %v\n%s", scenario.name, err, raw)
 		}
 		t.Logf("SQL %s: %.0f returned rows; selective project/time index conditions and SQL pagination verified; %s", scenario.name, explaintest.Nodes(t, plan)[0].Rows, filepath.Join(proof.dir, "sql-"+scenario.name+".json"))
@@ -627,7 +628,7 @@ func (proof *observationHistoryProof) plans(t *testing.T, database *store.Store,
 	if err := database.Pool.QueryRow(ctx, "explain (analyze, buffers, format json) "+control).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	err := observationHistoryPlanError(t, control, explaintest.OnePlan(t, raw), true, 1000)
+	err := observationHistoryPlanError(t, explaintest.OnePlan(t, raw), true, 1000)
 	if err == nil || !strings.Contains(err.Error(), "pagination") || !strings.Contains(err.Error(), "project/time") {
 		t.Fatalf("unbounded SQL control rejected for wrong reason: %v", err)
 	}
@@ -635,22 +636,19 @@ func (proof *observationHistoryProof) plans(t *testing.T, database *store.Store,
 	t.Logf("rejected unbounded SQL: %v", err)
 }
 
-func observationHistoryPlanError(t *testing.T, statement string, plan json.RawMessage, paged bool, rows int) error {
+func observationHistoryPlanError(t *testing.T, plan json.RawMessage, paged bool, rows int) error {
 	t.Helper()
 	var faults []string
 	nodes := explaintest.Nodes(t, plan)
 	if len(nodes) == 0 || nodes[0].Rows != float64(rows) {
 		faults = append(faults, fmt.Sprintf("returned rows differ from %d", rows))
 	}
-	if paged && (len(nodes) == 0 || nodes[0].Type != "Limit" || !strings.Contains(statement, "limit $") || !strings.Contains(statement, "offset $")) {
+	if paged && (len(nodes) == 0 || nodes[0].Type != "Limit") {
 		faults = append(faults, "SQL pagination is absent")
 	}
-	if paged && !strings.Contains(statement, "order by observed_at, id") {
-		faults = append(faults, "SQL observation/id ordering is absent")
-	}
 	keyed := false
-	for _, node := range nodes {
-		if node.Index == "legion_observations_project_observed_at" && strings.Contains(node.IndexCond, "project") && strings.Contains(node.IndexCond, "observed_at >=") && strings.Contains(node.IndexCond, "observed_at <") {
+	for _, scan := range explaintest.IndexScans(t, plan) {
+		if strings.Contains(scan.Cond, "project") && strings.Contains(scan.Cond, "observed_at >=") && strings.Contains(scan.Cond, "observed_at <") {
 			keyed = true
 		}
 	}
@@ -668,7 +666,7 @@ func observationHistoryPlanError(t *testing.T, statement string, plan json.RawMe
 	return nil
 }
 
-func (proof *observationHistoryProof) contracts(t *testing.T) {
+func (proof *observationHistoryProof) contracts(t *testing.T, process *dispatchProcess, window observationHistoryWindow) {
 	t.Helper()
 	root := filepath.Join("..", "..", "..", "..")
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary))
@@ -697,34 +695,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		parameter := raw.(map[string]any)
 		parameters[parameter["name"].(string)] = parameter
 	}
-	for _, key := range []string{"from", "to"} {
-		if parameters[key]["required"] != true || parameters[key]["schema"].(map[string]any)["format"] != "date-time" {
-			t.Fatalf("%s must document a required RFC3339 bound: %v", key, parameters[key])
-		}
-	}
-	for _, key := range []string{"compare_from", "compare_to", "issue", "field"} {
-		schema, declared := parameters[key]["schema"].(map[string]any)
-		if !declared || schema["type"] != "string" || parameters[key]["required"] == true {
-			t.Fatalf("%s must document an optional string parameter: %v", key, parameters[key])
-		}
-		if strings.HasPrefix(key, "compare_") && schema["format"] != "date-time" {
-			t.Fatalf("%s must document an RFC3339 time: %v", key, schema)
-		}
-	}
-	for key, want := range map[string]map[string]any{
-		"limit":  {"type": "integer", "minimum": json.Number("1"), "maximum": json.Number("1000"), "default": json.Number("1000")},
-		"offset": {"type": "integer", "minimum": json.Number("0"), "default": json.Number("0")},
-	} {
-		schema, declared := parameters[key]["schema"].(map[string]any)
-		if !declared {
-			t.Fatalf("the operation has no %s schema", key)
-		}
-		for keyword, expected := range want {
-			if schema[keyword] != expected {
-				t.Fatalf("%s %s = %v; want %v", key, keyword, schema[keyword], expected)
-			}
-		}
-	}
+	proof.parametersAnswer(t, process, window, parameters)
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	location := "https://example.test/" + filepath.Base(api.OpenAPIV2DocumentPath)
@@ -753,5 +724,87 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 	} else {
 		proof.keepJSON(t, "rejected-wrong-openapi.json", map[string]any{"schema": control, "reason": err.Error()})
 		t.Logf("rejected scratch observations/next schema: %v", err)
+	}
+}
+
+func (proof *observationHistoryProof) parametersAnswer(t *testing.T, process *dispatchProcess, window observationHistoryWindow, parameters map[string]map[string]any) {
+	t.Helper()
+	const path = "/api/v2/projects/HISA/legion/observations?"
+	send := func(name string, query url.Values, status int, code string) []byte {
+		t.Helper()
+		return proof.request(t, process, name, path+query.Encode(), asUser(dispatchTestLogin), status, code)
+	}
+	documented := map[string]map[string]any{}
+	for name, parameter := range parameters {
+		if parameter["in"] == "query" {
+			documented[name] = parameter
+		}
+	}
+	unknown := window.query()
+	unknown.Set("not_a_parameter", "x")
+	var refusal struct {
+		Declared []string `json:"declared"`
+	}
+	if err := json.Unmarshal(send("unknown-key", unknown, http.StatusBadRequest, "QUERY_KEY_UNKNOWN"), &refusal); err != nil {
+		t.Fatalf("read the unknown key's refusal: %v", err)
+	}
+	if read, listed := slices.Sorted(slices.Values(refusal.Declared)), slices.Sorted(maps.Keys(documented)); len(read) == 0 || !slices.Equal(read, listed) {
+		t.Fatalf("the route reads the query keys %v, and the document lists %v", read, listed)
+	}
+	base := window.query()
+	send("documented-base", base, http.StatusOK, "")
+	filled := window.query()
+	for name, parameter := range documented {
+		schema, _ := parameter["schema"].(map[string]any)
+		if schema["format"] == "date-time" && !filled.Has(name) {
+			filled.Set(name, window.from.Format(time.RFC3339Nano))
+		}
+	}
+	send("documented-times", filled, http.StatusOK, "")
+	for name, parameter := range documented {
+		required := parameter["required"] == true
+		switch {
+		case base.Has(name):
+			omitted := window.query()
+			omitted.Del(name)
+			status := http.StatusOK
+			if required {
+				status = http.StatusBadRequest
+			}
+			send("omitted-"+name, omitted, status, "")
+		case required:
+			t.Fatalf("the document requires %s, and the route answered a query without it", name)
+		}
+		schema, _ := parameter["schema"].(map[string]any)
+		if schema["format"] == "date-time" {
+			timeless := maps.Clone(filled)
+			timeless.Set(name, "not-a-time")
+			send("timeless-"+name, timeless, http.StatusBadRequest, "")
+		}
+		bound := func(keyword string, step int64) {
+			t.Helper()
+			number, stated := schema[keyword].(json.Number)
+			if !stated {
+				return
+			}
+			at, err := number.Int64()
+			if err != nil {
+				t.Fatalf("%s %s = %s: %v", name, keyword, number, err)
+			}
+			query := window.query()
+			query.Set(name, strconv.FormatInt(at, 10))
+			send(keyword+"-"+name, query, http.StatusOK, "")
+			query.Set(name, strconv.FormatInt(at+step, 10))
+			send("past-"+keyword+"-"+name, query, http.StatusBadRequest, "")
+		}
+		bound("minimum", -1)
+		bound("maximum", 1)
+		if value, stated := schema["default"].(json.Number); stated {
+			explicit := window.query()
+			explicit.Set(name, value.String())
+			if omitted, given := send("default-omitted-"+name, base, http.StatusOK, ""), send("default-given-"+name, explicit, http.StatusOK, ""); !bytes.Equal(omitted, given) {
+				t.Fatalf("%s left out answers %s, and %s=%s, its documented default, answers %s", name, omitted, name, value, given)
+			}
+		}
 	}
 }

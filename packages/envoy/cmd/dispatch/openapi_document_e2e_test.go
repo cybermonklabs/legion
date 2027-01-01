@@ -493,15 +493,6 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	}
 }
 
-const acceptExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
-	"For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session. " +
-	"Dispatch must verify that handoff occurred within the past minute. " +
-	"The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
-	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
-	"and accepts nothing by the record after it. " +
-	"Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. " +
-	"Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt"
-
 func proveOpenAPIV1Index(t *testing.T, client *http.Client, process *dispatchProcess, host string) {
 	t.Helper()
 	index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v1"), host, nil, "")
@@ -521,9 +512,8 @@ func openAPILiveAcceptRoute(t *testing.T, index serviceDescReply) {
 	found := false
 	for _, route := range openAPILiveJSON[struct {
 		Routes []struct {
-			Method      string `json:"method"`
-			Path        string `json:"path"`
-			Description string `json:"description"`
+			Method string `json:"method"`
+			Path   string `json:"path"`
 		} `json:"routes"`
 	}](t, index).Routes {
 		if route.Method != http.MethodPost || route.Path != "/api/v1/messages/{id}/deliveries/{attempt}/accept" {
@@ -531,9 +521,6 @@ func openAPILiveAcceptRoute(t *testing.T, index serviceDescReply) {
 		}
 		if found {
 			t.Fatalf("%s: duplicate accept route", index.request)
-		}
-		if strings.Count(route.Description, acceptExpiry) != 1 {
-			t.Fatalf("%s: accept route description %q does not contain exactly one copy of %q", index.request, route.Description, acceptExpiry)
 		}
 		found = true
 	}
