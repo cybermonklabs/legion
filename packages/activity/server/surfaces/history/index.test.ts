@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
@@ -19,6 +19,7 @@ import {
   activityVisibility,
   hostReader,
   type IssueRowsOptions,
+  issueRowsCache,
   issueRowsRoutes,
   routes,
 } from "./index";
@@ -319,7 +320,8 @@ describe("GET /api/issue-rows", () => {
       visibility: async (repositories) => {
         asked.push([...repositories]);
         return {
-          projects: new Set(["EX"]),
+          // LINUX too: the deploy's program, legion-linux, runs that project's work.
+          projects: new Set(["EX", "LINUX"]),
           repositories: new Set(repositories.filter((name) => name === "acme/app")),
         };
       },
@@ -916,6 +918,76 @@ describe("what the rows show", () => {
           message: expect.stringContaining(
             "ACTIVITY_ISSUE_ROWS_DISPATCH and ACTIVITY_ISSUE_ROWS_GH"
           ),
+        },
+      });
+    } finally {
+      model.close();
+    }
+  });
+
+  // Small directories that the test only lists: memory holds them.
+  const cacheDirectories = temporaryDirectories("activity-issue-rows-cache", {
+    root: memoryRoot({ need: 1024 * 1024 }),
+  });
+  /** A model for routes that build with no generation: such a service shows every project. */
+  async function emptyModel() {
+    const registry = registerSurfaces(
+      await loadSurfaceModules(),
+      createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: "http://127.0.0.1:9/" })
+    );
+    return registry.openWriter(":memory:");
+  }
+  const noStore = (() => {
+    throw new Error("This service shows every project, so it reads no store.");
+  }) as unknown as StoreReader;
+  // Fails if each read worker's start makes a directory of its own (none removes them), or if the
+  // records go where another user could write them.
+  test("every read worker keeps the records in the one cache of the service's data directory, and a worker's start makes no directory", async () => {
+    const directory = cacheDirectories();
+    const tmp = join(directory, "tmp");
+    const data = join(directory, "data");
+    await mkdir(tmp);
+    await mkdir(data);
+    const env = {
+      TMPDIR: tmp,
+      ACTIVITY_DB_PATH: join(data, "model.sqlite"),
+      ACTIVITY_ISSUE_ROWS_DISPATCH: "dispatch",
+      ACTIVITY_ISSUE_ROWS_GH: "gh",
+    };
+    expect(issueRowsCache(env)).toBe(join(data, "issue-rows-cache"));
+    expect(issueRowsCache({ ...env, ACTIVITY_ISSUE_ROWS_CACHE: "/srv/rows" })).toBe("/srv/rows");
+    expect(issueRowsCache({ TMPDIR: tmp })).toBeNull();
+    const model = await emptyModel();
+    try {
+      // Three read workers start: none makes a directory before a read.
+      for (let worker = 0; worker < 3; worker++) routes({ model, sources, store: noStore }, env);
+      expect([await readdir(tmp), await readdir(data)]).toEqual([[], []]);
+    } finally {
+      model.close();
+    }
+  });
+
+  test("with commands set but no directory for the records, each read fails and names the settings", async () => {
+    const model = await emptyModel();
+    try {
+      const env = { ACTIVITY_ISSUE_ROWS_DISPATCH: "dispatch", ACTIVITY_ISSUE_ROWS_GH: "gh" };
+      const [route] = routes({ model, sources, store: noStore }, env);
+      if (!route) throw new Error("no route");
+      const handle = createHandler([route]);
+      const get = () =>
+        handle(
+          new Request("http://activity.test/api/issue-rows?issue=EX-1", {
+            headers: { [callerHeader]: "avery.lee@example.test" },
+          })
+        );
+      expect((await get()).status).toBe(503);
+      const failed = await until("the read to fail", async () => {
+        const response = await get();
+        return response.status === 502 && response;
+      });
+      expect(await failed.json()).toMatchObject({
+        error: {
+          message: expect.stringContaining("ACTIVITY_ISSUE_ROWS_CACHE or ACTIVITY_DB_PATH"),
         },
       });
     } finally {

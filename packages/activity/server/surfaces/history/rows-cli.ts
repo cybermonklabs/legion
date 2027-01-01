@@ -3,8 +3,9 @@
  * [--saved] [--origin URL] [--milestones ISSUE:SLUG] [--dispatch CMD] [--gh CMD]
  * [--current-plan FILE] [--projects A,B] [--repositories owner/name,...]`. `--saved` takes every
  * pull request record in the cache as read and asks GitHub only for the rest; without `--cache`,
- * each run keeps its records in a new directory of its own under TMPDIR. `--save FILE` also writes
- * every record read to FILE; `--from FILE` builds the rows from such a file and reads nothing.
+ * each run keeps its records in a new directory of its own under TMPDIR and removes it at its end.
+ * `--save FILE` also writes every record read to FILE; `--from FILE` builds the rows from such a
+ * file and reads nothing.
  * `--current-plan FILE` takes the plan's current tasks from that copy of its newest version, for a
  * saved file whose tasks do not say which are current. `--projects` and `--repositories` leave out
  * what a reader who sees only those projects or repositories may not see, as the route does;
@@ -12,7 +13,7 @@
  * who may see all of them. Agent rows open the session in Activity's timeline of the issue the
  * session wrote on most, relative to Activity's own address.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,7 +41,7 @@ const milestoneFile = flag("milestones");
 const saveTo = flag("save");
 const from = flag("from");
 const currentPlan = flag("current-plan");
-const projects = list(flag("projects"));
+const projects = list(flag("projects")?.toUpperCase());
 const repositories = list(flag("repositories")?.toLowerCase());
 const dispatch = dispatchCli(flag("dispatch") ?? "dispatch");
 const gh = flag("gh") ?? "gh";
@@ -54,17 +55,25 @@ if (!root || !out) {
 }
 const say = (words: string) => console.error(`${new Date().toISOString()} ${words}`);
 
-const read = (key: string) =>
-  readRecords(key, {
-    dispatch,
-    github: githubCli(gh),
-    rest: githubRestCli(gh),
-    cacheDir: cache ?? mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "activity-issue-rows-")),
-    origin,
-    savedPulls: saved,
-    milestones: noteSource(milestoneFile),
-    onProgress: say,
-  });
+const read = async (key: string) => {
+  const own = cache
+    ? null
+    : mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "activity-issue-rows-"));
+  try {
+    return await readRecords(key, {
+      dispatch,
+      github: githubCli(gh),
+      rest: githubRestCli(gh),
+      cacheDir: cache ?? (own as string),
+      origin,
+      savedPulls: saved,
+      milestones: noteSource(milestoneFile),
+      onProgress: say,
+    });
+  } finally {
+    if (own) rmSync(own, { recursive: true, force: true });
+  }
+};
 
 const inputs: SavedRecords = from ? JSON.parse(await readFile(from, "utf8")) : await read(root);
 if (saveTo) await writeFile(saveTo, JSON.stringify(inputs));

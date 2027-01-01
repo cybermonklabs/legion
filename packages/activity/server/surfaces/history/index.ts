@@ -18,9 +18,7 @@
  * it keeps its place among the 2 until it has ended. The route keeps at most 50 trees, and drops
  * the one asked for least recently that has no read running.
  */
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { type IssueRows, issueRowsSchema } from "../../../shared/issue-rows";
 import { defineRoute, HttpError, type Route } from "../../http";
 import { visibleRepositories } from "../../sources/visibility";
@@ -328,34 +326,48 @@ export function hostReader(
 }
 
 /**
+ * The directory of the records the route keeps: `ACTIVITY_ISSUE_ROWS_CACHE`, else
+ * `issue-rows-cache` in the service's data directory, beside the read model that
+ * `ACTIVITY_DB_PATH` names. Every read worker of a service shares it, and no other user can write
+ * there. The first read makes it. Null when neither setting is there.
+ */
+export function issueRowsCache(env: NodeJS.ProcessEnv): string | null {
+  if (env.ACTIVITY_ISSUE_ROWS_CACHE) return env.ACTIVITY_ISSUE_ROWS_CACHE;
+  if (env.ACTIVITY_DB_PATH) return join(dirname(resolve(env.ACTIVITY_DB_PATH)), "issue-rows-cache");
+  return null;
+}
+
+/**
  * The service's routes. The commands are those `ACTIVITY_ISSUE_ROWS_DISPATCH` and
- * `ACTIVITY_ISSUE_ROWS_GH` name, the cache is `ACTIVITY_ISSUE_ROWS_CACHE`, and the root's
+ * `ACTIVITY_ISSUE_ROWS_GH` name, the records are kept in `issueRowsCache`, and the root's
  * milestones are read from the Dispatch file `ACTIVITY_ISSUE_ROWS_MILESTONES` names
- * (`ISSUE-1:file-name-{key}`); unset, none is read. Without a cache setting, each start of the
- * service makes a new cache directory of its own under TMPDIR, so no other user's file is read as
- * a record.
+ * (`ISSUE-1:file-name-{key}`); unset, none is read.
  */
 export function routes(deps: SurfaceDependencies, env = process.env): Route[] {
   const { ACTIVITY_ISSUE_ROWS_DISPATCH: dispatch, ACTIVITY_ISSUE_ROWS_GH: gh } = env;
+  const cacheDir = issueRowsCache(env);
+  const refuse = (words: string) => async () => {
+    throw new PlainReadError(words);
+  };
   return issueRowsRoutes({
     read:
-      dispatch && gh
+      dispatch && gh && cacheDir
         ? hostReader(
             {
               dispatch,
               gh,
-              cacheDir:
-                env.ACTIVITY_ISSUE_ROWS_CACHE ??
-                mkdtempSync(join(env.TMPDIR ?? tmpdir(), "activity-issue-rows-")),
+              cacheDir,
               milestones: noteSource(env.ACTIVITY_ISSUE_ROWS_MILESTONES),
             },
             deps.dispatchOrigin
           )
-        : async () => {
-            throw new PlainReadError(
+        : dispatch && gh
+          ? refuse(
+              "Activity has no directory for the records of issue rows: set ACTIVITY_ISSUE_ROWS_CACHE or ACTIVITY_DB_PATH."
+            )
+          : refuse(
               "Activity has no Dispatch and GitHub commands for issue rows: set ACTIVITY_ISSUE_ROWS_DISPATCH and ACTIVITY_ISSUE_ROWS_GH."
-            );
-          },
+            ),
     visibility: activityVisibility(deps),
   });
 }
