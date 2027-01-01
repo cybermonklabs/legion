@@ -519,7 +519,7 @@ func (walk *ownerlessWalk) holdWrite(t *testing.T, name string, route core.ApiRo
 		walk.requireNoKeyRow(t, row, key, since)
 	}
 	var follows int
-	if err := tour.Database.Pool.QueryRow(context.Background(), `select count(*) from comment_thread_follows where comment_id = $1`, id).Scan(&follows); err != nil {
+	if err := tour.Database.Pool.QueryRow(context.Background(), `select count(*) from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'followed_by'`, id).Scan(&follows); err != nil {
 		t.Fatalf("count the followers of %s: %v", id, err)
 	}
 	if follows != 0 {

@@ -255,7 +255,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/comments/{id}":             {Target: "/api/v1/comments/$comment", Statement: apitest.CommentMentionsAtCutRead},
 	"GET /api/v1/comments/{id}/blocks":      {Target: "/api/v1/comments/$comment/blocks", Statement: apitest.StatementOf(`\bleft\s+join\s+comment_block_state\b`)},
 	"GET /api/v1/comments/{id}/followers": {Target: "/api/v1/comments/$comment/followers",
-		Statement: apitest.StatementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},
+		Statement: apitest.StatementOf(`'followed_by'[^)]*\)\s+f\s+where\s+f\.follows\b`)},
 	"GET /api/v1/comments/{id}/history":      {Target: "/api/v1/comments/$correctedComment/history", Statement: apitest.StatementOf(apitest.PostHistoryStatement)},
 	"GET /api/v1/artifacts/{id}/asks":        {Target: "/api/v1/artifacts/$guide/asks", Statement: apitest.StatementOf(`\bfrom\s+asks\s+a\b`)},
 	"GET /api/v1/artifacts/{id}/comments":    {Target: "/api/v1/artifacts/$guide/comments", Statement: apitest.StatementOf(`\bfrom\s+comments\b`)},

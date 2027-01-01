@@ -200,7 +200,7 @@ var contentOldAssignments = map[string]string{
 	"comment_fallback_copies":      "attempt_count = attempt_count + 1",
 	"comment_list_marks":           "seq = seq + 1",
 	"comment_mentions":             "resolved_session_id = 'updated-recipient'",
-	"comment_thread_follows":       "follows = not follows",
+	"comment_thread_follows":       "session_id = session_id || '-updated'",
 	"comment_watermarks":           "seq = seq + 1",
 	"component_depends":            "kind = case when kind = 'runtime' then 'build' else 'runtime' end",
 	"component_facts":              "digest = 'writer update'",
@@ -745,6 +745,11 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 		}
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if event, owed := contentSeedEvents[table.name]; owed {
+			if _, err := tx.Exec(ctx, event); err != nil {
+				return fmt.Errorf("seed the event behind %s: %w", table.name, err)
+			}
+		}
 		for i, values := range rows {
 			row := maps.Clone(values)
 			if row == nil {
@@ -768,6 +773,12 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 	})
 }
 
+var contentSeedEvents = map[string]string{
+	"comment_thread_follows": `insert into events (issue_key, type, actor, payload, notify, seq)
+		select issue_key, 'thread.follower_added', '{"kind":"user","id":"carol"}', jsonb_build_object('comment_id', id, 'session_id', 'catalog-session'), false,
+			(select max(seq) + 1 from events) from comments order by id limit 1`,
+}
+
 func contentSeedOverrides(table string) map[string]string {
 	issue := "'KEYCASE-1'"
 	artifact := "(select id from artifacts order by id limit 1)"
@@ -784,6 +795,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
 		"comment_fallback_copies":     {"comment_id": comment},
 		"comment_list_marks":          {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
+		"comment_thread_follows":      {"comment_id": comment, "session_id": "'catalog-session'", "follows": "true", "since": "now()"},
 		"comment_watermarks":          {"issue_key": issue, "artifact_id": "null"},
 		"messages":                    {"issue_key": issue, "target": "null", "author": `'{"kind":"user","id":"carol"}'`, "broadcast_id": "null", "in_reply_to": "null"},
 		"message_send_request_keys":   {"message_id": message},
