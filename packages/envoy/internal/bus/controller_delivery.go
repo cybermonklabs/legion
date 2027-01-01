@@ -1,0 +1,231 @@
+package bus
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"strconv"
+
+	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// ControllerDeliveryEpochHeader names the recipient's membership generation at admission.
+const ControllerDeliveryEpochHeader = "Envoy-Controller-Delivery-Epoch"
+
+// ControllerDeliveryDuplicates carries proof of a prior commit with the same message ID and epoch.
+const ControllerDeliveryDuplicates = KeptTopicPrefix + "delivery-duplicate."
+
+const (
+	ControllerDeliveryStateOperation         = "state"
+	ControllerDeliveryReserveOperation       = "reserve"
+	ControllerDeliveryFinishOperation        = "finish"
+	ControllerDeliveryBeginClaimOperation    = "begin-claim"
+	ControllerDeliveryPendingClaimsOperation = "pending-claims"
+	ControllerDeliveryCompleteOperation      = "complete-claim"
+	ControllerDeliveryInitializeOperation    = "initialize"
+)
+
+// ErrAutomaticDeliveryIneligible reports that a session currently holds or is taking controller.
+var ErrAutomaticDeliveryIneligible = errors.New("the recipient holds or is taking a controller role")
+
+// ControllerDeliveryStateRequest looks up the generation of an exact recipient session.
+type ControllerDeliveryStateRequest struct {
+	SessionID string `json:"session_id"`
+}
+
+// ControllerDeliveryReserveRequest requests permission to write against a known recipient generation.
+type ControllerDeliveryReserveRequest struct {
+	SessionID string         `json:"session_id"`
+	Epoch     uint64         `json:"epoch"`
+	Permit    DeliveryPermit `json:"permit"`
+}
+
+// ControllerDeliveryFinishRequest records an observed terminal broker result.
+type ControllerDeliveryFinishRequest struct {
+	Permit DeliveryPermit       `json:"permit"`
+	Result DeliveryPermitResult `json:"result"`
+}
+
+// ControllerDeliveryCompleteRequest reports the holder proved by the fixed claim compare-and-set.
+type ControllerDeliveryCompleteRequest struct {
+	Role           string `json:"role"`
+	OperationID    string `json:"operation_id"`
+	ObservedHolder string `json:"observed_holder"`
+}
+
+// ControllerDeliveryRequest invokes a typed operation on the durable reservation authority.
+func ControllerDeliveryRequest[T any](ctx context.Context, client *Client, operation string, request any) (T, error) {
+	var result T
+	answer, err := client.CallControllerDelivery(ctx, operation, request)
+	if err != nil {
+		return result, err
+	}
+	if answer.Error != "" {
+		if answer.Code == "ineligible" {
+			return result, fmt.Errorf("%w: %s", ErrAutomaticDeliveryIneligible, answer.Error)
+		}
+		return result, fmt.Errorf("controller delivery %s: %s", operation, answer.Error)
+	}
+	if err := json.Unmarshal(answer.Value, &result); err != nil {
+		return result, fmt.Errorf("decode controller delivery %s value: %w", operation, err)
+	}
+	return result, nil
+}
+
+// ControllerDeliveryState reads the recipient's current durable controller membership.
+func (c *Client) ControllerDeliveryState(ctx context.Context, session string) (listenerwire.ControllerDeliveryState, error) {
+	return ControllerDeliveryRequest[listenerwire.ControllerDeliveryState](ctx, c, ControllerDeliveryStateOperation, ControllerDeliveryStateRequest{SessionID: session})
+}
+
+// FinishControllerDelivery records a broker result before a waiting claim can proceed.
+func (c *Client) FinishControllerDelivery(ctx context.Context, permit DeliveryPermit, result DeliveryPermitResult) error {
+	_, err := ControllerDeliveryRequest[struct{}](ctx, c, ControllerDeliveryFinishOperation, ControllerDeliveryFinishRequest{Permit: permit, Result: result})
+	return err
+}
+
+// StoreAutomaticDelivery reserves and commits a session-bound effect before releasing the claim.
+func (c *Client) StoreAutomaticDelivery(ctx context.Context, session string, effect nats.Msg) (StoredAck, error) {
+	return c.storeAutomaticDelivery(ctx, session, effect, nil)
+}
+
+func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, effect nats.Msg, fit func(*nats.Msg) error) (StoredAck, error) {
+	state, err := c.ControllerDeliveryState(ctx, session)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	if state.Controller {
+		return StoredAck{}, ErrAutomaticDeliveryIneligible
+	}
+	if state.Epoch == 0 || state.Pending {
+		return StoredAck{}, fmt.Errorf("%w: the recipient's delivery epoch is not ready", ErrDeliveryPermitLost)
+	}
+	permit, err := c.PrepareDeliveryPermit(ctx, uuid.NewString())
+	if err != nil {
+		return StoredAck{}, err
+	}
+	_, err = ControllerDeliveryRequest[struct{}](ctx, c, ControllerDeliveryReserveOperation, ControllerDeliveryReserveRequest{
+		SessionID: session, Epoch: state.Epoch, Permit: permit,
+	})
+	if err != nil {
+		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), PublishBound)
+		defer cancel()
+		if result, resolveErr := c.ResolveDeliveryPermit(record, permit); resolveErr == nil {
+			// A lost reserve reply may have left a durable binding.
+			_ = c.FinishControllerDelivery(record, permit, result)
+		}
+		return StoredAck{}, err
+	}
+	effect.Header = maps.Clone(effect.Header)
+	if effect.Header == nil {
+		effect.Header = make(nats.Header)
+	}
+	effect.Header.Set(ControllerDeliveryEpochHeader, strconv.FormatUint(state.Epoch, 10))
+	duplicate := automaticDeliveryDuplicate(session, effect)
+	ack, sendErr := c.commitDeliveryPermit(ctx, permit, effect, duplicate, fit)
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*PublishBound)
+	defer cancel()
+	result := DeliveryPermitCommitted
+	if sendErr != nil {
+		result, err = c.ResolveDeliveryPermit(record, permit)
+		if err != nil {
+			return StoredAck{}, errors.Join(ErrUnacknowledged, sendErr, err)
+		}
+		if result == DeliveryPermitCommitted {
+			ack, sendErr = c.readCommittedDelivery(record, permit, effect, duplicate != "")
+		}
+	}
+	if err := c.FinishControllerDelivery(record, permit, result); err != nil {
+		c.log().Warn("controller delivery reservation awaits settlement", "permit", permit.ID, "error", err)
+	}
+	if result == DeliveryPermitCanceled && errors.Is(sendErr, ErrUnacknowledged) {
+		sendErr = fmt.Errorf("%w: canceled after %v", ErrDeliveryPermitLost, sendErr)
+	}
+	if result == DeliveryPermitCanceled && duplicate != "" {
+		previous, err := c.LastStoredMessage(record, duplicate)
+		if err == nil {
+			ack, sendErr = c.readDeliveryEffect(record, previous.Sequence+1, effect, true)
+		} else if !errors.Is(err, nats.ErrMsgNotFound) {
+			sendErr = errors.Join(ErrUnacknowledged, sendErr, err)
+		}
+	}
+	if result == DeliveryPermitCanceled && errors.Is(sendErr, ErrDeliveryPermitLost) {
+		current, err := c.ControllerDeliveryState(record, session)
+		if err == nil && current.Controller {
+			sendErr = errors.Join(ErrAutomaticDeliveryIneligible, sendErr)
+		}
+	}
+	return ack, sendErr
+}
+
+func automaticDeliveryDuplicate(session string, effect nats.Msg) string {
+	messageID := effect.Header.Get(nats.MsgIdHdr)
+	if messageID == "" {
+		return ""
+	}
+	key, _ := json.Marshal([]string{session, effect.Subject, effect.Header.Get(ControllerDeliveryEpochHeader), messageID})
+	return fmt.Sprintf("%s%x", ControllerDeliveryDuplicates, sha256.Sum256(key))
+}
+
+func (c *Client) readCommittedDelivery(ctx context.Context, permit DeliveryPermit, effect nats.Msg, hasDuplicateMarker bool) (StoredAck, error) {
+	witness, err := c.LastStoredMessage(ctx, ControllerDeliveryPermits+permit.ID)
+	if err != nil {
+		return StoredAck{}, fmt.Errorf("%w: read committed delivery permit: %w", ErrUnacknowledged, err)
+	}
+	if witness.Sequence <= permit.Sequence || string(witness.Data) != string(DeliveryPermitCommitted) {
+		return StoredAck{}, ErrDeliveryPermitLost
+	}
+	sequence := witness.Sequence + 1
+	if hasDuplicateMarker {
+		sequence++
+	}
+	return c.readDeliveryEffect(ctx, sequence, effect, false)
+}
+
+func (c *Client) readDeliveryEffect(ctx context.Context, sequence uint64, effect nats.Msg, duplicate bool) (StoredAck, error) {
+	request := struct {
+		Sequence uint64 `json:"seq"`
+	}{Sequence: sequence}
+	stored, err := c.storedMessage(ctx, request, leaderReadTry)
+	header, headerErr := nats.DecodeHeadersMsg(stored.HeaderBlock)
+	if err != nil || headerErr != nil || stored.Subject != effect.Subject || !sameDeliveryEffect(stored.Data, effect.Data, duplicate) ||
+		stored.MsgID != effect.Header.Get(nats.MsgIdHdr) || header.Get(ControllerDeliveryEpochHeader) != effect.Header.Get(ControllerDeliveryEpochHeader) {
+		return StoredAck{}, fmt.Errorf("%w: confirm the effect at sequence %d: %v", ErrUnacknowledged, sequence, errors.Join(err, headerErr))
+	}
+	return StoredAck{Sequence: stored.Sequence, Duplicate: duplicate}, nil
+}
+
+func sameDeliveryEffect(stored, attempted []byte, duplicate bool) bool {
+	if bytes.Equal(stored, attempted) {
+		return true
+	}
+	if !duplicate {
+		return false
+	}
+	var first, retry contracts.Envelope
+	if json.Unmarshal(stored, &first) != nil || json.Unmarshal(attempted, &retry) != nil {
+		return false
+	}
+	return first.DedupeKey != "" && first.DedupeKey == retry.DedupeKey &&
+		first.Source == retry.Source && first.SourceSession == retry.SourceSession &&
+		first.SourceEventID == retry.SourceEventID && first.Topic == retry.Topic && first.Payload == retry.Payload
+}
+
+// PublishAutomaticEnvelope stores an ordinary-only Dispatch notification on its recipient's subject.
+func (c *Client) PublishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep) (StoredAck, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	header := withMsgID(keep.header(), messageID)
+	return c.storeAutomaticDelivery(ctx, session, nats.Msg{Subject: subject, Header: header, Data: data}, func(message *nats.Msg) error {
+		return c.fitForward(message, item, keep.OriginDropped)
+	})
+}

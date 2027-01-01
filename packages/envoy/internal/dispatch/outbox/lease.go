@@ -684,7 +684,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				if silent {
 					return natsLost
 				}
-				due, expiriesDue = fullExpiries, false
+				fullFeeds := o.passControllerFeedCustody(ctx, hold)
+				due, expiriesDue = fullExpiries || fullFeeds, false
 				if retryTimer != nil {
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
@@ -711,7 +712,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 					return natsLost
 				}
 				// A pass that failed is tried again at the next tick.
-				due = full
+				fullFeeds := o.passControllerFeedCustody(ctx, hold)
+				due = full || fullFeeds
 				continue
 			}
 		}

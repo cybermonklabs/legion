@@ -38,6 +38,7 @@ type bootConfig struct {
 	PrivacyStores                 api.PrivacyStores
 	ParentStatusRuleProjects      []string
 	ControllerFeedWrites          bool
+	ControllerDeliveryGate        bool
 	NewIssueLabel                 string
 	NewIssueSession               string
 	SpecRoots                     string

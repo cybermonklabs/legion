@@ -101,6 +101,8 @@ const CodeRoleClaimNotWritten = "role_claim_not_written"
 
 const CodeRoleNotKept = "role_not_kept"
 
+const CodeSearchIntakeController = "search_intake_controller"
+
 const CodeMalformedRecord = "malformed_record"
 
 const (
@@ -137,6 +139,7 @@ type SendRequest struct {
 	DirectSend    *DirectSend `json:"direct_send,omitempty"`
 	Role          string      `json:"role,omitempty"`
 	KeepFor       string      `json:"keep_for,omitempty"`
+	SearchIntake  bool        `json:"search_intake,omitempty"`
 }
 
 // DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.

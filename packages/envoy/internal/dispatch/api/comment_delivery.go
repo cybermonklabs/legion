@@ -99,6 +99,7 @@ type resolvedDelivery struct {
 	wanted         contracts.ExpectsReply
 	frame          []byte
 	connectedOnly  bool
+	searchIntake   bool
 	directSend     *listenerwire.DirectSend
 	beforeSend     func(context.Context, ResolvedMention) error
 }
@@ -134,12 +135,16 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend = d.directSend
+	input.SearchIntake = d.searchIntake
 	if d.beforeSend != nil {
 		if err := d.beforeSend(ctx, target); err != nil {
 			return sendOutcome{beforeSendErr: err}
 		}
 	}
 	send, err := s.deps.Envoy.Send(ctx, input)
+	if d.searchIntake && errors.Is(err, dispatchenvoy.ErrSearchIntakeController) {
+		return sendOutcome{beforeSendErr: errSearchIntakeController}
+	}
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
 	}

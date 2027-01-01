@@ -330,6 +330,8 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 	for pattern, writers := range map[string][]string{
 		"notifications.envoy.kept.role.>":                      {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
 		"notifications.envoy.kept.cursor.>":                    {"listener", "webhook-listener", "dispatch-listener"},
+		"notifications.envoy.kept.delivery-permit.>":           {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
+		"notifications.envoy.kept.delivery-duplicate.>":        {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
 		"notifications.envoy.kept.for.>":                       {"listener", "webhook-listener", "dispatch-listener"},
 		"notifications.envoy.takeover.>":                       {"listener", "webhook-listener", "dispatch-listener"},
 		"notifications.envoy.resume.>":                         {"listener", "webhook-listener", "edge-listener"},

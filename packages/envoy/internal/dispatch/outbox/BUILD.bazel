@@ -28,6 +28,8 @@ go_library(
     srcs = [
         "batch.go",
         "batch_read.go",
+        "controller_delivery.go",
+        "controller_feed_custody.go",
         "controller_recipients.go",
         "controller_wake.go",
         "delivered_graph.go",
@@ -81,12 +83,14 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
+        "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -161,6 +165,7 @@ go_test(
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
         "role_expiry_hold_test.go",
+        "role_expiry_permit_test.go",
         "role_expiry_terminal_test.go",
         "role_expiry_test.go",
         "role_forward_late_test.go",
@@ -262,6 +267,7 @@ go_test(
         "//packages/envoy/roleresolution/roleresolutiontest",  # keep
         "//packages/envoy/sessiontiming",  # keep
         "//packages/envoy/testnatsstream",
+        "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -269,6 +275,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 

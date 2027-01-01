@@ -111,45 +111,49 @@ func EncodeKeeping(value any, unknown map[string]json.RawMessage) ([]byte, error
 }
 
 type Registry struct {
-	requestWait           time.Duration
-	kvMu                  sync.RWMutex
-	roleKV                bus.KeyValue
-	log                   *slog.Logger
-	now                   func() time.Time
-	epochNow              func() time.Time
-	openedAt              time.Time
-	restoredRoleRevisions map[string]uint64
-	mu                    sync.RWMutex
-	cache                 kvwatch.Copy[storedRow]
-	chunks                *kvchunk.Chunks
-	index                 *subjectIndex
-	watcher               *kvwatch.Watcher
-	roleWatcher           *kvwatch.Watcher
-	holdersMu             sync.RWMutex
-	roleHolders           kvwatch.Copy[string]
-	roleRepair            roleClaimRepair
-	renewalFailures       renewalFailures
-	legacySubjects        LegacySubjectCounter
-	timers                clock.Clock
-	reaperCounters        ReaperCounters
+	requestWait            time.Duration
+	kvMu                   sync.RWMutex
+	roleKV                 bus.KeyValue
+	controllerDelivery     *bus.Client
+	controllerClaimMachine string
+	log                    *slog.Logger
+	now                    func() time.Time
+	epochNow               func() time.Time
+	openedAt               time.Time
+	restoredRoleRevisions  map[string]uint64
+	mu                     sync.RWMutex
+	cache                  kvwatch.Copy[storedRow]
+	chunks                 *kvchunk.Chunks
+	index                  *subjectIndex
+	watcher                *kvwatch.Watcher
+	roleWatcher            *kvwatch.Watcher
+	holdersMu              sync.RWMutex
+	roleHolders            kvwatch.Copy[string]
+	roleRepair             roleClaimRepair
+	renewalFailures        renewalFailures
+	legacySubjects         LegacySubjectCounter
+	timers                 clock.Clock
+	reaperCounters         ReaperCounters
 }
 
 type OpenOption func(*openOpts)
 
 type openOpts struct {
-	replicas       int
-	now            func() time.Time
-	epochNow       func() time.Time
-	timers         clock.Clock
-	log            *slog.Logger
-	roleWatch      []kvwatch.Option
-	legacySubjects LegacySubjectCounter
-	reaperCounters ReaperCounters
-	bucketWrap     func(bus.KeyValue) bus.KeyValue
-	roleScan       roleScanSeams
-	requestWait    time.Duration
-	staleBound     time.Duration
-	scanIdle       time.Duration
+	replicas               int
+	now                    func() time.Time
+	epochNow               func() time.Time
+	timers                 clock.Clock
+	log                    *slog.Logger
+	roleWatch              []kvwatch.Option
+	legacySubjects         LegacySubjectCounter
+	reaperCounters         ReaperCounters
+	bucketWrap             func(bus.KeyValue) bus.KeyValue
+	roleScan               roleScanSeams
+	requestWait            time.Duration
+	controllerDelivery     *bus.Client
+	controllerClaimMachine string
+	staleBound             time.Duration
+	scanIdle               time.Duration
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -252,17 +256,19 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		return nil, err
 	}
 	r := &Registry{
-		requestWait:           opts.requestWait,
-		roleKV:                roleKV,
-		log:                   opts.log,
-		index:                 newSubjectIndex(),
-		now:                   opts.now,
-		epochNow:              opts.epochNow,
-		timers:                opts.timers,
-		openedAt:              opts.now(),
-		restoredRoleRevisions: restoredRoleRevisions,
-		legacySubjects:        opts.legacySubjects,
-		reaperCounters:        opts.reaperCounters,
+		requestWait:            opts.requestWait,
+		roleKV:                 roleKV,
+		controllerDelivery:     opts.controllerDelivery,
+		controllerClaimMachine: opts.controllerClaimMachine,
+		log:                    opts.log,
+		index:                  newSubjectIndex(),
+		now:                    opts.now,
+		epochNow:               opts.epochNow,
+		timers:                 opts.timers,
+		openedAt:               opts.now(),
+		restoredRoleRevisions:  restoredRoleRevisions,
+		legacySubjects:         opts.legacySubjects,
+		reaperCounters:         opts.reaperCounters,
 	}
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)

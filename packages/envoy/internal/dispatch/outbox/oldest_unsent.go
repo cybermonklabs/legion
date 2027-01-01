@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,8 +23,8 @@ const (
 	oldestUnsentStale     = 30 * time.Second
 )
 
-const readOldestUnsentSQL = `
-	select least(
+const oldestUnsentTimestamp = `
+	least(
 		(select min(created_at) from events
 		 where published_at is null and next_attempt_at is null
 		   and (payload ->> 'pending') is distinct from 'true'),
@@ -32,6 +34,11 @@ const readOldestUnsentSQL = `
 		(select min(created_at) from delivery_intents where state = 'pending'),
 		(select min(received_at) from outbox_role_copy_expiries where settled_at is null))
 `
+
+const readOldestUnsentSQL = `select ` + oldestUnsentTimestamp
+
+const readMarkedOldestUnsentSQL = `select least(` + oldestUnsentTimestamp + `,
+	(select min(received_at) from outbox_marked_role_copy_expiries where settled_at is null))`
 
 type oldestUnsent struct {
 	clock  clock.Clock
@@ -47,7 +54,10 @@ func newOldestUnsent(c clock.Clock) *oldestUnsent {
 
 func (u *oldestUnsent) readAt(ctx context.Context, pool *store.Pool, at time.Time) {
 	var oldest *time.Time
-	err := pool.QueryRow(ctx, readOldestUnsentSQL).Scan(&oldest)
+	err := pool.QueryRow(ctx, readMarkedOldestUnsentSQL).Scan(&oldest)
+	if store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+		err = pool.QueryRow(ctx, readOldestUnsentSQL).Scan(&oldest)
+	}
 	u.mu.Lock()
 	u.failed = err != nil
 	if err == nil {

@@ -226,6 +226,7 @@ go_library(
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",

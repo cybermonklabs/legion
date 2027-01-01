@@ -324,7 +324,7 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 	if f.keptFor != "" {
 		return f.keep(ctx, deps, sender, item, handed)
 	}
-	return f.forward(deps, sender, item)
+	return f.forwardWithin(ctx, deps, sender, item)
 }
 
 // forward is the one request a role destination makes of its holder's agent subject, which the
@@ -368,6 +368,10 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 // subject stays there, and the next holder is forwarded the event under the same key the stream
 // and its host drop a repeat of, so it takes it once.
 func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envelope) <-chan error {
+	return f.forwardWithin(context.Background(), deps, sender, item)
+}
+
+func (f *roleForward) forwardWithin(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope) <-chan error {
 	if now := deps.now(); roles.ResolutionTooOld(f.resolvedAt, now) {
 		age := now.Sub(f.resolvedAt)
 		stale := make(chan error, 1)
@@ -376,16 +380,23 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	subject := contracts.LegacyAgentSubject(f.holder)
-	refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
-		MsgID:   bus.ForwardMsgID(item.DedupeKey, subject),
-		Timeout: roleForwardAckTimeout,
-	}))
-	if refusal != nil {
-		return failedAnswer(refusal)
+	msgID := bus.ForwardMsgID(item.DedupeKey, subject)
+	var answerFromStore <-chan error
+	if deps.ControllerDeliveryGate && routineRoleDelivery(item) {
+		answerFromStore = publishAutomaticCopy(ctx, deps, f.holder, subject, item, msgID)
+	} else {
+		refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
+			MsgID:   msgID,
+			Timeout: roleForwardAckTimeout,
+		}))
+		if refusal != nil {
+			return failedAnswer(refusal)
+		}
+		answerFromStore = stored
 	}
 	answer := make(chan error, 1)
 	go func() {
-		err := <-stored
+		err := <-answerFromStore
 		now := deps.now()
 		if err == nil {
 			deps.observeSend(sendRoleForward, eventCreatedAt(item), now)
@@ -615,7 +626,7 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
-	if err := <-handover.forward(deps, sender, item); err != nil {
+	if err := <-handover.forwardWithin(reads, deps, sender, item); err != nil {
 		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
 	}
 	handed.handed(role, handover.holder, seq)

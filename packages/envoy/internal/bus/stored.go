@@ -640,6 +640,10 @@ func watchUnowned(conn *nats.Conn) connWatch {
 }
 
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
+	return c.requestConfirmedOnReply(ctx, watch, msg, gated, again, "")
+}
+
+func (c *Client) requestConfirmedOnReply(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration, inbox string) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
@@ -649,7 +653,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			return nil, err
 		}
 	}
-	inbox := conn.NewInbox()
+	if inbox == "" {
+		inbox = conn.NewInbox()
+	}
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {
 		return nil, c.refusedAtSend(msg.Subject, err)

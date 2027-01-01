@@ -347,6 +347,11 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 	for _, scanned := range claims {
 		role := scanned.Role
 		if roles := r.roles(); roles.RefusesRead(role) != nil {
+			if _, controller := bus.ControllerNoticeLane(role); controller && r.controllerDelivery != nil {
+				sweep.Skipped++
+				r.logger().Warn("role reaper could not identify the holder of a controller claim", "role", role)
+				continue
+			}
 			_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
 				return struct{}{}, roles.DeleteWithin(ctx, role, jetstream.LastRevision(scanned.Claim.Revision))
 			})

@@ -665,6 +665,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					send.state, send.answer = skipped, failedAnswer(nil)
 					break
 				}
+				if deps.ControllerDeliveryGate {
+					old := routed
+					old.Topic = subjectnames.OldForm(routed.Topic)
+					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, routed.Topic, routed, bus.StoredMsgID(old)), plainSendKind(routed.Topic)
+					break
+				}
 			}
 			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
 		case forward.err != nil:
