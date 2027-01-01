@@ -1,0 +1,38 @@
+-- 20270101144900_merge_bot_operator_stops.up.sql: the stops that an operator sets on the merge bot's
+-- landings in a repository (mergebot.OperatorStop), with PUT /api/internal/merge-bot/stops/{owner}/{repo}
+-- (`dispatch merge-bot-stop`).
+--
+-- While a row with no cleared_at stands for a repository, the bot sends no merge call and posts no
+-- merge-bot success there. It reads the row before each of them, so a stop that is set while a landing
+-- is under way stops that landing before its next merge call. A cleared row stays, as the record of who
+-- stopped and resumed the landings, when and why.
+--   repo        the repository, owner/name in lower case, as the merge window names it.
+--   stopped_by  who set the stop: the caller of the PUT.
+--   reason      why, in the caller's words.
+--   stopped_at  the database's clock when the stop was set.
+--   cleared_by  who cleared the stop, and cleared_at when: both are null while the stop stands.
+-- At most one stop stands for a repository (merge_bot_operator_stops_standing).
+--
+-- The table is new and no other table refers to it. The release before this one neither reads nor
+-- writes it, so it serves beside this one while the release rolls (internal/dispatch/store/README.md),
+-- and lands where a stop stands until it stops serving. The read role (dispatch_reader) reads the
+-- columns, which hold no credential.
+create table public.merge_bot_operator_stops (
+  id uuid primary key default gen_random_uuid(),
+  repo text not null check (repo <> '' and repo = lower(repo)),
+  stopped_by text not null,
+  reason text not null,
+  stopped_at timestamptz not null,
+  cleared_by text,
+  cleared_at timestamptz,
+  check ((cleared_by is null) = (cleared_at is null))
+);
+create unique index merge_bot_operator_stops_standing on public.merge_bot_operator_stops (repo) where cleared_at is null;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (id, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at) on public.merge_bot_operator_stops to dispatch_reader;
+  end if;
+end
+$$;
