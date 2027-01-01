@@ -102,7 +102,7 @@ type tokenListQuery struct {
 }
 
 var tokenOrder = keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
-	{Type: keyset.Time, Descending: true}, {Type: keyset.UUID, Descending: true},
+	{SQL: "created_at", Type: keyset.Time, Descending: true}, {SQL: "id::uuid", Type: keyset.UUID, Descending: true},
 }}
 
 func tokenPlace(token model.AgentToken) keyset.Place {
@@ -119,13 +119,12 @@ func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tokens, err := s.agentTokensOf(r, actor.ID)
+	tokens, total, err := s.agentTokenPage(r, actor.ID, page)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	total := len(tokens)
-	tokens, next := keyset.Sort(page, tokens, tokenPlace)
+	tokens, next := keyset.Cut(page, tokens, tokenPlace)
 	core.WriteJSON(w, http.StatusOK, routing.NewList(tokens, total, next))
 }
 

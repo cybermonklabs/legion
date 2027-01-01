@@ -1,8 +1,6 @@
 package keyset
 
 import (
-	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,39 +27,6 @@ func TimeValue(at time.Time) Value { return Value{held: true, number: at.UnixMic
 
 // UUIDValue is a value of a UUID column.
 func UUIDValue(id uuid.UUID) Value { return Value{held: true, text: id.String()} }
-
-// ReadPlace reads the place that the database answered for the expression Order.Place.
-func (o Order) ReadPlace(values []*string) (Place, error) {
-	if len(values) != len(o.Columns) {
-		return nil, fmt.Errorf("keyset: a place of %d values in the order %s, which has %d columns", len(values), o.Name, len(o.Columns))
-	}
-	place := make(Place, len(values))
-	for index, value := range values {
-		if value == nil {
-			if o.Columns[index].Empty == EmptyNever {
-				return nil, fmt.Errorf("keyset: a row without a value in column %d of the order %s, which says that each row has one", index+1, o.Name)
-			}
-			continue
-		}
-		switch o.Columns[index].Type {
-		case Integer, Time:
-			number, err := strconv.ParseInt(*value, 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("keyset: column %d of the order %s: %w", index+1, o.Name, err)
-			}
-			place[index] = IntegerValue(number)
-		case UUID:
-			id, err := uuid.Parse(*value)
-			if err != nil {
-				return nil, fmt.Errorf("keyset: column %d of the order %s: %w", index+1, o.Name, err)
-			}
-			place[index] = UUIDValue(id)
-		default:
-			place[index] = TextValue(*value)
-		}
-	}
-	return place, nil
-}
 
 // Arguments are the place's values as the parameters of Order.After.
 func (o Order) Arguments(place Place) []any {

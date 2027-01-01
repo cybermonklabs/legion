@@ -252,6 +252,12 @@ func TestTheTokenListIsReadByThePlaceOfItsLastToken(t *testing.T) {
 	for _, scope := range []string{model.ScopePerson, model.ScopeRead, model.ScopePerson, model.ScopeRead, model.ScopePerson} {
 		want = append([]string{w.mint(t, callerOutsider, "a listed token", []string{scope}).ID}, want...)
 	}
+	for _, table := range []string{"agent_tokens", "agent_read_tokens"} {
+		if _, err := w.database.Pool.Exec(t.Context(), `update `+table+` set created_at = (select created_at from agent_tokens where id = $1) where id = any($2::uuid[])`, want[0], want[:3]); err != nil {
+			t.Fatalf("make three tokens of one moment: %v", err)
+		}
+	}
+	slices.SortFunc(want[:3], func(a, b string) int { return strings.Compare(b, a) })
 	if count := read(finalTokensAddress + "?limit=0"); len(count.Items) != 0 || count.Total != len(want) || count.Next != nil {
 		t.Errorf("limit=0 answers %+v, want the total %d alone", count, len(want))
 	}
@@ -260,6 +266,9 @@ func TestTheTokenListIsReadByThePlaceOfItsLastToken(t *testing.T) {
 	}
 
 	first := read(finalTokensAddress + "?limit=2")
+	if first.Total != len(want) {
+		t.Errorf("a page of two answers the total %d, want %d", first.Total, len(want))
+	}
 	w.mint(t, callerOutsider, "made between two pages", []string{model.ScopePerson})
 	var got []string
 	pages := 0
@@ -272,7 +281,7 @@ func TestTheTokenListIsReadByThePlaceOfItsLastToken(t *testing.T) {
 		}
 	}
 	if !slices.Equal(got, want) || pages != 3 {
-		t.Errorf("the pages of two hold %v in %d pages, want %v in 3: newest first, each once, whatever is made between", got, pages, want)
+		t.Errorf("the pages of two hold %v in %d pages, want %v in 3: newest first, those of one moment by their ids, each once, whatever is made between", got, pages, want)
 	}
 
 	for _, refused := range []struct {

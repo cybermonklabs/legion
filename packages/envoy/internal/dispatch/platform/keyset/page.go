@@ -7,8 +7,8 @@ import (
 	"errors"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -71,16 +71,6 @@ func Cut[T any](page Page, rows []T, place func(T) Place) ([]T, *string) {
 	rows = rows[:page.Limit]
 	next := page.next(place(rows[page.Limit-1]))
 	return rows, &next
-}
-
-// Sort answers as Cut does for a list whose rows Go sorts. The rows are all rows of the list, in any order.
-// It sorts them in place.
-func Sort[T any](page Page, rows []T, place func(T) Place) ([]T, *string) {
-	slices.SortFunc(rows, func(a, b T) int { return page.order.Compare(place(a), place(b)) })
-	if page.After != nil {
-		rows = rows[sort.Search(len(rows), func(at int) bool { return page.order.Compare(place(rows[at]), page.After) > 0 }):]
-	}
-	return Cut(page, rows[:min(len(rows), page.Fetch())], place)
 }
 
 func (p Page) next(last Place) string {
@@ -150,13 +140,17 @@ func (p Page) readToken(text string) (Place, error) {
 		}
 		size := 0
 		switch column.Type {
-		case Integer, Time:
+		case Integer:
 			var number int64
 			number, size = binary.Varint(raw)
-			if column.Type == Time && number < earliestTime {
+			place[index] = IntegerValue(number)
+		case Time:
+			var number int64
+			number, size = binary.Varint(raw)
+			if number < earliestTime {
 				return nil, ErrToken
 			}
-			place[index] = IntegerValue(number)
+			place[index] = TimeValue(time.UnixMicro(number))
 		case UUID:
 			if size = len(uuid.UUID{}); len(raw) < size {
 				return nil, ErrToken

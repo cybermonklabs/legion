@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -158,9 +159,20 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, tokens)
 }
 
+// agentTokensReached selects every personal agent token of the owner $1 that the request reaches: $2 to $4
+// are its agentTokenReach.
+var agentTokensReached = `
+	select ` + agentTokenColumns + `
+	from agent_tokens
+	where owner = $1 and ` + agentTokenInReach("$2", "$3", "$4") + `
+	union all
+	select ` + agentReadTokenColumns + `
+	from agent_read_tokens
+	where owner = $1`
+
 // agentTokensOf is every personal agent token of owner's that the request reaches, newest first, the
 // revoked ones among them with their revoked_at: what GET /api/v1/me/agent-tokens answers whole and
-// listAgentTokensV2 and listTokens page.
+// listAgentTokensV2 pages.
 func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToken, error) {
 	reach, err := s.agentTokenReachOf(r)
 	if err != nil {
@@ -168,16 +180,7 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 	}
 	ctx, tokens := r.Context(), []model.AgentToken{}
 	err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, `
-			select `+agentTokenColumns+`
-			from agent_tokens
-			where owner = $1 and `+agentTokenInReach("$2", "$3", "$4")+`
-			union all
-			select `+agentReadTokenColumns+`
-			from agent_read_tokens
-			where owner = $1
-			order by created_at desc
-		`, owner, reach.every, reach.own, reach.sees)
+		rows, err := q.Query(ctx, agentTokensReached+` order by created_at desc`, owner, reach.every, reach.own, reach.sees)
 		if err != nil {
 			return err
 		}
@@ -190,6 +193,42 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 		return nil, fmt.Errorf("list agent tokens: %w", err)
 	}
 	return tokens, nil
+}
+
+// agentTokenPage answers the rows that keyset.Cut cuts the page from, in tokenOrder, and how many tokens of
+// owner's the request reaches. Each row brings that total, so a page and its total are of one moment. Only a
+// page without a row needs the total's own statement.
+func (s *Server) agentTokenPage(r *http.Request, owner string, page keyset.Page) ([]model.AgentToken, int, error) {
+	reach, err := s.agentTokenReachOf(r)
+	if err != nil {
+		return nil, 0, err
+	}
+	of := []any{owner, reach.every, reach.own, reach.sees}
+	behind, arguments := "", append(slices.Clone(of), page.Fetch())
+	if page.After != nil {
+		behind = " where " + tokenOrder.After(len(arguments)+1)
+		arguments = append(arguments, tokenOrder.Arguments(page.After)...)
+	}
+	ctx, tokens, total := r.Context(), []model.AgentToken{}, 0
+	err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `with reached as (`+agentTokensReached+`)
+			select *, (select count(*) from reached) from reached`+behind+`
+			order by `+tokenOrder.Terms()+` limit $5`, arguments...)
+		if err != nil {
+			return err
+		}
+		tokens, err = pgx.AppendRows(tokens, rows, func(row pgx.CollectableRow) (model.AgentToken, error) {
+			return scanAgentToken(row, &total)
+		})
+		if err != nil || len(tokens) > 0 {
+			return err
+		}
+		return q.QueryRow(ctx, `select count(*) from (`+agentTokensReached+`) reached`, of...).Scan(&total)
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("list a page of agent tokens: %w", err)
+	}
+	return tokens, total, nil
 }
 
 // createAgentTokenInput is the body that createAgentToken and createAgentTokenV2 read.
@@ -630,9 +669,10 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanAgentToken(row rowScanner) (model.AgentToken, error) {
+func scanAgentToken(row rowScanner, behind ...any) (model.AgentToken, error) {
 	var token model.AgentToken
-	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.RevokedBy, &token.ExpiresAt); err != nil {
+	columns := []any{&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.RevokedBy, &token.ExpiresAt}
+	if err := row.Scan(append(columns, behind...)...); err != nil {
 		return model.AgentToken{}, fmt.Errorf("scan agent token: %w", err)
 	}
 	return token, nil
