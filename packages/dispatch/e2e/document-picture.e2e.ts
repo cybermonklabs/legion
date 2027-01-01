@@ -534,7 +534,24 @@ const waysOut = [
     name: "the new issue page's document box by Escape",
     text: rowText,
     open: openRowBox,
-    leave: (page: Page) => page.keyboard.press("Escape"),
+    leave: async (page: Page) => {
+      const watch = await page.locator("[data-editor-box]").evaluateHandle((box) => {
+        const stage = box.parentElement?.parentElement;
+        const left = new Promise<number | undefined>((resolve) => {
+          new MutationObserver((_, observer) => {
+            if (box.isConnected) return;
+            observer.disconnect();
+            resolve(stage?.childElementCount);
+          }).observe(document.body, { childList: true, subtree: true });
+        });
+        return { left };
+      });
+      await page.keyboard.press("Escape");
+      expect(
+        await watch.evaluate(({ left }) => left),
+        "the box left the page with its parts still alive, which would take a refusal unseen"
+      ).toBe(0);
+    },
   },
 ];
 
