@@ -61,6 +61,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newWorkspaceInitCommand(stdout, own, ws),
 		newReviewReadCommand(stdout, ws),
 		newCIHistoryCommand(stdout, own),
+		newEventsCommand(stdout, own),
 		newWorkingCopyCommand(stdout, ws),
 		newCodexWorkspaceJjCommand(stdout, ws),
 		passThrough("git-credential", "git's credential helper in every shared clone: answers git with the token of the owner the repository's path names, or of a fork's parent's or source's owner where the path's owner has no gh directory (git runs it, never a person)", runGitCredential, stdout, own),
