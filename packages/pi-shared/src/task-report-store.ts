@@ -59,6 +59,15 @@ interface SavedReport {
   readonly settled: 0 | 1;
 }
 
+type PendingChange = () => void;
+const pendingListenersKey = Symbol.for("legion.pi-shared.task-report-pending-listeners");
+const shared = globalThis as typeof globalThis & {
+  [pendingListenersKey]?: Map<string, Set<PendingChange>>;
+};
+// pi-envoy and pi-legion bundle separate copies of this module.
+shared[pendingListenersKey] ??= new Map();
+const pendingListeners = shared[pendingListenersKey];
+
 const ANSWER_WITHIN_MS = 45_000;
 const REPORT_WAIT_NOTICE_AFTER_MS = 600_000;
 const REPORT_WAIT_NOTICE_RETRY_MS = 300_000;
@@ -212,6 +221,41 @@ export class TaskReportStore {
     this.#file = join(sessionDirectory(env, session), "legion-task-reports.sqlite");
   }
 
+  hasReplayablePending(): boolean {
+    if (statSync(this.#file, { throwIfNoEntry: false }) === undefined) return false;
+    return withStore(this.#file, (store) => {
+      const pending = store.query<{ submission: string }, []>(
+        "SELECT submission FROM pending_reports"
+      );
+      for (const { submission } of pending.iterate()) {
+        try {
+          parseSavedReport(submission);
+          return true;
+        } catch {}
+      }
+      return false;
+    });
+  }
+
+  onPendingChange(listener: PendingChange): () => void {
+    const listeners = pendingListeners.get(this.#file) ?? new Set<PendingChange>();
+    listeners.add(listener);
+    pendingListeners.set(this.#file, listeners);
+    return () => {
+      if (listeners.delete(listener) && listeners.size === 0) pendingListeners.delete(this.#file);
+    };
+  }
+
+  #notifyPendingChange(): void {
+    for (const listener of pendingListeners.get(this.#file) ?? []) {
+      try {
+        listener();
+      } catch (error) {
+        console.warn(`Could not update pending task-report work: ${messageFor(error)}`);
+      }
+    }
+  }
+
   find(
     identity: TaskReportIdentity,
     callerInput: string,
@@ -233,7 +277,7 @@ export class TaskReportStore {
     mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
     closeSync(openSync(this.#file, "a", 0o600));
     const key = JSON.stringify(identity);
-    return withStore(this.#file, (store) => {
+    const saved = withStore(this.#file, (store) => {
       const keep = store.transaction(() => {
         const existing = savedReportFor(store, key, callerInput, submission.pull_request);
         if (existing !== undefined) return existing;
@@ -257,6 +301,8 @@ export class TaskReportStore {
       });
       return keep.immediate();
     });
+    this.#notifyPendingChange();
+    return saved;
   }
 
   async send(report: SavedReport, caller: "agent" | "replay", options: SendOptions): Promise<Sent> {
@@ -350,6 +396,7 @@ export class TaskReportStore {
               saved,
             ])
           );
+          this.#notifyPendingChange();
           if (!agentWaits) await tellAgent?.(REPORT_CONFLICT.error);
           return REPORT_CONFLICT;
         }
@@ -528,6 +575,7 @@ export class TaskReportStore {
       });
       settle.immediate();
     });
+    this.#notifyPendingChange();
   }
 
   async replay(options: SendOptions & { readonly warn: (message: string) => void }): Promise<void> {

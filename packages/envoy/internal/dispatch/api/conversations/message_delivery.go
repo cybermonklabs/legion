@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -60,7 +61,7 @@ func (s *Server) createDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
-	if !conversationkit.ValidDelivery(delivery) {
+	if !listenerwire.IsDeliveryMode(delivery) {
 		core.WriteError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
 		return
 	}
@@ -528,6 +529,7 @@ type PendingMessageDelivery struct {
 	project       string
 	message       model.Message
 	anyPrivate    bool
+	protected     access.ProtectedProjects
 }
 
 func (s *Server) recordPendingMessageDelivery(
@@ -852,7 +854,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := DeletedMessageReplyRefusal(r.Context(), tx, message, input); err != nil {
+	if err := DeletedMessageReplyRefusal(r.Context(), tx, message, input, actor, roleReply); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -1065,7 +1067,11 @@ func ReplyInputRefusal(input MessageReplyInput, body bool) error {
 	return nil
 }
 
-func DeletedMessageReplyRefusal(ctx context.Context, q core.Queryer, message model.Message, input MessageReplyInput) error {
+// DeletedMessageReplyRefusal refuses each reply to a deleted message but one that repeats what its attempt holds, by a session that may
+// answer the attempt. Another session gets the same refusal whatever the attempt holds.
+func DeletedMessageReplyRefusal(
+	ctx context.Context, q core.Queryer, message model.Message, input MessageReplyInput, actor model.Actor, roleReply RoleHolderReply,
+) error {
 	if message.DeletedAt == nil {
 		return nil
 	}
@@ -1074,8 +1080,9 @@ func DeletedMessageReplyRefusal(ctx context.Context, q core.Queryer, message mod
 		select exists (
 			select from message_deliveries
 			where message_id = $1 and attempt = $2::bigint and (reply_id is not null or state = 'failed' and error = $3)
+			  and ($5 or session_id = $4)
 		)
-	`, message.ID, input.Attempt, input.Error).Scan(&stored); err != nil {
+	`, message.ID, input.Attempt, input.Error, actor.ID, roleReply.Allows(conversationkit.MessageTarget(message.Target))).Scan(&stored); err != nil {
 		return err
 	}
 	return conversationkit.WithdrawnMessageRefusal(!stored)

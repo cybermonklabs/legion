@@ -8,7 +8,6 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -42,6 +41,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_role_leases":        "ROLELEASES",
 	"KV_envoy_role_succession":    "ROLESUCCESSION",
 	"KV_envoy_role_groups":        "STORE",
+	"KV_envoy_role_groups_copy":   "STORE",
 	"KV_envoy_role_outcomes":      "STORE",
 	"KV_envoy_presence":           "PRESENCE",
 	"KV_envoy_webhook_redelivery": "REDELIVERY",
@@ -96,8 +96,9 @@ var fixtureContextRows = topology.ContextSourceRows{
 }
 
 var fixtureReaders = []Reader{
-	{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"},
-	{Stream: "KV_envoy_presence", Durable: "fanout-presence-1"},
+	{Stream: "KV_envoy_fanout", Durable: "fanout-rows-0"},
+	{Stream: "ENVOY_NOTIFICATIONS", Durable: "fanout-log-0"},
+	{Stream: "ENVOY_NOTIFICATIONS", Durable: "fanout-oldlog-0"},
 }
 
 func declared(t *testing.T, step Step, in Inputs) Layout {
@@ -653,84 +654,119 @@ func TestTopologyInputsRefusesAnEmptyLocal(t *testing.T) {
 	require.ErrorContains(t, err, rows.Services[0].Subject)
 }
 
-// Fan-out's readers are exactly the consumers the topology rows declare on the presence bucket,
-// each named by its stream and durable; a consumer of any other store is none, and with no consumer
-// rows there is no reader and fan-out's account imports no consumer call. Production's table
-// declares none.
-func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
+func TestFanoutReaders(t *testing.T) {
 	t.Parallel()
-	consumer := func(durable string) topology.Consumer {
-		return topology.Consumer{Config: nats.ConsumerConfig{Durable: durable}}
-	}
-	stores := []topology.Store{
-		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_presence"}, Consumers: []topology.Consumer{consumer("fanout-presence-0"), consumer("fanout-presence-1")}},
-		{Stream: &nats.StreamConfig{Name: "ENVOY_CI_EVENTS"}, Consumers: []topology.Consumer{consumer("clickhouse-ci")}},
-		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_interests"}, Consumers: []topology.Consumer{consumer("unrelated")}},
-	}
-	in, err := topologyInputs(stores, topology.ContextSourceRows{}, nil)
+	in, err := topologyInputs([]topology.FixedReader{fanoutReader(fixtureReaders[0]), fanoutReader(fixtureReaders[1]), fanoutReader(fixtureReaders[2])},
+		topology.ContextSourceRows{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, fixtureReaders, in.FanoutReaders)
 
-	none, err := topologyInputs(stores[1:], topology.ContextSourceRows{}, nil)
-	require.NoError(t, err)
-	require.Empty(t, none.FanoutReaders)
-
+	var want []Reader
+	for slice := range 8 {
+		want = append(want, Reader{Stream: "KV_envoy_fanout", Durable: fmt.Sprintf("fanout-rows-%d", slice)})
+	}
+	for slice := range 8 {
+		want = append(want, Reader{Stream: "ENVOY_NOTIFICATIONS", Durable: fmt.Sprintf("fanout-log-%d", slice)},
+			Reader{Stream: "ENVOY_NOTIFICATIONS", Durable: fmt.Sprintf("fanout-oldlog-%d", slice)})
+	}
 	production, err := TopologyInputs(nil)
 	require.NoError(t, err)
-	require.Empty(t, production.FanoutReaders)
+	require.Equal(t, want, production.FanoutReaders)
 	require.Empty(t, production.ContextSourceServices)
 	require.Empty(t, production.ContextSourceStreams)
 
 	for _, step := range declaredSteps {
-		consumerCalls := func(l Layout) []string {
-			var calls []string
-			for _, i := range mustAccount(t, l, "FANOUT").ServiceImports {
+		for _, inputs := range []Inputs{production, in, {}} {
+			var calls, imported []string
+			for _, r := range inputs.FanoutReaders {
+				calls = append(calls, "$JS.API.CONSUMER.RESET."+r.Stream+"."+r.Durable, "$JS.API.CONSUMER.MSG.NEXT."+r.Stream+"."+r.Durable)
+			}
+			for _, i := range mustAccount(t, declared(t, step, inputs), "FANOUT").ServiceImports {
 				if strings.HasPrefix(i.Subject, "$JS.API.CONSUMER.") {
-					calls = append(calls, i.Subject)
+					imported = append(imported, i.Subject)
 				}
 			}
-			return calls
+			require.ElementsMatch(t, calls, imported, "%s with %d readers", step, len(inputs.FanoutReaders))
 		}
-		require.ElementsMatch(t, []string{
-			"$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-0",
-			"$JS.API.CONSUMER.INFO.KV_envoy_presence.fanout-presence-0",
-			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.fanout-presence-0",
-			"$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-1",
-			"$JS.API.CONSUMER.INFO.KV_envoy_presence.fanout-presence-1",
-			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.fanout-presence-1",
-		}, consumerCalls(declared(t, step, in)), step)
-		require.Empty(t, consumerCalls(declared(t, step, none)), step)
+	}
+}
+
+func fanoutReader(r Reader) topology.FixedReader {
+	reader := topology.FanoutLogReaders()[0]
+	reader.Stream, reader.Consumer.Config.Durable = r.Stream, r.Durable
+	return reader
+}
+
+func TestEachCallOfFanoutsGrantCrosses(t *testing.T) {
+	t.Parallel()
+	in, err := TopologyInputs(nil)
+	require.NoError(t, err)
+	want := []string{"$JS.API.INFO", "notifications.envoy.mailbox.fence.>", "notifications.envoy.fanout.>", "notifications.envoy.authority.>", "notifications.envoy.retire.>"}
+	for _, call := range natsgrant.Fanout().Publish {
+		if call != natsgrant.LoginSubject {
+			want = append(want, call)
+		}
+	}
+	for _, step := range declaredSteps {
+		l := declared(t, step, in)
+		var imported []string
+		for _, i := range mustAccount(t, l, "FANOUT").ServiceImports {
+			require.Empty(t, i.Alias, i.Subject)
+			imported = append(imported, i.Subject)
+			for _, stream := range []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_session_records", "KV_envoy_private_projects"} {
+				if slices.Contains(strings.Split(i.Subject, "."), stream) {
+					require.Equal(t, containmentHolderAt(step, stream), i.From, i.Subject)
+				}
+			}
+		}
+		require.ElementsMatch(t, want, imported, step)
+	}
+}
+
+func TestTheImporterOfFanoutsWritesHasANameWithinItsBound(t *testing.T) {
+	t.Parallel()
+	for _, step := range declaredSteps {
+		writers := map[string]bool{}
+		for _, account := range declared(t, step, Inputs{}).Accounts {
+			for _, i := range account.ServiceImports {
+				if natsgrant.SubjectsOverlap(i.Subject, "$KV.envoy_fanout.>") {
+					writers[account.Name] = true
+					require.LessOrEqual(t, len(account.Name), topology.ImportingAccountNameMaxBytes, "%s: %s imports %s", step, account.Name, i.Subject)
+				}
+			}
+		}
+		require.True(t, writers["FANOUT"], "%s: no write of fan-out's crosses", step)
 	}
 }
 
 func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 	t.Parallel()
-	stream := func(subject string) ([]topology.Store, topology.ContextSourceRows) {
+	stream := func(subject string) ([]topology.FixedReader, topology.ContextSourceRows) {
 		return nil, topology.ContextSourceRows{Services: fixtureContextRows.Services, Streams: []topology.StreamCrossingRow{{Subject: subject}}}
 	}
-	reader := func(bucket string) func(string) ([]topology.Store, topology.ContextSourceRows) {
-		return func(durable string) ([]topology.Store, topology.ContextSourceRows) {
-			consumers := []topology.Consumer{{Config: nats.ConsumerConfig{Durable: durable}}}
-			return []topology.Store{{Bucket: &nats.KeyValueConfig{Bucket: bucket}, Consumers: consumers}}, fixtureContextRows
+	reader := func(stream string) func(string) ([]topology.FixedReader, topology.ContextSourceRows) {
+		return func(durable string) ([]topology.FixedReader, topology.ContextSourceRows) {
+			return []topology.FixedReader{fanoutReader(Reader{Stream: stream, Durable: durable})}, fixtureContextRows
 		}
 	}
 	for _, row := range []struct {
 		name         string
-		table        func(value string) ([]topology.Store, topology.ContextSourceRows)
+		table        func(value string) ([]topology.FixedReader, topology.ContextSourceRows)
 		sound, fault string
 	}{
 		{"stream-no-subject", stream, "envoyctx.deliver.>", ""},
-		{"presence-durable-dotted", reader("envoy_presence"), "fanout-presence-0", "a.b"},
-		{"durable-wildcard", reader("envoy_presence"), "fanout-presence-0", "fanout-*"},
-		{"durable-empty", reader("envoy_presence"), "fanout-presence-0", ""},
+		{"rows-durable-dotted", reader("KV_envoy_fanout"), "fanout-rows-0", "a.b"},
+		{"log-durable-dotted", reader("ENVOY_NOTIFICATIONS"), "fanout-log-0", "fanout.log"},
+		{"durable-wildcard", reader("KV_envoy_fanout"), "fanout-rows-0", "fanout-*"},
+		{"durable-empty", reader("KV_envoy_fanout"), "fanout-rows-0", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			stores, rows := row.table(row.sound)
-			_, err := topologyInputs(stores, rows, nil)
+			readers, rows := row.table(row.sound)
+			_, err := topologyInputs(readers, rows, nil)
 			require.NoError(t, err, "the sound twin must convert for the row's refusal to mean anything")
-			stores, rows = row.table(row.fault)
-			in, err := topologyInputs(stores, rows, nil)
+			readers, rows = row.table(row.fault)
+			in, err := topologyInputs(readers, rows, nil)
 			require.Error(t, err)
 			require.Equal(t, Inputs{}, in)
 		})
@@ -778,9 +814,6 @@ func TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias(t *testing.T) {
 	}
 }
 
-// Declared refuses, at each step, a context-source stream row with no subject, a fan-out reader of
-// a stream other than the presence bucket's, and a reader whose durable is no one subject token,
-// when a caller hands them to it directly rather than through topologyInputs.
 func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -791,8 +824,11 @@ func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
 		{"reader-other-stream", func(in *Inputs) {
 			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_interests", Durable: "fanout-interests-0"})
 		}},
+		{"reader-presence", func(in *Inputs) {
+			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"})
+		}},
 		{"reader-durable-dotted", func(in *Inputs) {
-			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_presence", Durable: "a.b"})
+			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_fanout", Durable: "a.b"})
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1295,8 +1331,9 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 // write from the account that holds the store it names, the notices and wakes from the notification
 // stream's, and role mail by the three tokens of a copy, so neither the barrier nor another subject
 // crosses. Two entries of the grant reach no store: the push to a session, and the connection's
-// request about its own login, which the server answers in every account. No other account but the
-// readers and, at the first hold, CLIENTS imports a request of the role service's own stores.
+// request about its own login, which the server answers in every account. Of the other accounts only the
+// readers and CLIENTS import a request of the role service's own stores, CLIENTS at the containment cut
+// exactly the listeners' reads: both copies of the groups' records, and the info of each other store.
 func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(RoleLeasesAccount), natsgrant.RoleStorageInbox)
@@ -1312,6 +1349,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"$KV.envoy_role_leases.>":                        "KV_envoy_role_leases",
 		"$KV.envoy_role_succession.>":                    "KV_envoy_role_succession",
 		"$KV.envoy_role_groups.group.*":                  "KV_envoy_role_groups",
+		"$KV.envoy_role_groups_copy.group.*":             "KV_envoy_role_groups_copy",
 		"$KV.envoy_role_outcomes.>":                      "KV_envoy_role_outcomes",
 		"notifications.envoy.mailbox.role.*.*.*":         "ENVOY_ROLE_MAILBOXES",
 		"notifications.envoy.kept.expired.>":             "ENVOY_NOTIFICATIONS",
@@ -1321,15 +1359,22 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"notifications.legion.*.wake":                    "ENVOY_NOTIFICATIONS",
 		"private.*.notifications.legion.wake":            "ENVOY_NOTIFICATIONS",
 	}
-	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups"} {
+	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy"} {
 		want["$JS.API.STREAM.PURGE."+stream] = stream
 	}
 	for _, stream := range []string{
-		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_outcomes",
+		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy", "KV_envoy_role_outcomes",
 		"KV_envoy_presence", "KV_envoy_private_projects",
 	} {
 		want["$JS.API.STREAM.INFO."+stream] = stream
 		want["$JS.API.STREAM.MSG.GET."+stream] = stream
+	}
+	listenerReads := []string{
+		"$JS.API.STREAM.INFO.KV_envoy_role_groups", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
+		"$JS.API.STREAM.INFO.KV_envoy_role_groups_copy", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy",
+		"$JS.API.STREAM.INFO.KV_envoy_role_leases", "$JS.API.STREAM.INFO.KV_envoy_role_succession", "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0", "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2", "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
 	}
 	for _, step := range declaredSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -1350,18 +1395,126 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 				if a.Name == "ROLE" || strings.HasPrefix(a.Name, readerAccountPrefix) || (a.Name == "CLIENTS" && step == StepFirstHold) {
 					continue
 				}
+				var reads []string
 				for _, i := range a.ServiceImports {
+					if a.Name == "CLIENTS" && slices.Contains(listenerReads, i.Subject) {
+						reads = append(reads, i.Subject)
+						continue
+					}
 					for _, own := range []string{
 						"$JS.API.*.*.ENVOY_ROLE_MAILBOXES", "$JS.API.*.*.ENVOY_ROLE_MAILBOXES.>", "$JS.API.STREAM.MSG.*.ENVOY_ROLE_MAILBOXES",
 						"$JS.API.*.*.KV_envoy_role_outcomes", "$JS.API.*.*.KV_envoy_role_outcomes.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_outcomes",
 						"$JS.API.*.*.KV_envoy_role_groups", "$JS.API.*.*.KV_envoy_role_groups.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups",
+						"$JS.API.*.*.KV_envoy_role_groups_copy", "$JS.API.*.*.KV_envoy_role_groups_copy.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups_copy",
+						"$JS.FC.KV_envoy_role_groups_copy.>", "$KV.envoy_role_groups_copy.>",
 						"$JS.FC.ENVOY_ROLE_MAILBOXES.>", "$JS.FC.KV_envoy_role_outcomes.>", "$JS.FC.KV_envoy_role_groups.>", "$KV.envoy_role_outcomes.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>",
 					} {
 						require.False(t, natsgrant.SubjectsOverlap(i.Subject, own), "%s imports %s, which reaches %s", a.Name, i.Subject, own)
 					}
 				}
+				if a.Name == "CLIENTS" {
+					require.ElementsMatch(t, listenerReads, reads)
+				}
 			}
 		})
+	}
+}
+
+// withoutRoute are the rights of grant, on the role service and on stores, that lead nowhere from account: a
+// request or a key write needs a service import from the account that holds the store it names, for one of the
+// four streams of role mail, which no step holds, from that of the one stream before them. A call to the role
+// service and its answer need that service in the same account, with no import that takes the call away.
+func withoutRoute(l Layout, account string, grant natsgrant.Permissions) []string {
+	importer, _ := l.Account(account)
+	service := natsgrant.RoleService()
+	beside := l.Place(Occupant{Kind: natsgrant.KindRoleService, User: natscred.RoleServiceUser}) == account
+	carriedTo := func(right string) []string {
+		var holders []string
+		for _, i := range importer.ServiceImports {
+			if bus.SubjectContains(i.LocalSubject(), right) {
+				holders = append(holders, i.From)
+			}
+		}
+		return holders
+	}
+	takes := func(entries []string, right string) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool {
+			subject, _, _ := strings.Cut(entry, " ")
+			return bus.SubjectContains(subject, right)
+		})
+	}
+	var lost []string
+	for _, right := range grant.Publish {
+		tokens := strings.Split(right, ".")
+		if tokens[0] == "$KV" {
+			tokens[1] = "KV_" + tokens[1]
+		}
+		routed := beside && len(carriedTo(right)) == 0 && takes(service.Subscribe, right)
+		for _, stream := range tokens {
+			if strings.HasPrefix(stream, "ENVOY_ROLE_MAILBOXES_") {
+				stream = "ENVOY_ROLE_MAILBOXES"
+			}
+			if containmentHolders[stream] != "" {
+				routed = slices.Equal(carriedTo(right), []string{containmentHolderAt(l.Step, stream)})
+			}
+		}
+		if !routed {
+			lost = append(lost, right)
+		}
+	}
+	for _, right := range grant.Subscribe {
+		if !beside || !takes(service.Publish, right) {
+			lost = append(lost, right)
+		}
+	}
+	return lost
+}
+
+// Every kind of listener whose entry gives it natsgrant.RoleListener reaches, at each step, all that this
+// grant lets it ask: both copies of the records that say who serves a role, the info of each other store of
+// the role service, and the service itself. A right without a route gets no answer, and a listener that
+// cannot read who serves a role answers each call for one with "try again". Each such right on a store is also
+// among the reviewed operations of its kind, which the live tests drive.
+func TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep(t *testing.T) {
+	t.Parallel()
+	const machine, groups = "example.machine", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups"
+	for _, step := range declaredSteps {
+		for kind, projects := range map[string][]string{
+			natsgrant.KindListener: nil, natsgrant.KindWebhookListener: nil, natsgrant.KindDispatchListener: nil, natsgrant.KindEdgeListener: {"P1", "P2"},
+		} {
+			t.Run(string(step)+"/"+kind, func(t *testing.T) {
+				t.Parallel()
+				scope, err := natsgrant.RoleListenerScope(machine, projects == nil, projects)
+				require.NoError(t, err)
+				rights, err := natsgrant.RoleListener(machine, scope)
+				require.NoError(t, err)
+				entry, err := natsgrant.ListenerEntry(kind, machine, StoreAccountWords(), projects == nil, projects)
+				require.NoError(t, err)
+				require.Subset(t, entry.Publish, rights.Publish, "the entry of kind %s", kind)
+				require.Subset(t, entry.Subscribe, rights.Subscribe, "the entry of kind %s", kind)
+				require.Contains(t, rights.Publish, groups)
+				if running := "$KV.envoy_presence._listeners"; kind != natsgrant.KindDispatchListener {
+					require.Contains(t, entry.Publish, running, "the entry of kind %s", kind)
+					rights.Publish = append(rights.Publish, running)
+				}
+
+				l := declared(t, step, Inputs{EdgeMachines: []string{machine}})
+				account := l.Place(Occupant{Kind: kind, User: natscred.ServiceUser})
+				require.Empty(t, withoutRoute(l, account, rights), "the rights of kind %s in %s that have no route", kind, account)
+				for _, right := range rights.Publish {
+					named := func(o reviewed.SupportedOperation) bool { return o.Kind == kind && o.Subject == right }
+					require.True(t, calledStream(right) == "" || slices.ContainsFunc(reviewed.SupportedOperations(), named), "the reviewed operations of kind %s lack %s", kind, right)
+				}
+
+				for i := range l.Accounts {
+					l.Accounts[i].ServiceImports = slices.DeleteFunc(l.Accounts[i].ServiceImports, func(imported ServiceImport) bool {
+						return l.Accounts[i].Name == account && bus.SubjectContains(imported.Subject, groups)
+					})
+				}
+				require.Contains(t, withoutRoute(l, account, rights), groups, "a read whose import is gone")
+				require.Contains(t, withoutRoute(l, RoleAccount, rights), rights.Publish[0], "a call from an account without the role service")
+			})
+		}
 	}
 }
 
@@ -1413,12 +1566,13 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 		name     string
 		call     CatchupStorageCall
 		exported Response
+		beside   []string
 	}{
-		{"put", CatchupStorageCall{Call: "$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}},
-		{"stream-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}},
-		{"leader-get", CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}},
-		{"direct-get-of-a-key", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.KV_envoy_session_records.$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}},
-		{"pull", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: stream}, Response{Type: stream}},
+		{"put", CatchupStorageCall{Call: "$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}, nil},
+		{"stream-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}, []string{"FANOUT"}},
+		{"leader-get", CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}, []string{"FANOUT"}},
+		{"direct-get-of-a-key", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.KV_envoy_session_records.$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}, nil},
+		{"pull", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: stream}, Response{Type: stream}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1427,7 +1581,7 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 			require.Equal(t, []CatchupStorageCall{row.call}, in.CatchupStorageCalls)
 			for _, step := range declaredSteps {
 				exporter := mustAccount(t, declared(t, step, in), containmentHolderAt(step, row.call.Target))
-				require.Contains(t, exporter.ServiceExports, ServiceExport{Subject: row.call.Call, To: []string{"CATCHUP_STORE"}, Response: row.exported}, "%s's exports at %s", exporter.Name, step)
+				require.Contains(t, exporter.ServiceExports, ServiceExport{Subject: row.call.Call, To: append(slices.Clone(row.beside), "CATCHUP_STORE"), Response: row.exported}, "%s's exports at %s", exporter.Name, step)
 			}
 		})
 	}
@@ -1532,7 +1686,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 	for _, step := range declaredSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			bare, l := declared(t, step, Inputs{}), declared(t, step, in)
+			bare, l := declared(t, step, Inputs{FanoutReaders: in.FanoutReaders}), declared(t, step, in)
 			for _, stream := range []string{"KV_envoy_session_records"} {
 				require.Equal(t, containmentHolderAt(step, stream), holderOf(l, stream), "%s holds %s", step, stream)
 			}
@@ -1561,7 +1715,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			require.Equal(t, []ServiceImport{info}, mustAccount(t, bare, "CATCHUP_STORE").ServiceImports, "CATCHUP_STORE's imports with no calls")
 
 			shared := map[string][]string{
-				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS": {"MOVETOOL", "ROLE"},
+				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS": {"MOVETOOL", "ROLE", "FANOUT"},
 				"$JS.API.STREAM.INFO.KV_envoy_transfers":  {"MOVETOOL"},
 			}
 			if step == StepContainment {
@@ -1595,6 +1749,9 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 					continue
 				}
 				for _, i := range a.ServiceImports {
+					if a.Name == "FANOUT" && slices.Contains([]string{"$JS.API.STREAM.INFO.KV_envoy_session_records", "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}, i.Subject) {
+						continue
+					}
 					named, _ := jsNames(i.Subject)
 					for _, own := range []string{"KV_envoy_session_records"} {
 						bucket, kv := strings.CutPrefix(own, "KV_")
@@ -1776,7 +1933,7 @@ func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
 		"$JS.API.STREAM.INFO.KV_envoy_presence":    {},
 		"$JS.API.STREAM.MSG.GET.KV_envoy_presence": {},
 		"$JS.API.DIRECT.GET.KV_envoy_presence":     {Type: topology.ResponseStream},
-	}, crossed, "the services PRESENCE exports to CLIENTS; a consumer call among them could change a reader of fan-out's")
+	}, crossed, "the services PRESENCE exports to CLIENTS; a consumer call among them could change another account's reader")
 }
 
 func storeCalls(stream string) []string {

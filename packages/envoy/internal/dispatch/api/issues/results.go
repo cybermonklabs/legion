@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -63,7 +64,8 @@ type checkResolution struct {
 type ResolvedCheck struct {
 	CheckBlockRef `dispatch:"private"`
 	checkResolution
-	Pin int `json:"-" dispatch:"private"`
+	Pin    int    `json:"-" dispatch:"private"`
+	pinned string // the check at pin, as a refusal names it
 }
 
 type checkResultRecorded struct {
@@ -86,6 +88,12 @@ type resultRequest struct {
 	repo           *string
 	words          checkkit.LineWords
 	waitedForIndex bool
+}
+
+// namesVersion is whether the caller named a version of the check. While the index of the check's document is owed,
+// the server names the newest one itself.
+func (r *resultRequest) namesVersion() bool {
+	return r.check.Pin != 0 && r.check.pinned == r.input.Check
 }
 
 func (s *Server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +246,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 }
 
 func (s *Server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
-	if request.check.Pin != 0 {
+	if request.namesVersion() {
 		resolution, err := s.refreshResultPin(ctx, request, true)
 		request.check.checkResolution = resolution
 		return err
@@ -487,7 +495,14 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 			(prior.ApprovedDocumentVersion != 0 || latest == prior.pinnedDocumentVersion) {
 			return prior, nil
 		}
-		resolution, err := s.resolveCheckPin(ctx, pool, request.check.CheckBlockRef, indexed, latest, request.check.Pin, request.input.Check)
+		resolution, err := s.resolveNamedCheckPin(ctx, pool, request.check.CheckBlockRef, indexed, latest, request.check.Pin, request.check.pinned)
+		var refusal *apicode.Refused
+		if !request.namesVersion() && errors.As(err, &refusal) && refusal.Code == apicode.UnknownCheck {
+			contended := core.Errorf(apicode.CheckContended,
+				"check %s changed while this request waited to lock its issues, so nothing was recorded: read the check and retry", request.check.BlockID)
+			contended.RetryAfter = checkContendedRetryAfter
+			return checkResolution{}, contended
+		}
 		if err != nil || !preview {
 			return resolution, err
 		}
@@ -499,15 +514,14 @@ func (s *Server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
 	input checkkit.ResultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey)
+		return err
+	})
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
 	defer tx.Rollback(ctx)
-
-	if _, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
-		return recordedCheckResult{}, err
-	}
 	recordingOpen, checkOpen, err := IssuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -622,6 +636,7 @@ func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, req
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, checkResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return

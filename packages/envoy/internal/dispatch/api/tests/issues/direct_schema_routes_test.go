@@ -15,50 +15,48 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// Each half sends its rows one after the other, since a row installs a process-wide block schema.
-// TestTheDirectSchemaRouteCensusHalvesHoldEveryRow checks that the halves together hold every row.
+// The census has two parts because one test of all its rows comes to the cap of 60 s that a test has.
 //
-//nolint:paralleltest // it installs a process-wide block schema.
+//nolint:paralleltest // pmdoctest.UseBlockSchema, which runDirectSchemaPart calls, sets the schema of the whole process.
 func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart1(t *testing.T) {
-	first, _ := directSchemaHalves(directSchemaSteps())
-	runDirectSchemaSteps(t, first)
+	runDirectSchemaPart(t)
 }
 
-//nolint:paralleltest // it installs a process-wide block schema.
+//nolint:paralleltest // pmdoctest.UseBlockSchema, which runDirectSchemaPart calls, sets the schema of the whole process.
 func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart2(t *testing.T) {
-	_, second := directSchemaHalves(directSchemaSteps())
-	runDirectSchemaSteps(t, second)
+	runDirectSchemaPart(t)
 }
 
-func TestTheDirectSchemaRouteCensusHalvesHoldEveryRow(t *testing.T) {
+func TestTheDirectSchemaRouteCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
 	want, ran := map[string]int{}, map[string]int{}
 	for _, step := range directSchemaSteps() {
 		want[step.NameMethod()]++
 	}
-	first, second := directSchemaHalves(directSchemaSteps())
 	committing, refused := map[string]bool{}, map[string]bool{}
-	for _, step := range slices.Concat(first, second) {
-		ran[step.NameMethod()]++
-		if step.Status >= http.StatusBadRequest {
-			refused[step.NameMethod()] = true
-		} else {
-			committing[step.Route()] = true
+	for _, part := range directSchemaParts() {
+		for _, step := range part {
+			ran[step.NameMethod()]++
+			if step.Status >= http.StatusBadRequest {
+				refused[step.NameMethod()] = true
+			} else {
+				committing[step.Route()] = true
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		if ran[name] != want[name] {
-			t.Errorf("the halves run the row %s %d times, want %d", name, ran[name], want[name])
+			t.Errorf("the parts run the row %s %d times, want %d", name, ran[name], want[name])
 		}
 	}
 	for _, route := range directSchemaRoutes {
 		if !committing[route] {
-			t.Errorf("no row of the halves takes %s to its schema commit", route)
+			t.Errorf("no row of the parts takes %s to its schema commit", route)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(directSchemaRefusals)) {
 		if !refused[name] {
-			t.Errorf("no row of the halves sends the preserved refusal %s", name)
+			t.Errorf("no row of the parts sends the preserved refusal %s", name)
 		}
 	}
 }
@@ -99,9 +97,13 @@ var directSchemaRefusals = map[string]string{
 	"POST /api/v2/artifacts/{id}/approval-requests: another summary while the human has the request": "APPROVAL_WAITS_ON_HUMAN",
 }
 
-func directSchemaHalves(steps []testserver.TourStep) (first, second []testserver.TourStep) {
+func directSchemaParts() map[string][]testserver.TourStep {
+	steps := directSchemaSteps()
 	middle := len(steps) / 2
-	return steps[:middle], steps[middle:]
+	return map[string][]testserver.TourStep{
+		"TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart1": steps[:middle],
+		"TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNonePart2": steps[middle:],
+	}
 }
 
 func directSchemaSteps() []testserver.TourStep {
@@ -130,8 +132,12 @@ func directSchemaSteps() []testserver.TourStep {
 	return steps
 }
 
-func runDirectSchemaSteps(t *testing.T, steps []testserver.TourStep) {
+func runDirectSchemaPart(t *testing.T) {
 	t.Helper()
+	steps, named := directSchemaParts()[t.Name()]
+	if !named {
+		t.Fatalf("directSchemaParts names no rows for %s", t.Name())
+	}
 	for _, step := range steps {
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))

@@ -1,10 +1,11 @@
 package legion
 
 import (
-	"bytes"
 	"encoding/json"
 	"maps"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 const HoldDesignGate = "design_gate"
@@ -216,43 +217,13 @@ func settingsValue(settings map[string]json.RawMessage) json.RawMessage {
 // encodeValue is value as the jsonb column holds it: its JSON, or `null` for a value that does not
 // encode, since a column that takes no half-written value is better left saying the read found
 // nothing than refusing every other field of the issue. A NUL in any of its strings is written as
-// U+FFFD (withoutNUL), which jsonb takes.
+// U+FFFD (nuljson.WithoutNul), which jsonb takes.
 func encodeValue(value any) json.RawMessage {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return json.RawMessage("null")
 	}
-	return withoutNUL(encoded)
-}
-
-// nulEscape is how a JSON text writes the NUL character: valid JSON, and the one escape of a
-// string the daemon's Go encoder can write that Postgres's jsonb refuses ("unsupported Unicode
-// escape sequence", SQLSTATE 22P05). A read's observations go in one statement, so a wait whose
-// detail carries one would fail every observation of the project at every read.
-var nulEscape = []byte(`\u0000`)
-
-var replacementEscape = []byte(`\ufffd`)
-
-// withoutNUL rewrites every NUL escape of encoded, in a key or a value, as U+FFFD, in place:
-// encoded is json.Marshal's own fresh buffer. A backslash in valid JSON only ever starts an escape
-// inside a string, so stepping over each escape whole tells the NUL escape from an escaped
-// backslash followed by `u0000`, which is six characters of text and no NUL.
-func withoutNUL(encoded []byte) []byte {
-	if !bytes.Contains(encoded, nulEscape) {
-		return encoded
-	}
-	for index := 0; index < len(encoded); index++ {
-		if encoded[index] != '\\' {
-			continue
-		}
-		if bytes.HasPrefix(encoded[index:], nulEscape) {
-			copy(encoded[index:], replacementEscape)
-			index += len(nulEscape) - 1
-			continue
-		}
-		index++
-	}
-	return encoded
+	return nuljson.WithoutNul(encoded)
 }
 
 func optional(value string) any {

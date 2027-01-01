@@ -33,7 +33,8 @@ type unopenableBlock struct {
 	path               string
 	ended, held, spans string
 	message, origin    string
-	lane               string
+	lane, cursor       string
+	cursorAt           uint64
 	kept               []bus.KeptPosition
 	first, holds       uint64
 	url                string
@@ -70,7 +71,7 @@ func startUnopenableBlock(t *testing.T) unopenableBlock {
 		}
 		t.Fatalf("%s has not rolled to block %s", bus.Stream, block)
 	}
-	b := unopenableBlock{path: filepath.Join(blocks, "2.blk"), ended: unreadableSubject(), held: unreadableSubject(), spans: unreadableSubject(), message: uuid.NewString(), lane: bus.KeptRoleSubject(nextKeptRole), url: url}
+	b := unopenableBlock{path: filepath.Join(blocks, "2.blk"), ended: unreadableSubject(), held: unreadableSubject(), spans: unreadableSubject(), message: uuid.NewString(), lane: bus.KeptRoleSubject(nextKeptRole), cursor: bus.KeptRoleCursorSubject(nextKeptRole), url: url}
 	b.origin = bus.DirectSendReceiptPrefix + "origin." + unopenableSendSession + "." + b.message + ".1"
 	keep := func() {
 		t.Helper()
@@ -87,6 +88,7 @@ func startUnopenableBlock(t *testing.T) unopenableBlock {
 	b.holds = store(b.held, 1)
 	store(b.origin, 1)
 	keep()
+	b.cursorAt = store(b.cursor, 1)
 	rollTo("3.blk")
 	store(b.spans, 1)
 	keep()
@@ -294,6 +296,113 @@ func TestAMessageThatLeavesAfterItsBlockCouldNotOpenIsAbsent(t *testing.T) {
 	if got := bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter); !errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || got != 0 {
 		t.Errorf("StoredMessageAt of a message that left after its block could not open = %+v, %v with %d counted; want nats.ErrMsgNotFound, uncounted", stored, err, got)
 	}
+}
+
+func TestAKeptWalkFindsItsWayPastABlockTheServerCannotOpen(t *testing.T) {
+	t.Parallel()
+	block := startUnopenableBlock(t)
+	client, err := bus.Connect([]string{block.url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	before, inside, behind := block.kept[0].Sequence, block.kept[1].Sequence, block.kept[2].Sequence
+	if stored, err := client.NextKeptOfAnyRole(ctx, before+1); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the search from behind the message at %d answered the one at %d (%v), want bus.ErrUnreadableSubject", before, stored.Sequence, err)
+	}
+
+	through, err := client.UnreadKeptThrough(ctx, before+1, behind)
+
+	if err != nil || through < inside || through >= behind {
+		t.Fatalf("the server answers no search from %d through %d (%v), want an end at or behind the message at %d in the block and before the one at %d", before+1, through, err, inside, behind)
+	}
+	if stored, err := client.NextKeptOfAnyRole(ctx, through+1); err != nil || stored.Sequence != behind {
+		t.Errorf("the search from behind the block, at %d, answered the message at %d (%v), want the one at %d", through+1, stored.Sequence, err, behind)
+	}
+	count, err := client.CountKept(ctx)
+	if err != nil || count.Subjects[block.lane] != 3 {
+		t.Errorf("the server counts %d messages on %s (%v), want 3, the one in the block among them", count.Subjects[block.lane], block.lane, err)
+	}
+	bus.RestorePermissions(t, block.path)
+	if answers, err := client.AnswersKeptSearch(ctx, before+1); err != nil || !answers {
+		t.Errorf("once the block opens the server answers a search from %d: %t (%v), want an answer", before+1, answers, err)
+	}
+}
+
+func TestAWriteThatExpectsNoCursorLandsBehindOneInABlockTheServerCannotOpen(t *testing.T) {
+	t.Parallel()
+	block := startUnopenableBlock(t)
+	client, err := bus.Connect([]string{block.url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	if read, err := client.ReadKeptRoleCursorAt(ctx, nextKeptRole, block.cursor); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the cursor at %d, in a block that the server cannot open, read as %+v (%v), want bus.ErrUnreadableSubject", block.cursorAt, read, err)
+	}
+
+	stored, err := client.PublishCursorAt(ctx, block.cursor, []byte(`{"kept":1}`), 0)
+
+	if err != nil || stored <= block.kept[2].Sequence {
+		t.Fatalf("a write that expects no cursor is stored at %d (%v), want it behind the message at %d: the server answers as for a lane with none", stored, err, block.kept[2].Sequence)
+	}
+	if read, err := client.ReadKeptRoleCursorAt(ctx, nextKeptRole, block.cursor); err != nil || read.Sequence != stored || read.Cursor.Kept != 1 {
+		t.Errorf("the lane's cursor read as %+v (%v), want the one at %d", read, err, stored)
+	}
+	again, err := client.PublishCursorAt(ctx, block.cursor, []byte(`{"kept":2}`), 0)
+	if named := bus.NamedLastSequence(err); !errors.Is(err, bus.ErrCursorMoved) || named != stored {
+		t.Errorf("a second write that expects no cursor is stored at %d (%v), and the refusal names %d; want it refused with the cursor at %d", again, err, named, stored)
+	}
+}
+
+func TestARefusalNamesTheSequenceOfTheNewestMessageOrNone(t *testing.T) {
+	t.Parallel()
+	subject := bus.KeptRoleCursorSubject(nextKeptRole)
+	url, _ := testnats.StartRefusingAtZero(t, subject)
+	client := bustest.HeldClient(t, url)
+	_, err := client.PublishCursorAt(testwait.Context(t), subject, []byte("{}"), 0)
+	if named := bus.NamedLastSequence(err); named != 0 || !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("a refusal at sequence 0 (%v) names %d, want none and bus.ErrUnreadableSubject", err, named)
+	}
+	if named := bus.NamedLastSequence(errors.New("wrong last sequence: 7")); named != 0 {
+		t.Errorf("an error that is no refusal of the stream names %d, want none", named)
+	}
+}
+
+func TestAnUnreadableMessageIsReportedOnceByWhoeverAskedToReportIt(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	s := newUnreadableStream(t, bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), unreadableReadsWriter))
+	ctx, lane := testwait.Context(t), bus.KeptRoleSubject(nextKeptRole)
+	first := s.storeOne(t, lane)
+	s.storeOne(t, lane)
+	last := s.storeOne(t, lane)
+	s.reads.Block(bus.KeptGap{From: first + 1, Through: first + 1})
+	counted := func(what string, want int64) {
+		t.Helper()
+		if got := bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter); got != want {
+			t.Errorf("%s left the count of unreadable subjects at %d, want %d", what, got, want)
+		}
+	}
+	_, err := s.client.NextKeptOfAnyRole(bus.WithUnreadableUnreported(ctx), first+1)
+	unread, ok := errors.AsType[*bus.UnreadableSubjectError](err)
+	if !ok {
+		t.Fatalf("the search from %d answered %v, want an UnreadableSubjectError", first+1, err)
+	}
+	counted("a search whose caller reports it", 0)
+	unread.Report()
+	unread.Report()
+	counted("its report, twice", 1)
+	if _, _, err := s.client.NextKeptMessageWithin(ctx, lane, first, bus.KeptSearch{}, last, last); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the limited search answered %v, want bus.ErrUnreadableSubject", err)
+	}
+	counted("a limited search that stopped at the block", 1)
+	if _, _, err := s.client.NextKeptMessage(ctx, lane, first, bus.KeptSearch{}); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the search with no limit answered %v, want bus.ErrUnreadableSubject", err)
+	}
+	counted("a search with no limit that stopped at the block", 2)
 }
 
 func TestAWaitForADirectSendRecordInABlockTheServerCannotOpenGoesOnToItsEndRead(t *testing.T) {

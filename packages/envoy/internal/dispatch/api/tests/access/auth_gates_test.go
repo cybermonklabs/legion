@@ -42,7 +42,7 @@ import (
 
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
-		"github.(*Server).githubAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).IssueCoverage", "issues.(*Server).IssueEventBasis", "inbox.(*Server).MarksPage",
+		"github.(*Server).githubAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).coverageBy", "issues.(*Server).IssueEventBasis", "inbox.(*Server).marksPage",
 		"inbox.(*Server).LoadUserAgentStates", "graphkit.queryDuplicateCandidates", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
 		"issues.(*Server).ReadIssueParts", "searchkit.(*Server).readIssueKey", "graph.(*Server).ReadPersonNodes", "core.readStoredEvents", "searchkit.(*Server).RelatedSearch", "issues.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
 		"going.(*Server).undoGoingEffects", "platform.WaitingPairs", "graphkit.DocumentAtAddress", "issuekit.LockReasoningOwners", "graphkit.NodeOf", "issuekit.ReadIssueWriteRows", "searchkit.relatedMatchKeywords",
@@ -72,7 +72,8 @@ var whatIsNoGate = map[string][]string{
 //
 // A gate that only another route reaches, whose words are not here, or that another service answers
 // (TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime) can still be missed. TestV2RouteTour sends
-// a request to every /api/v2 route and finds the untimed gates whose statement answers only yes or no.
+// a request to every /api/v2 route but those marked OfINFRA979, and finds the untimed gates whose
+// statement answers only yes or no.
 //
 // A row fails too where its answer starts while the request's timer is open, since an answer can wait
 // for the client: the rest of a late body, or a slow reader. It is checked at the writer the route's
@@ -82,13 +83,14 @@ var whatIsNoGate = map[string][]string{
 // The test fails where no row sends a statement that holds one of the words of UnmarkedGates, since a
 // statement rewritten without them is no longer checked.
 //
-// Controls: each timer of a gate removed alone fails this test, a row of auth_series_test.go here or in
-// the routes package, or TestALateBodysQuestionIsObservedAndItsWaitIsNot in the rest package, but for the
+// Controls: each timer of a gate removed alone fails this test, a row of auth_series_test.go,
+// auth_series_access_test.go or auth_series_stream_test.go here, one of auth_series_test.go in the
+// routes package, or TestALateBodysQuestionIsObservedAndItsWaitIsNot in the rest package, but for the
 // two of GateCallerScopes, the ones of RefuseLimitedToken, HoldJudgeToQueries and PresentedCredential,
 // which hold only work in memory and what OptionalActor's own timer holds, and the one of
 // ReadGitHubReader, whose two reads each have a timer of their own.
-// requireAgentToken, refuseLimitedToken and GateCallerScopes stopping their timers after their
-// refusals each fail the row of a request they refuse.
+// refuseLimitedToken and GateCallerScopes stopping their timers after their refusals each fail the
+// row of a request they refuse.
 func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 	t.Parallel()
 	gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
@@ -285,13 +287,25 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		SessionID: "ses-seen", By: remover, Topics: []string{contracts.LegacyDispatchIssueSubject(parent, ">")},
 	}, time.Time{})
 	unsubscribes := byPersonal(token, http.MethodGet, "/api/v2/agents/ses-seen/unsubscribe-requests", nil)
+	passing := "yes"
+	for kind, payload := range map[string]any{
+		model.CheckStateChangedEventType: model.CheckStateChangedEventPayload{Issue: own.Issue, State: &passing, Roles: []string{"tester"}, Results: []string{own.Result}},
+		"issue.updated": model.IssueEventPayload{
+			Issue: model.Issue{Key: own.Issue, Title: "Names a question by its document alone"},
+			ReferenceChangesPayload: model.ReferenceChangesPayload{
+				ReferencesChanged: []model.ChangedReference{{Kind: "ask", ID: own.Ask, ArtifactID: &own.Document}},
+			},
+		},
+	} {
+		testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(own.Issue), kind, remover, payload, time.Time{})
+	}
 	onGitHub := func(read func(context.Context, api.GitHubReader) error) func() *httptest.ResponseRecorder {
-		return inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
-			reader, err := api.ReadGitHubReader(ctx, api.ServerDepsForTest(rig.Served).Store, person)
+		return gates.Inside(rig.Served, apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(r *http.Request) error {
+			reader, err := api.ReadGitHubReader(r.Context(), api.ServerDepsForTest(rig.Served).Store, person)
 			if err != nil {
 				return err
 			}
-			return read(ctx, reader)
+			return read(r.Context(), reader)
 		})
 	}
 	checksOfCommit := onGitHub(func(ctx context.Context, reader api.GitHubReader) error {
@@ -304,6 +318,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
 		{What: "a person's read of an issue's references", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/references", nil)},
 		{What: "a person's read of an issue's events", Gate: "core.(*Server).EventSeesUnknownReplySource", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
+		{What: "which results those events may name", Gate: "core.(*Server).readableResultRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events?exclude_types=issue.updated", nil)},
+		{What: "which questions and documents they may cite", Gate: "core.(*Server).readableIDs", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events?exclude_types="+model.CheckStateChangedEventType, nil)},
 		{What: "a person's read of what an issue waits on", Gate: "core.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/legion", nil)},
 		{What: "a person's read of the Legion board", Gate: "core.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/board", nil)},
 		{What: "a person's read of what a Legion daemon reported", Gate: "legion.repeatedObservations", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/observations?from="+
@@ -383,8 +399,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: byPersonal(token, http.MethodPost, issue+"/comments", map[string]any{"body": "As a session.", "actor": apitest.NamedSession("ses-seen")})},
 		{What: "a person's check of whether they may comment on an issue", Gate: "access.issueMissingOrUnseen", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v2/me/capability-checks",
 			map[string]any{"command": "dispatch_comment", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"body": "A comment."}})},
-		{What: "a person's change of their token's scopes", Gate: "access.(*Server).requireAgentToken", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
-		{What: "a person's revocation of another person's token", Gate: "access.(*Server).requireAgentToken", Status: http.StatusNotFound, Send: asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
+		{What: "a person's change of their token's scopes", Gate: "access.(*Server).holdsAgentToken", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
+		{What: "a person's revocation of another person's token", Gate: "access.(*Server).holdsAgentToken", Status: http.StatusNotFound, Send: asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
 		{What: "a person's change of their read-only token's scopes", Gate: "access.(*Server).updateAgentTokenScopesFrom", Status: http.StatusBadRequest, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+readOnly.ID, scopes)},
 		{What: "a person's read of the session for new issues", Gate: "issues.(*Server).withholdNewIssueSession", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			if _, err := rig.Database.Pool.Exec(t.Context(), `insert into new_issue_settings (singleton, label, session, updated_by) values (true, '', 'ses-seen', '{"kind":"user","id":"alice"}')`); err != nil {
