@@ -94,6 +94,14 @@ for (const scheme of SCHEMES) {
           roles["page-question"],
           roles["page-paper"],
         ],
+        ["Blocking", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
+        [
+          "Blocking",
+          "14px 600",
+          `solid ${NO_LINE}`,
+          roles["badge-danger-raised"],
+          roles["badge-danger-ink"],
+        ],
       ]);
       expect(await looks(row(page, set, "stated"))).toEqual([
         ["3 new replies", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],

@@ -1,10 +1,11 @@
-import { Chip } from "./Chip";
+import { Chip, type ChoiceTone } from "./Chip";
 import { CONTROL_WRAP } from "./control-size";
 
 interface ChoiceChip<Value extends string = string> {
   readonly label: string;
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
   readonly value: Value;
+  readonly tone?: ChoiceTone;
 }
 
 export interface ChoiceChipsProps<Value extends string = string> {
@@ -35,6 +36,7 @@ export function ChoiceChips<Value extends string>({
           selected={choice.value === value}
           size="page"
           smallOnPhone={smallOnPhone}
+          tone={choice.tone}
         />
       ))}
     </Row>

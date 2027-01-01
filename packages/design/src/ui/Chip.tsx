@@ -16,26 +16,30 @@ import { useTooltipsOn } from "./TooltipsOff";
 export type ChipTone = "danger" | "muted" | "neutral";
 export type StatedTone = ChipTone | "refused" | "success" | "waiting";
 type TextTone = StatedTone | "draft";
-type ChoiceTone = "neutral" | "question";
+export type ChoiceTone = "danger" | "neutral" | "question";
 
 const RESTING = "border-border bg-surface-hover text-ink-muted-strong";
 
+const CHOSEN_DANGER = "border-transparent bg-badge-danger-raised text-badge-danger-ink";
+const RESTING_CHOICE = "border-border-strong bg-surface text-text-muted";
+
 const SELECTED: Readonly<Partial<Record<Look["tone"], string>>> = {
-  danger: "border-transparent bg-badge-danger-raised text-badge-danger-ink",
+  danger: CHOSEN_DANGER,
   muted: "border-transparent bg-surface-hover text-text-muted",
   neutral: "border-border-strong bg-surface-muted-strong text-text-muted",
 } satisfies Record<ChipTone, string>;
 
-const PAGE_CHOICE: Readonly<Record<ChoiceTone, { chosen: string; resting: string }>> = {
+const PAGE_CHOICE: Readonly<Partial<Record<Look["tone"], { chosen: string; resting: string }>>> = {
+  danger: { chosen: CHOSEN_DANGER, resting: RESTING_CHOICE },
   neutral: {
     chosen: "border-primary bg-primary text-on-primary",
-    resting: "border-border-strong bg-surface text-text-muted",
+    resting: RESTING_CHOICE,
   },
   question: {
     chosen: "border-page-question bg-page-question text-page-paper",
     resting: "border-page-question bg-surface text-page-question",
   },
-};
+} satisfies Record<ChoiceTone, unknown>;
 const PAGE_STATED: Readonly<Partial<Record<Look["tone"], string>>> = {
   danger: "border-border bg-surface-hover text-danger",
   draft: "border-dashed border-border-strong bg-transparent text-text-muted",
@@ -73,8 +77,8 @@ function lookOf({ selected, size, smallOnPhone = false, tone, wrap }: Look): str
     return `${face} px-2 text-xs font-medium ${PAGE_STATED[tone]}`;
   }
   const words = smallOnPhone ? SMALL_ON_PHONE : CHOICE_WORDS;
-  const colours = PAGE_CHOICE[tone === "question" ? tone : "neutral"];
-  return `${face} ${APP_FLOOR_OFF} ${words} font-semibold ${edge} ${selected ? colours.chosen : colours.resting}`;
+  const colours = PAGE_CHOICE[tone]?.[selected ? "chosen" : "resting"];
+  return `${face} ${APP_FLOOR_OFF} ${words} font-semibold ${edge} ${colours}`;
 }
 
 interface WordsProps {
