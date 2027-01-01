@@ -115,6 +115,9 @@ var (
 	// PreconditionMalformed is a precondition: one naming blocks
 	// on an upload, or one on an upload stored as a file.
 	PreconditionMalformed = Condition{"precondition malformed"}
+	// UploadVersionMissing is an upload that replaces a document Dispatch can read and names no
+	// version of it: it sends no precondition.
+	UploadVersionMissing = Condition{"upload version missing"}
 )
 
 var (

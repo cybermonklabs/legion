@@ -71,6 +71,11 @@ go_library(
         "hold_timings.go",
         "image_links_fit.go",
         "ledger.go",
+        "ledger_commit.go",
+        "ledger_credit.go",
+        "ledger_pending.go",
+        "ledger_texts.go",
+        "ledger_versions.go",
         "livewrite.go",
         "logged_fault.go",
         "lostedit.go",
@@ -305,7 +310,10 @@ _EDIT_REBUILD_REFUSALS = [
 
 # These time work that the race detector makes many times slower.
 # keep
-_LARGE_TEXTS = ["TestTwoLargeTextsAreMatchedInSeconds"]
+_LARGE_TEXTS = [
+    "TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks",
+    "TestTwoLargeTextsAreMatchedInSeconds",
+]
 
 # keep
 MEASUREMENTS = ["TestMeasureLockHolds"]
@@ -869,6 +877,7 @@ go_test(
         "room_signals_test.go",
         "room_state_joined_test.go",
         "room_state_locks_test.go",
+        "room_state_request_pool_test.go",
         "room_sync_hooks_test.go",
         "room_sync_lane_test.go",
         "room_sync_lanes_test.go",
@@ -1022,6 +1031,7 @@ go_test(
         "waits_on_person_test.go",
         "websocket_hooks_test.go",
         "websocket_test.go",
+        "window_batches_test.go",
         "window_block_ids_test.go",
         "window_membership_repair_test.go",
         "window_source_test.go",
