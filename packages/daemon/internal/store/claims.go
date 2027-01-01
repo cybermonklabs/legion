@@ -1249,7 +1249,7 @@ const claimStopKeepsWait = claimStopHolds + ` and not exists (select 1 from outb
 // ClaimStopKeepsWait says whether a stop of the claim holds and the outbox has no start of it after that stop. Such a start
 // ends the stop once it runs, and it can need the admission slot that the issue gave up for the wait.
 func ClaimStopKeepsWait(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
-	return readClaimStopHolds(ctx, tx, token, claimStopKeepsWait)
+	return readClaimStopHolds(ctx, tx, token, claimStopHolds)
 }
 
 // ClaimWasGivenRow says whether the claim took a task or a message from that row of the outbox.
