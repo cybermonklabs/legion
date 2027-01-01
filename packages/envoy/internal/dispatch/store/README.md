@@ -204,6 +204,16 @@ A migration does not rely on a marked unique build either, since a migration of 
 So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](background-index-builds.md), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
 
+**The release that reads a new node attribute ships before anything writes it.**
+Add the field to the Go struct of its supertag: in `graphstore/attributes.go`, in `pmdoc/schemanodes/schemanodes.go` for the nodes that hold the block schema, or in `prioritystore/prioritystore.go` for a priority, where `AttributesPatch` and `appendAttributeTuples` name each attribute too.
+A read into the struct refuses a node that holds a name the struct does not have (`TestReadNodeRefusesAnUnknownAttribute`), except in a block schema newer than the server's own, and servers of the earlier release still run while a migration applies.
+A new supertag also needs a struct that declares it, listed in `storeAttributeShapes` (`TestEverySupertagHasATypedStruct`), and a `supertag` node in the store, or `graphstore` refuses each write of its nodes (`ErrSupertagNotHeld`).
+
+**A CHECK constraint is held to its Go code only where a test names it.**
+`storetest.HoldCheckRows` inserts rows under the constraint of a migrated database, and fails where PostgreSQL does not answer as the Go code does, or as the exception that the row states.
+It sees only the values in its rows, so a migration that changes a list adds each changed value to the rows of `TestTheCheckRowsAgreeWithTheirGoCode`, or of the test beside the Go code, in the pull request that changes that code.
+A few tests compare a whole list, as `TestEveryChangeKindIsAdmittedByTheChangeLog` does, and no test looks for a constraint that has neither.
+
 ## Background index builds
 
 An index of a marked build that the release path did not build is owed, unless the release retires it, and a background job of the processes whose roles include `worker` builds it: [background-index-builds.md](background-index-builds.md) holds the owed set, the job and its key, how it gives way to a migration run, its failures, the overdue check, the declarations and the operator's view.
@@ -644,6 +654,10 @@ The guard refuses a row that a test writes by hand without a node.
 `storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.
 
 ## What a transaction wrote
+
+**A function that needs only the rows of its statement takes `store.Queryer`, not the pool.**
+The pool, a transaction and a `ReadSnapshot` all have its methods, so the caller chooses the connection, and a statement inside a transaction sees what that transaction wrote.
+A function that takes the pool asks for a second connection there, which can use up the pool, so a request that holds one is refused the other (`poolguard.ErrNestedAcquire`).
 
 Each transaction that `Begin`, `BeginTx` or `BeginTxWithAcquireBound` of a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
 A read, a lock and a write of a bookkeeping table leave it as it is.
