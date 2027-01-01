@@ -108,10 +108,14 @@ People and agents can lack access to a project, and then it stays hidden from th
 - `SightOpenOnly`: only full members get an answer, and a restricted member gets `403`.
   The handler still leaves out the rows of a project that the caller does not see.
 
-A filter that names an issue or a project, as `GET /votes?issue=CORE-1` does, needs nothing more than the clause below: a hidden issue gives the same empty list as a missing one.
-Where the body of a write names an issue, answer a hidden one as you answer a missing one.
-Ask `core.IssuesVisibleTo` in the transaction that writes: it says for each key whether the issue exists and the caller sees it.
-`s.RequireIssueV2` does not, because it knows only what the address names.
+A filter that takes one issue, project or document, as `GET /votes?issue=CORE-1` does, answers `404` when that thing does not exist, and the same code and words when the caller may not see it.
+So somebody who mistypes a key learns that, and does not read an empty list as "no votes".
+A filter that takes several leaves such a thing out, and a person, an agent or a label that nobody knows gives an empty page.
+
+Where the body of a write names an issue, ask `core.IssuesVisibleTo` in the transaction that writes, with the `caller` that `s.CallerProject(r)` answers.
+It says for each key whether the issue exists, the caller sees it and their token reaches it.
+It learns from the `Sight` of the route who asks: state `SightFiltered` for a `POST` to a list, and keep `SightPath` where the address names a thing, since under `SightOwn` and `SightDeployment` it does not know the caller.
+`s.RequireIssueV2` is for the issue that the address names.
 `Scope: routing.ScopeProjectInBody` in the row says that the handler checks the project itself, also for a token that holds one project, as in `api/issues/route_api_v2_issues+post.go`.
 
 In a list over several projects, the handler reads what the caller may see in the transaction that reads the rows:
@@ -127,6 +131,21 @@ err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		where `+access.ProjectClause("v.project_key", "$1")+`
 		order by v.created_at desc, v.id limit $2 offset $3`,
 		access.VisibilityArgument(viewer), query.Limit, query.Offset)
+```
+
+For a filter that takes one issue, this stands between the two, in the same transaction, and the `where` takes the issue too:
+
+```go
+	if query.Issue != "" {
+		named := core.StepPath{"key": query.Issue}
+		found, sees, err := core.ReadCallerRow(ctx, tx, routing.ProjectPathIssue, named, viewer)
+		if err != nil {
+			return err
+		}
+		if !found || !sees {
+			return core.IssueNotFoundV2(query.Issue)
+		}
+	}
 ```
 
 So the rows and the right to see them are of one moment.
