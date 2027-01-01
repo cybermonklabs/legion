@@ -492,10 +492,11 @@ func TestTheHoldTable(t *testing.T) {
 	}
 }
 
-// A batched take on a traced connection with no write clock - its pool's config set, after
-// TracePool, an AfterNetConnect of its own that wraps the connection, as a diagnostic wrapper does
-// - has no S: its part logs one error that names the missing clock and the take's lock, and the
-// take observes no wait and no hold, while the connection still keeps its hold to the commit.
+// A batched take and a statement over keys on a traced connection with no write clock - its pool's
+// config set, after TracePool, an AfterNetConnect of its own that wraps the connection, as a
+// diagnostic wrapper does - have no S: their part logs one error that names the take's lock and the
+// statement's, and neither observes a wait or a hold, while the connection still keeps both holds
+// to the commit.
 //
 //nolint:paralleltest // it installs the process's lock timers and default logger.
 func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
@@ -515,16 +516,18 @@ func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
 	var batch pgx.Batch
 	var locks Batch
 	locks.Queue(&batch, LockIssueRank("UNCLOCKED"))
+	locks.QueueKeys(&batch, WaitKeys(LockSpecTerms("UNCLOCKED").Keys(), []Mode{Exclusive}))
 	must(t, locks.Send(r.ctx, tx, &batch).Close())
 	held := 0
 	if s, _ := tx.Conn().PgConn().CustomData()[stateKey].(*connection); s != nil {
 		held = len(s.tx)
 	}
-	if held != 1 {
-		t.Errorf("the connection keeps %d transaction holds after the take, want its one", held)
+	if held != 2 {
+		t.Errorf("the connection keeps %d transaction holds after the take and the statement, want their two", held)
 	}
 	must(t, tx.Commit(r.ctx))
 	r.counts(&IssueRank, 0, 0)
+	r.counts(&SpecTerms, 0, 0)
 	failures := slices.DeleteFunc(logged.Records(), func(record slog.Record) bool { return record.Level != slog.LevelError })
 	var named []string
 	if len(failures) == 1 {
@@ -535,8 +538,8 @@ func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
 			return true
 		})
 	}
-	if len(failures) != 1 || !strings.Contains(failures[0].Message, "no write clock") || !slices.Contains(named, IssueRank.Name) {
-		t.Errorf("the take logged %d errors (%v), want one that names the missing write clock and the lock %s", len(failures), failures, IssueRank.Name)
+	if len(failures) != 1 || !slices.Equal(named, []string{IssueRank.Name, SpecTerms.Name}) {
+		t.Errorf("the part logged %d errors (%v), want one that names the locks %s and %s", len(failures), failures, IssueRank.Name, SpecTerms.Name)
 	}
 }
 

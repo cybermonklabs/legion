@@ -1,0 +1,72 @@
+{
+  "post": {
+    "description": "Forwards a signed-in browser's RUM batch to the configured RUM intake.",
+    "operationId": "postApiInternalRumForward",
+    "parameters": [
+      {
+        "name": "ddforward",
+        "in": "query",
+        "description": "The path and the query that the browser's RUM library sends to its intake: /api/v2/rum with the library's own keys, with no origin and no fragment.",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "description": "The batch as the library wrote it. Dispatch sends it on unread, with the request's Content-Type.",
+      "content": {
+        "*/*": {}
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "2XX": {
+        "description": "The intake took the batch. The answer has the intake's own status and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "browser",
+    "x-programs": [
+      "the web page"
+    ],
+    "x-refusal-codes": {
+      "IDENTITY_ERROR": 500,
+      "INVALID_QUERY": 400,
+      "NO_IDENTITY": 401,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RUM_DISABLED": 503,
+      "RUM_INTAKE_REFUSED": "*",
+      "RUM_INTAKE_UNAVAILABLE": 502,
+      "SIGNIN_UNAVAILABLE": 503
+    }
+  }
+}

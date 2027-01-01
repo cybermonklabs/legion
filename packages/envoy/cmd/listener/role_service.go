@@ -308,11 +308,17 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	if held.HolderState == session.Live {
 		held.State = roles.Live
 	}
-	switch entry, err := (roleHolderSessions{d.sessions, d.clk()}).Holder(ctx, held.Holder); {
+	registration, err := (roleHolderSessions{d.sessions, d.clk()}).Holder(ctx, held.Holder)
+	switch {
 	case err == nil:
-		held.Entry, held.LastSeen = entry, entry.UpdatedAt
-	case !errors.Is(err, nats.ErrKeyNotFound):
+		held.Entry, held.LastSeen = registration, registration.UpdatedAt
+	case errors.Is(err, nats.ErrKeyNotFound):
+		registration = d.sessions.LastSeenEntry(ctx, held.Holder)
+	default:
 		return roles.Resolution{}, &roles.ReadError{Step: roles.SessionRead, Holder: held.Holder, Err: err}
+	}
+	if registration.ClientInstanceID == held.HolderClientInstanceID {
+		held.LastSeenEntry, held.LastSeen = registration, registration.UpdatedAt
 	}
 	if read.Holder.LastSeen != nil {
 		held.LastSeen = *read.Holder.LastSeen

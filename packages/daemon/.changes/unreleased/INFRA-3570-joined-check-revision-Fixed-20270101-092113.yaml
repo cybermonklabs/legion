@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Tests and reviews of joined work use the reported revision of the task that joined their inputs.
+  If a check without a pull request has different undelivered revisions and no join, the architect
+  learns why the check is waiting. The check can start after the plan supplies a placement.
+time: 2027-01-01T09:21:13Z
+custom:
+  Issue: INFRA-3570

@@ -91,7 +91,7 @@ _CONTROLS = [
     ("old-gap-spares", "TestSpares", "a gap of 40h0m0s spares its session: true"),
     ("older-row-no-age-check", "TestRow/at-71-hours", "at-71-hours: the row's state is {Lost:false Older:false}, want {Lost:true Older:false}"),
     ("one-miss-believed", "TestASingleReadBelievesNoWrongAnswer", "a read by number that found nothing once gives message 0"),
-    ("other-answer-taken", "TestASingleReadBelievesNoWrongAnswer", "a read by number with the answer of another request gives message 1"),
+    ("other-answer-taken", "TestASingleReadBelievesNoWrongAnswer", "a read by time with the answer of another request gives message 1"),
     ("quiet-jump-as-age", "TestPlace/jump-in-a-quiet-log", "jump-in-a-quiet-log: the place shows \"ended by age\" with {21 59} unread, want \"sign\" with {0 0}"),
     ("row-lost-on-new-log-id", "TestRow/new-log-identity", "new-log-identity: the row's state is {Lost:true Older:false}, want {Lost:false Older:false}"),
     ("sign-on-first-read", "TestLiveLog/transient-answer-of-a-lagging-leader", "one answer of a leader that was behind counted: \"sign\", want \"no loss\""),
