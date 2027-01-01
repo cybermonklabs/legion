@@ -473,7 +473,7 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
-import { cardIdentity, type HandledOutcome } from "../src/host-records";
+import { cardIdentity, type HandledOutcome, isCardTag, newCardTag } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
   type ControllerWord,
@@ -2576,10 +2576,17 @@ function installUnwrittenFrames(
       if (records === undefined) throw new Error("the records of its session are closed");
       return records.written(identity);
     },
-    withdraw: (tag, forStop) =>
-      vars.activeSessionContext
-        ?.withdrawQueued?.([tag], { forInterrupt: forStop })
-        .withdrawn.some((queued) => queued.tag === tag) === true,
+    takesCardsBack: () => takesCardsBack(vars),
+    cardTag: () => (takesCardsBack(vars) ? newCardTag() : undefined),
+    withdraw: (tag, forStop) => {
+      const asked = vars.activeSessionContext?.withdrawQueued?.([tag], { forInterrupt: forStop });
+      if (asked?.taken.includes(tag) === true) return "taken";
+      return asked?.withdrawn.some((queued) => queued.tag === tag) === true ? "given-back" : "gone";
+    },
+    linesUnder: (tag) =>
+      (vars.activeSessionContext?.sessionManager.getEntries() ?? []).filter(
+        (entry) => storedTag(entry) === tag
+      ),
     tellStopped: ({ identity, delivery, sessionID: stopped, isCard }, withdrawn) =>
       tellStoppedTurn({
         postDispatchReply,
@@ -2603,7 +2610,7 @@ function installUnwrittenFrames(
       });
     },
     handBackFailed: (identity, error) => {
-      logger.warn("envoy: a card waiting for a settled host could not be handed", {
+      logger.warn("envoy: a waiting message could not be taken back or handed again", {
         eventID: identity.eventId,
         error: messageFor(error),
       });
@@ -4626,7 +4633,8 @@ function* handPersonTurn(
   }
   owner.heldInputs.delete(claim);
   if (input !== undefined) input.state = "handed";
-  const isRepeat = mayBeRepeat && commandKind(turn.body) === undefined;
+  const isCommand = commandKind(turn.body) !== undefined;
+  const isRepeat = mayBeRepeat && !isCommand;
   const said = isRepeat ? `${turn.body}\n${MAY_BE_A_REPEAT}` : turn.body;
   const content = isRepeat ? withRepeatNote(delivery.content) : delivery.content;
   if (sendUserInput === undefined) {
@@ -4668,6 +4676,7 @@ function* handPersonTurn(
       via: "typed",
       delivery: accepted.delivery,
       mayBeRepeat,
+      isCommand,
     });
     runTypedInput(
       owner,
@@ -8129,7 +8138,8 @@ function installAgentStream(
       () => context.sessionManager.getBranch?.() ?? []
     );
     if (mayMatchDispatch) settleWritten(host, unwritten.written(message));
-    if (storedTag(message) !== undefined) {
+    const tag = storedTag(message);
+    if (tag !== undefined && !isCardTag(tag)) {
       void recordsFor({ vars, session: host })
         ?.confirmLateRows()
         .catch(() => undefined);

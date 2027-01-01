@@ -38,6 +38,7 @@ import { completionsIn, followsIn, nativeNewsIn } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
 import { cardIdentity } from "./host-records";
 import { createMailHarness, type MailHarnessHost } from "./mail-harness";
+import { UnwrittenFrames, type UnwrittenFramesHost } from "./unwritten-frames";
 
 useNativeRows();
 
@@ -226,6 +227,25 @@ describe("mail on the native path", () => {
     })
   );
 
+  const carriedOut = (host: Partial<MailHarnessHost>, body: string) => {
+    const subject = `notifications.agent.${RECORDED_SESSION}`;
+    const rendered = renderInbound(personMail({ body }), RECORDED_SESSION, subject);
+    const { delivery } = rendered;
+    if (delivery === undefined) throw new Error("the message names its delivery");
+    return createMailHarness(host as MailHarnessHost).carryOut(
+      {
+        delivery,
+        identity: frameIdentity(RECORDED_SESSION, rendered),
+        isDaemonInstruction: false,
+        lines: [],
+        rendered,
+        startsTurn: true,
+        subject,
+      },
+      async () => undefined
+    );
+  };
+
   test.each([
     { what: "a message", body: "Where is the dashboard?" },
     { what: "a command", body: "/cost" },
@@ -252,24 +272,48 @@ describe("mail on the native path", () => {
       records: { took: () => undefined } as unknown as MailHarnessHost["records"],
       unwritten: { awaitTurn: () => undefined } as unknown as MailHarnessHost["unwritten"],
     };
-    const subject = `notifications.agent.${RECORDED_SESSION}`;
-    const rendered = renderInbound(personMail({ body }), RECORDED_SESSION, subject);
-    const { delivery } = rendered;
-    if (delivery === undefined) throw new Error("the message names its delivery");
-    const placed = createMailHarness(host as MailHarnessHost).carryOut(
-      {
-        delivery,
-        identity: frameIdentity(RECORDED_SESSION, rendered),
-        isDaemonInstruction: false,
-        lines: [],
-        rendered,
-        startsTurn: true,
-        subject,
-      },
-      async () => undefined
-    );
+    const placed = carriedOut(host, body);
     await expect(placed.admitted).rejects.toThrow("the conversation has changed");
     expect(typed).toEqual([]);
+  });
+
+  test.each([
+    { what: "a message", body: "Where is the dashboard?", asks: 1 },
+    { what: "a command that has started", body: "/cost", asks: 0 },
+  ])("$what that waits at a heartbeat is asked for $asks times", async ({ body, asks }) => {
+    const asked: string[] = [];
+    const frames: Partial<UnwrittenFramesHost> = {
+      sessionID: () => RECORDED_SESSION,
+      settled: () => true,
+      recordsAnswer: () => true,
+      takesCardsBack: () => true,
+      withdraw(tag) {
+        asked.push(tag);
+        return "given-back";
+      },
+      turnWithdrawn: () => undefined,
+    };
+    const unwritten = new UnwrittenFrames(frames as UnwrittenFramesHost);
+    const placed = carriedOut(
+      {
+        sessionId: RECORDED_SESSION,
+        commandKind: (text) => (text.startsWith("/") ? "slash" : undefined),
+        prepareTurn: async () => ({ content: body, pictures: [] }),
+        requireHere: () => undefined,
+        async typeInput({ messageId }) {
+          unwritten.turnSubmitted(messageId);
+          return { isSubmitted: true, handled: "prompt", reply: undefined };
+        },
+        records: { took: () => undefined } as unknown as MailHarnessHost["records"],
+        unwritten,
+      },
+      body
+    );
+    await placed.admitted;
+    unwritten.handBackWithdrawn();
+    unwritten.handBackWithdrawn();
+    await expect(placed.effect).rejects.toThrow("gave the message back");
+    expect(asked).toHaveLength(asks);
   });
 });
 
