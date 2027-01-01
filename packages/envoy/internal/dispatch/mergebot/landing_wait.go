@@ -470,11 +470,16 @@ func (l *landing) nextGroupGoesWithout(ctx context.Context, m Member) (bool, err
 	return !takes, nil
 }
 
-func (l *landing) conflictResultWait(unit []Member, prs map[int]mergewindow.PullRequest) *landWait {
+func (l *landing) conflictResultWait(unit []Member, prs map[int]mergewindow.PullRequest, pulls []PullRequestState) *landWait {
 	now := l.b.now()
 	var wait *landWait
-	for _, m := range unit {
-		if !awaitsConflictResult(prs[m.Number]) {
+	for i, m := range unit {
+		pull := pulls[i]
+		unknown := pull.Mergeable == nil
+		if !pull.MergeableRead {
+			unknown = awaitsConflictResult(prs[m.Number])
+		}
+		if !unknown {
 			delete(l.clock.unknownSince, m.Number)
 			continue
 		}

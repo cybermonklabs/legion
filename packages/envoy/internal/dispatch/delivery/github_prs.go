@@ -83,6 +83,8 @@ type pullRequestPayload struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"base"`
+
+	Mergeable json.RawMessage `json:"mergeable"`
 }
 
 type commitPayload struct {
