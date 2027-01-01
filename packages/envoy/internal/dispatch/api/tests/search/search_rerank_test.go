@@ -584,7 +584,7 @@ func TestSearchRerankKeepsTheFusedOrderWhenTheCallersDeadlineEnds(t *testing.T) 
 				*inputs = append(*inputs, rerank.Input{Kind: "issue", OwnerKey: key})
 			}
 			trace := core.NewSearchTrace()
-			err := core.SearchRerankingFinishPageForTest(ranker, core.WithSearchTraceForTest(ctx, trace), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: len(fused)}), page)
+			err := core.SearchRerankingFinishPageForTest(ranker, core.WithSearchTrace(ctx, trace), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: len(fused)}), page)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("finishPage answered %v, want %v", err, tc.err)
 			}

@@ -9,15 +9,17 @@ import (
 
 func newSearchDeps(input SearchDepsInput) core.SearchDeps {
 	return core.SearchDeps{
-		HedgeEmbedder:         input.HedgeEmbedder,
-		EmbedKeepWarmInterval: input.EmbedKeepWarmInterval,
-		EmbedKeepWarmIdentity: input.EmbedKeepWarmIdentity,
-		MeaningVectorArms:     input.MeaningVectorArms,
-		MeaningSlots:          input.MeaningSlots,
-		SearchHedgeAfter:      input.SearchHedgeAfter,
-		SearchAddedIssues:     input.SearchAddedIssues,
-		SearchReranking:       input.SearchReranking,
-		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
+		HedgeEmbedder:           input.HedgeEmbedder,
+		EmbedKeepWarmInterval:   input.EmbedKeepWarmInterval,
+		EmbedKeepWarmIdentity:   input.EmbedKeepWarmIdentity,
+		MeaningVectorArms:       input.MeaningVectorArms,
+		MeaningSlots:            input.MeaningSlots,
+		SearchHedgeAfter:        input.SearchHedgeAfter,
+		SearchAddedIssues:       input.SearchAddedIssues,
+		SearchReranking:         input.SearchReranking,
+		SearchOneKeywordList:    input.SearchOneKeywordList,
+		SearchOneListRestricted: input.SearchOneListRestricted,
+		SearchItemsWorkerRuns:   input.SearchItemsWorkerRuns,
 	}
 }
 
@@ -38,6 +40,11 @@ type SearchDepsInput struct {
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
 	SearchReranking   core.SearchReranking
+	// SearchOneKeywordList is DISPATCH_SEARCH_KEYWORD_LIST=one. See Deps.SearchOneKeywordList.
+	SearchOneKeywordList bool
+	// SearchOneListRestricted is DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one. See
+	// Deps.SearchOneListRestricted.
+	SearchOneListRestricted bool
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }

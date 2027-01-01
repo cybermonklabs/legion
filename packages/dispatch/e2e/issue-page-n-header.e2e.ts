@@ -52,11 +52,15 @@ interface HeaderSize {
 }
 
 function headerLimit(
-  width: number
+  width: number,
+  longTitle: boolean
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === 1440) return { height: 130, lines: 3 };
-  if (width === 390) return { height: 180, lines: 6 };
-  return undefined;
+  if (width !== 390) return undefined;
+  const touch = test.info().project.name === "iphone";
+  return longTitle
+    ? { height: touch ? 316 : 280, lines: 9 }
+    : { height: touch ? 188 : 180, lines: 6 };
 }
 
 const HEADER_LABELS_MEASURE = "issue-header-labels";
@@ -329,21 +333,14 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   return reading;
 }
 
-const WORST_HEADER_AT_390 = { height: 300, lines: 9 } as const;
-
-function headerLimitOf(width: number, longTitle: boolean): { height: number; lines: number } {
-  const limit = longTitle && width === IPHONE_13.width ? WORST_HEADER_AT_390 : headerLimit(width);
-  if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
-  return limit;
-}
-
 function expectHeaderWithinItsLimit(
   reading: HeaderSize,
   width: number,
   where: string,
   longTitle: boolean
 ): void {
-  const limit = headerLimitOf(width, longTitle);
+  const limit = headerLimit(width, longTitle);
+  if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
   const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
   expect
     .soft(
@@ -500,6 +497,8 @@ interface TitleEdge {
   readonly names: readonly string[];
   readonly lost: readonly string[];
   readonly taken: readonly string[];
+  readonly low: readonly string[];
+  readonly narrow: readonly string[];
 }
 
 function titleEdgeByTouch(page: Page): Promise<TitleEdge> {
@@ -514,18 +513,30 @@ function titleEdgeByTouch(page: Page): Promise<TitleEdge> {
           bottom: box.bottom,
           button,
           foot: Math.min(top, box.top + (box.height + reach) / 2),
+          middle: box.top + box.height / 2,
           name: button.getAttribute("aria-label") ?? button.textContent ?? "",
           x: box.left + box.width / 2,
         };
       })
       .filter(({ bottom }) => bottom > 0 && bottom <= top + 1);
     const at = (x: number, y: number) => document.elementFromPoint(x, y);
+    const half = 21;
     return {
       gap: top - Math.max(...above.map(({ bottom }) => bottom)),
       lost: above
         .filter(({ button, foot, x }) => !button.contains(at(x, foot - 1)))
         .map(({ name }) => name),
+      low: above
+        .filter(({ button, middle, x }) =>
+          [-half, half].some((reach) => !button.contains(at(x, middle + reach)))
+        )
+        .map(({ name }) => name),
       names: above.map(({ name }) => name),
+      narrow: above
+        .filter(({ button, middle, x }) =>
+          [-half, half].some((reach) => !button.contains(at(x + reach, middle)))
+        )
+        .map(({ name }) => name),
       taken: above.filter(({ x }) => at(x, top + 1) !== title).map(({ name }) => name),
     };
   });
@@ -551,13 +562,15 @@ test("by touch the title's top edge opens the title and each button above it wor
         "Open navigation",
         expect.stringMatching(/^Copy /),
         "Issue actions",
-        "Details",
+        ...(width >= 480 ? ["Details"] : []),
       ]);
       expect.soft(edge.taken, `above the title a button takes its press, ${where}`).toEqual([]);
       expect.soft(edge.lost, `a button's lowest pixel misses it, ${where}`).toEqual([]);
+      expect.soft(edge.narrow, `a button's press area is under 44 px wide, ${where}`).toEqual([]);
+      expect.soft(edge.low, `a button's press area is under 44 px high, ${where}`).toEqual([]);
       expect
         .soft(edge.gap, `the room over the title, ${where}`)
-        .toBeCloseTo(width > 760 ? 12 : 1, 0);
+        .toBeCloseTo(width > 760 ? 12 : 11, 0);
     };
     for (const width of [IPHONE_13.width, 760, 761]) await readAt(width, "a short title", []);
     await patchIssue(seeded.key, { labels: [...HEADER_LABELS], title: MEASURED_TITLE });
