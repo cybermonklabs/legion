@@ -9,7 +9,6 @@ go_library(
     srcs = [
         "changes.go",
         "commands.go",
-        "list.go",
         "sessionanswers.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",

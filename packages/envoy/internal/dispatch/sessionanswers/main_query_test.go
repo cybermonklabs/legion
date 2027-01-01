@@ -1,40 +1,5 @@
 package sessionanswers
 
-import (
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/listenerwire/native"
-)
-
-const mainProjectKeysQuery = `select key from public.projects order by key`
-
-const mainFormsProbeQuery = `select distinct case f.type when 'ask.answered' then 'answer' when 'ask.resolved' then 'declined'
-		when 'comment.created' then 'comment' else 'message' end, f.id from (
-			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
-			from events e
-			where e.actor->>'kind' = 'user'
-		  and e.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
-			  and e.published_destinations && (select $1::text[])
-			  and e.created_at >= (select $2::timestamptz)
-		) f
-		where f.id is not null and (f.type <> 'ask.resolved' or resolution->>'kind' = 'declined')`
-
-func mainFormsProbed(session string, projects []string) []string {
-	var forms []string
-	add := func(form string) {
-		if named, ok := subjectnames.AgentSession(form); ok && named == session {
-			forms = append(forms, form)
-		}
-	}
-	for _, project := range append([]string{contracts.NoProject}, projects...) {
-		add(contracts.AgentSubject(project, session))
-		if form, err := native.DispatchAgentSubject(project, session); err == nil {
-			add(form)
-		}
-	}
-	return forms
-}
-
 const mainQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
@@ -83,9 +48,9 @@ const mainQuery = `
 	), failed_receipt_ids as (
 		select null::text as id where false
 	)
-	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
+	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer, a.row_answer,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, n.answer, a.answer as row_answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
@@ -93,17 +58,12 @@ const mainQuery = `
 	       false as mentioned, false as in_comment_thread, false as on_document,
 	       false as replies_to_session,
 	       ((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from (select ask_id, session_id, since from ask_followers) f where f.ask_id = a.id and f.session_id = $1)) as owns,
+	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1)) as owns,
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join (
-		select (a.id) as id,
-			(a.issue_key) as issue_key,
-			(a.artifact_id) as artifact_id,
-			(a.author) as author,
-			(a.question) as question,
-			(case when a.node_kind is null then a.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+	join asks a on a.id::text = x.id
+	cross join lateral (select case when a.node_kind is null then a.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
 			from graph_tuples t
 			where t.from_kind = 'ask' and t.from_id = a.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
 			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object(
@@ -122,43 +82,12 @@ const mainQuery = `
 			'at', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
 			from graph_tuples t
 			where t.from_kind = 'ask' and t.from_id = a.id::text and t.kind = 'answered_at' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0)) end) as answer,
-			(a.answer) as row_answer
-		from asks a) a on a.id::text = x.id
+			order by t.kind, t.seq desc) f where f.asserted offset 0)) end as answer) n
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
-	left join lateral (
-		select true where coalesce(i.project_key, ar.project_key) is null and /* project access: HiddenSessionClause */ coalesce(((ar.session_id) is distinct from ($4::jsonb->>'session') and (exists (
-		select from session_projects placed
-		where placed.session_id = (ar.session_id) and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (placed.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (placed.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	) or exists (
-		select from session_reached_projects reached
-		where reached.session_id = (ar.session_id) and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (reached.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (reached.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	) or exists (
-		select from route_roster_session_projects listener
-		cross join lateral jsonb_array_elements_text(listener.projects -> (ar.session_id)) listed (project_key)
-		where listener.id and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (listed.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (listed.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	) or exists (
-		select from agent_sessions used
-		cross join lateral unnest(used.target_project_keys || used.project_key) held (project_key)
-		where used.id = (ar.session_id) and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (held.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (held.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	))), false) offset 0
-	) out_of_sight (hides) on true
-	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
-	  and /* project access: ConversationFilePostClause */ coalesce((case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
-		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end), false) and out_of_sight.hides is null
+	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
+	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
+		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end)
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
@@ -168,50 +97,17 @@ const mainQuery = `
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
 	       false,
 	       ((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from (select ask_id, session_id, since from ask_followers) f where f.ask_id = a.id and f.session_id = $1)),
+	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1)),
 	       '',
 	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
-	left join (
-		select (a.id) as id,
-			(a.author) as author,
-			(a.question) as question
-		from asks a) a on a.id = c.ask_id
+	left join asks a on a.id = c.ask_id
 	left join issues i on i.key = c.issue_key
 	left join artifacts ar on ar.id = c.artifact_id
-	left join lateral (
-		select true where coalesce(i.project_key, ar.project_key) is null and /* project access: HiddenSessionClause */ coalesce(((ar.session_id) is distinct from ($4::jsonb->>'session') and (exists (
-		select from session_projects placed
-		where placed.session_id = (ar.session_id) and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (placed.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (placed.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	) or exists (
-		select from session_reached_projects reached
-		where reached.session_id = (ar.session_id) and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (reached.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (reached.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	) or exists (
-		select from route_roster_session_projects listener
-		cross join lateral jsonb_array_elements_text(listener.projects -> (ar.session_id)) listed (project_key)
-		where listener.id and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (listed.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (listed.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	) or exists (
-		select from agent_sessions used
-		cross join lateral unnest(used.target_project_keys || used.project_key) held (project_key)
-		where used.id = (ar.session_id) and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (held.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (held.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	))), false) offset 0
-	) out_of_sight (hides) on true
 	where c.author->>'kind' = 'user' and c.created_at >= $2
-	  and /* project access: ConversationFilePostClause */ coalesce((case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
-		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end), false) and out_of_sight.hides is null
+	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
+		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end)
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
@@ -339,50 +235,7 @@ const mainQuery = `
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
-	  and ((m.issue_key is null or /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (i.project_key)), false))
-	  and (m.issue_key is not null or not coalesce(($4::jsonb->>'private')::boolean, false) or (select /* project access: PartyClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false)
-		or ((('person:' || ($4::jsonb->>'person')) = any(stated.parties)
-				or ('session:' || ($4::jsonb->>'session')) = any(stated.parties)
-				or (coalesce(($4::jsonb->>'open')::boolean, false) and (not coalesce(($4::jsonb->>'private')::boolean, false) or coalesce(cardinality(stated.parties), 0) > 0))
-				or (not coalesce(($4::jsonb->>'open')::boolean, false) and coalesce(cardinality(stated.parties), 0) > 0 and not exists (
-					select 1 from unnest(stated.parties) party
-					where party not like 'session:%' and party not like 'reader:%'
-					offset 0)))
-			and not exists (
-				select 1 from unnest(stated.parties) party
-				where party like 'session:%'
-					and not coalesce(party <> ('session:' || ($4::jsonb->>'session')) and ('reader:session:' || ($4::jsonb->>'session')) = any(stated.parties), false)
-					and not (/* project access: SessionContentClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or (substr(party, 9)) = $4::jsonb->>'session'
-		or (coalesce(($4::jsonb->>'open')::boolean, false) and not coalesce(($4::jsonb->>'private')::boolean, false))
-		or session_content_visible((substr(party, 9)), $4::jsonb)), false) and (coalesce(($4::jsonb->>'open')::boolean, false) or /* project access: SessionClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or (substr(party, 9)) = $4::jsonb->>'session'
-		or (coalesce(($4::jsonb->>'open')::boolean, false) and not coalesce(($4::jsonb->>'private')::boolean, false))
-		or session_clause_visible((substr(party, 9)), $4::jsonb,
-			case when coalesce(($4::jsonb->>'private')::boolean, false) then exists (
-				select 1 from session_projects_filled
-				offset 0)
-			else true end)), false)))
-				offset 0))), false) from (select (select case when coalesce(cardinality(post_node.parties), 0) = 0
-				or not (select exists (select 1 from public.projects where visibility = 'private'))
-			then post_node.parties
-			else post_node.parties || array(
-				with recursive above as (
-					select post.in_reply_to as answers, post.author, case when post.target like 'session:_%' then substr(post.target, 9) end as addressed from messages post
-					where post.id = (case when pg_input_is_valid(post_node.id, 'uuid') then (post_node.id)::uuid end)
-					union all
-					select post.in_reply_to as answers, post.author, case when post.target like 'session:_%' then substr(post.target, 9) end as addressed from above join messages post on post.id = above.answers
-				), named as (
-					select coalesce(nullif(post_node.made_by->'act'->>'session', ''), case when post_node.made_by->>'kind' = 'session' then nullif(post_node.made_by->>'id', '') end) as session, true as wrote, true as reads
-					union all
-					select coalesce(nullif(author->'act'->>'session', ''), case when author->>'kind' = 'session' then nullif(author->>'id', '') end), true, false from above where answers is null
-					union all
-					select addressed, false, true from above where answers is null
-				)
-				select distinct stands.party from named
-				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
-				where named.session is not null and stands.holds and stands.party <> all(post_node.parties)
-				order by stands.party) end
-		from graph_nodes post_node
-		where post_node.kind = 'message' and post_node.id = m.id::text)::text[] as parties offset 0) stated)))
+	  and (m.issue_key is null or /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (i.project_key)), false))
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -395,51 +248,16 @@ const mainQuery = `
 	       false, false, false,
 	       false,
 	       ((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from (select ask_id, session_id, since from ask_followers) f where f.ask_id = a.id and f.session_id = $1)),
+	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1)),
 	       '',
 	       false
 	from decline_ids x
-	join (
-		select (a.id) as id,
-			(a.issue_key) as issue_key,
-			(a.artifact_id) as artifact_id,
-			(a.author) as author,
-			(a.question) as question
-		from asks a) a on a.id::text = x.id
+	join asks a on a.id::text = x.id
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
-	left join lateral (
-		select true where coalesce(i.project_key, ar.project_key) is null and /* project access: HiddenSessionClause */ coalesce(((ar.session_id) is distinct from ($4::jsonb->>'session') and (exists (
-		select from session_projects placed
-		where placed.session_id = (ar.session_id) and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (placed.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (placed.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	) or exists (
-		select from session_reached_projects reached
-		where reached.session_id = (ar.session_id) and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (reached.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (reached.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	) or exists (
-		select from route_roster_session_projects listener
-		cross join lateral jsonb_array_elements_text(listener.projects -> (ar.session_id)) listed (project_key)
-		where listener.id and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (listed.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (listed.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	) or exists (
-		select from agent_sessions used
-		cross join lateral unnest(used.target_project_keys || used.project_key) held (project_key)
-		where used.id = (ar.session_id) and /* project access: HiddenPrivateProjectClause */ coalesce((not /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (held.project_key)), false) and exists (
-		select from public.projects hiding where hiding.key = (held.project_key) and hiding.visibility = 'private'
-		offset 0)), false)
-		offset 0
-	))), false) offset 0
-	) out_of_sight (hides) on true
 	where (x.resolution->>'at')::timestamptz >= $2
-	  and /* project access: ConversationFilePostClause */ coalesce((case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
-		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end), false) and out_of_sight.hides is null order by at desc, id desc`
+	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
+		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end) order by at desc, id desc`
 
 const mainCutQuery = `
 	with reached_by_destination as (

@@ -298,8 +298,12 @@ func asksAgents(event Event) bool {
 	return event.Type == "ask.opened" && event.ActorKind == "user" && event.Payload.Under != "" && event.Payload.AskedOf == ""
 }
 
+func (a *armBuilder) claims() bool {
+	return TellsClaimant(a.event)
+}
+
 func (a *armBuilder) claimant() {
-	if !TellsClaimant(a.event) {
+	if !a.claims() {
 		return
 	}
 	a.add(claimantOrder, "2", `
@@ -381,7 +385,7 @@ func (a *armBuilder) threadMembers() {
 	}
 	const member = "reached.session_id"
 	conditions := a.stays(a.notActor(nil, member), member)
-	if TellsClaimant(a.event) {
+	if a.claims() {
 		conditions = append(conditions, "(reached.how <> '"+HowDocument+"' or owner.claimant = ''"+a.orMentioned(member)+")")
 	}
 	follows := "reached.how <> '" + HowDocument + "'"
@@ -410,7 +414,7 @@ func (a *armBuilder) documentCredits() {
 	}
 	const credit = "credited.session_id"
 	conditions := a.stays(a.notActor(nil, credit), credit)
-	if TellsClaimant(a.event) {
+	if a.claims() {
 		conditions = append(conditions, "(owner.claimant = ''"+a.orMentioned(credit)+")")
 	}
 	a.add(5, "4b", `
