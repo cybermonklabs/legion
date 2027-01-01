@@ -685,15 +685,13 @@ type migrationReadByHand struct {
 }
 
 var migrationsReadByHand = map[string]migrationReadByHand{
-	"20261230134816_delivery_freshness_error_text.down.sql": {"daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2", 1},
-	"20261230134816_delivery_freshness_error_text.up.sql":   {"079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a", 1},
-	"20270101053000_meaning_vectors_item_vector.down.sql":   {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
-	"20270101053000_meaning_vectors_item_vector.up.sql":     {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
+	"20270101053000_meaning_vectors_item_vector.down.sql": {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
+	"20270101053000_meaning_vectors_item_vector.up.sql":   {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
 }
 
-func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string {
+func unresolvedDynamicSQL(byHand migrationReadByHand, sql string, report sqlProjectionReport) []string {
 	sum := sha256.Sum256([]byte(sql))
-	if migrationsReadByHand[name].text == hex.EncodeToString(sum[:]) {
+	if byHand.text == hex.EncodeToString(sum[:]) {
 		return nil
 	}
 	return report.unresolved
@@ -1376,24 +1374,55 @@ func TestSQLProjectionGuardKnowsTheReadsOfKeywordSearch(t *testing.T) {
 	}
 }
 
+// What the rollback of the text trees' partitions ran, as far as matchVerifiedTextTreeDDL judges it.
+const (
+	constraintAddedAgain = `do $$
+declare checked text;
+begin
+  select pg_get_constraintdef(oid) into checked from pg_constraint
+   where conrelid = 'public.text_trees'::regclass and conname = 'text_trees_legacy_versions' and convalidated;
+  if checked is not null then
+    execute format('alter table public.text_trees add constraint text_trees_legacy_versions %s not valid', checked);
+  end if;
+end $$;
+`
+	leftoversDropped = `do $$
+declare leftover text;
+declare bound text;
+begin
+  select pg_get_constraintdef(c.oid) into bound from pg_constraint c
+   where c.conrelid = to_regclass('public.text_trees_legacy') and c.conname = 'text_trees_legacy_versions';
+  for leftover in
+    select c.relname from pg_class c
+     where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+       and (c.relname = 'text_trees_legacy' or c.relname ~ '^text_trees_v[0-9]+$')
+       and not exists (select from pg_inherits i where i.inhrelid = c.oid)
+  loop
+    execute format('drop table public.%I', leftover);
+  end loop;
+  if bound is null then
+    select format('CHECK (version < %s)', coalesce(greatest(
+             (select max(version) from public.text_trees),
+             (select max(version) from public.text_tree_builds)), 0) + 1)
+      into bound;
+  end if;
+  execute format('alter table public.text_trees add constraint text_trees_legacy_versions %s', bound);
+end $$;
+`
+)
+
 func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 	t.Parallel()
-	migrations := store.Migrations()
-	for _, file := range []string{
-		"20261221081301_text_trees_legacy_validate.down.sql",
-		"20261221081302_text_trees_partitioned.down.sql",
+	for _, rollback := range []struct {
+		name, original string
+		wantCommands   int
+	}{
+		{"the constraint added again", constraintAddedAgain, 1},
+		{"the leftovers dropped", leftoversDropped, 2},
 	} {
-		t.Run(file, func(t *testing.T) {
+		t.Run(rollback.name, func(t *testing.T) {
 			t.Parallel()
-			body, err := fs.ReadFile(migrations, "migrations/"+file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			original := string(body)
-			wantCommands := 1
-			if strings.Contains(file, "20261221081302") {
-				wantCommands = 2
-			}
+			original, wantCommands := rollback.original, rollback.wantCommands
 			report, err := inspectSQLForProjectionWrites(original)
 			if err != nil || len(report.unresolved) != 0 || len(report.dynamicResolved) != wantCommands {
 				t.Fatalf("original DDL commands: %v, unresolved %v, accounted %v", err, report.unresolved, report.dynamicResolved)
@@ -1437,21 +1466,32 @@ func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 	}
 }
 
-// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the delivery freshness run the
-// definition that delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body
-// writes no projected table. Both files of the item vector alter each table that the catalog names
-// meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the catalog, so it
-// holds each file to the text that was read.
+// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the item vector alter each table that
+// the catalog names meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the
+// catalog, so it holds each file to the text that was read. One more text stands here, since a baseline takes each file away.
 func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
 	t.Parallel()
-	for name, byHand := range migrationsReadByHand {
+	const standing, fromTheCatalog = "a text that stands here", `do $$
+declare definition text;
+begin
+  select pg_get_functiondef('public.delivery_settings_changed()'::regprocedure) into definition;
+  execute definition;
+end $$;
+`
+	sum := sha256.Sum256([]byte(fromTheCatalog))
+	readByHand := maps.Clone(migrationsReadByHand)
+	readByHand[standing] = migrationReadByHand{hex.EncodeToString(sum[:]), 1}
+	for name, byHand := range readByHand {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
-			if err != nil {
-				t.Fatal(err)
+			read := fromTheCatalog
+			if name != standing {
+				body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read = string(body)
 			}
-			read := string(body)
 			changed := read + "delete from comments;\n"
 			for _, text := range []struct {
 				sql        string
@@ -1461,7 +1501,7 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := unresolvedDynamicSQL(name, text.sql, report); len(got) != text.unresolved {
+				if got := unresolvedDynamicSQL(byHand, text.sql, report); len(got) != text.unresolved {
 					t.Errorf("unresolved dynamic SQL %v, want %d for\n%s", got, text.unresolved, text.sql)
 				}
 			}

@@ -106,7 +106,7 @@ A refusal that says that an issue of `blocked_by` or `needs` was not found comes
 It names the first issue of a list that was not found, so its text would tell a caller for fewer projects that an issue before it exists.
 Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer, but for such a refusal of `blocked_by` or `needs` to a person who may not see every issue.
 A replay leaves out each related item and near copy that the caller may no longer read before it asks whether a delete ended the answer, so the delete of such an item ends nothing.
-A repeat of a write whose route declares `HidesRow`, each one a change of a comment, a message, an ask, a check result or an issue's check-in, asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
+A repeat of a write whose route declares `HidesRow`, each one a change of a comment, a message, an ask or a check result, asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
 It reads the credential's access again at that moment, so the row is also hidden when the access ended while the request ran.
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
@@ -158,6 +158,11 @@ The `410` and the `404` of an address that no route serves name no key either: n
 
 `PUT /api/v2/issues/{key}/state` refuses a `reason` longer than an event carries whole instead of cutting it, as a message's body is cut in its event: a reader can fetch a whole message by its id, but the event's `reason` names no message to fetch.
 Where the write moves another issue too, that issue's event names in `cause` the issue that the reason was given on, and a reader who may not see that issue gets neither.
+
+The check-in part of `PATCH /api/v2/issues/{key}`, `check_in`, declares no `HidesRow`, but it asks the same question.
+A repeat first asks what a new request asks of its caller, so a session's own credential gets `403 OAUTH_SCOPE_REQUIRED`.
+A repeat whose caller may no longer read the issue then gets `404 ISSUE_NOT_FOUND`.
+The kept `check_in` gives `session_title` only to a caller who may still see the session, as a new read does; another caller gets it empty.
 
 ## Named invocations
 
