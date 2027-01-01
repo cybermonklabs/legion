@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // downloadTestBody is a storage answer's body whose read fails with read and whose close fails
@@ -94,7 +96,7 @@ func TestForwardDownloadFailureNamesItsStepAndClassAlone(t *testing.T) {
 			}
 			redirect := &http.Response{Request: upstream, StatusCode: http.StatusFound, Header: http.Header{"Location": {location}}}
 			called := 0
-			transport := forwardRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				called++
 				if request.URL.String() != location {
 					t.Errorf("storage request to %s; want the signed location", request.URL)

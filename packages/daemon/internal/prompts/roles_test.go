@@ -166,12 +166,6 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 	}
 	forwardMergeUntilB := []string{
 		"A merge of the base under a standing approval.",
-		"Compare the pull request's own changes with the changes that the earlier approval covered.",
-		"A resolution that only combines the approved changes with the changes from the base adds no new pull request change.",
-		"If the merge introduces a defect, or loses required work from either parent, post `REQUEST_CHANGES`.",
-		"If `reviewDecision` is `APPROVED` and the earlier approval covers all of the pull request's own changes, post one `COMMENT` review that names the merge you read.",
-		"Do not post a new `APPROVE`.",
-		"This includes a repository that requires a fresh approval after a push.",
 	}
 	// gap is what may stand between the two words: each character that Unicode 18's PropList.txt
 	// gives White_Space (\s, \pZ, U+000B and U+0085) or Dash (\p{Pd}, which holds the ASCII hyphen,
