@@ -166,7 +166,14 @@ type Bot struct {
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
 	swept    map[string]bool
-	sweep    map[string]map[string]headSweep
+
+	landingClocks map[string]*landingClock
+	startHolds    map[string]*startHold
+	compareAfter  map[string]time.Time
+	comparedLast  map[string]map[string]bool
+	inactiveAt    time.Time
+
+	sweep map[string]map[string]headSweep
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
@@ -189,9 +196,11 @@ type StagingAccess struct {
 	Proxy *conflicts.Proxy
 }
 
-// Teller tells the issue why a member left a staging, once per staging and head.
+// Teller tells the issue of a pull request, or the pull request where it has none, why it left a
+// staging, once per staging and head, and what a merge of the bot owes it, once per merge.
 type Teller interface {
 	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
+	TellMerge(ctx context.Context, notice MergeNotice) (told bool, err error)
 }
 
 type evaluated struct {
@@ -284,10 +293,12 @@ func (b *Bot) OnPass(_ context.Context, repo string) {
 	b.mu.Unlock()
 }
 
-// Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, until ctx ends.
+// Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, or at each
+// Intervals.Landing while a landing is open, until ctx ends.
 func (b *Bot) Run(ctx context.Context) {
 	b.init()
-	tick := time.NewTicker(b.intervals().Step)
+	pace := b.stepPace()
+	tick := time.NewTicker(pace)
 	defer tick.Stop()
 	for {
 		select {
@@ -297,6 +308,10 @@ func (b *Bot) Run(ctx context.Context) {
 		case <-tick.C:
 		}
 		b.Step(ctx)
+		if next := b.stepPace(); next != pace {
+			pace = next
+			tick.Reset(pace)
+		}
 	}
 }
 
@@ -330,6 +345,7 @@ func (b *Bot) Step(ctx context.Context) {
 			b.latest[repo] = seen
 		}
 	}
+	b.warnInactiveLandings(ctx, now)
 	attempted := map[string]bool{}
 	for _, repo := range repos {
 		for {
@@ -381,7 +397,7 @@ func (b *Bot) Step(ctx context.Context) {
 			b.recordOutcomes(ctx, repo, now)
 		}
 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
-			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
+			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.stagingPace(repo))
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
 			} else if claimed {
