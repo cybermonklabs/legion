@@ -1,4 +1,5 @@
 import { savedFailurePost } from "./failure-delivery.ts";
+import { isLegacyActNoticeReport } from "./failure-notice.ts";
 import {
   type ProxyFailure,
   type ReportProgress,
@@ -52,7 +53,9 @@ export async function retryWakeReports(
   const reports = [
     ...[
       ...pendingReports(
-        state.records.filter((row) => row.delivery_planned !== true),
+        state.records.filter(
+          (row) => row.delivery_planned !== true && !isLegacyActNoticeReport(row)
+        ),
         false,
         recovery?.legacyMessages
       ),

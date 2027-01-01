@@ -1,4 +1,5 @@
 import type { JsonValue } from "../kinds/registry.ts";
+import { isReversingAct, pendingActCheckpoints, recordActCheckpoint } from "./act-lifecycle.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { stableRevision } from "./wake-state.ts";
 
@@ -38,6 +39,7 @@ export function stopAction(entry?: {
   type: string;
   state?: string;
 }): "stop" | "cancel" | "read_back" {
+  if (isReversingAct(entry)) return "read_back";
   switch (entry?.type) {
     case "intent":
       return "cancel";
@@ -81,6 +83,7 @@ function revisionKey(entry: ProxyEntry): string {
 
 export function itemPhases(records: readonly ProxyEntry[]) {
   const revisions = new Map<string, { entry: ProxyEntry; judge?: string }>();
+  const acts = new Map<string, { entry: ProxyEntry; judge?: string }>();
   const sending = new Map<string, { entry: ProxyEntry; judge?: string }>();
   const sendingIdsByKey = new Map<string, string>();
   for (const entry of records) {
@@ -89,6 +92,7 @@ export function itemPhases(records: readonly ProxyEntry[]) {
     const key = revisionKey(entry);
     const prior = revisions.get(key);
     const judge = typeof entry.judge_session === "string" ? entry.judge_session : prior?.judge;
+    recordActCheckpoint(acts, entry, judge);
     if (isSendingFollowClaim(entry)) {
       if (typeof entry.action_key === "string" && entry.action_key) {
         const operation = JSON.stringify([key, entry.action_key]);
@@ -108,6 +112,7 @@ export function itemPhases(records: readonly ProxyEntry[]) {
   for (const claim of sending.values()) {
     if (revisions.get(revisionKey(claim.entry))?.entry.id !== claim.entry.id) latest.push(claim);
   }
+  latest.push(...pendingActCheckpoints(acts, (entry) => revisions.get(revisionKey(entry))?.entry));
   return latest;
 }
 

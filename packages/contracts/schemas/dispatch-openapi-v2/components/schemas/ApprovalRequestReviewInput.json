@@ -1,0 +1,51 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ask_id": {
+      "type": "string"
+    },
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalReviewVersion"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "expected_waiting_on_person": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "enum": [
+        "approved",
+        "changes_requested"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "ask_id",
+    "documents"
+  ],
+  "type": "object"
+}

@@ -103,12 +103,12 @@ func (s *Server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 		}
 		readVersion = &number
 	}
-	s.recordReview(w, r, actor, input, readVersion)
+	s.recordReview(w, r, actor, input, readVersion, nil)
 }
 
-func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int, expected *approvalReviewSnapshot) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.recordReview(w, r, actor, input, readVersion)
+		s.recordReview(w, r, actor, input, readVersion, expected)
 	}) {
 		return
 	}
@@ -157,7 +157,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if version == 0 {
+	if version == 0 && expected == nil {
 		core.WriteError(w, r, apicode.NoVersion, "the document has no settled version to review yet")
 		return
 	}
@@ -165,6 +165,14 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	var expectedWaitingOnPerson *string
+	if expected != nil {
+		if err := expected.check(documentCtx, tx, ledger, lock, artifact, open); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		expectedWaitingOnPerson = expected.waitingOnPerson
 	}
 	reviewed := model.AskApprovalDocument{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}
 	var request *model.AskApproval
@@ -191,7 +199,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		if state == "changes_requested" {
 			selected = docs.ApprovalOptionRequestChanges
 		}
-		answered, event, err := conversationkit.Of(s.Server).AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor)
+		answered, event, err := conversationkit.Of(s.Server).AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor, expectedWaitingOnPerson)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

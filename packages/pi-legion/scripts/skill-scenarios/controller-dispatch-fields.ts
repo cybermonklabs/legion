@@ -122,6 +122,24 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([
+      ["POST", "/api/v1/asks/{id}/answer"],
+      ["PUT", "/api/v2/asks/{id}/state"],
+      ["POST", "/api/v2/artifacts/{id}/approval-request-reviews"],
+    ]),
+    fields: exclusions([
+      "expected_waiting_on_person",
+      "the current ask recipient guarding the write",
+    ]),
+  },
+  {
+    match: routes([["POST", "/api/v2/artifacts/{id}/approval-request-reviews"]]),
+    fields: exclusions([
+      "documents.[].artifact_id",
+      "the document named by each version precondition",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v2/asks/{id}/approval-review-corrections"]]),
     fields: exclusions([
       "documents.[].artifact_id documents.[].expected_review_id",

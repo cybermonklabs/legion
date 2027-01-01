@@ -1,4 +1,5 @@
 import type { WorkItem } from "../kinds/registry.ts";
+import { queueUnrecordedActNotices } from "./failure-act-report.ts";
 import type { ProxyFailure } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { flushWakeReports } from "./report-planned-delivery.ts";
@@ -60,6 +61,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
       prepareWakeReports(current.at);
       let result: WakeResult;
       try {
+        if (runtime.config) await queueUnrecordedActNotices(runtime.config, current.records);
         result = await runWakePhases(current);
       } catch (error) {
         if (!(error instanceof WakeDeadlineExceeded)) {

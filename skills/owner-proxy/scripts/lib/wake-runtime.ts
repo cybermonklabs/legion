@@ -6,6 +6,7 @@ import { dispatchReplaySource } from "../kinds/dispatch/source.ts";
 import { type GitHubReviewDelivery, registeredKind, registeredSources } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
+import { requireActReportDestination } from "./failure-act-report.ts";
 import { sendFailureWithDestination } from "./failure-delivery.ts";
 import { deliverFailure } from "./failure-report.ts";
 import { acquireExclusiveFlock } from "./file-flock.ts";
@@ -13,7 +14,7 @@ import { judgeDirectory } from "./judge-runtime.ts";
 import { pruneJudgeTranscripts } from "./judge-transcripts.ts";
 import { openLedger } from "./ledger.ts";
 import { readGrantProjectRepositories } from "./lifecycle.ts";
-import { requireCurrentLedger, requireReportDestination } from "./lifecycle-location.ts";
+import { requireCurrentLedger } from "./lifecycle-location.ts";
 import { wakeDayReports } from "./wake-day-reports.ts";
 import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
 import { runWake, scopeSource, type WakeRuntime } from "./wake-engine.ts";
@@ -45,7 +46,7 @@ export async function runWakeCommand(
   now: Date,
   githubDelivery?: GitHubReviewDelivery
 ) {
-  await requireReportDestination(config);
+  await requireActReportDestination(config);
   prepareWakeReports(now.toISOString());
   checkWakeDeadline();
   const ledgerRef = requireCurrentLedger(config);

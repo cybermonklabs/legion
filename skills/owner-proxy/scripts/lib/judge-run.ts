@@ -1,5 +1,6 @@
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { actForEntry } from "./act-after-judge.ts";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { dispatchGet } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
@@ -561,6 +562,7 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
     await recordJudgeRetry(ledger, job, latest, records, error, finished);
     throw error;
   }
+  await actForEntry(job, latest);
 }
 
 if (import.meta.main) {

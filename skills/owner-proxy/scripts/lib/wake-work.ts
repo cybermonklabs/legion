@@ -1,4 +1,5 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
+import { actWorkReason, addActCandidates } from "./act-wake.ts";
 import { asObject } from "./json.ts";
 import { requestMicros } from "./judge-request.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
@@ -114,7 +115,9 @@ export async function listWork(
     }
   }
   const candidates = [...state.latest];
+  const pendingLinks = addActCandidates(state.records, candidates);
   if (eligibleOverdue?.size) {
+    const candidateIds = new Set(candidates.map(([, entry]) => entry.id));
     for (const due of state.records) {
       if (
         (due.type !== "next_due" && !isSendingFollowClaim(due)) ||
@@ -123,7 +126,7 @@ export async function listWork(
       )
         continue;
       const key = itemKey(due.kind, due.item);
-      if (state.latest.get(key)?.id !== due.id) candidates.push([key, due]);
+      if (!candidateIds.has(due.id)) candidates.push([key, due]);
     }
   }
   const work = new Map<string, WorkItem>();
@@ -157,7 +160,7 @@ export async function listWork(
     const reason =
       eligibleOverdue?.has(entry.id) && isSendingFollowClaim(entry)
         ? "overdue"
-        : workReason(entry, found, now);
+        : actWorkReason(entry, state.records, pendingLinks, workReason(entry, found, now));
     const judgeSession = typeof entry.judge_session === "string" ? entry.judge_session : undefined;
     if (!reason || (reason === "overdue" && eligibleOverdue && !eligibleOverdue.has(entry.id)))
       continue;
@@ -188,7 +191,7 @@ export async function listWork(
         });
         continue;
       }
-      if (sampled || entry.sample === true) continue;
+      if (sampled ?? entry.sample === true) continue;
       if (entry.depends_on !== undefined && !(await confirmedDependency(state, entry, sampleDraws)))
         continue;
     }

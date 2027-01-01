@@ -27,7 +27,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"ASK_ANSWER_CHANGED. A different person gets 403 NOT_ANSWERER. Replacing an approval answer returns " +
 		"409 ASK_APPROVAL_REVIEW. A replacement emits ask.answered with previous_answer. A new document " +
 		"version moves an open approval request to that version. If expected_edited_at is stale, the route " +
-		"returns 409 ASK_EDITED. Read the new request before answering again. The trimmed text supplied with " +
+		"returns 409 ASK_EDITED. Send expected_waiting_on_person to refuse an open ask with 409 ASK_WAITING_PERSON_CHANGED " +
+		"when its effective recipient changed. Read the new request before answering again. The trimmed text supplied with " +
 		"Request changes becomes changes_reason on the review and goes to the author. Dispatch keeps the full " +
 		"answer on the ask. The form check does not judge a request for changes. " +
 		"While an older build still needs answer words on the block, a replacement without " +

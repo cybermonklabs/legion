@@ -25,7 +25,8 @@ type Answer struct {
 	// EditedAt is when the ask that the person read was edited, or nil for one never edited.
 	EditedAt *string
 	// Replaces is the time of the answer that this one replaces, or nil for the first answer.
-	Replaces *time.Time
+	Replaces                *time.Time
+	ExpectedWaitingOnPerson *string
 	// ApproveOnly says that the person's credential answers approval requests alone.
 	ApproveOnly bool
 }
@@ -87,6 +88,9 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		if err != nil {
 			return err
 		}
+		if err := refuseMovedWaitingPerson(joined, tx, current.Ask, answer.ExpectedWaitingOnPerson); err != nil {
+			return err
+		}
 		if err := refuseAnswer(current.Ask, answer, who, correction != nil); err != nil {
 			return err
 		}
@@ -140,13 +144,16 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 }
 
 // AnswerRequest answers an open approval request in the transaction of a review of its document.
-func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, selected []string, reason *string, who model.Actor) (asks.Ask, *model.Event, error) {
+func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, selected []string, reason *string, who model.Actor, expectedWaitingOnPerson *string) (asks.Ask, *model.Event, error) {
 	lock, err := a.Server.HoldAsk(ctx, tx, askID, ToChange)
 	if err != nil {
 		return asks.Ask{}, nil, err
 	}
 	current, err := a.heldAsk(ctx, ledger, lock, askID)
 	if err != nil {
+		return asks.Ask{}, nil, err
+	}
+	if err := refuseMovedWaitingPerson(ctx, tx, current.Ask, expectedWaitingOnPerson); err != nil {
 		return asks.Ask{}, nil, err
 	}
 	if err := refuseAnswered(current.Ask, nil); err != nil {
@@ -160,6 +167,20 @@ func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledg
 		return asks.Ask{}, nil, err
 	}
 	return a.settle(ctx, ledger, lock, current.Ask.ID, asks.NowAnswered(given, who, nil), who, nil)
+}
+
+func refuseMovedWaitingPerson(ctx context.Context, tx store.Tx, ask asks.Ask, expected *string) error {
+	if expected == nil || ask.State != asks.StateOpen {
+		return nil
+	}
+	person, err := asks.WaitsOn(ctx, tx, ask)
+	if err != nil {
+		return err
+	}
+	if model.CanonicalLogin(person) != model.CanonicalLogin(*expected) {
+		return apicode.Refuse(apicode.AskWaitingPersonChanged, "the ask now waits for a different person")
+	}
+	return nil
 }
 
 func answerNow(ctx context.Context, ledger *docs.Ledger, selected []string, text *string, who model.Actor) (model.AskAnswer, error) {

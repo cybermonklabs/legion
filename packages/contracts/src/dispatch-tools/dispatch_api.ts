@@ -16,6 +16,7 @@ export function dispatch_api() {
     description:
       "Call a Dispatch HTTP API route under /api/v2 or /api/v1 with this session's credential. " +
       "List the routes of a version with `dispatch api --path /api/v2` or `dispatch api --path /api/v1`. " +
+      "For the /api/v2 catalogue, omit the method and use the exact path without a query. " +
       "The command also reads /auth/whoami. " +
       "POST /api/v2/session-moves reserves a session move. Use the exact path without a query. " +
       "For writes with a named command, use that command. " +

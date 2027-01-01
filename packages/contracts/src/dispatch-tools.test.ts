@@ -908,6 +908,19 @@ describe("dispatchToolSpecs", () => {
     expect(sent).toEqual([]);
   });
 
+  test("dispatch_api reads the v2 route catalogue only at its exact GET path", () => {
+    const schema = schemaFor("dispatch_api");
+    const path = "/api/v2";
+    expect(schema.safeParse({ path, expect_owner: "owner@example.org" }).success).toBe(true);
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      expect(schema.safeParse({ path, method }).success, method).toBe(false);
+    }
+    for (const other of [`${path}/`, `${path}?limit=1`]) {
+      expect(schema.safeParse({ path: other }).success, other).toBe(false);
+    }
+    expect(schema.safeParse({ path: `${path}/asks` }).success).toBe(true);
+  });
+
   test("dispatch_api takes a route under /api/v1 or /api/v2, a write method with a body, and refuses the rest by name", () => {
     const schema = schemaFor("dispatch_api");
     const refusals = (args: Record<string, unknown>) =>
