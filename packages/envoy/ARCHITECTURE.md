@@ -5026,6 +5026,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
   A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
   The broker ends the tokens and the stored grants that the loss names.
+  A release that commits more than five seconds after the start of its check is checked again first (`requests.CheckLife`), and a request through the airlock that leaves more than four seconds after its own (`lastLookAfter`).
   It also turns each kept answer that shows the lost project (`project_standing`), and the one that there is no such project, into one that hides it, so nobody sees the project by it while Dispatch is away.
   An answer that shows a project, or that there is no such project, is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
   Of a yes that a loss overtook, the broker stores only that the project exists and whether it was public, so an older answer that there is no such project, or that it is public, does not count again.
@@ -5085,6 +5086,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
+
+- An open call through the broker's airlock also ends within ten seconds of a loss of access: a stream, a WebSocket, a tunnel or a plain forward.
+  The proxy (`internal/cipher/proxy`) looks at the grant of each open call every 4 seconds (`watchInterval`) and gives each look 3 seconds (`watchReadBound`).
+  No look waits for an earlier one, so one that hangs hides no end from the next.
+  The first look that counts for a call comes 4 seconds after the call's own check at the latest, so what a request waits before it leaves adds nothing to the ten seconds.
+  A look goes by no answer from before a loss, so no message about the loss has to reach the process that carries the call.
+  A person on hold keeps an open call for up to about 40 seconds: Dispatch sends no note of a hold yet, so a look goes by an answer of up to 30 seconds ago.
+  With such a note, a hold will end the call within ten seconds too.
+  A look that fails ends no call, so a failover of the database cuts none.
+  A call whose grant could not be read for ten minutes ends (`lostContact`), since nobody can say any longer whether it may go on.
 
 - A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.
