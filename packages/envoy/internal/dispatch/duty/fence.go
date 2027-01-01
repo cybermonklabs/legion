@@ -111,10 +111,11 @@ const readGeneration = `
 // context of each fence whose generation moved once it has read them all, since the context of an
 // inner fence ends with its outer one. A caller whose check fails rolls tx back.
 func CheckFence(ctx context.Context, tx pgx.Tx) error {
-	held := slices.SortedFunc(slices.Values(fencesOf(ctx)), func(a, b heldFence) int { return cmp.Compare(a.name, b.name) })
-	if len(held) == 0 {
+	one, fenced := ctx.Value(fenceKey{}).(heldFence)
+	if !fenced {
 		return nil
 	}
+	held := []heldFence{one}
 	idle := held[0].idle
 	for _, fence := range held {
 		idle = min(idle, fence.idle)
