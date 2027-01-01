@@ -447,7 +447,7 @@ test("with Reject focused the hint says that Enter rejects, not that it approves
     await planSeen(bar, rowsOf(3));
     expect(enterHint()).toBe("Enter to approve");
     expect(enterMark()).not.toBeNull();
-    const reject = screen.getByRole("button", { name: "Reject" });
+    const reject = screen.getByRole("button", { name: "Discard" });
     await focusOn(reject);
     expect(enterHint()).toBe("Enter to reject");
     expect(enterMark()).toBeNull();

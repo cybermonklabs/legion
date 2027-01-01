@@ -165,10 +165,10 @@ const REJECTION: Refusal = {
   signIn: {
     way: "leave",
     words:
-      "This plan can no longer be rejected with your present sign-in. Leave this run and nothing changes.",
+      "This plan can no longer be discarded with your present sign-in. Leave this run and nothing changes.",
   },
-  silent: "The rejection did not reach Dispatch.",
-  unanswered: "Dispatch did not answer the rejection. Reject again.",
+  silent: "The discard did not reach Dispatch.",
+  unanswered: "Dispatch did not answer the discard. Discard again.",
 };
 
 const UNDO: Refusal = {

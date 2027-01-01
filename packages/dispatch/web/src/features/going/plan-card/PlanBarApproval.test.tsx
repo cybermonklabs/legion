@@ -265,10 +265,10 @@ test("a plan rejected after a row was made shows what was made, and Undo", async
   });
   try {
     await planSeen(bar, changePlan(rows, { version: "v2" }));
-    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
     await flush();
     expect(runView().textContent).not.toContain("Nothing changed");
-    expect(planFoot().textContent).toContain("Made 1 change. You rejected the rest.");
+    expect(planFoot().textContent).toContain("Made 1 change. You discarded the rest.");
     expect(within(planFoot()).getByRole("button", { name: "Undo" })).toBeTruthy();
     expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("rejected");
   } finally {
@@ -347,10 +347,10 @@ test("a rejection refused for the sign-in says what to do, and Leave this run go
   });
   try {
     await planSeen(bar);
-    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
     await flush();
     expect(runView().textContent).toContain(
-      "This plan can no longer be rejected with your present sign-in. Leave this run and nothing changes."
+      "This plan can no longer be discarded with your present sign-in. Leave this run and nothing changes."
     );
     await bar.user.click(screen.getByRole("button", { name: "Leave this run" }));
     await flush();
@@ -553,7 +553,7 @@ test("Leave this run takes the run's line away", async () => {
   });
   try {
     await planSeen(bar);
-    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
     await flush();
     await bar.user.click(screen.getByRole("button", { name: "Leave this run" }));
     await flush();

@@ -282,6 +282,22 @@ export function specLead(spec: string): string {
     .join(" ");
 }
 
+const CLOSED_STATES: Readonly<Record<string, true>> = { closed: true, withdrawn: true };
+
+export function endsSomething(row: PlanRow, view: RowView): boolean {
+  if (valuesOf(row.arguments).method === "DELETE") return true;
+  const after = valuesOf(row.after);
+  const before = valuesOf(row.before);
+  if (after.status === "done" && before.status !== "done") return true;
+  if (row.class === "text" && typeof after.state === "string" && CLOSED_STATES[after.state]) {
+    return true;
+  }
+  return view.changes.some(
+    (change) =>
+      markedCount(change.before, "removed") > 0 && markedCount(change.after, "added") === 0
+  );
+}
+
 function inheritedLevel(
   before: Values
 ): { readonly from: string; readonly level: 0 | 1 | 2 | 3 } | undefined {
