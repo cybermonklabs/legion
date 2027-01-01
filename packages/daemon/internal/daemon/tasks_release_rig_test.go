@@ -55,6 +55,7 @@ type leftIssue struct {
 	failed             bool
 	finishedUncounted  bool
 	leftUncounted      bool
+	toldDesign         bool
 	readmitted         leftReadmission
 	testerNoCommit     bool
 	noPull             bool
@@ -221,6 +222,10 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, tree)
 	exec("the design gate of "+key, `insert into design_gates (issue, artifact_id, latest_version, approved_version, ever_opened, step)
 		values ($1, $2, 1, 1, true, 'spec')`, key, spec)
+	if left.toldDesign {
+		exec("the approved design the release before told the holders of "+key, `insert into design_news_told (issue, audience, versions, told_at)
+			values ($1, 'holder', jsonb_build_object('spec', 1), now() - interval '1 day')`, key)
+	}
 	if record.MainRule.PhaseKeepsSlot(at) {
 		exec("the slot of "+key, `insert into slots (issue, index, admitted_at) values ($1, 1, now() - interval '1 day')`, key)
 	}

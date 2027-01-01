@@ -18,11 +18,12 @@ import (
 // keeps the recorded session as its launch, and writes its step_starts row. The reviewer resumes in the
 // recorded session, and no legacy start of the reviewer's claim is ever queued. The pass marks its end
 // in processed_events once each issue it offered has had its reconcile, so each of these rows stands at
-// the mark.
+// the mark. The release before told its holders the approved design, so the reviewer is owed no news.
 func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTask(t *testing.T) {
 	t.Parallel()
 	left := leftInReviewing
 	left.leftUncounted = true
+	left.toldDesign = true
 	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
 	pool := r.st.Pool()
 	for _, statement := range []string{
