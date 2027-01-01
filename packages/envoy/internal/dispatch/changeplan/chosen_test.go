@@ -412,17 +412,22 @@ func TestAStateTheRouteChoseIsKeptWhenTheIssueChangeStandsInForItsWrite(t *testi
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {
-		second string
-		want   []string
+		odds map[string]map[string]float64
+		want []string
 	}{
-		"the route chose the state": {issueTodo, []string{`PATCH DEMO-1 {"status":"todo"}`, `PATCH DEMO-1 {"labels_add":["legion"]}`}},
-		"the route chose no value":  {noRoute, []string{`PATCH DEMO-1 {"labels_add":["legion"]}`}},
+		"the route chose the state":        {map[string]map[string]float64{"change:2": {issueTodo: 1}}, []string{`PATCH DEMO-1 {"status":"todo"}`, `PATCH DEMO-1 {"labels_add":["legion"]}`}},
+		"every later change answered none": {nil, []string{`PATCH DEMO-1 {"labels_add":["legion"]}`}},
+		"the state came after a change that answered none": {map[string]map[string]float64{
+			"change:2": {noRoute: 0.50, changeIssue: 0.27, issueTodo: 0.21},
+			"change:3": {issueTodo: 0.67, changeIssue: 0.20, noRoute: 0.13},
+			"change:4": {noRoute: 0.48, issueTodo: 0.32, changeIssue: 0.18},
+		}, []string{`PATCH DEMO-1 {"status":"todo"}`, `PATCH DEMO-1 {"labels_add":["legion"]}`}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source := scripted{issues: board(demo("DEMO-1", func(i *Issue) { i.Labels = []string{"backup"} })), labels: []string{"backup", "legion"},
 				yes:     map[string]bool{"several": true, "op:label_add": true},
-				choices: map[string]string{"route": changeIssue, "change:2": tc.second, "change:3": noRoute, "change:4": noRoute, "add:DEMO-1": "legion"}}
+				choices: map[string]string{"route": changeIssue, "add:DEMO-1": "legion"}, odds: tc.odds}
 			outcome, err := PlanChosen(t.Context(), source, Request{Words: "hand this to legion: label legion, P1, todo", Issue: "DEMO-1", Project: "DEMO"}, catalogue)
 			var got []string
 			switch {

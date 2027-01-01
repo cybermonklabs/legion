@@ -135,7 +135,7 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	}
 	shown := Observation{
 		Item: call.Path, Issue: issueOf(operation, values), Fields: callFields(operation, call),
-		Undoable: operation.Undo.Made(),
+		Undoable: operation.Undo.Made(), Stays: operation.Stays && !operation.Undo.Made(),
 	}
 	showValues(&shown, lookups, operation, call, values)
 	nameMembers(ctx, &shown, lookups, operation)
@@ -590,6 +590,7 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 		}
 	}
 	if !operation.Undo.Made() {
+		effect.Stays = operation.Stays
 		return effect, nil
 	}
 	declared := operation.Undo.Of(call.Body)

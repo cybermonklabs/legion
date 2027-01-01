@@ -20,19 +20,11 @@ import { undoneWords, undoStateOf } from "../plan-card/result-words";
 import { useRun } from "../plan-card/useRun";
 import { errorWords } from "../run-states";
 import { type Filing, forgetFiling, keepFiling, keptFiling, subscribeFiling } from "./filing-store";
+import { useHeldNotice } from "./useHeldNotice";
 
 export const FILED_SHOWN_MS = 10_000;
 
 const CARD = `pointer-events-auto flex w-full max-w-[min(28rem,calc(100vw-2rem))] items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg ${surfaceBg} ${borderDefault} ${textPrimaryOnSurface}`;
-
-function useShownFor(active: boolean, held: boolean, restart: unknown, onEnd: () => void): void {
-  useEffect(() => {
-    void restart;
-    if (!active || held) return;
-    const timer = window.setTimeout(onEnd, FILED_SHOWN_MS);
-    return () => window.clearTimeout(timer);
-  }, [active, held, onEnd, restart]);
-}
 
 function filedWords(issue: string, title: string, notes: readonly string[]): string {
   const named = title === "" ? `Filed ${issue}.` : `Filed ${issue} “${title}”.`;
@@ -48,7 +40,6 @@ function Notice({
 }): ReactNode {
   const navigate = useNavigate();
   const live = useRun(filing.run, filing.login);
-  const [held, setHeld] = useState(false);
   const [refused, setRefused] = useState<string | undefined>(undefined);
   const run = live.run;
   const issue = filedIssue(run);
@@ -65,7 +56,7 @@ function Notice({
         };
   const undone = reversed?.all === true;
   const forget = () => forgetFiling(filing.run);
-  useShownFor(filed, held, reversed?.said, forget);
+  const hold = useHeldNotice(filed, FILED_SHOWN_MS, forget, reversed?.said);
   const reason = refused ?? unfiledReason(run);
   const said = waiting
     ? notFiledYetWords((run.plan?.rows ?? []).length)
@@ -90,14 +81,6 @@ function Notice({
   useEffect(() => {
     if (said !== "") speak(said);
   }, [said, speak]);
-  const hold = {
-    onBlur: (event: React.FocusEvent<HTMLElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(false);
-    },
-    onFocus: () => setHeld(true),
-    onMouseEnter: () => setHeld(true),
-    onMouseLeave: () => setHeld(false),
-  };
   if (!ended && !waiting) {
     return (
       <div aria-busy="true" className={CARD} data-filing="working" data-testid="going-filing">

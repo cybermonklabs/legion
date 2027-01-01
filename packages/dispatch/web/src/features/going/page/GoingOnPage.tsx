@@ -35,6 +35,7 @@ import { type ChipKind, chipKind, chipWord } from "./going-words";
 import { PagePlanBar } from "./PagePlanBar";
 import { setPagePlan, useDrawnOnPage } from "./page-plan";
 import { RunChip } from "./RunChip";
+import { type NoticeHold, useHeldNotice } from "./useHeldNotice";
 
 const NO_TICKS: Ticks = {};
 
@@ -146,13 +147,12 @@ function useEndNotice(
   id: string | undefined,
   kind: ChipKind | undefined,
   quiet: boolean
-): { readonly hold: (held: boolean) => void; readonly shown: boolean } {
+): { readonly hold: NoticeHold; readonly shown: boolean } {
   const before = useRef<{ readonly id: string | undefined; readonly kind: ChipKind | undefined }>({
     id: undefined,
     kind: undefined,
   });
   const [notice, setNotice] = useState<string | undefined>(undefined);
-  const [held, setHeld] = useState(false);
   useEffect(() => {
     const was = before.current;
     before.current = { id, kind };
@@ -160,12 +160,8 @@ function useEndNotice(
     if (was.id === id && was.kind === "working") setNotice(`${id}:${kind}`);
   }, [id, kind, quiet]);
   const shown = !quiet && notice !== undefined && notice === `${id}:${kind}`;
-  useEffect(() => {
-    if (!shown || held) return;
-    const timer = window.setTimeout(() => setNotice(undefined), END_NOTICE_MS);
-    return () => window.clearTimeout(timer);
-  }, [held, shown]);
-  return { hold: setHeld, shown };
+  const hold = useHeldNotice(shown, END_NOTICE_MS, () => setNotice(undefined));
+  return { hold, shown };
 }
 
 function RunOnPage({
@@ -252,11 +248,11 @@ function RunOnPage({
   if (kind === undefined || word === undefined) return null;
   const shown = (
     <RunChip
+      hold={notice.hold}
       kind={kind}
       more={ranked.more}
       notice={notice.shown ? NOTICE_WORDS[kind] : undefined}
       onDismiss={runEnded(run.state) ? () => forgetRun(id) : undefined}
-      onHold={notice.hold}
       onOpen={() => {
         askOpenRun(id, "bar");
         onOpen();

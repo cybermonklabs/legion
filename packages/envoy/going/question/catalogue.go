@@ -555,18 +555,7 @@ func takes(operation goingapi.Operation, key string) bool {
 }
 
 func (r *catalogueReader) label(operation goingapi.Operation, path string) string {
-	said := strings.NewReplacer("The caller's", "Your", "the caller's", "your", "The caller", "You", "the caller", "you").Replace(operation.Says())
-	verb, rest, _ := strings.Cut(said, " ")
-	switch {
-	case verb == "Reads":
-		said = "Read " + rest
-	case !slices.Contains(labelVerbs, verb):
-		runes := []rune(said)
-		if len(runes) > 1 && !unicode.IsUpper(runes[1]) {
-			runes[0] = unicode.ToLower(runes[0])
-		}
-		said = "Read " + string(runes)
-	}
+	said := catalogueLabel(strings.NewReplacer("The caller's", "Your", "the caller's", "your", "The caller", "You", "the caller", "you").Replace(operation.Says()))
 	var shown []string
 	_, values, _ := r.catalogue.Match(http.MethodGet, path, nil)
 	for _, segment := range strings.Split(operation.Pattern, "/") {
@@ -580,6 +569,23 @@ func (r *catalogueReader) label(operation goingapi.Operation, path string) strin
 		said += " (" + strings.Join(shown, ", ") + ")"
 	}
 	return cut(said, labelRunes)
+}
+
+// catalogueLabel answers the label of a read of an operation that says said.
+func catalogueLabel(said string) string {
+	verb, rest, _ := strings.Cut(said, " ")
+	switch {
+	case verb == "Reads":
+		return "Read " + rest
+	case slices.Contains(labelVerbs, verb):
+		past, _ := pastOf(strings.ToLower(verb))
+		return past + " " + rest
+	}
+	runes := []rune(said)
+	if len(runes) > 1 && !unicode.IsUpper(runes[1]) {
+		runes[0] = unicode.ToLower(runes[0])
+	}
+	return "Read " + string(runes)
 }
 
 func collectionOf(pattern string) string {

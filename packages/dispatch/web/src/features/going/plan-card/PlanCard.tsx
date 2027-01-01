@@ -30,10 +30,10 @@ import {
 import { flushSync } from "react-dom";
 import { usersQuery } from "../../../api/queries";
 import type { GoingBlockData } from "../../../api/types";
-import { StatusMark } from "../../../components/list/status";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
-import { copyText } from "../../../lib/clipboard";
+import { useCopyFeedback } from "../../../hooks/useCopyFeedback";
 import { clockWords } from "../../../lib/clock-words";
+import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import {
   badgeHigh,
   diffAddedBg,
@@ -58,10 +58,11 @@ import {
 } from "../../../theme/shell-classes";
 import { IssueLabels } from "../../issue/IssueLabels";
 import { laneLabel, statusText } from "../../project/board-model";
+import { ItemChip } from "../../refs/ItemChip";
+import { issueKeyParts } from "../../refs/issue-key-parts";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
 import { PlainText } from "../../refs/plain-text";
-import { issueSummaryQuery } from "../../refs/reference-target";
 import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlocks } from "../blocks/AnswerBlock";
@@ -96,6 +97,7 @@ import {
   type DiffLine,
   endsSomething,
   fieldLabel,
+  lastingWords,
   type Part,
   partsText,
   planCount,
@@ -207,8 +209,6 @@ const HIDDEN_UNDO = "Undo reverses the changes it made on the issues you can see
 
 const UNDO_AGAIN = "Undo tries again each change that Dispatch can still reverse.";
 
-const ISSUE_KEY = new RegExp(`\\b(${issueKeyPattern})\\b`, "gu");
-
 const ISSUE_KEY_WHOLE = new RegExp(`^(?:${issueKeyPattern})$`, "u");
 
 const LASTING_CHIP = `${CHIP} font-medium ${badgeBlocking.bg} ${badgeBlocking.text}`;
@@ -239,60 +239,12 @@ function SourceMark({ source }: { readonly source: RowSource }): ReactNode {
 }
 
 function StepLabel({ label }: { readonly label: string }): ReactNode {
-  const pieces = label.split(ISSUE_KEY);
-  return pieces.map((piece, at) =>
-    at % 2 === 1 ? (
-      // biome-ignore lint/suspicious/noArrayIndexKey: the pieces are one fixed label, in order.
-      <IssueKey issue={piece} key={at} />
-    ) : (
-      piece
-    )
+  return issueKeyParts(label).map((part) =>
+    part.issue ? <IssueKey issue={part.text} key={part.at} /> : part.text
   );
-}
-
-function counted<T>(
-  list: readonly T[],
-  wordsOf: (item: T) => string
-): { readonly item: T; readonly key: string }[] {
-  const seen = new Map<string, number>();
-  return list.map((item) => {
-    const words = wordsOf(item);
-    const count = (seen.get(words) ?? 0) + 1;
-    seen.set(words, count);
-    return { item, key: `${count}:${words}` };
-  });
 }
 
 const LEAD = "inline-flex h-9 shrink-0 items-center gap-2 md:h-7";
-
-function ItemLink({
-  issue,
-  title,
-}: {
-  readonly issue: string;
-  readonly title: string | undefined;
-}): ReactNode {
-  const summary = useQuery({ ...issueSummaryQuery(issue), enabled: false }).data;
-  const named = summary?.title ?? title;
-  return (
-    <a
-      className="dispatch-inline-link inline-flex max-w-full align-middle no-underline"
-      data-plan-item=""
-      href={buildReferencePath({ key: issue, kind: "issue" })}
-    >
-      <span
-        className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-1.5 text-sm leading-5 whitespace-nowrap ${borderDefault} ${surfaceMutedBg}`}
-        data-testid="item-chip"
-      >
-        <span className={`shrink-0 font-semibold ${textPrimaryOnSurface}`}>{issue}</span>
-        {summary === undefined ? null : <StatusMark status={summary.status} />}
-        {named === undefined ? null : (
-          <span className={`min-w-0 truncate ${textSecondaryOnSurface}`}>{named}</span>
-        )}
-      </span>
-    </a>
-  );
-}
 
 const NEW_CHIP = `${CHIP} shrink-0 font-semibold ${diffAddedBg} ${diffAddedText}`;
 
@@ -1147,14 +1099,20 @@ function PlanRowItem({
         </span>
       ) : null}
       {reversal === undefined && view.kept && row.state === "done" ? (
-        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-          Sent, not undone
+        <span
+          className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
+          data-plan-lasting=""
+        >
+          {lastingWords(row, "done")}
         </span>
       ) : null}
       {reversal === "undone" ? <span className={`ml-2 ${QUIET_CHIP}`}>Undone</span> : null}
       {reversal === "kept" ? (
-        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-          {row.class === "send" ? "Sent, not undone" : "Not undone"}
+        <span
+          className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
+          data-plan-lasting=""
+        >
+          {lastingWords(row, "kept")}
         </span>
       ) : null}
       {reversal === "part" ? (
@@ -1214,7 +1172,13 @@ function PlanRowItem({
               {itemKey === undefined ? (
                 <Parts parts={view.sentence} />
               ) : (
-                <ItemLink issue={itemKey} title={plan.titles?.[itemKey]} />
+                <a
+                  className="dispatch-inline-link inline-flex max-w-full align-middle no-underline"
+                  data-plan-item=""
+                  href={buildReferencePath({ key: itemKey, kind: "issue" })}
+                >
+                  <ItemChip issue={itemKey} reads={false} title={plan.titles?.[itemKey]} />
+                </a>
               )}
               {marks}
             </p>
@@ -1245,7 +1209,11 @@ function PlanRowItem({
         </div>
         {newIssue || !reviewing || (chips.length === 0 && !warned) ? null : (
           <span className="flex min-w-0 flex-wrap items-center gap-1" data-plan-chips="">
-            {warned ? <span className={LASTING_CHIP}>Cannot be undone</span> : null}
+            {warned ? (
+              <span className={LASTING_CHIP} data-plan-lasting="">
+                {lastingWords(row, "waiting")}
+              </span>
+            ) : null}
             {chips.map((change) => (
               <Chip change={change} key={`${change.field}:${partsText(change.after)}`} />
             ))}
@@ -1712,10 +1680,11 @@ function StepItem({ step }: { readonly step: RunStep }): ReactNode {
 }
 
 function StepList({ steps }: { readonly steps: readonly RunStep[] }): ReactNode {
+  const keys = occurrenceKeys(steps, (step) => step.label);
   return (
     <ul className="flex flex-col gap-1" data-plan-done-steps="">
-      {counted(steps, (step) => step.label).map(({ item, key }) => (
-        <StepItem key={key} step={item} />
+      {steps.map((step, at) => (
+        <StepItem key={keys[at]} step={step} />
       ))}
     </ul>
   );
@@ -1874,6 +1843,7 @@ function RequestHeading({
     watch.observe(node);
     return () => watch.disconnect();
   }, [words]);
+  const keys = occurrenceKeys(corrections, (said) => said);
   return (
     <div
       className={`flex w-fit max-w-full shrink-0 flex-col gap-1 self-start rounded-lg px-3 py-2 ${surfaceMutedBg}`}
@@ -1904,12 +1874,12 @@ function RequestHeading({
       </div>
       {corrections.length === 0 ? null : (
         <ol className="flex min-w-0 flex-col gap-1" data-plan-corrections="">
-          {counted(corrections, (words) => words).map(({ item, key }) => (
+          {corrections.map((said, at) => (
             <li
               className={`whitespace-pre-line break-words text-sm ${textSecondaryOnSurface}`}
-              key={key}
+              key={keys[at]}
             >
-              {item}
+              {said}
             </li>
           ))}
         </ol>
@@ -1918,15 +1888,8 @@ function RequestHeading({
   );
 }
 
-const COPIED_MS = 2000;
-
 function AnswerActions({ model }: { readonly model: RunModel }): ReactNode {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), COPIED_MS);
-    return () => clearTimeout(timer);
-  }, [copied]);
+  const { copy, status } = useCopyFeedback();
   const text = model.answer ?? model.reply;
   if (text === undefined && model.retry === undefined) return null;
   return (
@@ -1936,11 +1899,21 @@ function AnswerActions({ model }: { readonly model: RunModel }): ReactNode {
     >
       {text === undefined ? null : (
         <Button
-          aria-label={copied ? "Copied the answer" : "Copy the answer"}
-          onClick={() => void copyText(text).then(setCopied)}
+          aria-label={
+            typeof status === "object"
+              ? undefined
+              : status === "copied"
+                ? "Copied the answer"
+                : "Copy the answer"
+          }
+          onClick={() => copy(text)}
           variant="link"
         >
-          {copied ? "Copied" : "Copy"}
+          {typeof status === "object"
+            ? "Copy failed - select the text"
+            : status === "copied"
+              ? "Copied"
+              : "Copy"}
         </Button>
       )}
       {model.retry === undefined ? null : (

@@ -142,8 +142,8 @@ const (
 )
 
 // StepData is a step frame: one read or one computation, as it happens. A read shows one frame
-// with State StepRunning when it starts, and one with State StepDone and the same Step and Call
-// when it ends. A read held until the judgment that keeps it shows only its end. The end of a
+// with State StepRunning when it starts (StartedStep), and one with State StepDone and the same
+// Step and Call when it ends (EndedStep). A read held until the judgment that keeps it shows only its end. The end of a
 // search that answered has Count, the number of its results, and Noun, the name of one of them;
 // the end of a read that did not answer has Failed, which says so in a person's words.
 type StepData struct {
@@ -162,7 +162,61 @@ const (
 	StepDone    = "done"
 )
 
-var stepVerbs = map[string]string{"Read": "read", "Searched": "search", "Looked": "look", "Counted": "count"}
+// stepVerb is a verb that opens the label of a step: its base, as in "could not read", its past,
+// which opens the label of a step that ended, and its running form, which opens the label of the
+// step while it runs.
+type stepVerb struct{ base, past, running string }
+
+// stepVerbs are the verbs that may open the label of a step, a closed set: each label opens with
+// the past of one of them, or with "Left out:", which is no step that runs.
+var stepVerbs = []stepVerb{
+	{"read", "Read", "Reading"}, {"search", "Searched", "Searching"}, {"count", "Counted", "Counting"},
+	{"list", "Listed", "Listing"}, {"page", "Paged", "Paging"}, {"relay", "Relayed", "Relaying"},
+	{"check", "Checked", "Checking"}, {"write", "Wrote", "Writing"}, {"route", "Routed", "Routing"},
+	{"take", "Took", "Taking"}, {"find", "Found", "Finding"},
+}
+
+// pastOf answers the past of the verb base, which opens the label of a step that did it, and
+// false where base is no verb of stepVerbs.
+func pastOf(base string) (string, bool) {
+	for _, verb := range stepVerbs {
+		if verb.base == base {
+			return verb.past, true
+		}
+	}
+	return "", false
+}
+
+func labelVerb(label string) (stepVerb, string, bool) {
+	past, rest, _ := strings.Cut(label, " ")
+	for _, verb := range stepVerbs {
+		if verb.past == past {
+			return verb, rest, true
+		}
+	}
+	return stepVerb{}, "", false
+}
+
+// RunningLabel answers label, the words of a step that ended, in the words of the same step while
+// it runs: its first word, a verb in the past tense, in its running form ("Read DEMO-15" runs as
+// "Reading DEMO-15"). It answers label and false where label opens with no verb of stepVerbs.
+func RunningLabel(label string) (string, bool) {
+	verb, rest, known := labelVerb(label)
+	switch {
+	case !known:
+		return label, false
+	case rest == "":
+		return verb.running, true
+	}
+	return verb.running + " " + rest, true
+}
+
+// StartedStep is the frame of the start of a read labelled label, as step and call. It shows the
+// read in the present tense (RunningLabel) until the frame of its end (EndedStep) shows label.
+func StartedStep(label string, step, call int) StepData {
+	running, _ := RunningLabel(label)
+	return StepData{Label: running, Step: step, Call: call, State: StepRunning}
+}
 
 // EndedStep is the frame of the end of a read labelled label, as step and call, that answered
 // read. A read that did not answer says why, in the words the answer is told, after its label's
@@ -170,9 +224,8 @@ var stepVerbs = map[string]string{"Read": "read", "Searched": "search", "Looked"
 func EndedStep(label string, step, call int, read Read) StepData {
 	data := StepData{Label: label, Step: step, Call: call, State: StepDone}
 	if why := unreadWhy(read); why != "" {
-		verb, rest, _ := strings.Cut(label, " ")
-		if base, known := stepVerbs[verb]; known && rest != "" {
-			data.Failed = "Could not " + base + " " + rest + ": " + why
+		if verb, rest, known := labelVerb(label); known && rest != "" {
+			data.Failed = "Could not " + verb.base + " " + rest + ": " + why
 		} else {
 			data.Failed = "Could not finish “" + label + "”: " + why
 		}
