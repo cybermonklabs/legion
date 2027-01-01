@@ -330,6 +330,14 @@ func callerReadsListener(t *testing.T) string {
 		"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}})
 }
 
+func newCallerWorld(t *testing.T, server callerServer, mount callerMount, service *apitest.ServiceTokenIssuer, iap *callerIAP) *callerWorld {
+	t.Helper()
+	if mount.method == http.MethodGet {
+		return newCallerReads(t, server, service, iap, callerQuiet)
+	}
+	return newCallerWrites(t, server, service, iap, callerQuiet)
+}
+
 func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -393,8 +401,8 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	world.placeSession(t, callerSentSession, apitest.DriveProject)
 	world.equip(t, service, iap)
 	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
-	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
-		`insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.PlannerSessionID)
+	apitest.SeedExec(t, raw, "tie the sessions that the reads name to alice, as the last person whose credential proved them",
+		`insert into session_owners (session_id, login) values ($1, 'alice'), ($2, 'alice')`, apitest.PlannerSessionID, apitest.DriveSession)
 	return world
 }
 
