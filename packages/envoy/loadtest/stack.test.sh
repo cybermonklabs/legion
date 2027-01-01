@@ -735,19 +735,33 @@ case_postgres_locks() (
   rig postgres-locks
   # shellcheck source=loadtest/stack.sh
   source "$here/stack.sh"
-  running() { [ "$1" = postgres ]; }
-  local limit=64 command
+  local limit command up=false
+  running() { [ "$1" = postgres ] && "$up"; }
+  spawn() {
+    local word
+    up=true limit=64
+    for word in "$@"; do [[ $word != max_locks_per_transaction=* ]] || limit=${word#*=}; done
+  }
+  check_port() { :; }
+  check_cluster_locale() { :; }
+  pid_of() { echo 123; }
   sql() {
     case "$2" in
       'show shared_preload_libraries') echo pg_textsearch ;;
       'show pg_textsearch.compress_segments') echo off ;;
       'show log_parameter_max_length') echo 0 ;;
       'show max_locks_per_transaction') echo "$limit" ;;
+      'select 1') ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
+  mkdir -p -- "$PGDATA"
+  touch -- "$PGDATA/postgresql.conf"
   start_postgres 0
-  limit=256
+  [ "$limit" = 64 ] || fail "Postgres started at $limit locks with no lock limit given, not at 64"
+  start_postgres 0
+  up=false
+  start_postgres 0 256
   if (start_postgres 0) 2>"$ROOT/notes"; then fail 'start took a Postgres that still ran with the lock limit of a seed'; fi
   grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail 'the refusal did not name both lock limits'
   start_postgres 0 256
@@ -755,7 +769,6 @@ case_postgres_locks() (
   printf '#!/usr/bin/env bash\n' >"$BIN/loadgen"
   chmod +x -- "$BIN/loadgen"
   stack_set ".dispatch_log = \"$LOGS/dispatch.log\""
-  pid_of() { echo 123; }
   export LOADTEST_REPLAY_ISSUE=LT-1
   for command in cmd_seed cmd_reset 'cmd_reset --replay' cmd_start_dispatch cmd_restart_dispatch \
     'cmd_restart_dispatch cold-restart' 'cmd_pg_statements table' cmd_replay_prepare "cmd_replay_get --manifest $ROOT/replay.json" \

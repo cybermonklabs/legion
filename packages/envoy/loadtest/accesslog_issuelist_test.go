@@ -1483,6 +1483,7 @@ func renderIssueListJob(mode, side string, env ...string) *exec.Cmd {
 }
 
 func TestTheRenderKeepsOnlyTheLocalSSDJobsApart(t *testing.T) {
+	t.Parallel()
 	apart := map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
 		"topologyKey":       "kubernetes.io/hostname",
 		"namespaceSelector": map[string]any{},
