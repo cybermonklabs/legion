@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -522,7 +523,7 @@ func (s *Server) PrepareIssueWrite(
 	mayRemoveLegion := false
 	if read.DropsLegion(input) {
 		var current []string
-		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
+		if err := tx.QueryRow(ctx, labelsQuery, key).Scan(&current); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
 			return IssueWriteResult{}, err
 		}
@@ -542,7 +543,7 @@ func (s *Server) PrepareIssueWrite(
 	var trees *treelocks.Trees
 	readsProject := changesGraph || input.CheckAdmission || input.Status != nil || input.Rank != nil || restoreRank
 	if readsProject {
-		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+		if project, err = issues.ProjectOf(ctx, tx, key); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if input.Status != nil || parentProvided {
@@ -993,6 +994,17 @@ func (s *Server) PrepareIssueWrite(
 		}
 		if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 			return IssueWriteResult{}, err
+		}
+		if repoProvided && !closing && before.ClosedAt == nil {
+			corrected, err := refs.IssueRepositoryAfter(ctx, tx, key, true, repo, read.ParentNamed, afterParent)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			if corrected != nil && (before.ResolvedRepo == nil || !strings.EqualFold(*before.ResolvedRepo, *corrected)) {
+				if err := workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
 		}
 		if changed {
 			sets = append(sets, "updated_at = "+issueUpdatedNow)
@@ -1519,9 +1531,11 @@ func ownRepoLabel(labels []string, links []model.ExternalLink) string {
 	return ""
 }
 
+const labelsQuery = `select labels from issues where key = $1`
+
 func heldOwnRepoLabel(ctx context.Context, q core.Queryer, key string) (string, error) {
 	var labels []string
-	if err := q.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&labels); errors.Is(err, pgx.ErrNoRows) {
+	if err := q.QueryRow(ctx, labelsQuery, key).Scan(&labels); errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	} else if err != nil {
 		return "", err

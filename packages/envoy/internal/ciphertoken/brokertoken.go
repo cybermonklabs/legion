@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -71,7 +72,7 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace, OnlyPath,
 // PathProblem, PathInstall and ListDiffers are the answer's members of the same names
 // (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
 // built before them.
@@ -107,6 +108,7 @@ type Caller struct {
 	IssueCreate       bool
 	StoredPath        string
 	StoredPathPlace   *int64
+	OnlyPath          string
 	PathProblem       string
 	PathInstall       string
 	ListDiffers       string
@@ -239,7 +241,7 @@ func New(options Options) (*Verifier, error) {
 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
 		account:   options.Account,
 		origins:   origins,
-		http:      client,
+		http:      redirects.Refused(client),
 		arm:       options.WaitArm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,

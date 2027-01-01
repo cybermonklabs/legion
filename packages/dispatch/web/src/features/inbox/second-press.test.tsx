@@ -63,6 +63,9 @@ function Card({
       <button onClick={() => submitGuard.press("answer", send)} type="button">
         Retry kept {askId}
       </button>
+      <button onClick={() => submitGuard.guard("approve", send)} type="button">
+        Approve {askId}
+      </button>
       <button onClick={submitGuard.cancelled} type="button">
         Cancel {askId}
       </button>
@@ -392,6 +395,56 @@ interface HeldAt {
 const repeatEnter = () =>
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true }));
 
+function twoQuestions() {
+  const box = outbox();
+  let leave = () => {};
+  function Decline(): ReactNode {
+    const guard = useAskSubmitGuard("first");
+    const decline = () => {
+      box.sent.push("declined");
+      leave();
+    };
+    return (
+      <button onClick={() => guard.guard("decline", decline)} type="button">
+        Decline first
+      </button>
+    );
+  }
+  function List(): ReactNode {
+    const [gone, setGone] = useState(false);
+    leave = () => setGone(true);
+    return (
+      <>
+        {gone ? null : (
+          <>
+            <Card askId="first" {...box} />
+            <Decline />
+          </>
+        )}
+        <Card askId="second" {...box} />
+      </>
+    );
+  }
+  renderIn(<List />);
+  return { ...box, leave: () => act(() => leave()) };
+}
+
+const sentAndLeft = (control: string) => async (): Promise<HeldAt> => {
+  const { landing, leave, sent } = twoQuestions();
+  await tick(3_000);
+  await enterOn(`${control} first`);
+  act(() => landing.get("first")?.());
+  leave();
+  await tick(300);
+  await enterOn("Answer second");
+  return { item: "second", sent };
+};
+
+const standAtTheSpot = (name: string) => {
+  const control = screen.getByRole("button", { name });
+  control.getBoundingClientRect = () => new DOMRect(SPOT.clientX - 60, SPOT.clientY - 20, 120, 40);
+};
+
 test.each([
   [
     "the question was just drawn under it",
@@ -446,27 +499,15 @@ test.each([
     "the line that it appeared",
     ["first"],
     async (): Promise<HeldAt> => {
-      const box = outbox();
-      let leave = () => {};
-      function List(): ReactNode {
-        const [gone, setGone] = useState(false);
-        leave = () => setGone(true);
-        return (
-          <>
-            {gone ? null : <Card askId="first" {...box} />}
-            <Card askId="second" {...box} />
-          </>
-        );
-      }
-      renderIn(<List />);
+      const { landing, leave, sent } = twoQuestions();
       await tick(3_000);
       await press("Answer first");
-      act(() => box.landing.get("first")?.());
+      act(() => landing.get("first")?.());
       await tick(1_500);
-      act(() => leave());
+      leave();
       await tick(100);
       await press("Answer second");
-      return { item: "second", sent: box.sent };
+      return { item: "second", sent };
     },
   ],
   [
@@ -475,8 +516,10 @@ test.each([
     ["first"],
     async (): Promise<HeldAt> => {
       const { sent, show } = onePlace();
+      standAtTheSpot("Answer first");
       await enterOn("Answer first");
       show("second");
+      standAtTheSpot("Answer second");
       act(() => screen.getByRole("button", { name: "Answer second" }).focus());
       await tick(900);
       repeatEnter();
@@ -714,18 +757,26 @@ test.each([
     },
   ],
   [
-    "the reader's own Discard of a pending change at the same spot was just pressed",
+    "the reader's own Discard took its pending change away, and Enter went back to a question in view",
     "no line",
     ["-write"],
     async (): Promise<HeldAt> => {
       const box = outbox();
-      function Pending(): ReactNode {
+      function Discard({ discarded }: { discarded: () => void }): ReactNode {
         const { cancel } = useItemPress("write");
+        const discard = () => {
+          box.sent.push("-write");
+          discarded();
+        };
         return (
-          <button onClick={() => cancel(() => box.sent.push("-write"))} type="button">
+          <button onClick={() => cancel(discard)} type="button">
             Discard write
           </button>
         );
+      }
+      function Pending(): ReactNode {
+        const [gone, setGone] = useState(false);
+        return gone ? null : <Discard discarded={() => setGone(true)} />;
       }
       renderIn(
         <>
@@ -734,10 +785,53 @@ test.each([
         </>
       );
       await tick(3_000);
-      await press("Discard write");
+      await enterOn("Discard write");
+      expect(screen.queryByRole("button", { name: "Discard write" })).toBeNull();
       await tick(300);
-      await press("Answer first");
+      await enterOn("Answer first");
       return { item: "first", sent: box.sent };
+    },
+  ],
+  [
+    "the reader's own Answer came back and its question left, and Enter went to a question in view",
+    "no line",
+    ["first"],
+    sentAndLeft("Answer"),
+  ],
+  [
+    "the reader's own Approve came back and its request left, and Enter went to a request in view",
+    "no line",
+    ["first"],
+    sentAndLeft("Approve"),
+  ],
+  [
+    "the reader's own Decline took its question away, and Enter went to a question in view",
+    "no line",
+    ["declined"],
+    async (): Promise<HeldAt> => {
+      const { sent } = twoQuestions();
+      await tick(3_000);
+      await enterOn("Decline first");
+      expect(screen.queryByRole("button", { name: "Answer first" })).toBeNull();
+      await tick(300);
+      await enterOn("Answer second");
+      return { item: "second", sent };
+    },
+  ],
+  [
+    "the reader's own send came back and its question left, and the one below moved up under the press",
+    "the line that it appeared",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { landing, leave, sent } = twoQuestions();
+      await tick(3_000);
+      await press("Answer first");
+      act(() => landing.get("first")?.());
+      leave();
+      standAtTheSpot("Answer second");
+      await tick(300);
+      await press("Answer second");
+      return { item: "second", sent };
     },
   ],
   [

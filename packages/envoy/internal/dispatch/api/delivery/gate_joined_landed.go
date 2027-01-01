@@ -154,7 +154,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 			) factual on factual.seq is not null
 			left join lateral (
 				select min(e.seq) - 1 as sequence
-				from events e
+				from event_delivery e
 				where a.verification_basis is null and e.issue_key = $1 and e.type = $10
 				  and e.actor = '{"kind":"system","id":"dispatch"}'::jsonb and e.payload->>'task' = $11
 				  and e.seq < factual.seq and e.created_at between a.approved_at and a.confirmed_at
@@ -236,7 +236,7 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 		set joined_withdrawn = true, carry_kept = false, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3
 		  and c.base_ref = $4 and c.head_sha = $5 and c.base_sha = $6
-		  and (not c.joined_withdrawn or c.carry_kept) and c.landed_sha is null
+		  and not c.joined_withdrawn and c.landed_sha is null
 		  and exists (select from workflow_task_carried_heads source
 		      where (source.issue_key, source.repository, source.pull_request, source.base_ref, source.head_sha, source.base_sha) =
 		            (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.base_sha)
@@ -258,14 +258,30 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 // fail (awaitsManualResults): R41 asks their decider for a new result or a carry, and the merger,
 // the decider when it made the merge, needs the kept carry to get its task
 // (forwardMergeAwaitsDecisions). A joined approval of the receipt at this head and an earlier base
-// ends too, and its row loses its scopes, so no approval resting on the missing result outlives it.
-// A merge in that state delivers the work through the carry, as a merge before any approval does.
-// The caller has proved the carry again in the same transaction (recordTaskCarry). It answers
-// whether a row changed.
+// ends too, and its row loses its scopes and is withdrawn, so neither the approval nor its carry
+// outlives the missing result: such a row with no scopes that is not withdrawn would count at a
+// merge, and a later plan change would not end it. A plan change ends every carry that has not
+// landed at each head and base where a row of a receipt it affects, not withdrawn, holds joined
+// scopes or, while the pull request is open, holds the kept carry of a join, whether or not an
+// approval stood behind that carry (endChangedPlanApprovals). It affects a receipt whose merge
+// contributors differ under the plan before the change and the new plan
+// (workflowstore.TaskWorkflow.MergeContributors over the stored inputs, with their stored
+// definitions and their delivery as read before the change), whose task's merge work or checks it
+// changes, or where it changes the definition, the separate merge or the attesting checks of another
+// of those contributors; a join's receipt has more than one contributor under either plan. The kept
+// carry of a delivery of one task stands. A merge in that state delivers the
+// source's work through the carry kept at base, as for a delivery of one task, and the joined inputs'
+// work only once a read of the merge commit finds it there
+// (workflowstore.TaskWorkflow.UnheldJoinedInputs): the kept carry proves no joined input. A merge
+// made while the ended approval still held, with none of its Verification results retracted before
+// the recorded merge time, delivers through that approval where the merge commit holds the tree that
+// the approval names and its Verification still holds, also when Dispatch records it later
+// (workflowstore.TaskWorkflow.HasJoinedApproval). The caller has proved the carry again in the same
+// transaction (recordTaskCarry). It answers whether a row changed.
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
-		set joined_scopes = null, joined_withdrawn = c.joined_withdrawn and c.base_sha <> $5,
+		set joined_scopes = null, joined_withdrawn = c.base_sha <> $5,
 		    carry_kept = c.carry_kept or c.base_sha = $5,
 		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4

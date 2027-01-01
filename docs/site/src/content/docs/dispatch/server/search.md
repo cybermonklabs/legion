@@ -43,6 +43,7 @@ A first update on a packed page can move the row and add GIN entries even when i
 With `fastupdate = off`, those entries go directly into the index.
 A HOT update needs room on the old page and must not change a column used by a non-summarizing index, including an index expression or predicate.
 Summarizing indexes such as BRIN are exempt from that indexed-column restriction, and a HOT update adds no GIN entry.
+The fillfactor of `public.search_text_versions` does the same for the write of a version's end (`ended_at`): without room in its page, that small update would write all the version's words into `search_text_versions_search` again.
 
 A comment or document meaning arm over `embeddings` would have to scan its kind's vectors, because no vector index of that table that an arm may read holds either kind.
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
@@ -96,13 +97,6 @@ Only `DISPATCH_FILE_SEARCH=all` rebuilds the files: at another value their rows 
 On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
 
-The startup announcer queues each issue whose title holds a `/` and each document whose name or slug holds one, once, in the transaction it runs when every live server process serves one build (`startup.Deps.Agreed`), so the worker writes their names as `store.SearchNameWords` splits them now; no worker of a build that kept a `/` in a name word is left to write the old names again.
-A `release_pass_receipts` row under `search-names-split-at-slash` makes each later pass read one key.
-The requeue runs in a savepoint with one 1 s bound for all its statements, inside the announcer's 3 s bound on its transaction, so a requeue that fails leaves the announcement and the delivery-rank cutover to commit, and the announcer tries it again 5 s later.
-Its queue rows send no write stamp; the announcer logs one line with their count after its commit.
-A write committed after it waits behind those rows once: about three minutes for 7,000 rows, worked out from 1,165 rows that the worker wrote in 32 s on a test database; a scratch database of 30,293 issues held 7,049 titles with a `/`, and production holds about 6,000 such rows of 1.4 million.
-For those minutes a create in a project with many queued open issues may go in with the note that no near-copy check was made (`advice.suggestions.near_copy_check`), since the check builds the search vector of each queued open issue of its project: on a loaded test database its read took a median of 0.07 s with none queued, 0.6 s with 1,250 issues of short specs and 2.0 s with 5,000, against its bound of 2 s.
-
 A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
 with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.
 Do not replace a missing search index with an unrestricted scan: reading a kind's newest rows can exceed the search bound at production scale, and took 60.4 s on a copy of that scale with 701,617 items.
@@ -117,6 +111,7 @@ A search of the present ranks a keyword list for each kind: the best 100 of the 
 One kind of search keeps the lists of each kind also then: that of a restricted member which names no project.
 A restricted member is a person whose member kind is `restricted`, who sees only the projects that they own or that name them.
 `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one` gives that search the one list too.
+The search takes its lists by the same reading of the person's access as its rows.
 The choice rests on who asks and on whether the search names a project (`everyProjectOfARestrictedMember`), so no project that is added or made private changes it.
 A server that ranks without pg_textsearch, or that has no index over every kind yet, reads as without the setting.
 Until the fill of the stored terms is done (`search_items_bm25_terms_fill`), a server with `one` makes a list for each kind too, because the score of a long text rests on its stored terms.
@@ -129,6 +124,7 @@ Equal scores go to the row written last, then to the lower id.
 A search that names no project reads the list from the index over every kind, but for a restricted member's.
 So does a search that names projects which together hold at least `SearchKeywordListWideRows` rows of `search_items`.
 A search of fewer rows, one with a condition, one with a status, author or time filter, and a restricted member's that names no project read the own index of each kind instead, take the best 100 of each and keep the best 300 of those.
+A status comment is one of the 100 comments.
 A search that names kinds takes the best 100 of each kind, with no cut at 300.
 A search without a word to rank by, such as `-ferry`, takes the newest 100 of each kind in place of the best, and keeps the newest 300 of those where it names no kinds.
 A search that names all five kinds is read as one that names none.
@@ -150,12 +146,20 @@ So the scan reads the hundred rows, those that score as the last one does, and t
 The scan over every kind reads on to 1,001 rows instead, or to its end, because it also counts them.
 Where a row that it did not reach could still belong to the list, the search scans once more, and that scan ends by the same rule.
 So a search whose last place falls among many thousands of rows of one score reads all of them.
-So a search with that scan sends no count of its own.
+The scan of a kind names no limit to pg_textsearch, which then scores the 1,000 best rows first, and scores the whole index again for twice as many each time the scan goes on.
+An index tests no status, author or date, so a search that names one passes many rows before it has its hundred.
+So does a search that names kinds without comments in the index over every kind, because most of the rows there are comments.
+Each of these searches takes 16,000 rows at first (`searchKeywordListFirstBatch`), and one that names both such kinds and a status, an author or a date takes 100,000 (`searchKeywordListLargeFirstBatch`): few rows have most statuses, and the index of a kind other than comments is small.
+A search that names kinds without comments takes these rows from the own index of a kind too, where comments are not in its way.
+What decides is only what the reader typed, and the setting for it ends with the keyword read.
+So a search with the scan over every kind sends no count of its own.
 Its total holds the rows whose `search` column matches, as a capped count does, and a row that the index names twice counts once.
 The `search` column of a comment, an ask or a message comes from the very text that the index holds, so a scan does not unpack it to test the words again.
 It does where the text has 131,072 bytes or more (`SearchKeywordListUncutText`), because PostgreSQL's limit can cut the column of such a text.
 The column of an issue or a document is always tested: a document's text begins with its name, which its column does not hold.
 A search that names kinds, and one without a condition that reads the own index of each kind, sends a capped count of its own.
+That count runs after the page.
+Where it runs out of the search's time, the answer keeps its page, `total` is `reachable` and `total_capped` is true.
 A search with a condition first looks its matches up by its words.
 A kind with at most 120 of them (`SearchKeywordListMatches`) takes its best 100 from those and is not scanned.
 For a reader of every project it goes on through the matches of all kinds until it has 1,001, so the read gives the total too, and the search sends no count.
@@ -262,7 +266,8 @@ Counts run even without an embedder because counted writes do not depend on embe
 Coverage deltas avoid making every write contend on the same counter row.
 The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
-That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process recounts at a random time in its first day and then once a day.
+That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process tries to recount at a random time in its first day and then once a day.
+When two processes try at the same time, one of them recounts and the other waits for its next day.
 Until then the report reads the older counts, recounted about every ten minutes while their triggers stand.
 Search upkeep becomes active only once its counts are filled from all of its source rows.
 No process embeds queued items until then, and a fill that is cut starts over, so each statement of the fill may take 30 minutes (`upkeep.WholeInputTimeout`), far above the time that it should need.
@@ -319,6 +324,20 @@ The fill rereads a held event horizon because a transaction that rolls back send
 A missed hold-release notification costs a process that waits for the fill's hold the time until its next try; a holder that died is replaced only when its hold expires.
 The keyword-history fill's lease-pool reservations keep a batch from waiting behind requests and its hold renewal from waiting behind a batch.
 
+A row of `search_text_versions` stores when its version stopped holding (`ended_at`), so that a search at a past time does not look for a newer version of each text that it finds.
+Write that table only in a transaction that holds the row of `search_text_versions_fill` for update: the trigger that writes the ends does not see a version that another transaction has not committed, and would leave two versions of one text open.
+The fill writes the ends of the rows stored before the column in batches, and then sets `ends_written`; until then a search looks for the newer version.
+That fill rests after each batch until the cluster's write-ahead log is back at `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND`, because a row that leaves its page writes each of its words to the word index again.
+After a batch that gave way or ran out of its time, the rest does not count the log that the batch wrote.
+A new event ends the rest, so the fill still writes new versions at once.
+A batch of new events inserts its newest version first: the trigger then finds the next version of a text already there, and writes each row once.
+A batch that writes ends, for stored rows or for new events, waits for a row's lock for a quarter of `deadlock_timeout` and then starts again: the key fill, and a save of an item whose row-security key is still empty, lock the same rows in another order, and the server must not cancel the save for a deadlock with a background job.
+A batch of new events that gives way runs again, up to 20 times in a row, and rests before each time for as long as it ran.
+Then that pass of the fill fails, and the fill starts another one after its usual wait.
+The keyword spec vector pass, which drops the copy of a spec's words that each replaced version of an issue stores, starts when every version has its end, which can take hours after the upgrade.
+It also starts after a batch of those ends has failed.
+A search answers the same before and after that pass.
+
 Coverage fold and recount take one transaction-scoped lock, so a fold cannot add deltas to a base that the recount is replacing, and two processes take turns without a lease.
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease of its own: only the process that holds the embedding queue runs it, and that process gives the hold up once its embedder is no longer the active one.
@@ -358,6 +377,15 @@ Some documents cannot be repaired from what they store at that moment:
 The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
 A later edit of such a document writes its windows as usual.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
+
+A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
+The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
+Such a document is still refused when a live block has no ID, when its stored text does not parse or when its live text cannot be read.
+An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
+While an open room in the worker's own process gives the text, nothing proves the document unchanged.
+Where the stored text then does not give every block, the window pass leaves the windows and their marker as they are and tries again in a later round.
+The repair leaves such an owner listed until the room closes, with no reason or with the one that the earlier release stored.
+Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
 
 `20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
 None of these migrations changes the older trigger functions or the compatibility probe, `search_upkeep_kept_triggers_stand()`, so the record alone does not stop their work.
@@ -465,6 +493,14 @@ The cause says which part, and where several apply, the first in this order is n
 - `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
 
 A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
+Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
+Once the fill is done, a search with the setting on, or with the header, finds no item by a vector whose new text is queued.
+Any other search does not make that test, so it can find an issue, an ask or a message by its older text until the new vector is stored.
+The edit of a comment, message, ask or document does not queue its new text itself: a background pass does, and until it reaches the item, a search by meaning can still find the item by its older text.
+That pass runs every 30 seconds, and every 2 seconds while it has more items than one run takes.
+On a switched database the edit of an issue does not queue its new text either: search upkeep does, which the edit wakes and which also looks for edits once a second.
+Where a comment or document holds the same text twice and the first place is edited, a search by meaning can miss the second until the first has its new vector and the next maintenance pass has run, usually within about a minute.
+A text that failed 10 times gets no vector, and then the second place stays missed: `select count(*) from embedding_queue where dead` counts such texts.
 
 ### Meaning slots
 
@@ -597,6 +633,12 @@ So that text, and with it PostgreSQL's log, can hold the caller's login, the key
 A search by status, author or written time plans no statement ahead.
 At most four searches by meaning run in a process at a time (`MeaningSearchLimit`), so they take at most four connections more.
 A search that names only projects its reader may not see answers as one of a project that does not exist, before it runs any step of the search, so that its time tells nothing of the project.
+The words of a long document stand outside its row, and PostgreSQL counts no cost for reading them there.
+Where many documents hold the words of a search, the whole table therefore looks cheaper than the word index, and the search would read the words of every document.
+So the read of the documents at a past time has one more condition (`searchAsOfPriceOfWords`), a `case` whose dear branch never runs, because no version has a number below zero, and which lets every row pass.
+It stands there for its price alone: PostgreSQL counts it for each row of the whole table, but only for the rows that the word index finds.
+Where nearly every document holds the words, or the search only leaves words out, PostgreSQL still takes the whole table.
+Keep the words themselves a constant: from a sub-select PostgreSQL has no estimate of the matching documents, expects few, and looks each one up in `artifacts`.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 With the setting on or its header sent, a search by meaning at a past time first tests every ask and message of the projects it searches, and it still reads `embeddings` for the small projects whose texts it compares one by one (`searchAsOfMeaningItems`).
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
@@ -653,6 +695,7 @@ A search that asks and could be reranked but has no hits, or whose page starts a
 Once any project is private, the record of a search that names no project filter, a search from the page of a project or an issue among them, is listed only to whoever sees every project and to the one who made it, because the search ran over every project.
 A restricted member gets no record of a search that names neither a project filter nor the project of a page, and of a search from the page of a project only their own, where they see that project.
 For a person at their own sign-in, the one who made it is the person, whichever of their credentials sent the search.
+A search with a Legion daemon's own token is the exception: the token acts for its project, so the daemon's session made the search, and not the person on the token.
 For every other caller, whether or not its credential lists projects, it is only the session that searched, so an agent does not read what another agent of its person or its service searched.
 For a delegated token, with which a daemon sends a request for a session, the session that searched is that session, not the daemon's, so the daemon does not read the words that the session searched for.
 A record that holds no session, as each one that an earlier release stored, is such a caller's own only where the record's caller is the caller's own session, and a caller whose credential proves no session, such as a personal token or the shared agent token, has none of its own.
@@ -683,7 +726,7 @@ A search by an author counts before its keyword read, so its count's time is in 
 `statement_page` is the page query and the reads that draw its hits, the plan binding check among them.
 `statement_slowest_walk` and `statement_slowest_exact` are the slowest single reads of round 1; they overlap the other steps, so leave them out of a sum of them.
 They are zero where no such read ran, and name no kind and no project, because a reader of the record may not be allowed to see the project.
-`statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read and the count, and while it waits for its embedding.
+`statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read, and while it waits for its embedding.
 Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
 That sum can pass the search's own time, so leave the step out of a sum of steps.
 The step `bm25_read` names its `path`: `one-wide`, `one-narrow` and `one-author` for the one keyword list, `wide`, `narrow` and `author` for a list of each kind, and `builtin` without pg_textsearch.
@@ -730,6 +773,15 @@ The related-item check prefers open-issue owners in its own project's list becau
 Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
 Both weigh a word by the counts kept on `search_items` (`search_word_counts`), which follow a write when the search items worker takes it; a project that the counts' walk has not filled yet is counted live, which costs far more.
+While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`RelatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
+That count reads rows of this project alone, since the planner's statistics of `search_items` cover every project, and with them a row that the reader may not read would change the reader's answer.
+It counts up to 3,001 items for each word, the title's words first and then the longest first, and last the items of the project, up to 30,001 (`relatedItemsCountMax`).
+So a larger project weighs as one of 30,001 items: from there on a word is common once it is in more than 3,000 items, which is also the most that a check matches.
+When that limit ends the count, each word that it reached keeps its count, and the project weighs as one of 30,001 items.
+Such weights are too rough for a refusal, since the words of a template can weigh as much as the name that tells two of its issues apart.
+So the near-copy check then refuses only a copy of an open issue with the same title and text lexemes, and it looks for that one first.
+Where there is none, and the text has at least `duplicateMinTerms` scored terms and more lexemes than that, it scores the project's issues for at most half a second (`DuplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
+The related-item check leaves such words out, and takes three of them where it has no other word.
 Send the match of the chosen words and the read of the counts unnamed, so that no run takes a generic plan: one does not know the project, and the other makes the vector of the chosen words again for each row of the checked item.
 A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.
 Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check of a release before the kept word counts takes each older item of its own issue or document as counted and subtracts it.

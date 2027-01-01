@@ -67,6 +67,7 @@ export async function handoffReadCommand(context: CommandContext): Promise<Dispa
   const forStep = handoff.step_session === undefined ? "" : ` for session ${handoff.step_session}`;
   return {
     text: `${handoff.issue_key} ${handoff.phase} handoff, version ${handoff.version} (id ${handoff.id}), written by ${actorText(handoff.author)}${forStep} at ${handoff.created_at}\n${handoff.body}`,
+    stored: handoff.body,
     details: {
       issue: handoff.issue_key,
       phase: handoff.phase,

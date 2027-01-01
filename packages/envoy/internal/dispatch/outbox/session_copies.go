@@ -32,7 +32,7 @@ func leaveOutUnseenCopies(ctx context.Context, deps Deps, events []*batchEvent) 
 	var outOfSight map[access.SessionCopy]bool
 	err := deps.lanes.statement(func() error {
 		var err error
-		outOfSight, err = access.CopiesOutOfSight(ctx, deps.Store.Pool, slices.Collect(maps.Keys(asked)))
+		outOfSight, err = access.CopiesOutOfSight(ctx, deps.queryer(), slices.Collect(maps.Keys(asked)))
 		return err
 	})
 	for _, event := range events {

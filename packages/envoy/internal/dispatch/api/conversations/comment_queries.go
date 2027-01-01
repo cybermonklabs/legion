@@ -30,6 +30,7 @@ import (
 )
 
 func (s *Server) listComments(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, commentsAtCutReadBound)
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
@@ -130,7 +131,8 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 		}
 		successors, err := s.Deps.Envoy.Successors(r.Context(), *old)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
-			return "", core.Errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
+			return "", core.DependencyRefusal(r.Context(), err,
+				core.Errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover"), nil)
 		}
 		if err != nil || (successors.Principal != "" && successors.Principal != principal) {
 			return "", nil

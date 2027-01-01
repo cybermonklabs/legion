@@ -12,6 +12,7 @@ The broker's proxy signs `https://` and the bound host, with no port, also where
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 A broker token's socket closes at that check once the broker's answer gives the token other rights than the socket was opened with, a lost project among them, because the socket would keep the old ones.
+An open event stream, such as a command run's, ends for the same reason.
 An open document's socket also reads every 6 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
 A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and nothing of the caller's change is written.
 The same holds for a write that waited for an issue, a document or another row in use: just before it commits, it asks about its credential again if the last answer is more than four seconds old, or one second for a broker token.
@@ -103,7 +104,9 @@ Approve-only tokens cannot mint or update personal tokens because that would put
 Keep the approve-only ask-kind check outside keyed replay, so a token cannot receive a stored answer to a non-approval ask or claim its key.
 
 Keep delegated request keys separate by subject session and acting session, so neither an ordinary token nor another delegated subject of the same owner can replay the recorded actor.
-Refuse a delegated comment on an issue or a document whose body names a session or role outside code, because Dispatch would deliver the comment to that party; the reply to the token's own delivery delivers to nobody that its body names.
+Refuse a delegated comment on an issue or a document whose authored prose names a session or role that would receive delivery.
+Links in quotes, code and footnote definitions remain citations.
+A reply to the token's own delivery sends to nobody named in its body.
 A delegated JSON write accepts only the members its operation permits.
 A delegated body that is not one JSON object, such as a list, a string or an object with more text after it, is refused with `400 INVALID_JSON` before that rule applies.
 `null` counts as an object with no members, so the operation refuses it for what it lacks.
@@ -124,8 +127,8 @@ The parent-status rule also covers child status and root backlog moves in listed
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
 A token that acts for a person is refused the same way where its target is in a private project that the person does not see, although the token names that project.
-A results token and a Legion daemon's own token write for the project, so this check does not ask what the person of their entry sees.
-A daemon's token is still refused where the write goes by the id of an ask, a comment, a message, a result or a document of a private project that its person does not see, and the only issue it creates there is its project's outage issue.
+A results token writes for the project, so this check does not ask what the person of its entry sees.
+A Legion daemon's own token sees the project that it names in every read and every write, whoever the person of its entry is, and no other private project.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
 A `named` token that lost its one project stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects at most.
 A lost project is one that the broker's answer names in `issued_projects` and leaves out of `projects`.

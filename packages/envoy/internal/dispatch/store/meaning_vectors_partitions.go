@@ -24,14 +24,36 @@ const meaningVectorUncheckedSuffix = "_unchecked"
 const meaningVectorPartitionOwed = `(not ` + meaningVectorProjectHasPartition + `
 	or to_regclass('public.' || public.meaning_vectors_partition_name(p.key) || '` + meaningVectorUncheckedSuffix + `') is not null) and not ` + HiddenProjectSQL
 
-const meaningVectorMoveSlice = 5 * time.Second
+const (
+	meaningVectorMoveSlice = 5 * time.Second
+	meaningVectorGiveWay   = time.Second
+)
 
 // EnsureMeaningVectorPartitions first takes away the partition of each project that is private or whose privacy
 // preparation stands, since every database login can read the names, bounds and constraints of all tables and those of
 // a partition hold its project's key. Then it gives each other project a partition of meaning_vectors. While the vectors
 // of a project move, in either direction, a reader of meaning_vectors finds only those that stand in one of its
 // partitions at that moment.
+//
+// Before all that it closes each partition of every partitioned table that a server of the release before made
+// (protectPartitions), so that a partition is closed when it leaves its table.
+//
+// meaningVectorReturn is the way back of a project's vectors into its partition.
+// On the way back look for the project's vectors in the default partition with a range of
+// project_key, not with project_key = $1, and order by project_key, kind, id, which only the
+// primary key can answer in order. The table's statistics are from before the batches and promise
+// many vectors, so with = the planner can take the index on (kind, id), or no index, and read the
+// vectors of every other project before it finds the few that are left, while writers wait for the
+// step's locks.
+//
+// meaningVectorBatchSettings is what a batch on the way back runs with. A batch starts behind the
+// last vector of the batch before, by a row comparison that begins with project_key. The planner
+// estimates that comparison by project_key alone, so its choice hangs on the sizes of the other
+// projects: in a small partition it collected and sorted all vectors of the project for each batch.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
+	if err := s.protectPartitions(ctx); err != nil {
+		return err
+	}
 	if err := (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx); err != nil {
 		return err
 	}
@@ -84,6 +106,7 @@ type meaningVectorPass struct {
 }
 
 func (pass *meaningVectorPass) run(ctx context.Context) error {
+	ctx = WithBackgroundPass(ctx)
 	for {
 		out, err := pass.dropHidden(ctx)
 		if err != nil {
@@ -181,7 +204,7 @@ func (pass *meaningVectorPass) attachMissing(ctx context.Context) (unfinished bo
 		switch {
 		case err == nil:
 			unfinished = unfinished || !done
-		case errors.Is(err, errMeaningVectorPartitionsBusy):
+		case errors.Is(err, errMeaningVectorPartitionsBusy), errors.Is(err, errMeaningVectorProjectBusy):
 			pass.stop(p.Key)
 			slog.Info("dispatch: meaning vector partition attach stopped; a later pass goes on from there", "project", p.Key, "error", err)
 		default:
@@ -211,17 +234,20 @@ type meaningVectorReturn struct {
 
 func (back *meaningVectorReturn) run(ctx context.Context, s *Store, batch int, until time.Time) (done bool, err error) {
 	for {
-		if err := s.meaningVectorStep(ctx, func(tx pgx.Tx) (err error) {
-			switch back.step {
-			case attachMeaningVectors:
-				back.step, err = attachMeaningVectorPartitionInTx(ctx, tx, back.key, batch)
-			case fillMeaningVectors:
-				err = back.fill(ctx, tx, batch)
-			case checkMeaningVectors:
-				back.step, err = checkMeaningVectorPartitionStep(ctx, tx, back.key, batch)
-			}
-			return err
-		}); err != nil {
+		if back.step == attachMeaningVectors {
+			back.step, err = s.attachMeaningVectorPartition(ctx, back.key, batch)
+		} else {
+			err = s.meaningVectorStep(ctx, func(tx pgx.Tx) (err error) {
+				switch back.step {
+				case fillMeaningVectors:
+					err = back.fill(ctx, tx, batch)
+				case checkMeaningVectors:
+					back.step, err = checkMeaningVectorPartitionStep(ctx, tx, back.key, batch)
+				}
+				return err
+			})
+		}
+		if err != nil {
 			return false, err
 		}
 		switch {
@@ -233,22 +259,63 @@ func (back *meaningVectorReturn) run(ctx context.Context, s *Store, batch int, u
 	}
 }
 
-func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string, batch int) (next meaningVectorReturnStep, err error) {
+func (s *Store) attachMeaningVectorPartition(ctx context.Context, key string, batch int) (next meaningVectorReturnStep, err error) {
+	var more bool
+	if err := s.meaningVectorStep(ctx, func(tx pgx.Tx) (err error) {
+		next, more, err = prepareMeaningVectorAttach(ctx, tx, key, batch)
+		return err
+	}); err != nil || next != attachMeaningVectors {
+		return next, err
+	}
+	err = s.Pool.InBackground(ctx, BackgroundStep{
+		Name: "meaning-vector-attach", Subject: key, GiveWay: meaningVectorGiveWay, Wait: meaningVectorMoveSlice, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			return LockOwner(ctx, tx, ProjectOwner(key))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			next, err = attachMeaningVectorPartitionInTx(ctx, tx, key, batch, more)
+			return err
+		},
+	})
+	switch {
+	case errors.Is(err, ErrStepWaited):
+		return attachMeaningVectors, errMeaningVectorProjectBusy
+	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+		return attachMeaningVectors, errMeaningVectorPartitionsBusy
+	}
+	return next, err
+}
+
+func prepareMeaningVectorAttach(ctx context.Context, tx pgx.Tx, key string, batch int) (next meaningVectorReturnStep, more bool, err error) {
+	part, err := readMeaningVectorPartition(ctx, tx, key)
+	if err != nil {
+		return attachMeaningVectors, false, err
+	}
+	if part.attached {
+		return listMeaningVectorsAgain, false, nil
+	}
+	if err := endMeaningVectorVacuum(ctx, tx, part); err != nil {
+		return attachMeaningVectors, false, err
+	}
+	more, err = moreMeaningVectorsWait(ctx, tx, key, batch)
+	return attachMeaningVectors, more, err
+}
+
+func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string, batch int, more bool) (next meaningVectorReturnStep, err error) {
+	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
+		return attachMeaningVectors, err
+	}
 	part, err := readMeaningVectorPartition(ctx, tx, key)
 	if err != nil {
 		return attachMeaningVectors, err
 	}
-	if part.attached {
+	if part.hidden || part.attached {
 		return listMeaningVectorsAgain, nil
 	}
-	if err := endMeaningVectorVacuum(ctx, tx, part); err != nil {
+	if err := lockMeaningVectorTables(ctx, tx, part); err != nil {
 		return attachMeaningVectors, err
 	}
-	more, err := moreMeaningVectorsWait(ctx, tx, key, batch)
-	if err != nil {
-		return attachMeaningVectors, err
-	}
-	if part, err = lockMeaningVectorPartition(ctx, tx, key, ProjectOwner(key)); err != nil {
+	if part, err = lockMeaningVectorPartition(ctx, tx, key); err != nil {
 		return attachMeaningVectors, err
 	}
 	if part.hidden || part.attached {
@@ -266,6 +333,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 		if _, err := tx.Exec(ctx, `alter table `+part.sql()+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
 			return attachMeaningVectors, err
 		}
+	}
+	if err := protectPartition(ctx, tx, "meaning_vectors", part.table); err != nil {
+		return attachMeaningVectors, err
 	}
 	if more {
 		return fillMeaningVectors, nil
@@ -299,6 +369,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 			return attachMeaningVectors, err
 		}
 		if _, err := tx.Exec(ctx, `create table `+part.uncheckedSQL()+` as select ''::text as kind, ''::text as id`); err != nil {
+			return attachMeaningVectors, err
+		}
+		if _, err := tx.Exec(ctx, `alter table `+part.uncheckedSQL()+` enable row level security; `+closedToRequestsPolicy.createSQL(part.uncheckedSQL())); err != nil {
 			return attachMeaningVectors, err
 		}
 	}
