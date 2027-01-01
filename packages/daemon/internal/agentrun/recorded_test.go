@@ -383,6 +383,44 @@ func TestACommandWithoutTheModelAfterAStopStartsNothing(t *testing.T) {
 	}
 }
 
+// The program or the launcher can die while such a command runs. The turn asked the model nothing, so nothing is owed for
+// it: after a stop the launcher asks the program to go on with nothing, and no turn starts until the next message.
+func TestACommandWithoutTheModelThatDiesAfterAStopStartsNothing(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join("testdata", "claude-code-stops")
+	files, _ := filepath.Glob(filepath.Join(directory, "*.jsonl"))
+	if len(files) == 0 {
+		t.Fatal("no recorded stops")
+	}
+	for _, file := range files {
+		name := strings.TrimSuffix(filepath.Base(file), ".jsonl")
+		for who, dies := range map[string]func(r *rig){
+			"the program":  func(r *rig) { r.crash(); r.launch() },
+			"the launcher": func(r *rig) { r.dies() },
+		} {
+			t.Run(name+", "+who+" dies in the command", func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r, v := play(t, readRecorded(t, name), byAPerson)
+					pass(time.Minute)
+					before := len(r.prompts())
+					v.prompt("m-command", "/usage")
+					pass(100 * time.Millisecond)
+					if got := r.prompts()[before:]; len(got) != 1 || got[0] != "/usage" {
+						t.Fatalf("after the stop a person typed /usage, and the program got %q", got)
+					}
+					dies(r)
+					pass(time.Minute)
+					if got := r.prompts()[before+1:]; len(got) != 0 {
+						t.Fatalf("after the stop %s died in /usage, and the program got %q", who, got)
+					}
+					r.worksOn()
+				})
+			})
+		}
+	}
+}
+
 // A message that comes into a command that Claude Code answers itself runs after the command, with a request to the model of its
 // own. The adapter then gives the text of its result once more, and that is no work: the turn ends with the idle that follows, and
 // the next message gets its turn.

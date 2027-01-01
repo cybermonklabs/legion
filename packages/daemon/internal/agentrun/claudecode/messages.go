@@ -27,7 +27,6 @@ type turn struct {
 	model  string
 	cost   float64
 	status int
-	asked  bool
 	result *result
 }
 
@@ -118,7 +117,6 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 // Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
 // prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
 // them apart in the same way. Claude Code asks the model when it says that it requests, retries a request or compacts.
-// A compaction can begin before Claude Code says that it runs, in the same turn.
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -151,7 +149,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	switch {
 	case message.Subtype == "session_state_changed":
 		if message.State == "running" {
-			c.turn = turn{asked: c.turn.asked}
+			c.turn = turn{}
 		}
 		idle := message.State == "idle" && !(c.owed && c.worked)
 		c.owed = false
@@ -160,15 +158,15 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		}
 		return agentrun.Signal{Running: message.State == "running", Idle: idle}
 	case message.Subtype == "status" && message.Phase == "requesting":
-		c.unread, c.missed, c.worked, c.turn.asked = nil, 0, true, true
+		c.unread, c.missed, c.worked = nil, 0, true
 		return agentrun.Signal{Running: len(message.Prompts) == 0, Asked: true}
 	case message.Subtype == "status" && message.Phase == "compacting":
-		c.worked, c.turn.asked = true, true
+		c.worked = true
 		return agentrun.Signal{Running: true, Asked: true}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
-		c.turn.status, c.turn.asked = message.Status, true
+		c.turn.status = message.Status
 		return agentrun.Signal{Asked: true}
 	case message.Subtype == "background_tasks_changed":
 		before := c.jobs
@@ -210,9 +208,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 
 // Ending reads how a turn ended. The adapter answers end_turn also when Claude Code died, so a turn
 // completed only when Claude Code gave its result. A turn that Claude Code started itself can have
-// none, such as a compaction. A turn is Local when it has a result and Claude Code did not ask the model in it. So are
-// /context and /usage, the empty turn after a load, and a prompt that Claude Code refuses for a full conversation.
-// num_turns does not tell: it is 0 also for /compact, which asks the model.
+// none, such as a compaction.
 func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Ending {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -244,7 +240,6 @@ func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Endi
 	default:
 		ending.Reason = launcherwire.EndReasonCompleted
 	}
-	ending.Local = ended.result != nil && !ended.asked && ending.Reason != launcherwire.EndReasonStopped
 	return ending
 }
 

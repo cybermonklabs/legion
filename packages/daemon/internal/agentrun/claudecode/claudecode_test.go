@@ -425,7 +425,6 @@ func TestEndingOfATurn(t *testing.T) {
 	resets := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
 	for name, tc := range map[string]struct {
 		messages []string
-		alone    bool
 		response acp.PromptResponse
 		failure  error
 		want     journal.Ending
@@ -475,8 +474,7 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a full conversation that Claude Code sends to no model": {
 			messages: []string{`{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long","total_cost_usd":0,"terminal_reason":"blocking_limit"}`},
-			alone:    true,
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Local: true, Error: journal.TurnError{
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
 				Code: "context_overflow", Message: "Prompt is too long", Retryable: &no,
 			}},
 		},
@@ -516,66 +514,12 @@ func TestEndingOfATurn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			claude, _ := prepare(t)
-			if !tc.alone {
-				raw(claude, requesting)
-			}
 			for _, message := range tc.messages {
 				raw(claude, message)
 			}
 			got := claude.Ending(tc.response, tc.failure)
 			if gotJSON, wantJSON := asJSON(t, got), asJSON(t, tc.want); gotJSON != wantJSON {
 				t.Fatalf("got %s, want %s", gotJSON, wantJSON)
-			}
-		})
-	}
-}
-
-// Only a request to the model is work. Claude Code answers some commands itself, and num_turns is 0 then, but it is 0
-// also for /compact, which asks the model. In local, each end of the messages stands in its order.
-func TestATurnThatAsksNoModelIsLocal(t *testing.T) {
-	t.Parallel()
-	const (
-		started    = `{"type":"command_lifecycle","command_uuid":"p1","state":"started"}`
-		asked      = `{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}`
-		compacting = `{"type":"system","subtype":"status","status":"compacting"}`
-		retried    = `{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":529,"error":"overloaded"}`
-		running    = `{"type":"system","subtype":"session_state_changed","state":"running"}`
-		status     = `{"type":"system","subtype":"status","status":null}`
-		answered   = `{"type":"result","subtype":"success","is_error":false,"num_turns":0,"duration_api_ms":0,"origin":{"kind":"human"},"uuid":"p1"}`
-		worked     = `{"type":"result","subtype":"success","is_error":false,"num_turns":1,"origin":{"kind":"human"},"user_message_uuids":["p1"]}`
-		loaded     = `{"type":"result","subtype":"success","is_error":false,"num_turns":0,"duration_api_ms":0,"result":"","origin":{"kind":"task-notification"}}`
-	)
-	gone := &acp.RequestError{Code: -32603, Message: "The Claude Agent process exited unexpectedly. Please start a new session."}
-	for name, tc := range map[string]struct {
-		messages []string
-		response acp.PromptResponse
-		failure  error
-		local    []bool
-	}{
-		"a command that Claude Code answers itself":         {[]string{running, started, answered}, acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil, []bool{true}},
-		"the empty turn after a load":                       {[]string{running, status, loaded}, acp.PromptResponse{}, nil, []bool{true}},
-		"a command, and then the end of Claude Code":        {[]string{started, answered}, acp.PromptResponse{}, gone, []bool{true}},
-		"a command that a person stops":                     {[]string{started, answered}, acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil, []bool{false}},
-		"a request":                                         {[]string{started, asked, worked}, acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil, []bool{false}},
-		"a retried request":                                 {[]string{started, retried, worked}, acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil, []bool{false}},
-		"/compact":                                          {[]string{started, compacting, answered}, acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil, []bool{false}},
-		"a compaction that begins before Claude Code runs":  {[]string{compacting, running, loaded}, acp.PromptResponse{}, nil, []bool{false}},
-		"a command after a request, whose results both wait": {[]string{started, asked, worked, started, answered}, acp.PromptResponse{}, nil, []bool{false, true}},
-		"a request after a command, whose results both wait": {[]string{started, answered, running, asked, worked}, acp.PromptResponse{}, nil, []bool{true, false}},
-		"a turn without a result":                           {[]string{running, started}, acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil, []bool{false}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			claude, _ := prepare(t)
-			for _, message := range tc.messages {
-				raw(claude, message)
-			}
-			var local []bool
-			for range tc.local {
-				local = append(local, claude.Ending(tc.response, tc.failure).Local)
-			}
-			if !slices.Equal(local, tc.local) {
-				t.Errorf("the ends are Local: %t, want %t", local, tc.local)
 			}
 		})
 	}

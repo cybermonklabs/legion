@@ -202,6 +202,9 @@ type Dispatch interface {
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
 //
+// Asks says whether the program tells, with Signal.Asked, when it asks the model. Each turn of a program that cannot
+// tell counts as asking the model from its start.
+//
 // Update and Extension read one message of the program. Ending says how a turn ended: with the
 // program's answer to the prompt, or with the error of the prompt. For a turn that the program
 // started itself, both are zero. The runner calls it once for each Signal.Result, in the same order,
@@ -235,6 +238,7 @@ type Program interface {
 	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
 	Withholds() map[string]string
 	Takes(block acp.ContentBlock) bool
+	Asks() bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Background() []Job
@@ -247,17 +251,17 @@ type Program interface {
 
 // Signal is what a message of the program says about its turns. Most messages say nothing.
 //
-// Running says that the program began to work, and Idle that it stopped. Only a request to the model is work: the
-// program takes a prompt, asks the model, or begins to run. Text, thoughts and tool calls say nothing of the turn, since
-// the adapter also sends the text of a result once more after it. Asked says that the program asks the model in the
-// turn that runs. A program that cannot say so never says it. Took is the ID that the program gave to a
-// prompt: when it takes that prompt, and again with the result that answers it. From then on the
-// program has the prompt in its memory for as long as it lives, also when the conversation on the disk
-// does not show it, so the runner never gives it the same prompt again. Result says that the
-// program gave the result of the turn that runs. It ends a turn that the program started itself. The turn of a
-// prompt ends with the program's answer, and what comes between the two belongs to that turn. Work
-// after that begins a turn of the program. A stop can end a turn before its result comes: when Took named
-// the prompt before that end, the result belongs to that turn, and changes and begins nothing.
+// Running says that the program began to work, and Idle that it stopped. Text, thoughts and tool calls say nothing of
+// the turn, since the adapter also sends the text of a result once more after it. Asked says that the program asks the
+// model in the turn that runs: it requests, retries a request or compacts. Only a request to the model is work, and
+// the journal saves the first one of each turn. A program that cannot tell never says it: see Program.Asks.
+// Took is the ID that the program gave to a prompt: when it takes that prompt, and again with the result that answers
+// it. From then on the program has the prompt in its memory for as long as it lives, also when the conversation on the
+// disk does not show it, so the runner never gives it the same prompt again. Result says that the program gave the
+// result of the turn that runs. It ends a turn that the program started itself. The turn of a prompt ends with the
+// program's answer, and what comes between the two belongs to that turn. What the program says of a turn after that,
+// unless it is idle, begins a turn of the program. A stop can end a turn before its result comes: when Took named the
+// prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
 // Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
 // says that the program behind the adapter died and starts again, without the results that only it had and

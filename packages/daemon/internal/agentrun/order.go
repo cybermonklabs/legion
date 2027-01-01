@@ -34,16 +34,25 @@ func (r *runner) heard(signal Signal) {
 	}
 }
 
+// asks saves that the program asked the model in the turn that runs, at the first request of the turn. A turn of the
+// program that the journal does not have yet gets it with its start.
 func (r *runner) asks() {
-	t := r.prompted()
-	if t == nil || t != r.work || t.asks {
+	t := r.work
+	if t == nil {
+		t = r.prompted()
+	}
+	if t == nil || t.asked {
 		return
 	}
-	if err := r.failure(r.journal.Works(t.id)); err != nil {
-		r.log.Error("the journal does not say that the model is asked, so what a stop holds back waits for the end of the turn", "turn", t.id, "error", err)
+	if t != r.turn {
+		t.asked = true
 		return
 	}
-	t.asks = true
+	if err := r.failure(r.journal.Asked(t.id)); err != nil {
+		r.log.Error("the journal does not say that the model is asked, so the turn counts as no work", "turn", t.id, "error", err)
+		return
+	}
+	t.asked = true
 	r.notify()
 }
 
@@ -196,7 +205,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 		r.work = nil
 	}
 	t.ending, t.reason = r.ending(t, response, failure), response.StopReason
-	if !t.stopped && !t.ending.Local {
+	if !t.stopped && t.asked {
 		maps.DeleteFunc(r.gave, func(_ string, sent *turn) bool { return !sent.stopped })
 		r.halted = false
 	}
@@ -223,7 +232,6 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	default:
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
-	ending.Local = ending.Local && ending.Reason != launcherwire.EndReasonStopped
 	if ending.Reason == launcherwire.EndReasonInterrupted {
 		r.gone(failure)
 	}
@@ -345,11 +353,12 @@ func (r *runner) saveNext() (more bool, err error) {
 
 func (r *runner) saveStart(t *turn) error {
 	_, client := r.messages[t.message]
-	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client)
+	asked := t.asked || !r.program.Asks()
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client, asked)
 	if err := r.failure(err); err != nil {
 		return err
 	}
-	t.id, t.conversation, t.started, t.kind = begun.ID, begun.Conversation, begun.Started, begun.Kind
+	t.id, t.conversation, t.started, t.kind, t.asked = begun.ID, begun.Conversation, begun.Started, begun.Kind, asked
 	r.turn = t
 	if t.settled {
 		r.settleTurn(t)
@@ -367,7 +376,7 @@ func (r *runner) saveEnd(t *turn) error {
 		return err
 	}
 	ending := *t.ending
-	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact && !(ending.Local && commandIn(t.blocks) != "") {
+	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact && commandIn(t.blocks) == "" {
 		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()

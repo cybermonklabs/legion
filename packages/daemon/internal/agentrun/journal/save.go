@@ -128,7 +128,7 @@ func (s *state) lastEnd() (End, bool) {
 
 func (s *state) lastWork() (End, bool) {
 	for _, end := range slices.Backward(s.Ends) {
-		if end.Conversation == s.Conversation.ID && !end.Local {
+		if end.Conversation == s.Conversation.ID && end.work() {
 			return end, true
 		}
 	}
