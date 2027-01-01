@@ -205,6 +205,16 @@ func (f *PlaceFinder) MarkedOutside(mark MarkRef, ranges []Range) bool {
 	return slices.ContainsFunc(markedParts(f.marks[mark]), func(part markedPart) bool { return !withinOne(part.Range, joined) })
 }
 
+// HoldsQuote reports whether a block that carries the id row names holds the quote of row, with its mark or without.
+func (f *PlaceFinder) HoldsQuote(row PlaceRow) (bool, error) {
+	for _, block := range f.spans[row.BlockID] {
+		if held, err := f.text.EachPlainIn(row.Quote, block.Content); err != nil || len(held) > 0 {
+			return len(held) > 0, err
+		}
+	}
+	return false, nil
+}
+
 // NamesSeveral says whether several blocks carry the id that row names.
 func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.BlockID]) > 1 }
 

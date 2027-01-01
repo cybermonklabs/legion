@@ -259,8 +259,8 @@ func TestAnUploadLeavesNoSuggestionOnAPartOfItsWords(t *testing.T) {
 			{"letters behind its last word", "a [blue sky]", pasted, "a blue red skyline", "a [blue] red[ sky]line", ""},
 			{"letters behind its first word", "a [blue sky]", pasted, "a bluest red sky", "a [blue]st red[ sky]", ""},
 			{"another word", "a [blue sky]", pasted, "that blue red sky", "that [blue] red[ sky]", "that [blue] red[ sky]"},
-			{"letters behind its word in the last paragraph", apart, apart, "blue|separator|skyline", "[blue]|separator|[sky]line", ""},
-			{"letters behind its word in the first paragraph", apart, apart, "bluest|separator|sky", "[blue]st|separator|[sky]", ""},
+			{"letters behind its word in the last paragraph", "[blue sky]", apart, "blue|separator|skyline", "[blue]|separator|[sky]line", ""},
+			{"letters behind its word in the first paragraph", "[blue sky]", apart, "bluest|separator|sky", "[blue]st|separator|[sky]", ""},
 		} {
 			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -366,17 +366,19 @@ func TestAnAnchorInPiecesWhoseBlockReadsThemIsAnOrphanAtTheFirstSettlement(t *te
 
 func requireUploadMarks(t *testing.T, kind placesKind, settled, live, upload, want string) {
 	t.Helper()
-	first := "own:"
-	if strings.Contains(settled, "|own:") {
-		first = "red:"
+	laidOut := func(layout string) string {
+		if strings.Contains(layout, "|own:") {
+			return "red:" + layout + "|tail:tail"
+		}
+		return "own:" + layout + "|tail:tail"
 	}
-	document := newPlacesDocument(t, kind, first == "own:")
+	document := newPlacesDocument(t, kind, !strings.Contains(settled, "|own:"))
 	if kind.name == placesInsertion.name {
 		document.mark.Attrs = testInsertMarkAttrs(placesMarkID, "user:alice")
 	}
-	document.settles(first + settled + "|tail:tail")
+	document.settles(laidOut(settled))
 	if live != settled {
-		document.peerWrites(first + live + "|tail:tail")
+		document.peerWrites(laidOut(live))
 	}
 	document.uploads(strings.NewReplacer("[", "", "]", "").Replace(upload) + "|tail")
 	orphaned := want == ""

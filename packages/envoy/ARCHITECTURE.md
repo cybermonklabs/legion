@@ -433,6 +433,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A settlement decides on the text before it repairs the block ids: it takes the mark off each copy, and where there is no place it takes off every mark and the row becomes an orphan.
   It leaves an inserted suggestion on all its marks, because a reject finds the parts to remove by them.
   It leaves the row of a decided suggestion where the decision left it, but for the id of a block that is gone, and takes off a mark of it that comes back.
+  A resolved comment or an answered ask becomes an orphan only where no mark of it is left and the block that its row names is gone or no longer holds its quote, because an upload takes the marks of closed rows off text that still stands.
+  No event tells that where nothing but the flag changes: else the first settlement of each old document would write a line of activity for each of its closed rows.
+  So an answer for a past time leaves the flag of such a comment out until the comment's next event, and gives an ask as no orphan.
   A direct call of the API can put two rows on one mark.
   A row whose own words are gone takes no words of another row of the mark, also where its quote holds them or is a part of them, so each row ends on its own words or as an orphan.
   While one of them has no place, a settlement takes that mark off no text, and an accept leaves the places of all of its rows undecided, so neither moves a row to the other's paragraph.

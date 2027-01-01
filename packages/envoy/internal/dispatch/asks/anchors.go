@@ -14,16 +14,18 @@ import (
 
 // RefreshedAnchor is what a new version of a document leaves of the text that an ask quotes, and
 // the block that holds the text, or nil. TornParts is the record of its torn words, as JSON, or "".
+// Quiet says that no event tells the refresh: it changes nothing but that record, or it only sets the
+// orphaned flag of a closed ask.
 type RefreshedAnchor struct {
 	ID, Quote string
 	Orphaned  bool
 	BlockID   *string
 	TornParts string
+	Quiet     bool
 }
 
 // RefreshAnchors sets the anchors of asks, open and closed, and returns an event for each in their
-// order. The event is nil where nothing but the record of the torn words changed, which no event
-// tells, and for a closed ask that no event opened.
+// order. The event of a Quiet refresh is nil, and that of a closed ask that no event opened.
 func RefreshAnchors(ctx context.Context, u *Unsent, lock store.OwnerLock, anchors []RefreshedAnchor, who model.Actor) ([]*Event, error) {
 	if len(anchors) == 0 {
 		return nil, nil
@@ -52,13 +54,13 @@ func RefreshAnchors(ctx context.Context, u *Unsent, lock store.OwnerLock, anchor
 		refreshed := *next.ask.Anchor
 		refreshed.Quote, refreshed.Orphaned, refreshed.BlockID = anchor.Quote, anchor.Orphaned, anchor.BlockID
 		refreshed.TornParts = anchor.TornParts
-		refresh, moved := model.AnchorRefreshOf(*next.ask.Anchor, refreshed)
+		refresh, _ := model.AnchorRefreshOf(*next.ask.Anchor, refreshed)
 		if refresh.ClearedBlockID != "" {
 			cleared[index] = &refresh.ClearedBlockID
 		}
 		next.ask.Anchor = &refreshed
 		u.change(next)
-		if next.opened != nil && moved {
+		if next.opened != nil && !anchor.Quiet {
 			handed[index] = u.handRefresh(next.whole(), next.scope, refresh, who)
 		}
 	}

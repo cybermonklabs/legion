@@ -15,7 +15,7 @@ body: |-
   A comment on a word of an answered question's option, which somebody changed and moved out of the option, becomes an orphan in the settlement that brings the option back. Before, the mark stayed on the moved word until the next edit.
   A suggestion on two paragraphs that an earlier release stored with the text of the first alone can be accepted again once nothing stands between the two.
   Where an API call put several comments on one mark, an upload keeps each on its own words. Before, all moved to the paragraph of the first. A comment whose words are gone becomes an orphan and no longer moves to the words of another.
-  A resolved comment or an answered question says that it is an orphan once its text is gone. An accepted or rejected suggestion does not, because its decision takes the mark off.
+  A resolved comment or an answered question says that it is an orphan once its text is gone. An upload that leaves the text where it stands does not make it one. An accepted or rejected suggestion does not, because its decision takes the mark off.
   Closing an issue brings the quote of a comment up to date also where a block of the document has no id of its own yet, as after Enter in a paragraph. Before, the quote kept the words from before the last edit.
   A document that an earlier release stored with a comment on two places is settled before a page's next edit too, where an agent's open write kept the settlement from the first.
   Where a torn half of a suggestion was itself torn apart before the next settlement, the accept is refused also where one piece reads like a part of the other. Before, that piece stayed out of the suggestion, and an accept could leave it in the text.

@@ -847,6 +847,94 @@ func TestAnUploadThatMakesCodeOfAnAskOnSeveralParagraphsIsTaken(t *testing.T) {
 	}
 }
 
+func refreshesToldOf(t *testing.T, d *onePlaceDocument, anchor onePlaceAnchor) int {
+	t.Helper()
+	var told int
+	if err := d.service.store.Pool.QueryRow(context.Background(),
+		`select count(*) from events where type like '%.anchor_refreshed' and strpos(payload::text, $1) > 0`, anchor.id).Scan(&told); err != nil {
+		t.Fatalf("count the refreshes of %s: %v", anchor.name, err)
+	}
+	return told
+}
+
+func TestAClosedAnchorIsAnOrphanOnlyOnceItsTextIsGone(t *testing.T) {
+	t.Parallel()
+	upload := func(find, with string) func(*testing.T, *onePlaceDocument) {
+		return func(t *testing.T, d *onePlaceDocument) { d.upload(t, find, with) }
+	}
+	edit := func(edits ...onePlaceEdit) func(*testing.T, *onePlaceDocument) {
+		return func(t *testing.T, d *onePlaceDocument) { d.peerEdits(t, edits...) }
+	}
+	another := upload("Tail.", "End.")
+	for _, row := range []struct {
+		name           string
+		writes         []func(*testing.T, *onePlaceDocument)
+		orphaned, open bool
+		block          string
+		told           int
+	}{
+		{"an upload changes another paragraph", []func(*testing.T, *onePlaceDocument){another}, false, false, "block 1", 0},
+		{"an upload changes nothing", []func(*testing.T, *onePlaceDocument){upload("Tail.", "Tail.")}, false, false, "block 1", 0},
+		{"a page changes another paragraph", []func(*testing.T, *onePlaceDocument){edit(changeWords(3, "Tail.", "End."))}, false, false, "block 1", 0},
+		{"a page changes its paragraph after an upload", []func(*testing.T, *onePlaceDocument){another, edit(changeWords(1, "A ", "The "))}, false, false, "block 1", 0},
+		{"an upload puts another block in place of its paragraph", []func(*testing.T, *onePlaceDocument){upload("A blue sky.", "A blue sky today.")}, true, false, "no block of the document", 1},
+		{"an upload deletes its paragraph", []func(*testing.T, *onePlaceDocument){upload("A blue sky.\n\n", "")}, true, true, "no block of the document", 1},
+		{"a page deletes its words", []func(*testing.T, *onePlaceDocument){edit(deleteWords(1, "blue sky"))}, true, true, "block 1", 0},
+		{"a page deletes its words after an upload", []func(*testing.T, *onePlaceDocument){another, edit(changeWords(1, "blue", "red"), changeWords(1, "sky", "sea"))}, true, false, "block 1", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceDocument(t, newOnePlaceService(t), onePlaceText, "blue sky", onePlaceResolvedComment, onePlaceAnsweredAsk, onePlaceOpenComment)
+			for _, write := range append(slices.Clone(row.writes), edit(changeWords(0, "Intro.", "Start."))) {
+				write(t, d)
+				d.settle(t)
+			}
+			tree := persistedProofTree(t, d.service.store, d.artifactID)
+			for _, anchor := range d.anchors {
+				stored := d.row(t, anchor)
+				if !anchor.closed {
+					if stored.orphaned != row.open {
+						t.Errorf("%s is an orphan = %t, want %t: %s", anchor.name, stored.orphaned, row.open, stored.raw)
+					}
+					continue
+				}
+				if block := namedBlock(tree, stored.block); stored.orphaned != row.orphaned || block != row.block {
+					t.Errorf("%s is an orphan = %t and names %s, want %t and %s", anchor.name, stored.orphaned, block, row.orphaned, row.block)
+				}
+				if told := refreshesToldOf(t, d, anchor); told != row.told {
+					t.Errorf("%d events tell a refresh of %s, want %d", told, anchor.name, row.told)
+				}
+			}
+		})
+	}
+}
+
+func TestASettlementMarksClosedAnchorsWhoseTextWentBeforeWithoutAnEvent(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceText(t, newOnePlaceService(t), onePlaceText)
+	d.anchorOn(t, "blue sky", onePlaceResolvedComment)
+	d.anchorOn(t, "Other", onePlaceResolvedComment)
+	d.anchorOn(t, "blue sky", onePlaceAnsweredAsk)
+	d.anchorOn(t, "Tail", onePlaceResolvedComment)
+	d.peerEdits(t, deleteWords(1, "blue sky"), deleteWords(2, "Other"))
+	d.settle(t)
+	for _, table := range []string{"comments", "asks"} {
+		if _, err := d.service.store.Pool.Exec(context.Background(), `update `+table+` set anchor = jsonb_set(anchor, '{orphaned}', 'false')`); err != nil {
+			t.Fatalf("leave the rows of %s as a release without the flag did: %v", table, err)
+		}
+	}
+	d.peerEdits(t, changeWords(0, "Intro.", "Start."))
+	d.settle(t)
+	for _, anchor := range d.anchors {
+		if stored := d.row(t, anchor); stored.orphaned != (anchor.quote != "Tail") || stored.block != anchor.block {
+			t.Errorf("the row of %s on %q is %s, want an orphan unless its text stands, in the block it named", anchor.name, anchor.quote, stored.raw)
+		}
+		if told := refreshesToldOf(t, d, anchor); told != 0 {
+			t.Errorf("%d events tell a refresh of %s on %q, want none", told, anchor.name, anchor.quote)
+		}
+	}
+}
+
 func TestTheAnchorBlockBackfillPinsOnlyTheCommentsOwnPlace(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
