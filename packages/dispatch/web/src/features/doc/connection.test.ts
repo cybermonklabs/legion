@@ -1541,12 +1541,16 @@ async function withSilenceWatched(
   await onFakeClock(() => withProvider(artifact, body, 0.5, HandshakeSocket));
 }
 
-async function admit(index: number, artifact: string): Promise<HandshakeSocket> {
+async function admit(
+  index: number,
+  artifact: string,
+  scope: "readonly" | "read-write" = "read-write"
+): Promise<HandshakeSocket> {
   const socket = handshake(index);
   socket.accept();
   await settle();
   socket.receive(syncStep1Frame(Uint8Array.of(0), artifact));
-  socket.receive(authenticatedFrame("read-write", artifact));
+  socket.receive(authenticatedFrame(scope, artifact));
   return socket;
 }
 
@@ -1662,18 +1666,24 @@ function showPage(): void {
   document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
 }
 
-async function withHiddenPage(
-  body: (artifact: string, socket: HandshakeSocket, closes: () => number) => Promise<void>
-): Promise<void> {
+interface HiddenPage extends ProviderHarness {
+  artifact: string;
+  closes(): number;
+  server: Y.Doc;
+  first: HandshakeSocket;
+}
+
+async function withHiddenPage(body: (page: HiddenPage) => Promise<void>): Promise<void> {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   try {
-    await withSilenceWatched(artifact, async () => {
-      const socket = await admit(0, artifact);
-      socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
-      const closed = spyOn(socket, "close");
+    await withSilenceWatched(artifact, async (harness) => {
+      const first = await admit(0, artifact);
+      first.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      first.receive(syncStatusFrame(true, artifact));
+      const closed = spyOn(first, "close");
       hidePage();
-      await body(artifact, socket, () => closed.mock.calls.length);
+      await body({ ...harness, artifact, closes: () => closed.mock.calls.length, first, server });
     });
   } finally {
     Reflect.deleteProperty(document, "visibilityState");
@@ -1682,7 +1692,7 @@ async function withHiddenPage(
 }
 
 test("a hidden page gives up its connection after three silent minutes, not after 30 seconds", async () => {
-  await withHiddenPage(async (_artifact, _socket, closes) => {
+  await withHiddenPage(async ({ closes }) => {
     await tick(177_000);
     expect(closes()).toBe(0);
     await tick(9_000);
@@ -1690,14 +1700,47 @@ test("a hidden page gives up its connection after three silent minutes, not afte
   });
 });
 
+test("a hidden page gives up its silent connection after 30 seconds while an edit has no answer, and not once the answer came", async () => {
+  await withHiddenPage(async ({ artifact, closes, connection, first, pending, server }) => {
+    typeInto(connection.doc, " answered");
+    await onRealTurns(() => pending.at(-1)?.count === 1, "the first edit is kept");
+    answerUpdates(first, server, artifact);
+    await onRealTurns(() => pending.at(-1)?.count === 0, "the answer clears it");
+    await tick(60_000);
+    expect(closes()).toBe(0);
+
+    first.receive(awarenessFrame(artifact));
+    typeInto(connection.doc, " unanswered");
+    await onRealTurns(() => pending.at(-1)?.count === 1, "the second edit is kept");
+    await tick(27_000);
+    expect(closes()).toBe(0);
+    await tick(9_000);
+    expect(closes()).toBeGreaterThan(0);
+  });
+});
+
+test("a hidden page on a read-only connection, which answers no edit, keeps it with an edit that waits", async () => {
+  await withHiddenPage(async ({ artifact, connection, first, pending, server }) => {
+    typeInto(connection.doc, " unanswered");
+    await onRealTurns(() => pending.at(-1)?.count === 1, "the edit is kept");
+    first.drop();
+    connection.reconnect();
+    const readOnly = await admit(1, artifact, "readonly");
+    readOnly.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+    const closed = spyOn(readOnly, "close");
+    await tick(120_000);
+    expect(closed).not.toHaveBeenCalled();
+  });
+});
+
 test("a hidden page that comes to the front asks its silent connection at once, and keeps it when it answers", async () => {
-  await withHiddenPage(async (artifact, socket, closes) => {
+  await withHiddenPage(async ({ artifact, closes, first }) => {
     await tick(101_500);
-    expect(socket.sent).not.toContainEqual(frame(artifact, [3]));
+    expect(first.sent).not.toContainEqual(frame(artifact, [3]));
     showPage();
-    expect(socket.sent).toContainEqual(frame(artifact, [3]));
+    expect(first.sent).toContainEqual(frame(artifact, [3]));
     await tick(1_500);
-    socket.receive(awarenessFrame(artifact));
+    first.receive(awarenessFrame(artifact));
     await tick(25_000);
     expect(closes(), "no timer that was due while the page was hidden closes it").toBe(0);
     expect(OpenSocket.opened).toHaveLength(1);

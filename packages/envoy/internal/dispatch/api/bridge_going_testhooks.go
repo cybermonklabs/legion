@@ -37,6 +37,8 @@ var BuildGoingAPIForTest = buildGoingAPI
 
 var GoingAgentReadRouteForTest = goingAgentReadRoute
 
+var GoingMountedForTest = goingMounted
+
 var GoingAPIArmMemberForTest = goingAPIArmMember
 
 var GoingAPIServedForTest = goingAPIServed

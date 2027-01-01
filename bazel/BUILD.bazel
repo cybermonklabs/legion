@@ -50,6 +50,11 @@ exports_files(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
+exports_files(
+    ["change-base-archive.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 filegroup(
     name = "change_base_staging_files",
     srcs = [

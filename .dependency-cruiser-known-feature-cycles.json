@@ -56,12 +56,6 @@
   {
     "rule": "feature-cycle",
     "from": "agent-view",
-    "to": "inbox",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agent-view",
     "to": "refs",
     "owner": "INFRA-7732"
   },
