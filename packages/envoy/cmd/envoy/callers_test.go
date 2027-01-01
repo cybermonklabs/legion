@@ -46,6 +46,9 @@ type textForm struct {
 	text         string
 	problem      string
 	replacements []string
+	// row says that the form is an old form of a row of the migration table: a form the table
+	// retires or splits, or the retired executable of its retired-name row.
+	row bool
 }
 
 type notCommand struct{ path, text, why string }
@@ -85,6 +88,9 @@ var notCommands = []notCommand{
 	{"packages/envoy/.changes/unreleased/pr4343-start-waits-on-the-cluster.yaml", "`envoy nats kv bucket not applied yet, waiting`", "the start's log while a bucket's raised copies apply, which this change's release note names"},
 	{"packages/envoy/.changes/unreleased/pr4343-start-waits-on-the-cluster.yaml", "`envoy nats stream has no leader yet, waiting`", "the start's log while the raised stream elects its leader, which this change's release note names"},
 	{"packages/envoy/infra/gcp/natshub_listener_test.go", "example.invalid/envoy --privileged x", "a listener image name with a space, which the test holds the image check to refuse; envoy is the image's last path segment, not a command"},
+	{"packages/envoy/cmd/envoy/startup_test.go", "the path of scripts/envoy of sjawhar/dotfiles", "c-requests part (4) names the old script that it times the new forms against"},
+	{"packages/envoy/cmd/envoy/startup_test.go", "repos/sjawhar/dotfiles/contents/scripts/envoy?ref=4e960e1ed1cf", "the gh api call that fetches the old script that c-requests part (4) times"},
+	{"packages/envoy/cmd/envoy/startup_test.go", `"envoy role view ROLE --message TEXT"`, "a new form with an inline body that TestStartupCasesNameEachLeafWithAnOldForm writes on purpose, to show that startupCases takes a leaf's row without one"},
 }
 
 type unreadPath struct{ prefix, why string }
@@ -93,6 +99,40 @@ var unreadPaths = []unreadPath{
 	{"bazel/casecap/fragments/", "bazel/casecap/graph.py lets no test but their owner read the case-cap files, which hold test labels, case names and seconds that this check reads in the tests themselves"},
 	{"bazel/test-case-exceptions.tsv", "the case-cap graph's own table, which bazel/casecap/graph.py lets no other test read"},
 	{"bazel/go/testdata/node_modules/hidden/go.mod", "a module file below node_modules, which REPO.bazel hides from every package's tree; it is visible only to bazel/go's module check and holds no envoy text"},
+}
+
+// migrationFile is a file of the migration table or of its tests. It names old forms on purpose, so
+// the check reads it and excuses each old form of a table row that it finds there: the task's
+// done-means is no old form outside the migration table and its tests. An unknown path or flag in
+// such a file still fails, unless notCommands excuses its text.
+type migrationFile struct{ path, why string }
+
+var migrationFiles = []migrationFile{
+	{"packages/envoy/cmd/envoy/migration.go", "the migration table, and the refusal that reads each old form by it"},
+	{"packages/envoy/cmd/envoy/migration_test.go", "the tests of the refusal of each old form, the retired envoy-send among them"},
+	{"packages/envoy/cmd/envoy/startup_test.go", "c-requests part (4), which times each old form of the table against its new form, and its test of the rows it takes"},
+	{"packages/envoy/cmd/envoy/testdata/migration/table.json", "the spec's migration table, which the migration tests read"},
+	{"packages/envoy/cmd/envoy/testdata/tree/inventory.json", "the spec's path inventory, which the tree tests read and whose sources name the old form that each path replaces"},
+}
+
+// inMigrationFiles takes out the old forms of table rows found in files, and gives each listed
+// file that held none.
+func inMigrationFiles(forms []textForm, files []migrationFile) (left []textForm, unused []migrationFile) {
+	used := make([]bool, len(files))
+	for _, form := range forms {
+		k := slices.IndexFunc(files, func(f migrationFile) bool { return f.path == form.path })
+		if k < 0 || !form.row {
+			left = append(left, form)
+			continue
+		}
+		used[k] = true
+	}
+	for i, f := range files {
+		if !used[i] {
+			unused = append(unused, f)
+		}
+	}
+	return left, unused
 }
 
 var checkFiles = []string{"callers_test.go", "callers_cases_test.go", "callers_reader_test.go", "callers_literals_test.go", "callers_docker_test.go", "callers_recipe_test.go"}
@@ -436,7 +476,7 @@ func (c formCheck) judge(path string, readings []reading) textScan {
 			if v.problem == "" {
 				continue
 			}
-			form.text, form.problem, form.replacements = commandText("envoy", r.words), v.problem, v.replacements
+			form.text, form.problem, form.replacements, form.row = commandText("envoy", r.words), v.problem, v.replacements, v.row
 		case retiredScript:
 			invocation := commandText("envoy", r.words)
 			form.problem = retiredScript + " is retired: use " + invocation + " from PATH"
@@ -448,7 +488,7 @@ func (c formCheck) judge(path string, readings []reading) textScan {
 		default:
 			form.problem = retiredExecutable + " is retired"
 			if row, ok := c.executableRow(); ok && len(row.New) > 0 {
-				form.replacements = row.New[:1]
+				form.replacements, form.row = row.New[:1], true
 				form.problem += ": use " + form.replacements[0]
 			}
 		}
@@ -676,7 +716,8 @@ func readRepository(t *testing.T) repositoryRead {
 // the first two an unknown first word fails too; in the last two it fails when the text shows a
 // command (a flag word, -- after envoy, or the args of a command object), and other such texts are
 // data. The check's own files and the changelogs, which record the forms that a release changed,
-// are not read. It judges the process's one read of the repository (readRepository).
+// are not read; the old forms of table rows in the migration table and its tests (migrationFiles)
+// are excused. It judges the process's one read of the repository (readRepository).
 func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
 	repository := readRepository(t)
 	root, tracked := repository.root, repository.tracked
@@ -696,11 +737,16 @@ func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
 	left, unused := excused(scan.forms, func(path string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
 	}, notCommands)
-	for _, form := range left {
+	rest, unusedFiles := inMigrationFiles(left, migrationFiles)
+	t.Logf("excused %d old forms of table rows in %d files of the migration table and its tests", len(left)-len(rest), len(migrationFiles)-len(unusedFiles))
+	for _, form := range rest {
 		t.Errorf("%s:%d: %q: %s", form.path, form.line, form.text, form.problem)
 	}
 	for _, e := range unused {
 		t.Errorf("%s: no text %q runs an envoy form there any more; remove it from notCommands", e.path, e.text)
+	}
+	for _, f := range unusedFiles {
+		t.Errorf("%s: the check finds no old form of a table row there any more; remove it from migrationFiles (%s)", f.path, f.why)
 	}
 	if os.Getenv("ENVOY_TRACKED_FILES") != "" {
 		for i, u := range unreadPaths {
@@ -944,6 +990,28 @@ func TestAnExceptionExcusesOnlyItsOwnText(t *testing.T) {
 	left, unused := excused(forms, read, []notCommand{{"a.go", "envoy role lane:", "a log"}, {"b.go", "envoy ps", "gone"}})
 	if len(left) != 1 || left[0].text != "envoy ps" || len(unused) != 1 || unused[0].path != "b.go" {
 		t.Fatalf("excused left %+v and unused %+v, want envoy ps left and b.go unused", left, unused)
+	}
+}
+
+// TestAMigrationFileExcusesOnlyOldForms holds migrationFiles to the old forms of table rows in the
+// listed files: an unknown flag there and an old form in another file are left, and a listed file
+// that held no old form is named.
+func TestAMigrationFileExcusesOnlyOldForms(t *testing.T) {
+	check := newFormCheck(migration)
+	table := "packages/envoy/cmd/envoy/migration.go"
+	forms := check.text(table, []byte("var rows = []string{\"envoy ps --json\", \"envoy session list --bogus\"}\n// envoy-send is gone.\n")).forms
+	forms = append(forms, check.text("docs/a.md", []byte("Run `envoy ps`.\n")).forms...)
+	if len(forms) != 4 {
+		t.Fatalf("the check found %+v, want envoy ps --json, the unknown flag and envoy-send in %s, and envoy ps in docs/a.md", forms, table)
+	}
+	left, unused := inMigrationFiles(forms, []migrationFile{{table, "the table"}, {"packages/envoy/cmd/envoy/gone_test.go", "gone"}})
+	var texts []string
+	for _, form := range left {
+		texts = append(texts, form.path+": "+form.text)
+	}
+	want := []string{table + ": envoy session list --bogus", "docs/a.md: envoy ps"}
+	if !slices.Equal(texts, want) || len(unused) != 1 || unused[0].path != "packages/envoy/cmd/envoy/gone_test.go" {
+		t.Fatalf("migration files left %q and unused %+v, want %q left and gone_test.go unused", texts, unused, want)
 	}
 }
 
