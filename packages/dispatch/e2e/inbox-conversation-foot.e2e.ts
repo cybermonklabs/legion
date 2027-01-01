@@ -1015,20 +1015,21 @@ async function itemSettles(page: Page, card: Locator, lastWords: RegExp): Promis
     });
 }
 
-for (const [kind, height] of [
-  ["decision", 900],
-  ["decision's thread", 900],
-  ["approval", 1330],
+for (const [kind, height, form] of [
+  ["decision", 900, "line"],
+  ["decision's thread", 900, "line"],
+  ["approval", 900, "line"],
+  ["approval", 1300, "open"],
 ] as const) {
   // SLOW(>=2s): one item seeded with its replies, then watched in every frame from its opening until it has drawn its last part.
-  test(`replies at the foot at 1440 × ${height} px: a ${kind}'s conversation keeps one form, folded, from its first frame until the item has drawn its last part`, async ({
+  test(`replies at the foot at 1440 × ${height} px: a ${kind === "approval" ? "short approval" : kind}'s conversation keeps one form, ${form === "open" ? "open" : "folded"}, from its first frame until the item has drawn its last part`, async ({
     page,
   }) => {
     await watchFootForms(page);
     const seeded = await seedOpening(kind);
     const card = await openItem(page, { height, width: 1440 }, seeded);
     await itemSettles(page, card, kind === "approval" ? /^Step 1:/ : /^Step 60:/);
-    expect(await footForms(page), "the forms the conversation took, frame by frame").toBe("line");
+    expect(await footForms(page), "the forms the conversation took, frame by frame").toBe(form);
   });
 }
 
