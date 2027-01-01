@@ -345,6 +345,73 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 	}
 }
 
+func TestASearchOfKeysWhoseProjectIsGivenBeforeItsAnswerCallsNoReranker(t *testing.T) {
+	t.Parallel()
+	const word = "Lanternwort"
+	hook := &apitest.AfterTheBatchOf{SQL: searchkit.SearchEngineAndKeysReadingSQLForTest}
+	embedder := &apitest.FakeEmbedder{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Tracer: hook, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
+	})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	key := rig.Issue(t, apitest.PrivateTestProject, word+" orrery", nil)
+	naming := rig.Issue(t, apitest.PrivateTestProject, word+" harbour beside "+key, nil)
+	alsoNaming := rig.Issue(t, apitest.PrivateTestProject, word+" quay beside "+key, nil)
+	rig.MakePrivate(t)
+	apitest.ProcessAllPending(t, rig.Database, embedder)
+	testserver.AwaitQuietDatabase(t, rig.Database, false)
+	var calls atomic.Int32
+	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		calls.Add(1)
+		return reverseRerank(ctx, q, inputs)
+	})}
+	path := "/api/v1/search?" + url.Values{"q": {key}}.Encode()
+	search := func(what string) []string {
+		t.Helper()
+		calls.Store(0)
+		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: %s as %s answered %d %s, want 200", what, path, apitest.SnapshotReader, response.Code, response.Body.String())
+		}
+		called := calls.Load()
+		id := apitest.SearchIDOf(t, path, response)
+		testserver.AwaitBackgroundWrites(t, rig.Served)
+		var reranked []string
+		for _, step := range oneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
+			if step.Name == searchkit.SearchStepRerankForTest {
+				reranked = append(reranked, step.Outcome)
+			}
+		}
+		if called != 0 || len(reranked) != 0 {
+			t.Errorf("%s: %s as %s called the reranker %d times and recorded the rerank steps %q, want no call and no rerank step",
+				what, path, apitest.SnapshotReader, called, reranked)
+		}
+		return searchOrder(apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results)
+	}
+	hook.Act = func() {
+		apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
+				model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+			return err
+		})
+	}
+	hook.Armed.Store(true)
+	given := search("the search whose project was given after its early read")
+	if !hook.Ran.Load() {
+		t.Fatalf("%s sent no early read of its keys, so nothing was given between that read and its answer", path)
+	}
+	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{}
+	unranked := search("the same search without the reranker")
+	found := []string{"issue/" + key, "issue/" + naming, "issue/" + alsoNaming}
+	if slices.ContainsFunc(found, func(hit string) bool { return !slices.Contains(unranked, hit) }) {
+		t.Fatalf("%s as %s without the reranker found %q, want %q among them", path, apitest.SnapshotReader, unranked, found)
+	}
+	if !slices.Equal(given, unranked) {
+		t.Errorf("%s as %s, given the project after its early read, found %q, want %q, the order of the same search without the reranker",
+			path, apitest.SnapshotReader, given, unranked)
+	}
+}
+
 // TestTheRerankerReordersASearchOnEitherKeywordList searches with a reranker that reverses its input, on a
 // server that makes a keyword list for each kind and on one that makes the one keyword list
 // (DISPATCH_SEARCH_KEYWORD_LIST=one). On each, the search reads its keywords on that server's list, calls

@@ -1113,6 +1113,8 @@ type SearchWindowForTest = searchWindow
 
 const SearchStepRerankForTest = searchStepRerank
 
+var SearchEngineAndKeysReadingSQLForTest = searchEngineAndKeysReadingSQL
+
 type SearchPageForTest = searchPage
 
 type SearchPageFieldsForTest struct {
