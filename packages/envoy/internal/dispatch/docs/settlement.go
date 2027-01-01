@@ -185,7 +185,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 	defer st.letClose()
 	st.cursor = s.cursorOf(st.doc)
 	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(st.parent, ledger)), st.cursor))
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
 	if err != nil {
 		return settleDone, st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
