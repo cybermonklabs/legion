@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import ts from "typescript";
 
 const root = realpathSync(join(import.meta.dir, ".."));
+// The tsgo that `bun x tsgo` runs is a script that finds the native program and hands it the
+// command; asking that package's own finder for the program starts no second runtime. The
+// package exports no path to its finder, so it loads from the package's directory.
+const tsgoPackage = dirname(Bun.resolveSync("@typescript/native-preview/package.json", root));
+const { default: tsgoProgram }: { default: () => string } = await import(
+  join(tsgoPackage, "lib/getExePath.js")
+);
 const searches: Parameters<typeof ts.sys.readDirectory>[] = [];
 const typeScriptMatches: string[] = [];
 const { config } = ts.readConfigFile(join(root, "tsconfig.json"), ts.sys.readFile);
@@ -33,19 +40,22 @@ test("every entry of the tsconfig.json include list matches a TypeScript file", 
   expect(empty).toEqual([]);
 });
 
-// tsgo lists the package's files in a few seconds, and in more than the default 5 s on a machine
-// that runs other suites at once; past the limit Bun kills it and its exit code reads null.
-test("tsgo checks every file that the tsconfig.json include list matches", () => {
+test("tsgo checks every file that the tsconfig.json include list matches", async () => {
   expect(typeScriptMatches.length).toBeGreaterThan(0);
-  const listing = Bun.spawnSync(
-    [process.execPath, "x", "--no-install", "tsgo", "--noEmit", "--listFilesOnly"],
-    { cwd: root }
-  );
-  expect(listing.stderr.toString()).toBe("");
-  expect(listing.exitCode).toBe(0);
+  const listing = Bun.spawn([tsgoProgram(), "--noEmit", "--listFilesOnly"], {
+    cwd: root,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(listing.stdout).text(),
+    new Response(listing.stderr).text(),
+    listing.exited,
+  ]);
+  expect(stderr).toBe("");
+  expect(exitCode).toBe(0);
   const checked = new Set(
-    listing.stdout
-      .toString()
+    stdout
       .split("\n")
       .filter((file) => file.startsWith("/"))
       .map((file) => realpathSync(file))
@@ -55,7 +65,7 @@ test("tsgo checks every file that the tsconfig.json include list matches", () =>
     .filter((file) => !checked.has(file))
     .map((file) => relative(root, file));
   expect(unchecked).toEqual([]);
-}, 60_000);
+});
 
 // An SQLite file on the shared disk waits for each fsync in the test's own thread, and a busy
 // disk then sets the row's time. So each temporary directory of a test names its root: in
