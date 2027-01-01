@@ -49,6 +49,13 @@ func pathIssueProject(request testserver.TourRequest) string {
 
 func pathProject(request testserver.TourRequest) string { return request.Path["key"] }
 
+// bodyProject is the project that a tour request names in its body.
+func bodyProject(request testserver.TourRequest) string {
+	body, _ := request.Body.(map[string]any)
+	project, _ := body["project"].(string)
+	return project
+}
+
 func setting(fields map[string]any) func(map[string]any, string) {
 	return func(body map[string]any, unborn string) {
 		for path, value := range fields {
@@ -287,7 +294,7 @@ func issueKeyBodyRows() []issueKeyRow {
 			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
-		writing(answered("POST /api/v2/projects/{key}/test-reports", "inventory.declarations[].checks[].issue", http.StatusCreated, "", fromStep("", pathProject),
+		writing(answered("POST /api/v2/results", "inventory.declarations[].checks[].issue", http.StatusCreated, "", fromStep("", bodyProject),
 			func(body map[string]any, unborn string) {
 				report := apitest.TestReportBody(apitest.SpecResultsCommit, "main", "push", nil, apitest.TestReportDeclared{
 					TestID: "TestACheckOfAnIssueNotYetCreated", File: "census_test.go", Issue: unborn, Block: "b-k1", Revision: 1, Outcome: "pass",

@@ -107,9 +107,10 @@ var callerWholeMounts = []string{
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
-	// It admits a token that reports results, and no other caller.
+	// They admit a token that reports results, and no other caller.
 	"POST /api/v1/projects/{key}/results",
 	"POST /api/v2/projects/{key}/spec-check-results",
+	"POST /api/v2/results",
 	// The project's daemon sees the item only after the item's session has proven the project with its
 	// own token.
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}",

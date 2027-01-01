@@ -118,6 +118,12 @@ var sweepLeftOut = []struct {
 	},
 	{
 		sweeps: []string{publicSweep, privateSweep},
+		reason: "its body names the project and its path no object; " +
+			"tests/checks/test_reports_test.go (TestAReportNamesItsProjectInItsBody) sends it another, a missing and a hidden project",
+		routes: []string{"POST /api/v2/results"},
+	},
+	{
+		sweeps: []string{publicSweep, privateSweep},
 		reason: "it is a test hook, which the sweep's server does not mount",
 		routes: []string{
 			"DELETE /api/v1/artifacts/{id}/_test/compaction-pauses/{point}",

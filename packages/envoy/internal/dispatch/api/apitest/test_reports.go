@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 )
 
-// The repository settings and token claims of POST /api/v2/projects/{key}/test-reports' fixtures:
+// The repository settings and token claims of the fixtures of POST /api/v2/results' kind test_report:
 // SpecResultsRepository, under its GitHub IDs, whose ci.yaml calls its publisher test-report.yaml
 // at main, and whose merge-queue.yaml also reports merge group runs.
 const (
@@ -74,8 +74,9 @@ func TestReportBlob(path string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// TestReportBody is a complete report of run 7 attempt 1 at commit: its declaration list holds
-// each declaration and each file they name, and its outcomes give each declared outcome.
+// TestReportBody is a complete report of run 7 attempt 1 at commit, of kind test_report and for
+// project SpecResultsProject: its declaration list holds each declaration and each file they name,
+// and its outcomes give each declared outcome.
 func TestReportBody(commit, kind, event string, parents []string, declared ...TestReportDeclared) map[string]any {
 	type check struct {
 		Issue    string `json:"issue"`
@@ -109,6 +110,7 @@ func TestReportBody(commit, kind, event string, parents []string, declared ...Te
 		}
 	}
 	body := map[string]any{
+		"kind": "test_report", "project": SpecResultsProject,
 		"repository": SpecResultsRepository, "commit": commit, "run_id": 7, "run_attempt": 1, "run_kind": kind, "event": event,
 		"inventory": map[string]any{
 			"tree": TestReportTree, "file_count": len(files), "declaration_count": count, "files": files, "declarations": declarations,
