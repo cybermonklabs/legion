@@ -72,10 +72,8 @@ func (c *fileClock) now() time.Time {
 	defer c.mu.Unlock()
 	if now.Sub(c.read) >= 20*time.Millisecond {
 		c.read = now
-		if text, err := os.ReadFile(c.path); err == nil {
-			if offset, err := time.ParseDuration(strings.TrimSpace(string(text))); err == nil {
-				c.offset = offset
-			}
+		if offset, ok := fileDuration(c.path); ok {
+			c.offset = offset
 		}
 	}
 	return now.Add(c.offset)

@@ -173,10 +173,8 @@ var runBoundsHeld = make(chan struct{})
 func runBoundsHooks(next http.Handler, delayPath, delayFile string, keep int, hold bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if delayPath != "" && r.Method == http.MethodGet && r.URL.Path == delayPath {
-			if raw, err := os.ReadFile(delayFile); err == nil {
-				if delay, err := time.ParseDuration(strings.TrimSpace(string(raw))); err == nil {
-					time.Sleep(delay)
-				}
+			if delay, ok := fileDuration(delayFile); ok {
+				time.Sleep(delay)
 			}
 		}
 		if (keep <= 0 && !hold) || r.Method != http.MethodPost || r.URL.Path != "/api/v2/going-runs" {
@@ -189,6 +187,16 @@ func runBoundsHooks(next http.Handler, delayPath, delayFile string, keep int, ho
 			keepForRun(keep, hold)
 		}
 	})
+}
+
+// fileDuration is the duration the file at path holds, once the file exists.
+func fileDuration(path string) (time.Duration, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	duration, err := time.ParseDuration(strings.TrimSpace(string(raw)))
+	return duration, err == nil
 }
 
 type statusWriter struct {
