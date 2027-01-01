@@ -109,7 +109,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	if everyRouteDeps.TestHooks.On() {
 		documents = append(documents, []wantedOperation{
 			{"/api/v1/scratch/_test/strip", "post", "postApiV1ScratchTestStrip", "application/json", true, nil, []string{"200"}, "ErrorBody"},
-			{"/api/v2/_test/scratch/strip", "post", "postApiV2TestScratchStrip", "application/json", true, nil, []string{"200"}, "ErrorBodyWithInvocationSteps"},
+			{"/api/v2/_test/scratch/strip", "post", "postApiV2TestScratchStrip", "application/json", true, nil, []string{"200"}, "ProblemWithInvocationSteps"},
 		})
 	}
 	if len(joined) != len(documents) {
