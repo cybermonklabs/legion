@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { GraphEdge, GraphReferences } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,13 +11,14 @@ import { graphNode, graphNodeFields, referencedByPageAt } from "../../__tests__/
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
-import type { GraphEdge, GraphReferences } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import type { BlockItemKind } from "./block-reference";
 import { IssueReferencedBy } from "./IssueReferencedBy";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
-import type { ReferencedByPage } from "./referenced-by-pages";
+import { type ReferencedByPage, referencedByWindow } from "./referenced-by-pages";
+import type { ItemReference } from "./routes";
 import { COMMENT, formTree } from "./task-form-drawing-fixture";
 
 beforeAll(async () => {
@@ -71,11 +73,14 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
     status: "in_progress",
     title: "Fix the thing",
   });
-  const List = read.node.kind === "issue" ? IssueReferencedBy : ReferencedBy;
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <List reference={reference} />
+        {read.node.kind === "issue" ? (
+          <IssueReferencedBy reference={reference} />
+        ) : (
+          <ReferencedBy reference={reference as ItemReference} />
+        )}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -133,7 +138,14 @@ test("Retry keeps the focus while the references are read again", async () => {
 const RETRIED_LISTS = [
   ["a document's list", <ReferencedBy key="list" reference="dispatch://CORE/plan" />],
   ["today's header", <IssueReferencedBy key="list" reference="dispatch://CORE-1" />],
-  ["the new page's Details", <IssueReferencedBy key="list" page reference="dispatch://CORE-1" />],
+  [
+    "the new page's Details",
+    <IssueReferencedBy
+      key="list"
+      pages={{ window: referencedByWindow(), words: LIST_MORE_WORDS }}
+      reference="dispatch://CORE-1"
+    />,
+  ],
 ] as const;
 
 for (const [name, list] of RETRIED_LISTS) {

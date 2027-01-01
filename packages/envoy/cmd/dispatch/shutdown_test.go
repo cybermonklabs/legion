@@ -544,15 +544,17 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the event's transaction: %v", err)
 	}
-	if _, err := broker.Append(ctx, tx, model.Event{
+	event, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("TT-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("TT-1"), Body: "sent at shutdown"}},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("append the event: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the event: %v", err)
 	}
+	broker.Publish(event)
 	testwait.Receive(t, "the outbox to send the event", publisher.entered)
 
 	stop()
@@ -709,9 +711,10 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	app := testGitHubApp(t, githubServer.URL)
 
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -809,7 +812,8 @@ func connectEventPublisher(t *testing.T, natsURL string) *envoybustest.Client {
 	t.Helper()
 	publisher, err := envoybustest.Connect([]string{natsURL},
 		envoybustest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-		envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+		envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the event publisher: %v", err)
 	}
@@ -822,7 +826,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -831,9 +835,10 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -1838,8 +1843,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		delete(environment, name)
 	}
 	const jobOff = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
-	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
-		environment[jobOff] = "1"
+	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && !named && !slices.Contains(options.Without, jobOff) {
+		if listed, _ := listsSetting(t, binary, jobOff); listed {
+			environment[jobOff] = "1"
+		}
 	}
 	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {

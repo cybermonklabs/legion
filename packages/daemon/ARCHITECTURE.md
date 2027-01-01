@@ -47,8 +47,18 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher sends a saved report or wait to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
   The daemon has no part in that, so both also arrive while no daemon is up, or when no agent starts any more.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
+  The hello of a launcher that sends them itself says `sendsReports` (`launcherconn.Session.TakesAgentRun`).
+  A launcher from v41.31.0 to v49.2.0 gives each saved report to the daemon in a `launcher_saved_report` instead, if an agent ran through ACP under its role.
+  The daemon answers that frame with an error and logs which report it is: the launcher keeps the file on its disk and sends it again, and the connection stays open.
+  An unknown frame would end the connection, and with it each stop and start that waits for the launcher's answer.
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
+  `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
+  While admission is closed the runner starts no turn and a client's new message gets the hub's own error `admission_closed` and is sent again later; a turn that runs goes on, a stop still ends it, and a message that went in before the close gets its usual answer.
+  A turn that the program starts by itself, as Claude Code does for the end of a background job, still starts, since the runner cannot refuse it, and sets `inputSinceClose`.
+  The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs; for Claude Code, a task that is not ambient in its last `background_tasks_changed` since the launcher opened it, or the end of such a task that Claude Code told (`task_notification`) and has not yet taken up, until its next `session_state_changed` idle), `resultWaiting` (the end of a job waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try or interrupted work waits) and `inputSinceClose`.
+  The launcher answers the admission orders of a connection one at a time and in their order, beside its other commands, so a stop never waits for them.
+  A launcher without an agent run for the generation answers `unsupported`; an order that breaks the protocol gets `malformed`, an agent that has not opened its conversation yet `not-known`, and a generation that does not run or has ended `stale`.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
@@ -132,7 +142,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
   When the launcher died before it found such a message or such an end in the conversation, the next one looks for it at its start.
   Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
-  When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for its own note on a job that a stop ended, once a turn that had the note ended well.
+  When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for a note of its own (a job that a stop ended, a workspace that was made anew), once a turn that had the note ended well.
+  The journal also keeps what an agent still has to hear of a workspace that was made anew, until the conversation shows the message that had it or a turn that had it ends well, because the program writes lines of its own before the first prompt, and a later start then cannot see that the workspace is the newer one.
+  A note of its own that went with a prompt whose turn failed or was stopped goes with the next prompt again, also while the launcher still looks for it, unless the conversation shows it when that prompt goes out.
 
 - No program writes a command, such as `/compact`, into the conversation in the words of the message (Claude Code writes a row of its own form under the ID), and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
@@ -174,11 +186,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
+- The daemon itself registers the conversation that a launcher tells it, binds it at the secrets broker with the key that the launcher made, and says that it is ready, for each agent that a launcher runs: it takes the same step as a plugin's `POST /legion/v1/claims/register` and `/ready`, so an agent without a plugin works too.
+  Each state of the launcher asks for it and the claim's machine completes it once for each launch, so a plugin that registers the same session keeps its secret, a refusal stays in the claim's `lastStartFailure` until the next state succeeds, and a restarted daemon needs no record of it.
+
 - What a start says to a process that takes tasks by command, and that its task and its catch-up do not say, goes as one message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it names only that start.
   Its text is written once, when that session is ready to take it, in one transaction with the marks of the news in it: the start's own words if they still hold just before, and the news of the approved design that the agent is owed at that moment.
   A try that failed sends the stored text again under the same key, and what the agent is owed after the write goes as a message of its own; the next such message of an agent is written only after the one before it has ended.
   A message that a daemon before this rule stored has its text already and goes without that order.
   News alone starts no such agent that a person stopped or whose launches ran out: it waits as a message for the agent's next session.
+
+- When an agent can take news of the approved design again, the daemon looks at the news of its tree again, and the transaction that writes that change queues the look: an agent takes its typed task or the task is withdrawn, a claim leaves a state that is gone, or a person's stop of it is lifted.
+  A start of news lifts no stop: for a typed agent whose stop holds it ends without acting, and the lift queues the look.
+  A start of news keeps such a look from its agent only until the start has begun, because it reads the news when it begins.
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
@@ -587,6 +606,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A pod-update message is no news.
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
   When the wake time comes and the process that declared the wait is gone, the daemon ends the wait and sends no wake, so that the next launch of the attempt starts.
+  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, and a compaction is no such turn.
+  The daemon compares the two at each read of the issue, and reads it when a turn starts and when the end of a turn is saved.
+  A wait for the agent's own background job (`own_job`) ends as soon as its process is gone.
+  While the wait stands, the daemon also holds the message that a task waits for this agent, because that message would start a turn and so end the wait.
+  It asks Dispatch again every 30 seconds and sends the message when the wait has ended, however it ended.
   State, issue records and the CLI show each standing wait.
   A declared wait belongs to one run.
   The issue releases its admission slot only when every step that takes work has a standing wait.
@@ -824,6 +848,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A retry whose issue Dispatch now resolves to another repository reads that repository fresh, and a restarted daemon reads as a first attempt.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
+  Its own commands (`legion controller`) get that grant for the secret that the controller was started with, so a later start of the controller ends their login.
   A round its `replace_pod` opens waits for the same holds as any other round, and it reads no workspace: nobody looks for unpushed work first, so what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
   A replacement check that finds the project paused holds the round.
   The sweep reads the issue's claims again before it replaces the pod, and a pause that it finds then holds the round (`readReplacement` in `internal/daemon/podupdate.go`).

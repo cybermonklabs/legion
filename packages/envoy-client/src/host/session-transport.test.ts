@@ -3,17 +3,17 @@ import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { ENVOY_PRESENCE_PROTOCOL } from "@legion/contracts/envoy-native";
 import { rightsTo } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
-import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
+import { StandInLibrary } from "../../test/native/stand-in-library";
 import { messageFor } from "../errors";
 import type { RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
-import type { TopicChange } from "../native/session-news";
 import type { NatsToken } from "../nats-credential";
 import type { RecordRuntime } from "./record-runtime";
 import type { Binding } from "./records";
 import type { NativeSessionPayload } from "./records-native";
 import { BINDING, T0 } from "./records-test-fixtures";
-import type { SessionGiven, SessionMail, SessionMailOpening, TakeOrder } from "./session-mail";
+import type { SessionGiven, SessionMailOpening } from "./session-mail";
 import {
   list,
   message,
@@ -56,50 +56,23 @@ const named = (payload: NativeSessionPayload): NewRecord => ({ kind: "native-ses
 
 afterEach(() => jest.useRealTimers());
 
-class StandInLibrary implements SessionMail {
-  readonly options: SessionMailOpening;
-  readonly changes: TopicChange[] = [];
-  order: TakeOrder = () => undefined;
-  readonly #stored = Promise.withResolvers<void>();
-  readonly ready = this.#stored.promise;
+class DeskLibrary extends StandInLibrary {
   readonly #desk: Desk;
-  readonly #life = new AbortController();
 
   constructor(options: SessionMailOpening, desk: Desk) {
-    this.options = options;
+    super(options);
     this.#desk = desk;
-    void this.signIn();
   }
 
-  async signIn(): Promise<void> {
-    await this.options.signIn(this.#life.signal).catch(() => undefined);
+  override async signIn(): Promise<void> {
+    await this.options.signIn(this.life.signal).catch(() => undefined);
   }
 
-  listStored(): void {
-    this.#stored.resolve();
-  }
-
-  change(changes: readonly TopicChange[]): void {
-    this.changes.push(...changes);
-  }
-
-  status() {
-    return { nothingMissingAt: new Map<string, number>() };
-  }
-
-  sendFrame(): boolean {
-    return true;
-  }
-
-  onOrder(take: TakeOrder): void {
-    this.order = take;
-  }
-
-  want(role: RoleName, previous?: string): void {
+  override want(role: RoleName, previous?: string): void {
     this.#desk.steps.push(`want ${role.role} after ${previous}`);
   }
 
-  take(role: RoleName, seen?: bigint): void {
+  override take(role: RoleName, seen?: bigint): void {
     const { host } = this.options;
     this.#desk.steps.push(`take ${role.role} at ${seen}`);
     if (this.#desk.holder === HOLDER && seen !== this.#desk.epoch) {
@@ -110,22 +83,18 @@ class StandInLibrary implements SessionMail {
     host.tell(role, { kind: "held" });
   }
 
-  release(): Promise<"taken"> {
-    return Promise.resolve("taken");
+  override async holder(): Promise<RoleHolder> {
+    return this.#desk.saysHolder();
   }
 
-  holder(): Promise<RoleHolder> {
-    return Promise.resolve(this.#desk.saysHolder());
-  }
-
-  async close(): Promise<void> {
+  override async close(): Promise<void> {
     this.#desk.steps.push("the library stops");
     await this.#desk.beforeStopped(this);
-    this.#life.abort();
+    this.life.abort();
     this.#desk.steps.push("the library has stopped");
   }
 
-  async end(withinMs?: number) {
+  override async end(withinMs?: number) {
     this.#desk.steps.push(`the session ends within ${withinMs}`);
     return this.#desk.end();
   }
@@ -137,7 +106,7 @@ class Desk {
   readonly runtime: RecordRuntime;
   readonly hub: MemoryHub;
   readonly steps: string[];
-  readonly libraries: StandInLibrary[] = [];
+  readonly libraries: DeskLibrary[] = [];
   readonly requests: TokenPathRequest[] = [];
   readonly askedFor: string[] = [];
   readonly connections: MemoryConnection[] = [];
@@ -157,7 +126,7 @@ class Desk {
     },
     holder_epoch: this.epoch,
   });
-  beforeStopped: (library: StandInLibrary) => Promise<void> = async () => undefined;
+  beforeStopped: (library: DeskLibrary) => Promise<void> = async () => undefined;
   end = async () => ({ handled: ["m-9"] });
   #held: NatsToken | undefined;
   #tokens = 0;
@@ -173,6 +142,7 @@ class Desk {
       sessionId: world.binding.sessionId,
       process: "process-1",
       capabilities,
+      servers: PATH_SERVERS,
       deliveryModes: { kind: "known", takes: [] },
       harness: this.process.harness,
       told: new Set(),
@@ -184,7 +154,7 @@ class Desk {
       mail: async () => this.process.setup(),
       openSessionMail: (options) => {
         this.steps.push("the library starts");
-        const library = new StandInLibrary(options, this);
+        const library = new DeskLibrary(options, this);
         this.libraries.push(library);
         return library;
       },
@@ -236,7 +206,7 @@ class Desk {
     });
   }
 
-  get library(): StandInLibrary {
+  get library(): DeskLibrary {
     const library = this.libraries.at(-1);
     if (library === undefined) throw new Error("no library runs");
     return library;

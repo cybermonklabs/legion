@@ -10,11 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// EventsChannel is the channel on which every process's readers of the event log are woken. In a
-// server a LogWaker wakes them for a commit and no notification does, so that one commit wakes a
-// reader once; each new connection of the process's listener hub wakes them too. The insert triggers
-// of events and search_items_queue notify the channel for a server of the previous release, whose
-// event stream relay listens on it.
+// EventsChannel is the channel on which every process's readers of the event log are woken. No write
+// notifies it: the process's LogWaker signals it after a commit, and so does each new connection of
+// the process's listener hub.
 const EventsChannel = "dispatch_events"
 
 // SearchQueueChannel is the channel on which a process's LogWaker wakes the loops that read

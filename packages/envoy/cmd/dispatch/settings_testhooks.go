@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-const testSettingsTaken = true
+func refusedTestSettings([]string) []string { return nil }
 
 type bootTestSettings struct {
 	BlockIndexTestWake        bool
@@ -63,7 +63,9 @@ type bootTestSettings struct {
 	SearchFillShortHold       bool
 	ListenerRosterUncached    bool
 	IndexBuildJobOff          bool
+	OpenAPIOnFirstRequest     bool
 	RoomOutageRenewalOff      bool
+	RoomOutageRenewalPeriod   time.Duration
 	LargeTableBytes           int64
 	SmallIndexBuildBudget     time.Duration
 	ExtraMigrations           string
@@ -96,6 +98,8 @@ var testSettingRows = []setting{
 		Description: "`off` stops a test process's periodic check of its live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the check repairs. `on` or `off`; any other value refuses startup."},
 	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", Default: "`on`", Required: "no",
 		Description: "`off` stops periodic awareness outage marks in a test process. Initial disconnect announcements, direct awareness queries and reconnect announcements stay active. `on` or `off`; any other value refuses startup."},
+	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD", Default: "`15s`", Required: "no",
+		Description: "Time between two awareness outage marks of a test process whose room bus is down. How long the process answers the mark of another one changes in the same proportion, 25s at the default. A positive Go duration."},
 	{Name: "DISPATCH_TEST_ROOM_DROP_LEGACY", Required: "no",
 		Description: "Set to `dispatch_doc_awareness`, the one PostgreSQL channel of the document rooms, so a test process ignores its notifications from its start and a test can show what the room bus carries. It serves a process without the `api` role, which has no route to set this. Any other name refuses startup."},
 	{Name: "DISPATCH_TEST_STORE_DELIVERY_LIMIT", Default: "`10s`", Required: "no",
@@ -136,6 +140,8 @@ var testSettingRows = []setting{
 		Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window."},
 	{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
 		Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls."},
+	{Name: "DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", Required: "no",
+		Description: "Set to `1` so a test process renders each of its OpenAPI documents (`/api/v2` and `/api/internal`) on the first request for it, rather than during startup before it serves its application routes, for an end-to-end test that starts many processes and never reads them. Such a process starts when a render would fail, and the request answers the failure."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often the legacy CI reconcile runs in a test process; a positive Go duration."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile interval after the pass starts", Required: "no",
@@ -160,6 +166,8 @@ var testSettingRows = []setting{
 		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_CI_OVERDUE_AFTER", Default: "`10m` for the quiet wait, `2m` for each grace", Required: "no",
 		Description: "Shortens each wait of a test process's CI repair to this: the quiet a head keeps before its quiet-head read, the least wait between two reads of one object, and the grace after a proof and after a completed job before the owed object is read; a positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_CI_REPAIR_PASS_LIMIT", Default: "the delivery reconcile interval", Required: "no",
+		Description: "How long one CI repair pass of a test process may take; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_LEASE_INTERVAL", Required: "no",
 		Description: "Paces leased background loops in a test process, including their first tick and lease retries, except loops with their own interval setting. A positive Go duration."},
 	{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
@@ -286,6 +294,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_STORE_DELIVERY_LIMIT", &boot.StoreDeliveryLimit},
+		{"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD", &boot.RoomOutageRenewalPeriod},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
 		{"DISPATCH_TEST_CREDENTIAL_CHECK", &boot.CredentialCheck},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
@@ -302,6 +311,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
 		{"DISPATCH_TEST_CI_OVERDUE_AFTER", &boot.CIOverdueAfter},
+		{"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT", &boot.CIRepairPassLimit},
 		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
 		{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", &boot.ParentPullRequestReadEvery},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
@@ -480,6 +490,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
+		{"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", &boot.OpenAPIOnFirstRequest},
 		{"DISPATCH_TEST_DELIVERY_SHORT_HOLDS", &boot.DeliveryShortHolds},
 		{"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", &boot.DeliveryStandbyReports},
 		{"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD", &boot.SearchFillShortHold},
@@ -490,6 +501,17 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		testHookBool(env, setting.name, setting.target)
 	}
 	return boot
+}
+
+func aroundRUMConfig(env settingValues, localFixture bool, config *routes.RUMConfig) (*routes.RUMConfig, error) {
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
+	}
+	if config != nil && override.Host != "" {
+		config.IntakeOrigin = override
+	}
+	return config, nil
 }
 
 func rumIntakeOverride(env settingValues, localFixture bool) (url.URL, error) {

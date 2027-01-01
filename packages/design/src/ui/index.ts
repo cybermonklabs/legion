@@ -1,5 +1,11 @@
 export { Badge } from "./Badge";
-export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
+export {
+  Button,
+  type ButtonProps,
+  type ButtonVariant,
+  COMPACT_SECONDARY,
+  type InlineButtonProps,
+} from "./Button";
 export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
@@ -50,6 +56,7 @@ export {
   CONTROL_ROW,
   CONTROL_TARGET,
   CONTROL_WRAP,
+  NAVIGATION_GAP,
 } from "./control-size";
 export {
   AlertDialog,
@@ -207,3 +214,9 @@ export {
 } from "./ToolbarButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";
 export { TooltipsOff } from "./TooltipsOff";
+export {
+  type ListboxKeys,
+  type ListboxState,
+  type UseListboxOptions,
+  useListbox,
+} from "./use-listbox";

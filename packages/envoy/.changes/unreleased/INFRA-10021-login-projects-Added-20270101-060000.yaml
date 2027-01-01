@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The field `protected_projects` of a Dispatch event can hold an entry such as `login:ACME,CORE`. An agent gets a copy with that entry only if its login names at least one of those projects, also where the projects are public and where its person may see every project. The listener, also one at the edge, and the role service keep this rule, and a copy that the fan-out makes carries the entry. While it is not known which projects an agent's login names, the copy waits. A copy with the entry `login:` and no project goes to nobody. A Legion daemon gets no copy with such an entry for a stopped agent; the agent is woken without the text.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10021

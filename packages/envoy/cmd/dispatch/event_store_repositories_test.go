@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -111,7 +112,9 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 }
 
 func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = envoybustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	eventStore.MigrateSchema(t)
 	eventStore.GrantReaders(t)
 	eventStore.StartReader(t)
@@ -269,7 +272,9 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
 
 func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = envoybustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	ctx := t.Context()
 	database := openEventStorePostgres(t)
 	databaseURL := database.Pool.Config().ConnString()
@@ -408,6 +413,7 @@ func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T
 func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
+	options.Logger = envoybustest.Logger(t)
 	eventStore := telemetrytest.Start(t, options)
 	ctx, database := t.Context(), openEventStorePostgres(t)
 	private := uniqueProjectKey(t, "PV")

@@ -181,13 +181,10 @@ func seedReopenDelivery(t *testing.T, board *scratchDispatch, issue, plan, key, 
 	}
 	defer conn.Close(ctx)
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		const repositoryID, pullID = 427, 427000000042
 		var head string
-		if err := tx.QueryRow(ctx, `update pull_request_heads
-			set pull_repository_id = $2, pull_request_id = $3, event_at = now(), verified_head_repository = repo,
-			    verified_repository_head_sha = head_sha, verified_repository_event_at = now()
-			where issue_key = $1 and repo = 'acme/widgets' and number = 42 returning head_sha`,
-			issue, repositoryID, pullID).Scan(&head); err != nil {
+		var repositoryID, pullID int64
+		if err := tx.QueryRow(ctx, `select head_sha, pull_repository_id, pull_request_id from pull_request_heads
+			where issue_key = $1 and repo = 'acme/widgets' and number = 42`, issue).Scan(&head, &repositoryID, &pullID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)

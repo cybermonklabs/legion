@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // A GitHub answer whose close fails is unknown evidence that names the close and the class of its
@@ -39,7 +40,7 @@ func TestOrdinaryGradeTransportNamesTheFirstFailureOfAnAnswerAndItsClose(t *test
 			if tc.read != nil {
 				body.Reader = ordinaryGradeTestReader(func([]byte) (int, error) { return 0, tc.read })
 			}
-			roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			roundTrip := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusOK, Header: ordinaryGradeTestRate("6000"), Body: body}, nil
 			})
 			_, _, err := forwardOrdinaryGradeWithTransport(t.Context(), budget, transportInstallationID, transportToken, f.forward, f.permit(transportActivity), roundTrip)

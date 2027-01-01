@@ -1,6 +1,7 @@
 package checkkit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -716,16 +717,26 @@ func ciHeadKeyOf(repo, commit string) CiHeadKey {
 }
 
 func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
-	heads := make([]delivery.NewestHead, 0, len(subjects))
+	named := make([]delivery.NewestHead, 0, len(subjects))
 	for _, subject := range subjects {
-		heads = withCIHead(heads, delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit})
+		named = append(named, delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit})
 	}
-	sortCIHeads(heads)
+	return distinctCIHeads(named)
+}
+
+func distinctCIHeads(named []delivery.NewestHead) []delivery.NewestHead {
+	sortCIHeads(named)
+	heads := make([]delivery.NewestHead, 0, len(named))
+	for _, head := range named {
+		heads = withCIHead(heads, head)
+	}
 	return heads
 }
 
 func sortCIHeads(heads []delivery.NewestHead) {
-	slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
+	slices.SortFunc(heads, func(a, b delivery.NewestHead) int {
+		return cmp.Or(b.Number-a.Number, strings.Compare(a.Repo, b.Repo))
+	})
 }
 
 type ciHeadSet struct {
@@ -771,12 +782,11 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		var heads []delivery.NewestHead
 		for _, head := range attributed {
 			if head.Open {
-				heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
+				heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
 			}
 		}
 		if len(heads) > 0 {
-			sortCIHeads(heads)
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+			return withNamedCommitHeads(distinctCIHeads(heads), attributed, reader.at), true, nil
 		}
 		ordered := reader.mergedInOrder(ctx, attributed)
 		if generation != reader.Fills.Generation {
