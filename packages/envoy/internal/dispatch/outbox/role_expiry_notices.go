@@ -431,12 +431,10 @@ func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.Di
 	return keptMessageAttempts(ctx, tx, post, target)
 }
 
-// lostAnswerCauseSQL is the cause that the intent of the attempt in row d keeps of a try that may have
-// arrived, one of causes, and null where it keeps none.
-func lostAnswerCauseSQL(kind, post, target, causes string) string {
+func lostAnswerCauseSQL(kind, post, target string) string {
 	return `(select i.last_error from delivery_intents i
 		where i.post_kind = ` + kind + ` and i.post_id = ` + post + ` and i.target = ` + target + `
-		  and i.attempt = d.attempt and i.last_error = any(` + causes + `))`
+		  and i.attempt = d.attempt and ` + rolesend.SaysPossiblyDeliveredSQL("i.last_error") + `)`
 }
 
 func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
@@ -459,15 +457,15 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID string, unheld keptFailures, sent string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
 				update comment_deliveries d set state = 'failed',
-					error = coalesce(`+lostAnswerCauseSQL("$6", "d.comment_id", "d.target", "$7")+`,
-						case when d.state = 'sent' then $5 when d.deferred_by = '`+model.DeferredByRoleService+`' then $8 else $4 end),
+					error = coalesce(`+lostAnswerCauseSQL("$6", "d.comment_id", "d.target")+`,
+						case when d.state = 'sent' then $5 when d.deferred_by = '`+model.DeferredByRoleService+`' then $7 else $4 end),
 					`+model.KeptExpiryMoveSQL+`
 				from comment_deliveries was
 				where d.comment_id = $1 and d.target = $2 and d.envelope_id = $3 and d.reply_id is null
 				  and (d.state = 'sent' and $5 <> '' or d.state = 'queued' and d.session_id is null)
 				  and was.comment_id = d.comment_id and was.target = d.target and was.attempt = d.attempt
 				returning d.attempt, d.delivery, d.session_id, d.duplicate, d.error, coalesce(d.deferred_by, ''), was.state = 'sent'
-			`, post.ID, target, envelopeID, unheld.listener, sent, model.IntentPostComment, rolesend.PossiblyDeliveredCauses, unheld.roleService)
+			`, post.ID, target, envelopeID, unheld.listener, sent, model.IntentPostComment, unheld.roleService)
 			if err != nil {
 				return nil, err
 			}
@@ -534,15 +532,15 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID string, unheld keptFailures, sent string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
 				update message_deliveries d set state = 'failed',
-					error = coalesce(`+lostAnswerCauseSQL("$5", "d.message_id", "$6", "$7")+`,
-						case when d.state = 'sent' then $4 when d.deferred_by = '`+model.DeferredByRoleService+`' then $8 else $3 end),
+					error = coalesce(`+lostAnswerCauseSQL("$5", "d.message_id", "$6")+`,
+						case when d.state = 'sent' then $4 when d.deferred_by = '`+model.DeferredByRoleService+`' then $7 else $3 end),
 					`+model.KeptExpiryMoveSQL+`
 				from message_deliveries was
 				where d.message_id = $1 and d.envelope_id = $2 and d.reply_id is null
 				  and (d.state = 'sent' and $4 <> '' or d.state = 'queued' and d.session_id = '')
 				  and was.message_id = d.message_id and was.attempt = d.attempt
 				returning d.attempt, d.delivery, d.session_id, d.duplicate, d.error, coalesce(d.deferred_by, ''), was.state = 'sent'
-			`, post.ID, envelopeID, unheld.listener, sent, model.IntentPostMessage, target, rolesend.PossiblyDeliveredCauses, unheld.roleService)
+			`, post.ID, envelopeID, unheld.listener, sent, model.IntentPostMessage, target, unheld.roleService)
 			if err != nil {
 				return nil, err
 			}
