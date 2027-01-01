@@ -59,7 +59,7 @@ import (
 // RunTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // first makes each filled template that a test this run selects opens (first), and the issue-list
-// corpora, before them (storetest.RunEagerFrom), and afterwards waits for their databases to drop
+// corpora, before the tests (storetest.RunEagerFrom), and afterwards waits for their databases to drop
 // and drops the templates the binary made for itself (Open's, the server's, stays on the server).
 // Each merge-window harness's origin is a copy of the one built for the binary
 // (mergewindowtest.Main). The contract rows' broker databases are each a

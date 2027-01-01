@@ -200,7 +200,7 @@ var shardTests = sync.OnceValues(func() (map[string]bool, bool) {
 	}
 	listed, err := os.ReadFile(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "dispatch api tests: read this shard's tests from %s: %v; TestMain makes the templates of every test the flags select, in any shard\n", path, err)
+		fmt.Fprintf(os.Stderr, "dispatch api tests: read this shard's tests from %s: %v; the binary makes the templates of every test the flags select, in any shard\n", path, err)
 		return nil, false
 	}
 	names := map[string]bool{}

@@ -1756,8 +1756,8 @@ func runPackage(most, fewest int, run func(processes int) int, makeTemplates fun
 	return withDropFails(code)
 }
 
-// eagerServer is the server Run resolves Open's template on, and RunEager, RunEagerFrom and
-// RunEagerBuilt make their templates on: the one DatabaseURLEnv names. It answers
+// eagerServer is the server Run resolves Open's template on, and RunEager, RunEagerFrom,
+// RunEagerBuilt and RunBesideFrom make their templates on: the one DatabaseURLEnv names. It answers
 // false where they make none: the variable is unset or cannot be parsed, for which ready skips or
 // fails each test that asks, or the command line names -test.list, under which m.Run lists the
 // tests and runs none. It parses the command line when nothing has yet, as m.Run would.
