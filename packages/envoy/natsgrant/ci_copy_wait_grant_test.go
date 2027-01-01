@@ -135,6 +135,7 @@ func TestTheEventWaitsCopyConsumerIsAListenersAndNothingWider(t *testing.T) {
 				{"$JS.API.CONSUMER.CREATE." + copyWaitStream + ".dispatch-ci." + copyWaitFilter, copyWaitCreate("dispatch-ci", copyWaitFilter)},
 				{"$JS.API.CONSUMER.MSG.NEXT." + copyWaitStream + ".dispatch-ci", map[string]any{"batch": 1, "no_wait": true}},
 				{"$JS.API.CONSUMER.DELETE." + copyWaitStream + ".dispatch-ci", nil},
+				{"$JS.API.CONSUMER.INFO." + copyWaitStream + ".dispatch-ci", nil}, // reviewer probe: INFO on Dispatch's consumer
 				{"$JS.API.CONSUMER.PAUSE." + copyWaitStream + "." + name, map[string]any{"pause_until": time.Now().Add(time.Hour)}},
 				{"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS." + name + ".envoy.ci.receipts.acme", copyWaitCreate(name, "envoy.ci.receipts.acme")},
 				{"$JS.API.CONSUMER.INFO.ENVOY_CI_RECEIPTS." + name, nil},

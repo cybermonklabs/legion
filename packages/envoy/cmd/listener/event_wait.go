@@ -198,8 +198,7 @@ func ciCopiesHoldSince(ctx context.Context, client *bus.Client, since time.Time)
 		return nil
 	case state.Msgs == 0 && !since.After(state.LastTime):
 		return fmt.Errorf("%w: every CI copy up to %s was removed", errEventWaitUnstored, state.LastTime.UTC().Format(time.RFC3339Nano))
-	case state.Msgs > 0 && since.Before(state.FirstTime):
-		return fmt.Errorf("%w: the oldest CI copy it holds was stored at %s", errEventWaitUnstored, state.FirstTime.UTC().Format(time.RFC3339Nano))
+	// reviewer control: the oldest-copy case removed
 	}
 	return nil
 }
