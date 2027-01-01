@@ -167,6 +167,7 @@
           "^packages/dispatch/web/src/features/doc/highlight\\.ts$",
           "^packages/dispatch/web/src/features/doc/live-text\\.ts$",
           "^packages/dispatch/web/src/features/doc/lost-document-line\\.ts$",
+          "^packages/dispatch/web/src/features/doc/read-again-focus\\.ts$",
           "^packages/dispatch/web/src/features/doc/readers-place\\.ts$",
           "^packages/dispatch/web/src/features/doc/readers-scroll\\.ts$",
           "^packages/dispatch/web/src/features/doc/refocus-when-settled\\.ts$",
@@ -480,7 +481,10 @@
           "^packages/dispatch/web/src/features/writes/useKeyedWrite\\.ts$",
           "^packages/dispatch/web/src/features/writes/useListedWrite\\.ts$",
           "^packages/dispatch/web/src/features/writes/useSendMarkOnce\\.ts$",
+          "^packages/dispatch/web/src/features/writes/useWrites\\.ts$",
+          "^packages/dispatch/web/src/features/writes/write-entry\\.ts$",
           "^packages/dispatch/web/src/features/writes/write-groups\\.ts$",
+          "^packages/dispatch/web/src/features/writes/write-rows\\.ts$",
           "^packages/dispatch/web/src/features/writes/write-storage\\.ts$",
           "^packages/dispatch/web/src/features/writes/write-store\\.ts$",
           "^packages/dispatch/web/src/features/writes/write-words\\.ts$"

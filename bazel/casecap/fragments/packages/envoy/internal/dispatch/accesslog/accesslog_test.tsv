@@ -16,7 +16,6 @@
 ["TestBrowserTimingIDFollowsTheFinalResponse"]	300
 ["TestBrowserTimingIDJoinsOnlyEligiblePersonRequests"]	300
 ["TestCallerAnswersWhatTheAuthLayerNoted"]	300
-["TestClipIsWhatTheRequestLineLogs"]	300
 ["TestEachAnsweredRequestIsObservedOnceAtItsBoundary"]	300
 ["TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses"]	300
 ["TestFirstObservationsAtOnceKeepEverySeriesAndItsCount"]	300
