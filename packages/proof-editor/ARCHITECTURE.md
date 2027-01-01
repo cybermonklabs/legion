@@ -84,9 +84,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
   The read takes the current view and range, skips a hidden or destroyed bar or an invalid range, and reuses no coordinates from earlier frames.
-  For a touch selection it leaves the bar where the host's rules dock it at the foot of the screen, gives its height to those rules in `--dispatch-action-bar-height`, lifts it clear of a flag strip when the bar offers Quote reply, and brings a bar whose top those rules put above the screen down to 12 px from the screen's top; the touch bar's settle timer schedules the read when it shows the bar, and a mouse selection removes that height.
+  It leaves a touch bar where the host's rules dock it at the foot of the screen, and lifts one that offers Quote reply clear of a flag strip.
   `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers schedule one.
-  `src/tests/dispatch-action-bar-position.test.ts` holds and runs the frame callbacks to check coalescing, the current view and range, fresh coordinates, cancellation, invalid ranges, and a touch bar's height and its place when the host's rules put its top above the screen, for which its element double answers the box a case gives it (`rect`) and keeps the custom properties it is given.
+  `src/tests/dispatch-action-bar-position.test.ts` holds and runs the frame callbacks to check coalescing, the current view and range, fresh coordinates, cancellation and invalid ranges.
 
 ## Decisions
 
