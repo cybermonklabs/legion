@@ -282,7 +282,12 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 	if len(documents) == 0 {
 		return nil
 	}
-	return markSettlementPending(ctx, tx, documents, nil, false, true, nil, false)
+	if err := markSettlementPending(ctx, tx, documents, nil, false, true, nil, false); err != nil {
+		return err
+	}
+	ledger := ledgerFrom(ctx)
+	ledger.owedSettlements = append(ledger.owedSettlements, documents...)
+	return nil
 }
 
 type ClosedIssueVersion struct {
