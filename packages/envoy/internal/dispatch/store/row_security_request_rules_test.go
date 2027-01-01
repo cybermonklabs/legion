@@ -1,6 +1,7 @@
 package store
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -55,6 +56,8 @@ var otherPoliciesTables = []string{
 
 func matchOtherPolicies(t *testing.T) {
 	t.Helper()
+	classes := maps.Clone(RowSecurityClasses)
+	maps.Copy(classes, droppedTables)
 	for path, tables := range map[string][]string{
 		"migrations/20261229080524_other_policies.up.sql":               otherPoliciesTables,
 		"migrations/20261231050000_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
@@ -62,13 +65,13 @@ func matchOtherPolicies(t *testing.T) {
 	} {
 		var policies strings.Builder
 		for _, table := range tables {
-			policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
+			policy, err := rowSecurityPolicySQL(classes, table)
 			if err != nil {
 				t.Fatal(err)
 			}
 			policies.WriteString(policy)
 		}
-		matchContentMigration(t, path, RowSecurityClasses.readsStopped(contentPolicies.Wait, tables, policies.String()))
+		matchContentMigration(t, path, classes.readsStopped(contentPolicies.Wait, tables, policies.String()))
 	}
 }
 

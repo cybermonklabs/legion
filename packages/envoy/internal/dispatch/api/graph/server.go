@@ -2,10 +2,6 @@ package graph
 
 import (
 	"net/url"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"net/http"
 	"strings"
 )
 
@@ -26,9 +22,4 @@ func QueryNames(raw, key string) bool {
 		}
 	}
 	return false
-}
-
-func RefuseAnotherSession(w http.ResponseWriter, r *http.Request) {
-	core.WriteError(w, r, apicode.ActorSessionMismatch,
-		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 }
