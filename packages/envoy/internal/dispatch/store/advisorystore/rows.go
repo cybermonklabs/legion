@@ -481,7 +481,7 @@ var (
 	}
 	DeployProgramSet = Row{
 		Name: "deploy-program-set", Key: single(extendedHash("deploy-program-set:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:          "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in text order, so no taker waits for several of these keys in one statement, shared or mixed with one exclusive, which could meet the close in 40P01; if that ever changes, the order moves in both closes at once.",
+		Guards:          "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in text order; a wait over several program-set keys in one statement, shared or with one exclusive, could meet such a close in 40P01, so no taker waits for several in one statement, and a change to that order changes the close's and every such taker's at once.",
 		ChanceMeeting:   chance64,
 		KeyCapturedAt:   "993265ea",
 		Statements:      []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
@@ -489,7 +489,7 @@ var (
 	}
 	DeployProgram = Row{
 		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side. A close whose checks of the live deploy name programs holds each named program's key shared while it compares their current deploys. A close asks for each deploy lock in a call of its own, repositories in text order, so no taker waits for several of these keys in one statement, shared or mixed with one exclusive, which could meet the close in 40P01; if that ever changes, the order moves in both closes at once.",
+		Guards:            "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side. A close whose checks of the live deploy name programs holds each named program's key shared while it compares their current deploys. A close holds program keys only shared, each asked for in a call of its own, repositories in text order, so a wait over several program keys in one statement could meet such a close in 40P01 only with one program key exclusive beside others, through a deploy write that holds a repository's set key and waits for its program's key; no taker waits so.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "87ea56b8",
 		Statements:        []Statement{{Exclusive, Transaction, deployProgramSQL}, {Shared, Transaction, deployProgramShared}},
