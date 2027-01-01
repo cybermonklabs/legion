@@ -292,8 +292,7 @@ func TestABatchIsSentOnlyWherePostgresParsesItWholeFirst(t *testing.T) {
 						return
 					}
 					var setting *store.TextSettingError
-					var readOnly *pgconn.PgError
-					if !errors.As(err, &setting) && (!errors.As(err, &readOnly) || readOnly.Code != pgerrcode.ReadOnlySQLTransaction) ||
+					if !errors.As(err, &setting) && !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) ||
 						(setting != nil) != (sender == "SendBatch") {
 						t.Errorf("the batch at a cut answered %v, want the setting refused, or by Postgres the write in a read-only transaction", err)
 					}
@@ -356,8 +355,7 @@ func TestAnUnnamedBatchNeedsATransactionThatStaysReadOnly(t *testing.T) {
 				batch.Queue(first)
 				batch.Queue(hiddenByStrings)
 				err = pool.SendTxBatchInOneTrip(ctx, tx, &batch).Close()
-				var refused *pgconn.PgError
-				if byPostgres := errors.As(err, &refused) && refused.Code == pgerrcode.ReadOnlySQLTransaction; !byPostgres && !refusedMethod(err) || byPostgres != (access == pgx.ReadOnly && first == stringsOff) {
+				if byPostgres := store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction); !byPostgres && !refusedMethod(err) || byPostgres != (access == pgx.ReadOnly && first == stringsOff) {
 					t.Errorf("a savepoint %t, access %q, %s: %v; want the type's refusal, or Postgres's for a write that a read-only transaction hid", savepoint, access, first, err)
 				}
 				_ = outer.Commit(ctx)
