@@ -376,8 +376,12 @@ func TestASlowWorkflowReadHoldsTheRankRequestOnlyForItsBound(t *testing.T) {
 		testwait.Receive(t, "the rank reader to return", done)
 	}()
 	key := testwait.Receive(t, "the rank pass's first workflow read", reading)
+	// The pass arms the end of its reads before it starts the first one, so the end is armed once a read has begun.
+	// A check now, not a wait, fails at once when no end is armed: a wait for it lasts as long as the test may run.
 	bound := start.Add(rankWorkflowReadBound)
-	clock.AwaitArmedAt(t, "the end of the rank pass's workflow reads", bound)
+	if armed := clock.Armed(); !slices.ContainsFunc(armed, bound.Equal) {
+		t.Fatalf("the workflow read of %s began with no end armed for %s on the rank clock; armed: %v", key, bound, armed)
+	}
 	if len(asked) != 0 {
 		t.Fatalf("the rank request went out while the workflow read of %s had not ended", key)
 	}
