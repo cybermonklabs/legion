@@ -250,6 +250,44 @@ func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testin
 	told("after the hour", 2)
 }
 
+func TestAnUnsavedConversationNoticeDoesNotConsumeLaterGroups(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	rig := newUnsavedRig(t, st)
+	fails := func(minute int) (issue string, held bool) {
+		t.Helper()
+		issue = fmt.Sprintf("LEGION-%d", 980+minute)
+		held, err := notices.keep(t.Context(), issue, mustClaimToken(t, issue, claim.RoleTester), shimwire.LauncherUnsaved{
+			Since: rig.since.Add(time.Duration(minute) * time.Minute), Error: "the store is away",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issue, held
+	}
+	for minute := range 11 {
+		issue, held := fails(minute)
+		if held {
+			t.Fatalf("the failure at minute %d was held, want it handled with the first group or by its architect", minute)
+		}
+		if minute == 5 {
+			if got := controllerNoticesOf(t, st.Pool(), issue); got != 1 {
+				t.Fatalf("the first group queued %d controller notices, want one", got)
+			}
+		}
+	}
+
+	if _, held := fails(11); !held {
+		t.Error("the first group with no agent from the original notice was consumed instead of held until the hour")
+	}
+	rig.ages("61 minutes")
+	issue, held := fails(12)
+	if got := controllerNoticesOf(t, st.Pool(), issue); held || got != 1 {
+		t.Fatalf("after the hour: group held = %t, controller notices = %d, want one new notice", held, got)
+	}
+}
+
 type marksThatMeet struct {
 	record.Store
 	first   sync.Once
