@@ -9239,7 +9239,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestASpecOfFrontMatterAndTheMostHeadingsIsStored"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAnAsksTextIsWeighedBeforeItIsRendered"]	300	-
@@ -9247,7 +9246,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestConcurrentColdReadsStayWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestEveryQuoteAtTheCapStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestEveryUploadAtTheCapStaysWithinTheMemoryBound"]	300	-
-//packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTheMarginStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTwoUploadsAtOnceStayWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotStagingRuntime"]	120	-
@@ -9482,7 +9480,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchRoomsReportsTheRoomsHeld"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_23","go",["TestDispatchRoomsReportsTheRoomsHeld"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_14","go",["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchStartsAndStopsWhileAWriteHoldsTheChangeLog"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchStartupVerifierServesDelegation"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_13","go",["TestDispatchStartupVerifierServesDelegation"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_5","go",["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchsURLRefusalsPrintNoCredential"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestDispatchsURLRefusalsPrintNoCredential"]]
@@ -13487,9 +13484,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestABurstCoalescesIntoOneRecompute"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABurstCoalescesIntoOneRecompute"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAChangeAfterAReadsPositionRecomputesTheViewAgain"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAChangeAfterAReadsPositionRecomputesTheViewAgain"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAChangeLogResetDuringAReadKeepsTheViewDirty"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAChangeLogResetDuringAReadKeepsTheViewDirty"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothing"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes"]]
@@ -13507,8 +13502,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAGenerationBelowTheNewestIsRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAGenerationBelowTheNewestIsRefused"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAGraphCheckReadsTheCurrentDeployAsProductionDoes"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAGraphCheckReadsTheCurrentDeployAsProductionDoes"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestALegionBoardsSnapshotAndDeltasLandOnItsGET"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestALegionBoardsSnapshotAndDeltasLandOnItsGET"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestALegionViewNamesItsProjectAndNothingElse"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestALegionViewNamesItsProjectAndNothingElse"]]
@@ -13534,7 +13527,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestARepeatedDeployAsksGitHubNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARepeatedDeployAsksGitHubNothing"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAReplyToAThreadInARetiredDocumentIsTakenAndWritesTheDocumentNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAReplyToAThreadInARetiredDocumentIsTakenAndWritesTheDocumentNothing"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAResetChangeLogIsCaughtAndEveryViewRecomputed"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAResetChangeLogIsCaughtAndEveryViewRecomputed"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestAResetEventLogIsCaughtAndEveryViewRecomputed"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAResetEventLogIsCaughtAndEveryViewRecomputed"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestARetiredDocumentsAddressResolvesToItsIssue"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARetiredDocumentsAddressResolvesToItsIssue"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt"]]
@@ -13623,7 +13615,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestResumeFromBeforeTheKeptDayGetsASnapshot"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestResumeFromBeforeTheKeptDayGetsASnapshot"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestResumeWithRevsGetsOnlyWhatChanged"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestResumeWithRevsGetsOnlyWhatChanged"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestRetireDocument"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestRetireDocument"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestSettlingAnIssuesDocumentsSettlesARetiredOneWithNoErrorAndNoVersion"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestSettlingAnIssuesDocumentsSettlesARetiredOneWithNoErrorAndNoVersion"]]
@@ -13637,7 +13628,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestTheDeployRoutesRecordAndReadEachProgram"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheDeployRoutesRecordAndReadEachProgram"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestTheForwardMergeReadAnswersFromTheConflictWorker"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheForwardMergeReadAnswersFromTheConflictWorker"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase"]]
-//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestTheHubDrainsBeforeItReadsTheLog"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheHubDrainsBeforeItReadsTheLog"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestTheListingAnswersTheFaultLists"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheListingAnswersTheFaultLists"]]
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	go	["TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee"]]
@@ -15867,10 +15857,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestAKeywordDocumentHitNamesItsNearestWindowsBlock"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAKeywordDocumentHitNamesItsNearestWindowsBlock"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestALongBlocksTailIsFoundByMeaning"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestALongBlocksTailIsFoundByMeaning"]]
@@ -15903,11 +15889,11 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchAnswersWhenItsRecordCannotBeStored"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchAnswersWhenItsRecordCannotBeStored"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchAtACutReadsALowercaseOrAsAWord"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchAtACutReadsALowercaseOrAsAWord"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchAtACutReadsEachItemAsItStoodThen"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchAtACutReadsEachItemAsItStoodThen"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchAtACutTheFillHasNotReachedIsRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchAtACutTheFillHasNotReachedIsRefused"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound"]]
+//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchFallsBackToItsKeywordsAfterItsBound"]	300	["//packages/envoy/internal/dispatch/api/tests/search:search_test","go",["TestASearchWithNoHedgeFallsBackAfterTheBound"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchNarrowedByMoreThanItsProjectsReadsNarrow"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchNarrowedByMoreThanItsProjectsReadsNarrow"]]
@@ -15935,7 +15921,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithinTheBound"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithinTheBound"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchWithNoConditionRunsTheReadBefore"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchWithNoConditionRunsTheReadBefore"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASearchWithNoHedgeFallsBackAfterTheBound"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASearchWithNoHedgeFallsBackAfterTheBound"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASnippetKeepsASourceTheSplitWouldReadAsATag"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASnippetKeepsASourceTheSplitWouldReadAsATag"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASnippetMarksAWordInsideAJoinedName"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASnippetMarksAWordInsideAJoinedName"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestASnippetThatMarksAWordIsNotCutAgain"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestASnippetThatMarksAWordIsNotCutAgain"]]
@@ -16432,7 +16417,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAHeadWhoseUnmarkedRecordItsReadNamesIsStampedAndNotReadAgain"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAHoldThatChangesNoRecordIsLogged"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLease"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestALimitInForceEndsThePassBeforeItReadsGitHub"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAListedCommitStatusMapsEachFieldAndANullLinkAndDescriptionAsEmpty"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads"]	300	-
@@ -16443,8 +16427,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassBeforeItsProcessIsRegisteredRecordsNothing"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassCancelledByItsCallerRecordsThatItWasCancelled"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassHeldOpenReadsAsRunning"]	300	-
+//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassHeldOpenRecordsNoEnd"]	300	["//packages/envoy/internal/dispatch/cireconcile:cireconcile_test","go",["TestAPassHeldOpenReadsAsRunning"]]
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassKeysRecordsByTheNameGitHubGivesTheRepository"]	300	-
+//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassLeavesTheOpenRowOfAKilledProcessAsItIs"]	300	["//packages/envoy/internal/dispatch/cireconcile:cireconcile_test","go",["TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLease"]]
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead"]	300	-
@@ -16542,7 +16527,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestRunningSuiteRetirementIsPerPullRequestNotPerSHA"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestRunningSuiteRetirementPreservesAMarkedListenerRecord"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestStoppedHeadReactivationRequiresConclusiveFreshEvidence"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestThePassLeavesOutNonHoldingSuites"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheRecordSurvivesARestartOfTheProcessThatWroteIt"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling"]	300	-
@@ -20578,7 +20562,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheBoundaryRowsOfTheSpec"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayCacheHoldsItsBound"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayEncodingWritesATypedBlockWhole"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayEncodingWritesNoDefaultAttribute"]	300	-

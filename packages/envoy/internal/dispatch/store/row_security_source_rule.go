@@ -2,11 +2,7 @@ package store
 
 import (
 	"cmp"
-	"fmt"
-	"slices"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const listedPullRequestNumber = `case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end`
@@ -22,8 +18,6 @@ func ofRow(sql string, column func(string) string) string {
 		return parts[1] + column(parts[3])
 	})
 }
-
-func bareColumn(column string) string { return column }
 
 func unstoredPullRequest(numbers, repository string) string {
 	return "exists (select from jsonb_array_elements(" + numbers + ") listed(number) where listed.number not in ('0', 'null') and not exists (" +
@@ -42,7 +36,7 @@ func unrecordedCommit(edge RowSecurityParent, repository string) string {
 			and p.repo = regexp_replace(lower(stored.repo), '\.git$', '') and p.number = stored.number))`
 }
 
-func sourceRuledRow(edge RowSecurityParent, predicate string, read *stampSourceCache) string {
+func sourceRuledRow(edge RowSecurityParent, predicate string, read stampReader) string {
 	if read != nil {
 		return read.exists(edge, predicate)
 	}
@@ -53,7 +47,7 @@ func sourceRuledRow(edge RowSecurityParent, predicate string, read *stampSourceC
 	return rows + ")"
 }
 
-func (l RowSecurityList) sourceRuledRows(name, predicate string, read *stampSourceCache) string {
+func (l RowSecurityList) sourceRuledRows(name, predicate string, read stampReader) string {
 	var held []string
 	for _, edge := range l[name].Targets {
 		if edge.Second && !edge.Copy && l[edge.Table].SourceRule && l.gives(edge) {
@@ -66,12 +60,12 @@ func (l RowSecurityList) sourceRuledRows(name, predicate string, read *stampSour
 	return "(" + strings.Join(held, " or ") + ")"
 }
 
-func (l RowSecurityList) outlivesSource(name string, read *stampSourceCache) string {
+func (l RowSecurityList) outlivesSource(name string, read stampReader) string {
 	return "(" + l[name].SourceRuleFor + ") and t.source_rule_required is not null and t.words_unread is not null and not " +
 		l.sourceRuledRows(name, "", read)
 }
 
-func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (required, unread string) {
+func (l RowSecurityList) sourceRuleOfRow(name string, read stampReader) (required, unread string) {
 	table := l[name]
 	if table.SourceRuleWhen != "" {
 		return table.SourceRuleWhen, table.WordsUnreadWhen
@@ -102,33 +96,6 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 		return "case when " + unfilled + " then null::boolean else " + held + " end"
 	}
 	return settled("source_rule_required", protected), settled("words_unread", words)
-}
-
-func sourceRuleKeyCheck(table RowSecurityTable) string {
-	target := pgx.Identifier{table.TargetColumn()}.Sanitize()
-	return target + " is not null and array_position(" + target + ", null) is null and not ('' = any(" + target + "))" +
-		" and target_owner_required is not null and target_parties is not null and source_rule_required is not null and words_unread is not null"
-}
-
-func sourceRuleFill(name string) string { return name + "_source_rule" }
-
-func (l RowSecurityList) leftToFill(name string) string {
-	if !l[name].SourceRule || !slices.ContainsFunc(l[name].edges(), func(edge RowSecurityParent) bool { return l[edge.Table].LeavesUnfilled }) {
-		return ""
-	}
-	return "tg_op = 'UPDATE' and (" + l.unfilledRow(name, "old") + ") and current_setting('" + keyFillTable + "', true) is distinct from '" + name +
-		"' and not exists (select from public.key_fills fill where fill.table_name = '" + sourceRuleFill(name) + "' and fill.done_at is not null)"
-}
-
-func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) string {
-	var waiting strings.Builder
-	for _, step := range steps {
-		if !step.above && l[parent].SourceRule && l[step.table].SourceRuleFor != "" {
-			fmt.Fprintf(&waiting, " and not (fill.table_name = '%s' and fill.done_at is not null and not exists (select from public.key_fills own where own.table_name = '%s' and own.started_at is not null))",
-				step.table, sourceRuleFill(step.table))
-		}
-	}
-	return waiting.String()
 }
 
 func (l RowSecurityList) lacksSourceRule(name string, column func(string) string) string {

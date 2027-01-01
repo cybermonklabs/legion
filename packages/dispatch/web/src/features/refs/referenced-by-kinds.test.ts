@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { GraphEdgeKind } from "@legion/contracts";
+import type { GraphEdge, GraphEdgeKind } from "@legion/contracts";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import type { GraphEdge } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { drawnKinds, drawsEdge } from "./referenced-by-kinds";
 

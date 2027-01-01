@@ -249,8 +249,8 @@ func TestOnlyARunTheDaemonOrderedThisWayWorksTheClaimsMachine(t *testing.T) {
 			runs.serve(taskway.NewAgents(), registry, told.post, recordsRuns{}, time.Now, quietLogger())
 			runs.AgentStateTold(token, "pod-1", 3, agentChild(7, "turn-1"))
 			switch events := told.of(token); {
-			case tc.told && len(events) != 2:
-				t.Fatalf("the machine was told %v, want the hello of the launcher and the start of its turn", events)
+			case tc.told && len(events) != 4:
+				t.Fatalf("the machine was told %v, want the hello of the launcher, its session, its ready and the start of its turn", events)
 			case !tc.told && len(events) != 0:
 				t.Fatalf("the machine was told %v of a run the daemon did not order this way", events)
 			}
@@ -275,8 +275,8 @@ func TestAStateToldBeforeTheMachinesAreThereIsToldAgainWhenThePumpStarts(t *test
 	runs.serve(agents, registry, told.post, recordsRuns{}, time.Now, quietLogger())
 	runs.pumping()
 	events := told.of(token)
-	if len(events) != 2 {
-		t.Fatalf("the machine was told %v when the pump started, want the hello of the launcher and the start of its turn", events)
+	if len(events) != 4 {
+		t.Fatalf("the machine was told %v when the pump started, want the hello of the launcher, its session, its ready and the start of its turn", events)
 	}
 	if _, ok := events[0].(supervise.StreamHello); !ok {
 		t.Fatalf("the first event is %T, want the hello of the launcher", events[0])

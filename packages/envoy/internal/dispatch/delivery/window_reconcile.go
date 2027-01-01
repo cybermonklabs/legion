@@ -1137,9 +1137,7 @@ func (r *WindowReconcile) oweWindowReadAgain(ctx context.Context, repo windowRep
 	}
 	ctx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	_, err := duty.ExecFenced(ctx, r.pool, `
-		insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, $2, $3, clock_timestamp(), true)
-		`+windowRepairOwedAgain, repo.full, number, windowRepairReadFailed)
+	_, err := duty.ExecFenced(ctx, r.pool, windowRepairOwed, repo.full, number, windowRepairReadFailed)
 	return errors.Join(readErr, err)
 }
 
@@ -1212,9 +1210,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	inserted, err := tx.Exec(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
-		on conflict do nothing`, repo.full, p.Number, p.Head)
+	inserted, err := tx.Exec(ctx, windowFactsInsert, repo.full, p.Number, p.Head)
 	if err != nil {
 		return false, err
 	}
@@ -1711,6 +1707,8 @@ func (row windowChecksRow) table() string {
 
 const windowChecksVersionLock = `select version is not distinct from $4::bigint from pull_request_event_window_checks
 	where repo = $1 and number = $2 and head_sha = $3 for update`
+
+const windowFactsInsert = `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3) on conflict do nothing`
 
 const windowFactsLock = `select from pull_request_window_facts where repo = $1 and number = $2 for update`
 

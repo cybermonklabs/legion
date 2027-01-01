@@ -111,6 +111,11 @@ The read-only merge window, `dispatch config check` and `dispatch migrate` open 
 The component refuses any broker input with `clusterOnly` and reports invalid inputs by name, without their values.
 Dispatch reads and checks the three settings at startup, and the merge bot writes to GitHub only with the broker's profiles: a repository in stage, drain or land mode needs them. Dispatch refuses to start when the broker refuses a profile that its mode needs, and waits, not ready, while the broker does not answer (the merge bot site guide describes the profiles).
 
+`mergeBotProfiles` is an optional map of a repository's `owner/name` to the prefix of its merge bot's secrets broker profiles, rendered in `DISPATCH_MERGE_BOT_PROFILES` as `owner/name=<prefix>` entries, in the order of the names, separated by commas.
+The bot of a named repository takes `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` in place of the `GITHUB_MERGE_BOT_*` profiles; a repository the map does not name keeps them, and every repository keeps `GITHUB_DISPATCH_CHECKS` and `GITHUB_MERGE_WINDOW_LABEL`.
+An empty map is the default: the component omits the variable.
+Each name must be one of `mergeWindowRepos`, named once without regard to case, and each prefix capital letters and digits in words joined by single underscores, from a letter, as the secrets broker's names are; the component refuses any other entry without echoing its prefix, and the map with `clusterOnly`.
+
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.
@@ -1665,9 +1670,6 @@ one as unset. Its rules are a copy of Dispatch's own (`meaningGraphBuildBudget`,
 Size the three build inputs by the database, not by the pod: the builds run in PostgreSQL. The
 settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
 `settings_meaning_prewarm.go` give the sizing rules.
-
-The component has no input for `DISPATCH_SEARCH_HEDGE_AFTER` and never renders it. Dispatch refuses
-to boot with that setting beside `DISPATCH_MEANING_VECTOR_ARMS=on`.
 
 Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of them, since that mode
 runs no Dispatch.

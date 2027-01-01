@@ -802,6 +802,16 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeBotGroupSizes = map[string]int{"owner-a/" + lower: 4}
 		}},
+		{"a seed in a merge bot profile's repository", "mergeBotProfiles", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotProfiles = map[string]string{"owner-a/" + lower: "OWNER_A_BOT"}
+		}},
+		{"a seed as a merge bot profile's prefix", "mergeBotProfiles", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotProfiles = map[string]string{"owner-a/repo-a": seed}
+		}},
 		{"a seed in a CI gate repository", "mergeWindowCIGateRepos[0]", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}

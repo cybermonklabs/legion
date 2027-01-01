@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const UploadFilePart = "file"
@@ -40,18 +41,18 @@ func MarkedDelegated(r *http.Request) *http.Request {
 }
 
 type V2DecoderKey struct {
-	Pattern     string                `json:"-" dispatch:"private"`
-	QueryType   reflect.Type          `json:"-" dispatch:"private"`
-	BodyType    reflect.Type          `json:"-" dispatch:"private"`
-	BodyKind    BodyKind              `json:"-" dispatch:"private"`
-	Optional    bool                  `json:"-" dispatch:"private"`
-	TextChecked bool                  `json:"-" dispatch:"private"`
-	List        core.ListBoundsForAPI `json:"-" dispatch:"private"`
-	BodyLimit   core.RouteBodyLimit   `json:"-" dispatch:"private"`
-	NoSession   bool                  `json:"-" dispatch:"private"`
-	Sensitive   bool                  `json:"-" dispatch:"private"`
-	Case        bool                  `json:"-" dispatch:"private"`
-	SwitchReads string                `json:"-" dispatch:"private"`
+	Pattern     string             `json:"-" dispatch:"private"`
+	QueryType   reflect.Type       `json:"-" dispatch:"private"`
+	BodyType    reflect.Type       `json:"-" dispatch:"private"`
+	BodyKind    BodyKind           `json:"-" dispatch:"private"`
+	Optional    bool               `json:"-" dispatch:"private"`
+	TextChecked bool               `json:"-" dispatch:"private"`
+	List        routing.ListBounds `json:"-" dispatch:"private"`
+	BodyLimit   routing.BodyLimit  `json:"-" dispatch:"private"`
+	NoSession   bool               `json:"-" dispatch:"private"`
+	Sensitive   bool               `json:"-" dispatch:"private"`
+	Case        bool               `json:"-" dispatch:"private"`
+	SwitchReads string             `json:"-" dispatch:"private"`
 }
 
 var (
@@ -71,23 +72,23 @@ func (s *Server) WriteV2DecodeError(w http.ResponseWriter, r *http.Request, err 
 	var unknown *QueryKeyUnknownError
 	if errors.As(err, &unknown) {
 		core.WriteBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
-			return core.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.Key, Declared: unknown.Declared}
+			return routing.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.Key, Declared: unknown.Declared}
 		})
 		return
 	}
 	s.WriteHandlerError(w, r, err)
 }
 
-func CheckV2Body(body core.RequestBodyForAPI) error {
+func CheckV2Body(body routing.RequestBody) error {
 	switch body.Kind {
-	case core.BodyJSONForAPI, core.BodyUploadForAPI:
+	case routing.BodyJSON, routing.BodyUpload:
 		if body.Type == nil || reflect.TypeOf(body.Type).Kind() == reflect.Pointer {
 			return errors.New("a JSON body or an upload names the zero value of its type, never nil and never a pointer")
 		}
-		if body.Kind == core.BodyUploadForAPI && reflect.TypeOf(body.Type).Kind() != reflect.Struct {
+		if body.Kind == routing.BodyUpload && reflect.TypeOf(body.Type).Kind() != reflect.Struct {
 			return errors.New("an upload's type is a struct, whose members are the form's fields")
 		}
-	case core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyStateUnion, routing.BodyKindUnion:
 		if len(body.Arms) == 0 {
 			return errors.New("a union names its arms")
 		}

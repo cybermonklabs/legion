@@ -75,7 +75,7 @@ func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T)
 	}
 	w := newCallerWrites(t, callerServer{public: true}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
 	lines, _ = recordMounts(t, w, []string{written}, func(t *testing.T, rec *sideBySideRecording, mount callerMount, _ callerRequest) {
-		rec.Callers(t, w, mount, callerTourWrite(callerTourWrites(registry.TourSteps())[written], written), capturedCallers)
+		rec.Callers(t, w, mount, callerTourWrite(callerTourWrites(registry.TourSteps())[written], written), capturedCallers())
 	})
 	callers := map[string]bool{}
 	for _, line := range lines {

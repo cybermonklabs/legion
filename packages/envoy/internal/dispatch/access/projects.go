@@ -14,6 +14,7 @@ func RequireProject(ctx context.Context, q store.Queryer, key string) error {
 }
 
 // IssueProjectQuery reads the project of issue $1, whether it is private, and the issue's assignee.
+// In a read at a past time it answers that time, where core.IssueProject answers the present.
 const IssueProjectQuery = `select i.project_key, p.visibility = 'private', i.assignee
 	from issues i join projects p on p.key = i.project_key where i.key = $1`
 

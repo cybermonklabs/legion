@@ -227,7 +227,8 @@ func ConfirmGaps(open []Gap, saved []GapReceipt) []Gap {
 }
 
 // MailboxLoss keeps one discovery's gap and exact copy-number evidence together. Unseen marks a number of UnseenLosses:
-// its copy is there, and only the mark at that number says whether a reader has been told, never NotedLost.
+// its copy is there, and only the mark at that number says whether a reader has been told, never NotedLost. A loss that
+// names no copy has LostThrough 0, and leaves no range in NotedLost.
 type MailboxLoss struct {
 	Gap         Gap
 	Previous    uint64

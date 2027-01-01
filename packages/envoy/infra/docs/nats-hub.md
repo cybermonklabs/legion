@@ -2562,6 +2562,7 @@ Deny those calls in the user's own publish rules, or for every static user in `s
 `$JS.API.CONSUMER.>` and `$JS.ACK.>` deny every call on a reader, for a user that reads through no consumer.
 A user of a set that the component builds carries the denies of the readers where the hub sets `protectedConsumers`.
 A hub with no step asks for no such deny.
+`native` is a third step, for servers that start with it ([The layout of new servers](#the-layout-of-new-servers)); what the rest of this section says of a step is about the other two.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
@@ -2650,6 +2651,64 @@ At the containment step the verifier judges `natslayout/reviewed`'s cut writer s
 From the first step on, each change of the file rolls the pods ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
 `envoy-infra step-read` runs first in each step's apply (`envoy-infra barrier-read` and `step-read`).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
+
+#### The layout of new servers
+
+`accountLayout: native` is for a hub of its own, with new servers that hold the mail of sessions and roles, the role stores, fan-out's state, and the session records.
+The notification stream and the listeners stay on the servers with one of the other layouts.
+Never set it on a hub that has stores: nats-server keeps a stream under the name of its account, so a store in another account would not be found.
+
+Everybody connects through the auth service, whose user is the one user of the file, in nats-server's global account.
+The render refuses each other user, a right of that user beyond the auth service's own, and `accountLayoutEdgeMachines`.
+The component refuses `listener`, `tailnet` and `bucketProvisioning` here as at each step: the programs that they start have no place on these servers.
+The servers carry the tag `envoy-layout-native`, and an auth service whose release does not carry that layout refuses each sign-in there with `layout_unknown`.
+
+Four accounts have stores, and no program stands in them:
+
+| Account | Stores |
+| --- | --- |
+| `MAILBOXES` | `ENVOY_MAILBOXES`, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` |
+| `ROLELEASES` | `KV_envoy_role_leases` |
+| `ROLESUCCESSION` | `KV_envoy_role_succession` |
+| `STORE` | `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_session_records`, `KV_envoy_role_outcomes` |
+
+Role mail stands in the four numbered streams alone.
+The role service's storage login can store mail in them there, and it cannot read or clear it yet: `natsgrant.RoleStorage` still names `ENVOY_ROLE_MAILBOXES`, which stands on no new server.
+Do not run the role service on such servers before that right names the four.
+
+Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
+
+The logins stand in seven accounts without stores:
+
+| Account | Who stands there |
+| --- | --- |
+| `SESSION` | every session |
+| `CLIENTS` | `catchup-answer`, `role-service`, `fanout-answer`, Dispatch, the operator's `service`, the audit reader |
+| `CATCHUP_STORE` | `catchup-store` |
+| `ROLE` | `role-storage` |
+| `FANOUT` | `fanout`, the login with which fan-out stores |
+| `TOPOLOGY` | the job that makes the stores |
+| `STEPDOWN` | the login that moves a store's leader |
+
+A kind of login without a row has no place on these servers, and the auth service refuses it there.
+Nobody gets a right for repairs there from a maintenance stop, so `hold-census` has no place either.
+The operator's `service` only reads, and the operator's user of the account that holds a store of the role service deletes it by its name.
+
+What the read service and the role service send a session crosses from `CLIENTS` to `SESSION` as services that `SESSION` offers.
+nats-server carries no answer of its own through a service import, so nobody can have the server's answer to a question delivered to a session by naming one of these subjects as its reply address.
+What Dispatch sends a session for the live view crosses as streams: `agentstream.*.control`, `envoy.acp.*.open` and `envoy.acp.*.down.*`.
+A stream can carry an answer of the server, so a login of `CLIENTS` that may ask the server something can aim the answer at one of these.
+In `CLIENTS` no login may send a session's call, and only the login that answers a call may hear it or send at the session's address for the answer.
+The copies of a session's stored mail cross as a stream from `MAILBOXES`, where no program stands.
+A session can send no call that the server itself answers.
+
+A call on a store crosses by the name that the login's right gives it.
+An import of a call carries `share: true`, so the server's report on the call names the login that made it.
+The reports of each account with stores cross into `CLIENTS` as `envoy.audit.<account>`, with the account's name in lower case.
+The audit reader hears them with `--audit-subject 'envoy.audit.*'`.
+The question that it asks itself goes to `STORE`, so its own report comes as `envoy.audit.store`.
+
+A login that moves to another account of this layout needs a new name of the layout and a new login level, because servers and auth services of two releases run side by side while they are replaced.
 
 ### The held render
 
@@ -2747,7 +2806,7 @@ At a commit of this repository, on Linux, name the absolute path of the finished
 NATS_SERVER_PROGRAM=/path/to/nats-server bazel run //packages/envoy/infra/serversbuild:serversbuild_natslive
 ```
 
-The test starts clusters of three servers of that program, on a file with the accounts of the newest `accountLayout`.
+The test starts clusters of three servers of that program, on a file with the accounts of `accountLayout: containment`.
 It compares them with the file in both ways: signed in to the hub, and at the monitoring ports as `envoy-infra accounts-compare` does.
 Each way has to pass servers that run the file, and to name each server that runs other accounts, both where one does and where all three do.
 

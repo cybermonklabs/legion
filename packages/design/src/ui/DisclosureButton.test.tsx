@@ -33,6 +33,12 @@ test("a dense disclosure button keeps a 44 px press square by touch without a 44
   expect(button.classList.contains("min-h-11")).toBe(false);
   expect(button.classList.contains("min-h-7")).toBe(true);
   expect(button.className).toContain(CONTROL_TARGET);
+  expect(
+    ["isolate", "any-pointer-coarse:before:-z-1"].filter(
+      (name) => !button.classList.contains(name)
+    ),
+    "its press area lies behind its words, so a pointer on them finds their title"
+  ).toEqual([]);
   expect(button.hasAttribute("data-design-dense"), "a page can tell it from a 44 px box").toBe(
     true
   );

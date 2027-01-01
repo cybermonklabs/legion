@@ -1149,7 +1149,9 @@ test("tree-no-settle: a reader whose credential may write but not settle sees ea
     for (const name of ["Accept", "Edit", "Reject"]) {
       await expect(page.getByRole("button", { exact: true, name })).toHaveCount(0);
     }
-    await expect(rowOf(page, seeded.first).getByText("proposed", { exact: true })).toBeVisible();
+    await expect(
+      rowOf(page, seeded.first).locator("[data-tree-label] [data-node-state]")
+    ).toHaveText("Proposed");
   });
 });
 

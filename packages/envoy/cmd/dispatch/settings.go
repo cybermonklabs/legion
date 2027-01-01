@@ -135,6 +135,7 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
+	{"DISPATCH_SEARCH_HEDGE_AFTER", "one keyword read follows a meaning statement that runs out of time, and with DISPATCH_MEANING_VECTOR_ARMS=on the keyword read runs beside the meaning arms"},
 }
 
 const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
@@ -293,10 +294,7 @@ var testSettingNames = []string{
 }
 
 func refuseTestSettings(env settingValues, problems *settingProblems) {
-	if testSettingsTaken {
-		return
-	}
-	for _, name := range testSettingNames {
+	for _, name := range refusedTestSettings(testSettingNames) {
 		if env.get(name) != "" {
 			problems.add(name, "refused", fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it", name))
 			if problems.stop() {
@@ -319,11 +317,8 @@ type settingValue struct {
 
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	count := len(rows) + len(removedSettings) + len(retiredSettings)
-	if !testSettingsTaken {
-		count += len(testSettingNames)
-	}
-	values := make(settingValues, count)
+	refused := refusedTestSettings(testSettingNames)
+	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings)+len(refused))
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -340,10 +335,8 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, retired := range retiredSettings {
 		read(retired.Name)
 	}
-	if !testSettingsTaken {
-		for _, name := range testSettingNames {
-			read(name)
-		}
+	for _, name := range refused {
+		read(name)
 	}
 	return values
 }
