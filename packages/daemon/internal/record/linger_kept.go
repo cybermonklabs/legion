@@ -71,7 +71,7 @@ func servesTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token
 		join claims c on c.token = l.claim_token and c.generation = l.process_generation
 		where l.claim_token = $1 and l.issue = $2 and starts_with(l.task_key, $3) and l.ended_at is null)`,
 		worker, issue, keysFrom).Scan(&serves); err != nil {
-		return false, fmt.Errorf("read whether %s serves a task %s* of %s: %w", worker, keysFrom, issue, err)
+		return false, fmt.Errorf("read whether %s serves a task of %s whose key starts with %q: %w", worker, issue, keysFrom, err)
 	}
 	return serves, nil
 }

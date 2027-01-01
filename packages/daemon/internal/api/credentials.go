@@ -103,7 +103,7 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 	if s.refuseIfStaleClaimFailure(w, r, now) {
 		return
 	}
-	ended, err := s.workEnded(r.Context(), c)
+	c, ended, err := s.workEnded(r.Context(), c)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the claim's issue and tree root to mint grant")
 		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
@@ -133,47 +133,56 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 // that can run in it, unless a stop holds the issue: a stop keeps no check's worker, since
 // workflow's stopMembers spares only retros and a holding leave spares no checking worker. A retro
 // that is a task in Dispatch goes on after its issue's close too (record.Store.ServesRetroTask). A
-// worker on an open task of its issue answers to the root of the tree the issue is in, also while its
-// claim still names the tree the issue left (record.Store.ServesTask). The
+// worker on an open task of its issue works in the tree that the issue is in, also while its claim
+// still names the tree the issue left (record.Store.ServesTask): the claim answered names that tree,
+// and the grant is minted from it. The
 // root's architect is left to its own fence, the retro wake (workflow.retroWake,
 // endArchitectAfterRetros), which starts it again while the tree takes a retro's wake, and a root
 // that left the workflow while the operator holds its tree ends no claim (workflow's
 // leaveUnderOperator leaves the operator's tree alone).
-func (s *server) workEnded(ctx context.Context, c supervise.Claim) (string, error) {
+func (s *server) workEnded(ctx context.Context, c supervise.Claim) (supervise.Claim, string, error) {
 	if s.pool == nil || s.records == nil {
-		return "", nil
+		return c, "", nil
 	}
 	var ended string
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
+		if c, err = claimInIssueTree(ctx, s.records, tx, c); err != nil {
+			return err
+		}
 		ended, err = claimWorkEnded(ctx, s.records, tx, c)
 		return err
 	})
-	return ended, err
+	return c, ended, err
+}
+
+func claimInIssueTree(ctx context.Context, records record.Store, tx pgx.Tx, c supervise.Claim) (supervise.Claim, error) {
+	if c.Issue == "" {
+		return c, nil
+	}
+	issue, err := records.Issue(ctx, tx, c.Issue)
+	if err != nil || issue == nil || issue.Tree == c.Tree {
+		return c, err
+	}
+	serves, err := records.ServesTask(ctx, tx, c.Issue, c.Token)
+	if serves {
+		c.Tree = issue.Tree
+	}
+	return c, err
 }
 
 func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supervise.Claim) (string, error) {
-	if c.Issue == "" || c.Issue == c.Tree && c.Role == claim.RoleArchitect {
+	rooted := c.Issue == c.Tree
+	if c.Issue == "" || rooted && c.Role == claim.RoleArchitect {
 		return "", nil
 	}
 	issue, err := records.Issue(ctx, tx, c.Issue)
 	if err != nil || issue == nil {
 		return "", err
 	}
-	tree := c.Tree
-	if issue.Tree != c.Tree {
-		serves, err := records.ServesTask(ctx, tx, c.Issue, c.Token)
-		if err != nil {
-			return "", err
-		}
-		if serves {
-			tree = issue.Tree
-		}
-	}
-	rooted := c.Issue == tree
 	root := issue
 	if !rooted {
-		if root, err = records.Issue(ctx, tx, tree); err != nil {
+		if root, err = records.Issue(ctx, tx, c.Tree); err != nil {
 			return "", err
 		}
 	}
@@ -187,9 +196,9 @@ func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supe
 		ended = fmt.Sprintf("%s has left the workflow (phase %s, status %s), so the work of %s ended and no grant is minted for it",
 			c.Issue, issue.Phase, issue.Status, c.Token)
 	case record.WorkEndRootDone:
-		ended = fmt.Sprintf("the root %s of %s closed done, so the work of %s ended and no grant is minted for it", tree, c.Issue, c.Token)
+		ended = fmt.Sprintf("the root %s of %s closed done, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
 	case record.WorkEndRootStopped:
-		ended = fmt.Sprintf("the stop of the root %s left the tree of %s, so the work of %s ended and no grant is minted for it", tree, c.Issue, c.Token)
+		ended = fmt.Sprintf("the stop of the root %s left the tree of %s, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
 	default:
 		return "", nil
 	}

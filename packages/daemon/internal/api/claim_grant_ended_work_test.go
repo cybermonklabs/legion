@@ -2,11 +2,13 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 // Dispatch's verified close can pass while a child's done has not reached the daemon's record, so
@@ -72,6 +74,53 @@ func bindTask(t *testing.T, h *harness, worker liveClaim, task string) {
 	}
 	if err := h.store.BindTaskProcess(t.Context(), launch, machineOf(t, worker).Claim().Generation); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The architect of an issue that left its tree keeps its claim in the old tree while it works a task of the issue.
+// Its grant is of the issue's own tree: it gives a plan for an issue under its own, none for one under the old root,
+// and it registers the gate of its own tree.
+func TestTheArchitectOfAnIssueThatLeftItsTreeActsInTheTreeTheIssueIsIn(t *testing.T) {
+	t.Parallel()
+	const design = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
+	old, own := "LEGION-208", "LEGION-209"
+	for _, tc := range []struct {
+		name    string
+		act     func(h *harness, grant string) *httptest.ResponseRecorder
+		refusal string
+	}{
+		{name: "a plan for an unreleased child of its own root", act: func(h *harness, grant string) *httptest.ResponseRecorder {
+			return registerPlan(h, grant, "LEGION-214", childDoc, 1)
+		}},
+		{name: "a plan for an unreleased child of the old root", act: func(h *harness, grant string) *httptest.ResponseRecorder {
+			return registerPlan(h, grant, "LEGION-215", childDoc, 1)
+		}, refusal: "ISSUE_OUTSIDE_TREE"},
+		{name: "the design gate of its own root", act: func(h *harness, grant string) *httptest.ResponseRecorder {
+			return h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{"grantId": grant, "issue": own, "artifactId": design, "version": 1}, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _, statuses := authoredPlanHarness(t)
+			seedMember(t, h, own, old)
+			architect := newLiveClaimIn(t, h, old, own, claim.RoleArchitect)
+			bindTask(t, h, architect, "own")
+			setIssueColumns(t, h, own, "tree = key, parent = null")
+			statuses.issues = map[string]dispatch.Issue{
+				old:          {Key: old, Status: "in_progress"},
+				own:          {Key: own, Status: "in_progress"},
+				"LEGION-214": {Key: "LEGION-214", Status: "backlog", Parent: &own},
+				"LEGION-215": {Key: "LEGION-215", Status: "backlog", Parent: &old},
+			}
+			statuses.documents[childDoc], statuses.documents[design] = "LEGION-214", own
+			statuses.giveAuthoredPlan(childDoc, 1, authoredPlanBlock("a", "implementer"))
+			answer := tc.act(h, architect.grant(t))
+			if tc.refusal != "" {
+				refused(t, answer, http.StatusForbidden, tc.refusal)
+			} else if answer.Code != http.StatusOK {
+				t.Fatalf("the act of the architect of %s = %d %s, want 200: its issue is the root of its own tree", own, answer.Code, answer.Body)
+			}
+		})
 	}
 }
 
