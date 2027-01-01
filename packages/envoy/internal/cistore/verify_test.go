@@ -543,15 +543,15 @@ func TestSettlementAckTimeoutDistinguishesCurrentAndFormerTopicRefusals(t *testi
 			fake.Advance(authorizationRetry)
 			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 			st, _ := recordRunsStored(t, s)
-			if sends != 2 || st.SettledEmitted != scenario.confirmed || st.Overflowed == scenario.confirmed || st.EmittedCount != scenario.emitted {
-				t.Fatalf("after %d sends the head is settled=%t overflowed=%t with %d emissions, want two sends, settled=%t overflowed=%t and %d emissions",
-					sends, st.SettledEmitted, st.Overflowed, st.EmittedCount, scenario.confirmed, !scenario.confirmed, scenario.emitted)
+			if sends != 2 || st.SettledEmitted != scenario.confirmed || (st.RefusedHash == st.Hash()) == scenario.confirmed || st.Overflowed || st.EmittedCount != scenario.emitted {
+				t.Fatalf("after %d sends the head is settled=%t refused=%q overflowed=%t with %d emissions, want two sends, settled=%t refused=%t, no overflow and %d emissions",
+					sends, st.SettledEmitted, st.RefusedHash, st.Overflowed, st.EmittedCount, scenario.confirmed, !scenario.confirmed, scenario.emitted)
 			}
 		})
 	}
 }
 
-func TestSettlementAckTimeoutRefusalCannotMarkANewerGenerationOverflowed(t *testing.T) {
+func TestSettlementAckTimeoutRefusalCannotMarkANewerGenerationRefused(t *testing.T) {
 	t.Parallel()
 	fake := verifyFake()
 	s, _, z, _, _ := answeredVerifyWait(t, fake)
@@ -573,9 +573,9 @@ func TestSettlementAckTimeoutRefusalCannotMarkANewerGenerationOverflowed(t *test
 	fake.Advance(authorizationRetry)
 	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	st, _ := recordRunsStored(t, s)
-	if sends != 2 || st.Generation <= start.Generation || st.Overflowed {
-		t.Fatalf("after %d sends the generation moved from %d to %d, overflowed=%t, want newer evidence without an overflow mark",
-			sends, start.Generation, st.Generation, st.Overflowed)
+	if sends != 2 || st.Generation <= start.Generation || st.Overflowed || !SettlementReady(st) {
+		t.Fatalf("after %d sends the generation moved from %d to %d, overflowed=%t ready=%t, want newer evidence that can still settle",
+			sends, start.Generation, st.Generation, st.Overflowed, SettlementReady(st))
 	}
 }
 
@@ -594,9 +594,7 @@ func TestSettlementAckTimeoutStopsRenewingAnOverflowedClaim(t *testing.T) {
 	if sends != 1 || start.Claim == nil || start.Overflowed {
 		t.Fatalf("initial timeout left sends=%d claim=%+v overflowed=%t", sends, start.Claim, start.Overflowed)
 	}
-	if err := s.markOverflowed(verifyRecordKey, start.Claim); err != nil {
-		t.Fatalf("overflow the verified head: %v", err)
-	}
+	overflowRecord(t, s, verifyRecordKey)
 	waitHeadCached(t, func(st State) bool { return st.Overflowed }, s)
 	fake.Advance(claimWindow(start.Claim, z.debounce) + time.Millisecond)
 	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
