@@ -264,8 +264,10 @@ A load that sent under 95% of its calls in a minute of the hour misses, however 
 A minute of a stored series with a part that no interval covers is no reading.
 When an operation has tuples but no statements in a minute, the tuple target is divided across the measured table shares and sent with one synthetic statement per table receiving tuples.
 The profile and run retain the zero production count beside `synthetic_statements`, the additional calls needed only in tuple-only minutes; the comparison names the affected minute without attributing a cause.
-A write writes the tuples it asks for: an insert makes rows until enough of them meet the table's checks, and a delete or an update reads on from the table's first row past its last.
-The comparison names each write that still wrote under 95% of them, such as a table of fewer rows than an update asks for.
+A write asks for the mean tuples a statement of its operation in that minute, on each of the operation's tables alike.
+An insert makes rows until enough of them meet the table's checks, a delete or an update reads on from the table's first row past its last, and both pass over the rows that another write holds.
+An update still writes fewer on a table of fewer rows than it asks for, as in a daemon's tables of one row: production writes those one row a statement, most of them by `insert … on conflict do update`, which the snapshot pair counts as the table's updates and Query Insights as an insert.
+The comparison names each write that wrote under 95% of the tuples it asked for.
 `neighbour-drive -start-minute S -minutes W` measures profile minutes S through S+W−1, with minute m running at window minute m−S; its arrays and `schedule_minutes` keep the replayed hour's minute labels.
 `shape --neighbour-start-minute S` selects that start for the neighbour load, with its measured length taken from the step's duration; the schedule's sent-share check and the CPU and block comparison use only those measured minutes.
 `shape --schedule FILE --schedule-start-minute M` runs that schedule in the measured step alone, from minute M; its headroom, restart, prewarm and past-60 steps run at the hour's mean rate, so a headroom step's multiple means what it says. `shape` refuses before its clone a `--neighbour-start-minute` other than M, and shape.json's `schedule` names the file, M and the steps it ran in.

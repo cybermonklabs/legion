@@ -464,10 +464,13 @@ func neighbourKeyHalf(cols []string) string {
 }
 
 // neighbourRowsFrom picks $2 rows of a table along its key from $1 on, and on from its first row
-// where the last comes before them.
-func neighbourRowsFrom(ident, key, free string) string {
-	return fmt.Sprintf(`ctid = any(array(select found.ctid from ((select w.ctid from %[1]s as w where w.%[2]s >= $1%[3]s order by w.%[2]s limit $2)
-		union all (select w.ctid from %[1]s as w where w.%[2]s < $1%[3]s order by w.%[2]s limit $2)) as found limit $2))`, ident, key, free)
+// where the last comes before them. It passes over the rows that another write holds, and holds its own
+// with lock: a write that waited for another one's rows finds them gone or in a new version, and writes none
+// of them. In a table that is filled and emptied most calls start from one of a few rows, since the rows
+// that their keys were read from are gone.
+func neighbourRowsFrom(ident, key, free, lock string) string {
+	return fmt.Sprintf(`ctid = any(array(select found.ctid from ((select held.ctid from (select w.ctid from %[1]s as w where w.%[2]s >= $1%[3]s order by w.%[2]s limit $2 for %[4]s of w skip locked) as held)
+		union all (select held.ctid from (select w.ctid from %[1]s as w where w.%[2]s < $1%[3]s order by w.%[2]s limit $2 for %[4]s of w skip locked) as held)) as found limit $2))`, ident, key, free, lock)
 }
 
 func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, inserted map[*fillTable]bool, key string, w *neighbourWrite, pool func(*fillTable, []string) (neighbourPool, error)) (string, string, error) {
@@ -491,7 +494,7 @@ func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, inserted 
 				break
 			}
 		}
-		return fmt.Sprintf("update %s set %s = %s where %s", t.ident, set, set, neighbourRowsFrom(t.ident, k, "")), "", nil
+		return fmt.Sprintf("update %s set %s = %s where %s", t.ident, set, set, neighbourRowsFrom(t.ident, k, "", "no key update")), "", nil
 	}
 	var free []string
 	for _, c := range tables {
@@ -519,5 +522,5 @@ func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, inserted 
 			free = append(free, fmt.Sprintf(" and not exists (select 1 from %s as r where %s)", c.ident, strings.Join(on, " and ")))
 		}
 	}
-	return fmt.Sprintf("delete from %s where %s", t.ident, neighbourRowsFrom(t.ident, k, strings.Join(free, ""))), "", nil
+	return fmt.Sprintf("delete from %s where %s", t.ident, neighbourRowsFrom(t.ident, k, strings.Join(free, ""), "update")), "", nil
 }

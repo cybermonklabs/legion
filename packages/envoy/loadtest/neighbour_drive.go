@@ -83,7 +83,7 @@ its table holds, one that no row refers to yet where the table takes one row for
 as many as it takes for its tuples to meet every check; an update of existing rows' first column
 that is no key to itself, and a delete of existing rows no foreign key that refuses a delete
 refers to, each reading its rows from a key drawn from the table, along its primary key and on
-from its first row past the last. Where the profile deletes from a table and inserts rows that
+from its first row past the last, and passing over the rows that another write holds. Where the profile deletes from a table and inserts rows that
 refer to it, the inserts refer only to one half of its rows by a hash of the referred key and the
 deletes take only the other half, so no insert and delete running at once fail on each other's
 key. A table the schema lacks, or whose update or delete has no primary key to read rows by, is

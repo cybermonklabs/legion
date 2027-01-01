@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAListIsFittedByThePlanItsCallsRun: a prepared statement's calls run its general plan, an
@@ -157,7 +158,8 @@ func TestAMinutesUnnamedCallsKeepProductionsTransactions(t *testing.T) {
 // fitted database runs a read made from its largest table; each database's writes run their
 // tables' shares of each operation, keeping every key, check and foreign key, a delete taking no
 // claim a delivery refers to and the deliveries it inserts referring only to the half of claims
-// its deletes do not take; a write on a table the schema lacks is named with its share; the
+// its deletes do not take, and an update or a delete missing only a row that another write changed
+// after it had begun to read and before it held the row; a write on a table the schema lacks is named with its share; the
 // warm-up's calls count in no measured minute; the calls that production makes beyond those of its
 // statements are sent, its utility calls as the start and the end of transactions, its other
 // transactions as one read each; and each database stands beside production's sizes.
@@ -245,9 +247,8 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 			sent, scheduled, errors = sent+s.Sent[m], scheduled+s.Scheduled[m], errors+s.Errors[m]
 			asked, written = asked+s.Tuples[m], written+s.TuplesWritten[m]
 		}
-		// An UPDATE that waited for another one of the same rows finds their new versions and writes none of them.
 		least := asked
-		if strings.HasPrefix(hash, "UPDATE") {
+		if !strings.HasPrefix(hash, "INSERT") {
 			least = int64(math.Ceil(neighbourWriteFloor * float64(asked)))
 		}
 		if scheduled == 0 || sent != scheduled || errors != 0 || asked == 0 || written < least || written > asked {
@@ -302,6 +303,73 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 	}
 	if inserted == 0 || otherHalf != 0 {
 		t.Errorf("of the %d deliveries the drive inserted, %d refer to a claim of the half its deletes take, want none", inserted, otherHalf)
+	}
+}
+
+// TestAWriteTakesOtherRowsThanAnotherInFlight: two calls whose keys are the same, as most are in a table
+// that is filled and emptied, run at once. The second writes as many rows as it asks for and waits for
+// none of the first's, which it would find gone or in a new version.
+func TestAWriteTakesOtherRowsThanAnotherInFlight(t *testing.T) {
+	ctx := context.Background()
+	admin := shapeTestAdmin(t)
+	var conns [2]*pgx.Conn
+	for i := range conns {
+		conn, err := pgx.Connect(ctx, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		conns[i] = conn
+	}
+	if _, err := conns[0].Exec(ctx, `drop schema if exists neighbour_writes_test cascade; create schema neighbour_writes_test;
+		create table neighbour_writes_test.queue (id text primary key, state text not null)`); err != nil {
+		t.Fatal(err)
+	}
+	defer conns[0].Exec(ctx, "drop schema neighbour_writes_test cascade")
+	queue := &fillTable{schema: "neighbour_writes_test", name: "queue", ident: `"neighbour_writes_test"."queue"`,
+		cols: []*fillColumn{{name: "id", unique: true}, {name: "state"}}}
+	const key, asked = "row-04", int64(3)
+	for _, op := range []string{"UPDATE", "DELETE"} {
+		text, why, err := neighbourWriteByKey(op, []*fillTable{queue}, queue, nil, "id", &neighbourWrite{}, func(*fillTable, []string) (neighbourPool, error) {
+			return neighbourPool{columns: []string{"id"}, rows: [][]any{{key}}}, nil
+		})
+		if err != nil || why != "" {
+			t.Fatal(err, why)
+		}
+		if _, err := conns[0].Exec(ctx, `truncate neighbour_writes_test.queue;
+			insert into neighbour_writes_test.queue select 'row-' || lpad(g::text, 2, '0'), 'new' from generate_series(1, 9) g`); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := conns[0].Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tag, err := tx.Exec(ctx, text, key, asked); err != nil || tag.RowsAffected() != asked {
+			t.Fatalf("the first %s writes %d rows (%v), want %d", op, tag.RowsAffected(), err, asked)
+		}
+		type answer struct {
+			rows int64
+			err  error
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			tag, err := conns[1].Exec(ctx, text, key, asked)
+			answered <- answer{tag.RowsAffected(), err}
+		}()
+		waits := testwait.Until(t, "the second write's answer, or its wait for the first", func() (bool, bool) {
+			var blocked bool
+			if err := tx.QueryRow(ctx, "select cardinality(pg_blocking_pids($1)) > 0", int32(conns[1].PgConn().PID())).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+			return blocked, blocked || len(answered) > 0
+		})
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := testwait.Receive(t, "the second write's answer", answered); got.err != nil || got.rows != asked || waits {
+			t.Errorf("the second %s of the same rows waits for the first %t and writes %d rows (%v), want %d of the other rows without a wait",
+				op, waits, got.rows, got.err, asked)
+		}
 	}
 }
 
