@@ -750,6 +750,7 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_else(|_| "none".to_owned());
     let (came, done, saw) = (AtomicU64::new(0), AtomicU64::new(0), std::cell::RefCell::new(String::new()));
+    let held = std::cell::Cell::new(-1);
     // One of them waits for up to 0.15 ms once both are there.
     let meet = |round: u64, is_first: bool| {
         came.fetch_add(1, SeqCst);
@@ -763,16 +764,29 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
         }
     };
     let first = |at: &dyn Fn(&str) -> String| match shape {
-        "link" => *saw.borrow_mut() = read(&at("l/f")),
+        "link" | "behind" => *saw.borrow_mut() = read(&at("l/f")),
         "links" => *saw.borrow_mut() = read(&at("ll/f")),
         "directory" => *saw.borrow_mut() = read(&at("one/f")),
+        "goes" => *saw.borrow_mut() = read("f"),
+        "open" => unsafe {
+            let (dir, mut text) = (held.get(), [0u8; 8]);
+            let file = openat(dir, c"f".as_ptr(), O_RDONLY);
+            let many = pread(file, text.as_mut_ptr().cast(), text.len(), 0).max(0) as usize;
+            close(file);
+            close(dir);
+            *saw.borrow_mut() = String::from_utf8(text[..many].to_vec()).unwrap();
+        },
         "removes" => drop(std::fs::remove_file(at("l/f"))),
         "makes" => drop(std::fs::File::create_new(at("l/g"))),
         "moves" => drop(std::fs::rename(at("a"), at("b"))),
         other => panic!("odd: no shape named {other}"),
     };
     let other = |at: &dyn Fn(&str) -> String| match shape {
-        "directory" => std::fs::rename(at("one"), at("old")).and_then(|()| std::fs::rename(at("two"), at("one"))),
+        "directory" | "behind" => {
+            std::fs::rename(at("one"), at("old")).and_then(|()| std::fs::rename(at("two"), at("one")))
+        }
+        "goes" => std::env::set_current_dir(at("two")),
+        "open" => std::fs::rename(at("two/f"), at("one/f")),
         "moves" => std::fs::remove_file(at("a")).or(Ok(())),
         _ => std::fs::rename(at("new"), at("l")),
     };
@@ -788,6 +802,11 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
         });
         for round in 0..rounds {
             let at = place(round);
+            match shape {
+                "goes" => std::env::set_current_dir(at("one")).unwrap(),
+                "open" => held.set(unsafe { open(c(&at("one")).as_ptr(), O_RDONLY | O_DIRECTORY) }),
+                _ => (),
+            }
             meet(round, true);
             first(&at);
             while done.load(SeqCst) <= round {

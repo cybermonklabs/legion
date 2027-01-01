@@ -22,7 +22,7 @@ use crate::guard::Guard;
 use crate::looks::{self, Listens};
 use crate::mem::Whose;
 use crate::name::{Place, There, Turn};
-use crate::order::{self, Done, Heard, Order};
+use crate::order::{self, Done, Heard, Order, Places};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
@@ -793,7 +793,7 @@ impl World {
                 known = None;
             }
             let to = state.leads(known, path, kind, began, &mut there);
-            order::comes_to(&to);
+            order::comes_to(&to, right(kind).is_some());
             if let Some(place) = known.filter(|_| has)
                 && !(is_given && self.is_another_now(&mut state, place, there))
             {
@@ -942,18 +942,16 @@ impl World {
                 break;
             }
         }
-        order::comes_to(&Arc::new(to.clone()));
+        order::comes_to(&Arc::new(to.clone()), false);
         (state, to)
     }
 
-    /// Whether a call that comes to these places can meet one that goes by this path. Whatever is made or taken away is also a change of its
-    /// directory, for one that comes to just that.
+    /// Whether a call that comes to these places can meet an earlier one that goes by this path.
     fn can_meet(&self, own: &[Arc<Place>], path: &[u8], changes: [bool; 2]) -> bool {
         let mut state = self.state();
         let places = [false, true].map(|follow| Arc::new(state.owned.place(path, follow)));
         drop(state);
-        let is_its_directory = |to: &Arc<Place>| places.iter().any(|at| split(&at.name).0 == &to.name[..]);
-        order::meet(own, &places, changes).is_some() || changes[1] && own.iter().any(is_its_directory)
+        Places::from(places.to_vec()).meets(own, changes).is_some()
     }
 
     /// Waits for an earlier call of the unit that meets this one at this path ([`order`]). Says whether it did. Then the path can lead
@@ -1018,7 +1016,7 @@ impl World {
             // Whether the kernel is through with it costs several looks into `/proc`, and of a hundred processes that wait for a processor each
             // name that one of them makes would ask that. So only one that meets this call is asked. If it is over by now, this call can lead
             // elsewhere since, and begins anew too.
-            if order::meet(own, places, [changes, one.changes()]).is_some_and(is_file) {
+            if places.meets(own, [changes, one.changes()]).is_some_and(is_file) {
                 if !one.ends() {
                     is_late(
                         "an earlier call of the unit that meets this one here took too long, so nobody knows which one came first",

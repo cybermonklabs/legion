@@ -103,6 +103,21 @@ fn a_file_that_is_read_while_another_directory_comes_there() {
     each_is_named("directory", &read);
 }
 
+#[test]
+fn a_file_that_is_read_through_a_link_while_another_directory_comes_there() {
+    each_is_named("behind", &read);
+}
+
+#[test]
+fn a_file_that_is_read_in_an_open_directory_while_another_one_comes_there() {
+    each_is_named("open", &read);
+}
+
+#[test]
+fn a_file_that_is_read_in_a_directory_that_another_thread_leaves() {
+    each_is_named("goes", &read);
+}
+
 /// What is there in the end of `one/f two/f one/g two/g b`.
 fn left(said: &str) -> Vec<&str> {
     said.split(' ').collect()

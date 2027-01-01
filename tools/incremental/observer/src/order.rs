@@ -16,7 +16,7 @@ use crate::filter::ARCH_X86_64;
 use crate::mem::{self, Way};
 use crate::name::Place;
 use crate::notify;
-use crate::own::below;
+use crate::own::{below, split};
 use crate::world::Call;
 use libc::*;
 use std::cell::RefCell;
@@ -79,7 +79,7 @@ pub struct Heard {
     path: OnceLock<Vec<u8>>,
     /// The places to which it comes, once it is read. The recorder looked for them then. To look now could take until this call is over,
     /// where the work itself serves the file system.
-    places: OnceLock<Vec<Arc<Place>>>,
+    places: OnceLock<Places>,
     /// What there is to see once the kernel made it, where that is one thing.
     done: OnceLock<Done>,
     /// Since somebody first asked whether it is over.
@@ -88,6 +88,40 @@ pub struct Heard {
     is_over: AtomicBool,
     /// The threads of the recorder that sleep until more of it is read.
     asleep: Mutex<Vec<Thread>>,
+}
+
+/// The places to which a call comes.
+#[derive(Default)]
+pub struct Places {
+    all: Vec<Arc<Place>>,
+    /// Without those of which it only asks for a right, such as the directory in which it makes a name. At these it can change something, if
+    /// it changes anything.
+    more: Vec<Arc<Place>>,
+}
+
+impl From<Vec<Arc<Place>>> for Places {
+    fn from(all: Vec<Arc<Place>>) -> Self {
+        Self { more: all.clone(), all }
+    }
+}
+
+impl Places {
+    fn add(&mut self, place: &Arc<Place>, is_right: bool) {
+        let to = [Some(&mut self.all), (!is_right).then_some(&mut self.more)];
+        for list in to.into_iter().flatten().filter(|list| list.last() != Some(place)) {
+            list.push(place.clone());
+        }
+    }
+
+    /// The name at which this call and a later one meet, by the places to which that one comes. `changes` says of the later and of this one
+    /// whether it changes what is there. Whatever is made or taken away is also a change of its directory, for one that comes to just that.
+    pub fn meets<'a>(&'a self, later: &'a [Arc<Place>], changes: [bool; 2]) -> Option<&'a [u8]> {
+        let at_its_directory = |at: &&Arc<Place>| later.iter().any(|to| split(&at.name).0 == &to.name[..]);
+        let in_its_directory = || self.more.iter().find(at_its_directory).map(|at| &at.name[..]);
+        meet(later, &self.all, [changes[0], false])
+            .or_else(|| meet(later, &self.more, [false, changes[1]]))
+            .or_else(|| changes[1].then(in_its_directory).flatten())
+    }
 }
 
 /// What a call does at a name.
@@ -120,7 +154,7 @@ impl Done {
 /// The call that this thread of the recorder reads.
 struct Reads {
     heard: Arc<Heard>,
-    places: Vec<Arc<Place>>,
+    places: Places,
     /// The calls of other threads that came before this one and can still be on their way. If this one changes nothing, only those that
     /// do.
     earlier: Vec<Arc<Heard>>,
@@ -189,7 +223,7 @@ impl Order {
             });
             self.all().leaves();
         }
-        READS.set(Some(Reads { heard, places: Vec::new(), earlier }));
+        READS.set(Some(Reads { heard, places: Places::default(), earlier }));
     }
 }
 
@@ -222,13 +256,11 @@ pub fn goes_by(path: &[u8]) {
     });
 }
 
-/// The call that this thread of the recorder reads comes to this place.
-pub fn comes_to(place: &Arc<Place>) {
+/// The call that this thread of the recorder reads comes to this place, or only asks whether it has a right there.
+pub fn comes_to(place: &Arc<Place>, is_right: bool) {
     READS.with_borrow_mut(|reads| {
-        if let Some(reads) = reads
-            && reads.places.last().is_none_or(|last| last != place)
-        {
-            reads.places.push(place.clone());
+        if let Some(reads) = reads {
+            reads.places.add(place, is_right);
         }
     });
 }
@@ -300,8 +332,9 @@ impl Heard {
     }
 
     /// The places to which it comes, once it is read. `None` where that takes too long.
-    pub fn places(&self) -> Option<&[Arc<Place>]> {
-        self.until(|| self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
+    pub fn places(&self) -> Option<&Places> {
+        const NONE: &Places = &Places { all: Vec::new(), more: Vec::new() };
+        self.until(|| self.places.get().is_some()).then(|| self.places.get().unwrap_or(NONE))
     }
 
     /// Whether the kernel can still be at it.
@@ -369,7 +402,7 @@ impl Heard {
 
 /// The name at which two calls meet, by the places to which each comes. `changes` says of the first and of the second one whether it
 /// changes what is there.
-pub fn meet<'a>(one: &'a [Arc<Place>], other: &'a [Arc<Place>], changes: [bool; 2]) -> Option<&'a [u8]> {
+fn meet<'a>(one: &'a [Arc<Place>], other: &'a [Arc<Place>], changes: [bool; 2]) -> Option<&'a [u8]> {
     let at = |one: &'a [Arc<Place>], other: &'a [Arc<Place>]| {
         let is_on_the_way =
             |name: &&Vec<u8>| other.iter().any(|to| std::iter::once(&to.name).chain(&to.by).any(|at| below(at, name)));
@@ -535,6 +568,22 @@ mod tests {
         assert_eq!(meet(&place("/one/f", &[]), &through, [true, false]), Some(&b"/one/f"[..]));
         let both = [place("/x", &[]), link.clone()].concat();
         assert_eq!(meet(&through, &both, [false, true]), Some(&b"/l"[..]), "the second name of a call counts too");
+    }
+
+    /// A call that makes a name asks for a right at the directory, and that changes nothing there. So another one that makes a name beside it
+    /// does not wait. One that comes to the directory itself does, and so does one that takes it away.
+    #[test]
+    fn calls_that_make_names_in_one_directory_do_not_meet() {
+        let mut makes = Places::default();
+        makes.add(&place("/d/one", &[])[0], false);
+        makes.add(&place("/d", &[])[0], true);
+        assert_eq!(makes.meets(&place("/d/other", &[]), [true, true]), None, "each makes a name of its own");
+        assert_eq!(makes.meets(&place("/d/one", &[]), [false, true]), Some(&b"/d/one"[..]), "that one looks for it");
+        assert_eq!(makes.meets(&place("/d", &[]), [false, true]), Some(&b"/d/one"[..]), "that one lists the directory");
+        assert_eq!(makes.meets(&place("/d", &[]), [true, true]), Some(&b"/d"[..]), "that one takes the directory away");
+        let mut lists = Places::default();
+        lists.add(&place("/d", &[])[0], false);
+        assert_eq!(lists.meets(&place("/d/one", &[]), [true, false]), None, "what the list lacks is the unit's own");
     }
 
     /// A call that does not end is waited for so long and no longer, and it is said.
