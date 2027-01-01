@@ -70,7 +70,7 @@ func searchBuiltinProjectedComments(projects searchProjectScope, p searchBM25Par
   where projected.search @@ %[4]s%[5]s
   %[6]s
   limit %[7]d)`, store.QuoteLiteral(searchListKeyword), searchBuiltinScore("projected.search"),
-		searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`),
+		searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`, searchBM25FiltersOn(projects, 0, p, "")),
 		searchBM25AnyWord("$1"), searchBM25ProjectedCondition(p), searchBuiltinOrder, contracts.SearchKindDepth)
 }
 

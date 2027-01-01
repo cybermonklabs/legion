@@ -351,6 +351,12 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 				return built, err
 			}
 		}
+		if index.bm25() {
+			if _, err := conn.Exec(ctx, writeOutSearchIndexQuery, target); err != nil {
+				failedIndex = target
+				return built, fmt.Errorf("write the built search index %s out: %w", target, err)
+			}
+		}
 		if swap {
 			if err := s.swapSearchIndex(ctx, conn, locking, index.Name); err != nil {
 				failedIndex = index.Name
