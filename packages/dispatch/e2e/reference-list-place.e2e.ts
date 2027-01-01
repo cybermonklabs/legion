@@ -124,7 +124,7 @@ for (const { open, place, sizes } of [
   },
   {
     open: changesReason,
-    place: "Request changes, which no scroll moves",
+    place: "Request changes, which scrolls by itself",
     sizes: [
       { font: 16, height: 390, whole: true, width: 844 },
       { font: 24, height: 700, whole: true, width: 1280 },
@@ -254,6 +254,48 @@ test("rows that come late bring the longer list into the window, but not once th
     if (away) expect(await topOf(field), text).toBe(rests);
     else await expect(list).toBeInViewport({ ratio: 0.99 });
   }
+});
+
+// SLOW(>=2s): a question longer than the window is drawn, and two of the page's reads are held back.
+test("rows that come together with a read of the conversation bring the longer list into the window", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const held: (() => void)[] = [];
+    let together = false;
+    const plain = window.fetch;
+    const fetchHeld = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await plain(input, init);
+      const { pathname, searchParams } = new URL(answer.url);
+      const newest = pathname.endsWith("/events") && searchParams.get("order") === "desc";
+      if (together || !(newest || pathname === "/api/v1/agents")) return answer;
+      const text = await answer.text();
+      const { headers, status } = answer;
+      await new Promise<void>((tell) => held.push(tell));
+      return Object.assign(new Response(text, { headers, status }), {
+        json: async () => JSON.parse(text),
+        text: async () => text,
+      });
+    };
+    Object.assign(window, {
+      fetch: fetchHeld,
+      heldReads: () => held.length,
+      tellTogether: () => {
+        together = true;
+        for (const tell of held) tell();
+      },
+    });
+  });
+  const card = await answerCard(page, LONG_QUESTION);
+  await page.setViewportSize({ height: 700, width: 1280 });
+  const field = card.getByLabel("Your answer");
+  const list = await openFresh(field, "@");
+  await expect.poll(() => page.evaluate("heldReads()")).toBeGreaterThanOrEqual(2);
+  await expect(list.getByRole("option", { name: "Hal" })).toHaveCount(0);
+  await whereItRests(field);
+  await page.evaluate("tellTogether()");
+  await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
+  await expect(list).toBeInViewport({ ratio: 0.99 });
 });
 
 // SLOW(>=2s): in each of two windows the list is opened twice, and scrolled out of the window each time.

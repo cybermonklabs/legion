@@ -682,7 +682,7 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 		session: "earlier-implementation-failed", pull: 42, returnTo: new(1)}
 	passed := reason802WriterRun{generation: 2, role: "implementer", result: "passed", head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 		session: "earlier-implementation-passed", pull: 41, passedHead: true}
-	produce := func(t *testing.T, writes ...reason802WriterRun) (string, dispatch.TaskWorkflowImport) {
+	produceStaged := func(t *testing.T, pool *store.Pool, writes ...reason802WriterRun) (string, store.TaskWorkflowImportStage, dispatch.TaskWorkflowImport) {
 		t.Helper()
 		var created struct {
 			Key string `json:"key"`
@@ -699,7 +699,7 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 			run.handoff = writeCarriedCompletionHandoff(t, board.base, transport, issue, run.session,
 				"carried-completion-"+issue+"-"+run.result, `{"summary":"The implementation reported before the next change."}`)
 		}
-		stage, source, bindings := captureReason802WriterRuns(t, issue, writes, "default")
+		stage, source, bindings := captureReason802WriterRunsInPool(t, pool, issue, writes, "default")
 		input, err := convertTaskWorkflow(issue, stage, uuid.NewString(), source, bindings)
 		if err != nil {
 			t.Fatal(err)
@@ -716,6 +716,11 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 				t.Fatalf("the converter changed generation %d's earlier report: %+v", run.generation, attempt)
 			}
 		}
+		return issue, stage, input
+	}
+	produce := func(t *testing.T, writes ...reason802WriterRun) (string, dispatch.TaskWorkflowImport) {
+		t.Helper()
+		issue, _, input := produceStaged(t, isolatedOutboxPool(t), writes...)
 		return issue, input
 	}
 	send := func(t *testing.T, issue string, input dispatch.TaskWorkflowImport) (dispatch.TaskWorkflowImportReceipt, error) {
@@ -920,6 +925,12 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 		{"padded-repository", func(p *report.ResultPullRequest, _ *report.Placement) { p.Repository = " acme/widgets " }},
 		{"git-suffixed-repository", func(p *report.ResultPullRequest, _ *report.Placement) { p.Repository = "acme/widgets.git" }},
 		{"non-ascii-launch-repository", func(_ *report.ResultPullRequest, l *report.Placement) { l.Repository = "acme/widget\u017f" }},
+		{"different-repository-id", func(p *report.ResultPullRequest, l *report.Placement) {
+			p.RepositoryID, l.RepositoryID = 82, 81
+		}},
+		{"different-pull-id", func(p *report.ResultPullRequest, l *report.Placement) {
+			p.PullID, l.PullID = 410002, 410001
+		}},
 	} {
 		t.Run("selected-earlier-pull-"+tc.name, func(t *testing.T) {
 			issue, input := produce(t, passed)
@@ -937,28 +948,131 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 			accept(t, issue, input)
 		})
 	}
+	t.Run("unselected-earlier-pull-conflicts-with-launch", func(t *testing.T) {
+		issue, input := produce(t, failed)
+		input.CompletedWithoutCommit = nil
+		attempt := input.Attempts[0]
+		attempt.Report.PullRequest.Number = 43
+		receipt, err := send(t, issue, input)
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
+			t.Fatalf("expected 409 RUN_REPORT_CONFLICT for an earlier report on another pull, got receipt %+v, error %v", receipt, err)
+		}
+		attempt.Report.PullRequest.Number = 42
+		snapshot := accept(t, issue, input)
+		if !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+			return a.ID == attempt.ID && !a.Current && !a.PassStands && a.Report != nil &&
+				a.Report.ID == attempt.Report.ID && a.Report.PullRequest != nil && a.Report.PullRequest.Number == 42
+		}) {
+			t.Fatalf("corrected import lost the original earlier report: %+v", snapshot.Attempts)
+		}
+	})
+	t.Run("selected-earlier-pass-requires-the-issues-daemon", func(t *testing.T) {
+		issue, input := produce(t, passed)
+		body, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": "OTHER", "name": "Other scratch project"}, nil)
+		other := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "OTHER", http.DefaultTransport))
+		receipt, err := other.ImportTaskWorkflow(t.Context(), issue, body)
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden || refusal.Code != "RUN_REPORT_FORBIDDEN" {
+			t.Fatalf("expected 403 RUN_REPORT_FORBIDDEN for another daemon, got receipt %+v and error %v", receipt, err)
+		}
+		snapshot := accept(t, issue, input)
+		if !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == input.Attempts[0].ID && a.PassStands }) {
+			t.Fatalf("the issue's daemon did not import the selected earlier pass: %+v", snapshot.Attempts)
+		}
+	})
 	for _, tc := range []struct {
-		name         string
-		changeLaunch bool
-		standingPull *report.ResultPullRequest
-		conflict     bool
+		name             string
+		changeLaunch     bool
+		standingPull     *report.ResultPullRequest
+		suppliedPull     *report.ResultPullRequest
+		standingVerdict  *string
+		standingDecision string
+		failedTasks      []string
+		stepResult       string
+		stepRole         string
+		standingReturn   *int
+		failedHistory    bool
+		asCurrent        bool
+		ordinaryRole     *string
+		conflict         bool
 	}{
 		{name: "different-launch", changeLaunch: true, conflict: true},
 		{name: "different-pull", standingPull: &report.ResultPullRequest{Repository: "acme/widgets", Number: 43}, conflict: true},
+		{name: "different-stable-pull",
+			standingPull: &report.ResultPullRequest{Repository: "acme/widgets", Number: 41, RepositoryID: 81, PullID: 410001},
+			suppliedPull: &report.ResultPullRequest{Repository: "acme/widgets", Number: 41, RepositoryID: 81, PullID: 410002}, conflict: true},
 		{name: "non-ascii-repository", standingPull: &report.ResultPullRequest{Repository: "acme/widget\u017f", Number: 41}, conflict: true},
+		{name: "conflicting-verdict", standingVerdict: new("fail"), conflict: true},
+		{name: "conflicting-return", failedHistory: true, standingReturn: new(2), conflict: true},
+		{name: "conflicting-verdict-with-role-override", standingVerdict: new("fail"), ordinaryRole: new("reviewer"), conflict: true},
+		{name: "conflicting-return-with-omitted-role", failedHistory: true, standingReturn: new(2), ordinaryRole: new(""), conflict: true},
+		{name: "conflicting-verdict-reclassified-as-current", standingVerdict: new("fail"), asCurrent: true, conflict: true},
+		{name: "conflicting-return-reclassified-as-current", failedHistory: true, standingReturn: new(2), asCurrent: true, conflict: true},
+		{name: "conflicting-pull-reclassified-as-current", standingPull: &report.ResultPullRequest{Repository: "acme/widgets", Number: 43}, asCurrent: true, conflict: true},
+		{name: "selected-pass-disagrees-with-stored-decision", standingDecision: "fail", conflict: true},
+		{name: "selected-pass-disagrees-with-named-failure", standingVerdict: new(""), failedTasks: []string{"default"}, conflict: true},
+		{name: "selected-pass-disagrees-with-ended-step", standingVerdict: new(""), stepResult: "failed", conflict: true},
+		{name: "selected-pass-disagrees-with-standing-return", standingVerdict: new(""), standingReturn: new(1), conflict: true},
+		{name: "selected-pass-reclassifies-an-ended-review", standingVerdict: new(""), stepResult: "passed", stepRole: "reviewer", conflict: true},
 		{name: "matching-pull", standingPull: &report.ResultPullRequest{Repository: "ACME/Widgets", Number: 41}},
 		{name: "use-the-launch-pull"},
+		{name: "legacy-implementer-omitted-verdict", standingVerdict: new("")},
+		{name: "legacy-implementer-confirmed-by-ended-step", standingVerdict: new(""), stepResult: "passed"},
+		{name: "matching-ordinary-with-omitted-role", ordinaryRole: new("")},
 	} {
 		t.Run("selected-earlier-standing-report-"+tc.name, func(t *testing.T) {
-			issue, input := produce(t, passed)
+			pool := isolatedOutboxPool(t)
+			run := passed
+			if tc.failedHistory {
+				run = failed
+			}
+			issue, stage, input := produceStaged(t, pool, run)
+			if tc.ordinaryRole != nil {
+				input.CompletedWithoutCommit = nil
+				input.Attempts[0].Role = *tc.ordinaryRole
+			}
 			attempt := &input.Attempts[0]
+			if tc.asCurrent {
+				input.CompletedWithoutCommit = nil
+				attempt.Current, attempt.Result = true, false
+			}
 			launch := attempt.Launches[0]
+			if tc.stepResult != "" {
+				role := run.role
+				if tc.stepRole != "" {
+					role = tc.stepRole
+				}
+				err := client.PutStep(t.Context(), issue, attempt.ID, report.StepWrite{
+					StepRun: report.StepRun{
+						StepIdentity: report.StepIdentity{
+							Task: &attempt.LegacyTask, Step: &attempt.LegacyPlace, Kind: new("step"),
+							Role: &role, Agent: &launch.Agent, Generation: new(int64(run.generation)),
+						},
+						Session: &launch.Session, StartedAt: attempt.StartedAt, EndedAt: new(time.Now().UTC()),
+						Result: &tc.stepResult, Report: &attempt.Report.HandoffID,
+						Repo: &launch.Placement.Repository, PullRequest: &launch.Placement.PullRequest,
+					},
+					EndCommit: &attempt.Report.Commit,
+				})
+				if err != nil {
+					t.Fatalf("write the signed terminal positional step: %v", err)
+				}
+			}
 			standingID := uuid.NewString()
 			conn, err := pgx.Connect(t.Context(), board.database)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = conn.Close(context.Background()) })
+			standingVerdict := attempt.Report.Verdict
+			if tc.standingVerdict != nil {
+				standingVerdict = *tc.standingVerdict
+			}
 			if _, err := conn.Exec(t.Context(), `with prior_launch as (
 				insert into workflow_run_launches
 				(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement, retired)
@@ -966,14 +1080,19 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 				returning issue_key, run_id, launch
 			)
 			insert into workflow_run_reports
-			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, result_pull_request)
-			select $7::uuid, issue_key, run_id, launch, 'Original accepted report', 'pass', $8, '{}', $9::uuid, $10
+			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, result_pull_request, return_to, task_decision)
+			select $7::uuid, issue_key, run_id, launch, 'Original accepted report', $11, $8, coalesce($14::text[], '{}'),
+				$9::uuid, $10, $12, nullif($13, '')
 			from prior_launch`,
 				issue, attempt.ID, int64(launch.Number), launch.Session, launch.BindingID, launch.Placement,
-				standingID, attempt.Report.Commit, attempt.Report.HandoffID, tc.standingPull); err != nil {
+				standingID, attempt.Report.Commit, attempt.Report.HandoffID, tc.standingPull, standingVerdict, tc.standingReturn,
+				tc.standingDecision, tc.failedTasks); err != nil {
 				t.Fatalf("keep the original standing report and launch: %v", err)
 			}
 			attempt.Report.Summary = ""
+			if tc.suppliedPull != nil {
+				attempt.Report.PullRequest = tc.suppliedPull
+			}
 			if tc.changeLaunch {
 				next := launch
 				next.Number++
@@ -982,21 +1101,52 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 				attempt.Report.Launch = uint64(next.Number)
 			}
 			if tc.conflict {
-				receipt, err := send(t, issue, input)
-				var refusal *dispatch.Error
-				if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
-					t.Fatalf("expected 409 RUN_REPORT_CONFLICT when adopting the standing report, got receipt %+v, error %v", receipt, err)
+				body, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
 				}
-				var state string
-				if err := conn.QueryRow(t.Context(), `select state from workflow_run_reports where id = $1::uuid`, standingID).Scan(&state); err != nil || state != "accepted" {
-					t.Fatalf("the refused import changed the standing report, state %q, error %v", state, err)
+				sealed, err := store.KeepTaskWorkflowImport(t.Context(), pool, issue, stage, body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				runtime := workflowRuntime{pool: pool, dispatch: client}
+				var refusal *dispatch.Error
+				err = runtime.prepareTaskWorkflow(t.Context(), issue)
+				if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
+					t.Fatalf("expected the staged import to receive 409 RUN_REPORT_CONFLICT, got %v", err)
+				}
+				retained, err := store.ReadTaskWorkflowImport(t.Context(), pool, issue)
+				if err != nil || retained.ID != stage.ID || retained.Imported || string(retained.Payload) != string(sealed) ||
+					string(retained.Legacy) != string(stage.Legacy) {
+					t.Fatalf("the daemon changed the stage after the refusal: import %s, completed %v, error %v", retained.ID, retained.Imported, err)
+				}
+				var state, verdict, decision string
+				var returnTo *int
+				if err := conn.QueryRow(t.Context(), `select state, verdict, coalesce(task_decision, ''), return_to
+					from workflow_run_reports where id = $1::uuid`, standingID).Scan(&state, &verdict, &decision, &returnTo); err != nil ||
+					state != "accepted" || verdict != standingVerdict || decision != tc.standingDecision ||
+					(returnTo == nil) != (tc.standingReturn == nil) || returnTo != nil && *returnTo != *tc.standingReturn {
+					t.Fatalf("the refused import changed the standing report: state %q, verdict %q, decision %q, return %v, error %v",
+						state, verdict, decision, returnTo, err)
+				}
+				var attempts, slots, imports, launches, reports int
+				if err := conn.QueryRow(t.Context(), `select
+					(select count(*) from workflow_task_attempts where issue_key = $1),
+					(select count(*) from workflow_task_slots where issue_key = $1),
+					(select count(*) from workflow_task_imports where issue_key = $1),
+					(select count(*) from workflow_run_launches where issue_key = $1),
+					(select count(*) from workflow_run_reports where issue_key = $1)`, issue).
+					Scan(&attempts, &slots, &imports, &launches, &reports); err != nil ||
+					attempts != 0 || slots != 0 || imports != 0 || launches != 1 || reports != 1 {
+					t.Fatalf("the refused import left changes: %d attempts, %d slots, %d imports, %d launches, %d reports, error %v",
+						attempts, slots, imports, launches, reports, err)
 				}
 				return
 			}
 			snapshot := accept(t, issue, input)
 			if !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
 				return a.ID == attempt.ID && a.PassStands && a.Report != nil && a.Report.ID == standingID &&
-					a.Report.Launch == uint64(launch.Number) && a.Report.Status == report.Applied
+					a.Report.Launch == uint64(launch.Number) && a.Report.Status == report.Applied && a.Report.Verdict == standingVerdict
 			}) {
 				t.Fatalf("the selected earlier result lost its standing report and launch: %+v", snapshot.Attempts)
 			}
@@ -1038,11 +1188,16 @@ type reason802WriterRun struct {
 
 func captureReason802WriterRuns(t *testing.T, issue string, writes []reason802WriterRun, completed ...string) (store.TaskWorkflowImportStage, legacyTaskWorkflow, []store.LegacyTaskBinding) {
 	t.Helper()
+	return captureReason802WriterRunsInPool(t, isolatedOutboxPool(t), issue, writes, completed...)
+}
+
+func captureReason802WriterRunsInPool(t *testing.T, pool *store.Pool, issue string, writes []reason802WriterRun, completed ...string) (store.TaskWorkflowImportStage, legacyTaskWorkflow, []store.LegacyTaskBinding) {
+	t.Helper()
 	const (
 		block      = "b-failed-history"
 		repository = "acme/widgets"
 	)
-	pool, records := isolatedOutboxPool(t), record.NewStore()
+	records := record.NewStore()
 	st := openOutboxStore(t, pool)
 	project := claim.ProjectOfKey(issue)
 	projectToken, err := claim.ProjectToken(project)

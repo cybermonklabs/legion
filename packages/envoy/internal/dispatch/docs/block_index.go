@@ -573,7 +573,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	defer source.tx.Rollback(ctx)
+	defer func() { _ = source.tx.Rollback(ctx) }()
 	if source.windowless || source.replaced {
 		return false, source.tx.Commit(ctx)
 	}
@@ -587,7 +587,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	if reason != "" {
 		s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(source.text.err))
 	}
-	if err := refs.WriteDocumentWindows(ctx, source.tx, artifactID, source.text.markdown, source.text.blocks); err != nil {
+	if stands, err := s.writeSourceWindows(ctx, &source, artifactID, ""); err != nil || !stands {
 		return false, err
 	}
 	if s.overtaken(artifactID, source.schema) {

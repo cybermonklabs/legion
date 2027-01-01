@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // POST /v1/linux/ordinary/installs answers over HTTP, through the configured broker's own GitHub
@@ -114,7 +115,7 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 	var mintStatus atomic.Int64
 	// workflowMissing makes GitHub answer 404 for the caller's workflow.
 	var workflowMissing atomic.Bool
-	transport := ordinaryGradeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		providerCalls.Add(1)
 		if r.URL.Scheme != "https" || r.URL.Host != "api.github.com" {
 			return nil, fmt.Errorf("unexpected provider %s://%s", r.URL.Scheme, r.URL.Host)

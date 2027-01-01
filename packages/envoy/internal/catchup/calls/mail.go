@@ -403,7 +403,7 @@ func (m *mailCall) viewer(ctx context.Context, at lists.State, named bool) (copi
 		}
 	}
 	return copies.Viewer{
-		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conns, m.store), MayFollow: m.settings.MayFollow,
+		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conns), MayFollow: m.settings.MayFollow,
 	}, nil
 }
 
