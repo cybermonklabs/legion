@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
-	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 // All Dispatch boot settings that name projects use the same whole-key pattern.
