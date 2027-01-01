@@ -5,9 +5,11 @@ import { bunTestExtensions, bunTestForms, everyFile, outputs, root } from "./pac
 
 // A Starlark file of the package without its comments, each string in double quotes and each
 // docstring empty. A string that this cannot write so stops the test: one that holds a double
-// quote, a single line string that does not end on its line, or a triple-quoted string that is not
-// a docstring (a statement alone on its lines, outside any bracket). So each `"` below starts or
-// ends a string, and a text that this writes as "" has no value that code reads.
+// quote, a single line string that does not end on its line (a backslash before the line's end
+// continues it, as in Bazel), or a triple-quoted string that does not stand alone on its lines
+// outside every bracket, as a docstring does. (One after a backslash that joins lines also stands
+// so; rows 2 and 4 refuse such a backslash.) So each `"` below starts or ends a string, and the
+// text of a docstring, which this writes as "", is no value that code reads.
 function source(name: string): string {
   const text = readFileSync(join(root, name), "utf8");
   let out = "";
@@ -63,18 +65,37 @@ function strings(text: string): string[] {
   return Array.from(text.matchAll(/"([^"]*)"/g), ([, item]) => item ?? "");
 }
 
-// The text of a top-level statement on one line, from `start`: up to the next line that starts a
-// statement.
-function statement(text: string, start: number): string {
-  const rest = text.slice(start);
-  const end = rest.search(/\n(?=[^\s)\]}])/);
-  return (end < 0 ? rest : rest.slice(0, end)).replace(/\s+/g, " ").trim();
+// The value of each top-level binding of `name`, with its spaces folded: from after `name =` at the
+// start of a line outside every bracket, to the end of the line on which the brackets it opens
+// close. A binding of the name inside brackets, such as a parameter's default or a keyword
+// argument, is none, however it is laid out.
+function bindings(text: string, name: string): string[] {
+  const values: string[] = [];
+  const binding = new RegExp(`^${name}[ \\t]*=(?!=)`);
+  let depth = 0;
+  let start = -1;
+  for (let index = 0; index <= text.length; index++) {
+    const char = text[index] ?? "\n";
+    if (depth === 0 && start < 0 && (index === 0 || text[index - 1] === "\n")) {
+      const lineEnd = text.indexOf("\n", index);
+      const found = binding.exec(text.slice(index, lineEnd < 0 ? text.length : lineEnd));
+      if (found) start = index + found[0].length;
+    }
+    if (char === '"') index = stringEnd(text, index);
+    else if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char)) depth--;
+    else if (char === "\n" && depth === 0 && start >= 0) {
+      values.push(text.slice(start, index).replace(/\s+/g, " ").trim());
+      start = -1;
+    }
+  }
+  return values;
 }
 
 function definition(text: string, name: string): string {
-  const start = text.search(new RegExp(`^${name} = `, "m"));
-  if (start < 0) throw new Error(`no ${name} = `);
-  return statement(text, start + name.length + 3);
+  const values = bindings(text, name);
+  if (values.length !== 1) throw new Error(`${values.length} top-level bindings of ${name}`);
+  return values[0] ?? "";
 }
 
 // The parts of `text` between the separators that stand outside every bracket and string.
@@ -495,14 +516,29 @@ test("no other step or setting of the package runs the files bun test runs: each
       }
     }
   }
-  // The environment those steps give, and nothing else binds that name.
+  // The environment those steps give: one top-level binding of that name, to the reviewed value,
+  // and no other use of the name. activity_preview_targets takes no parameter, and BUILD.bazel
+  // calls it once with no argument, so no value reaches its steps from outside these lines.
+  const runfiles = bindings(preview, "_PREVIEW_RUNFILE");
   if (
-    definition(preview, "_PREVIEW_RUNFILE") !==
-    '{"BUN_RUNNER_RUNFILE_ONLY_ACTIVITY_PREVIEW": "$(rlocationpath :preview)"}'
+    !Bun.deepEquals(runfiles, [
+      '{"BUN_RUNNER_RUNFILE_ONLY_ACTIVITY_PREVIEW": "$(rlocationpath :preview)"}',
+    ])
   )
-    faults.push(`preview.bzl's _PREVIEW_RUNFILE is ${definition(preview, "_PREVIEW_RUNFILE")}`);
+    faults.push(
+      `preview.bzl binds _PREVIEW_RUNFILE at its top level to ${JSON.stringify(runfiles)}`
+    );
   if ((code(preview).match(/\b_PREVIEW_RUNFILE\b/g)?.length ?? 0) !== previewRunfile + 1)
     faults.push("preview.bzl uses _PREVIEW_RUNFILE other than as a reviewed step's env");
+  if (
+    (code(preview).match(/\bactivity_preview_targets\b/g)?.length ?? 0) !== 1 ||
+    !/^def activity_preview_targets\(\):$/m.test(preview)
+  )
+    faults.push("preview.bzl's activity_preview_targets is not one def that takes no parameter");
+  if (!Bun.deepEquals(calls(build, "activity_preview_targets"), [""]))
+    faults.push(
+      `BUILD.bazel calls activity_preview_targets with ${JSON.stringify(calls(build, "activity_preview_targets"))}`
+    );
 
   const pack = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   if (!Bun.deepEquals(pack.scripts, reviewedScripts))
