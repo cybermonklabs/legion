@@ -41,16 +41,17 @@ func TestTheSideTablesOfOneCommentAndOfThousandsAnswerWhatEachCommentHolds(t *te
 		t.Fatal(err)
 	}
 	for _, list := range []struct {
-		name        string
-		first, last int
+		name              string
+		first, last, step int
 	}{
-		{"a comment with a mention and two attempts", 4, 4},
-		{"a comment with neither", 5, 5},
-		{"thousands of comments", 1, many},
+		{"a comment with a mention and two attempts", 4, 4, 1},
+		{"a comment with neither", 5, 5, 1},
+		{"thousands of comments", 1, many, 1},
+		{"replies, and none of the comments they answer", 4, many, 3},
 	} {
 		t.Run(list.name, func(t *testing.T) {
-			comments := make([]model.Comment, 0, list.last-list.first+1)
-			for n := list.first; n <= list.last; n++ {
+			comments := make([]model.Comment, 0, (list.last-list.first)/list.step+1)
+			for n := list.first; n <= list.last; n += list.step {
 				comment := model.Comment{ID: id(n)}
 				if n%3 == 0 {
 					comment.ArtifactID = new("00000000-0000-4000-9000-000000000001")
@@ -72,7 +73,7 @@ func TestTheSideTablesOfOneCommentAndOfThousandsAnswerWhatEachCommentHolds(t *te
 			}
 			apply()
 			for index, comment := range comments {
-				n := list.first + index
+				n := list.first + index*list.step
 				target := fmt.Sprintf("session:s%d", n)
 				wantMentions, wantAttempts, wantScope := 0, 0, model.TextScope{Named: true}
 				if n%2 == 0 {

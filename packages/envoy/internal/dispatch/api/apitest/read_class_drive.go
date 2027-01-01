@@ -77,7 +77,7 @@ var TaskSlotReadStatement = StatementOf(`\bfrom\s+workflow_task_slots\s+s\s+left
 
 const ReportReadIssueScope = `\bfrom\s+workflow_run_reports\s+r\b.*\bwhere\s+r\.issue_key\s*=\s*\$1\s+and\s+r\.run_id\s*=\s*\$2\b`
 
-var CommentMentionsAtCutRead = StatementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\$1::uuid\[\]\)\s+and\s+` +
+var CommentMentionsAtCutRead = StatementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\(select\s+\$1::uuid\[\]\)::uuid\[\]\)\s+and\s+` +
 	regexp.QuoteMeta(inboxsql.CommentMentionAtCut) + `\s+union\s+all\s+select\s+ids\.id::text\b`)
 
 var GetWriteDrives = map[string]RowDrive{}

@@ -174,9 +174,10 @@ func blockKindAt(kind string) string {
 // the excerpt from it, and a document block's text_sha256 where the excerpt is the block's stored
 // one.
 //
-// The edges into an issue and the edges out of a document are read under force_generic_plan. For
-// these two, Postgres costs each custom plan below the generic one, so by its own choice it plans
-// the whole view again at every read.
+// All the edges into an issue and all the edges out of a document (query.Within false) are read under
+// force_generic_plan. For these two, Postgres costs each custom plan below the generic one, so by its
+// own choice it plans the whole view again at every read. A read of named edges, and every other
+// read, leaves that choice to Postgres.
 func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
@@ -378,15 +379,14 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 
 func sendEdgeRead(ctx context.Context, q BatchQueryer, statement string, args []any, keepPlan bool, read func(pgx.Rows) error) error {
 	batch := &pgx.Batch{}
+	restoreMode := func() {}
 	if keepPlan {
-		store.QueueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
+		restoreMode = store.QueuePlanCacheMode(batch, "force_generic_plan")
 	}
-	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	restoreTimeout := store.QueueStatementTimeout(batch, edgesStatementTimeout)
 	batch.Queue(statement, args...).Query(read)
-	restore()
-	if keepPlan {
-		store.QueueLocalSetting(batch, "plan_cache_mode", "auto")
-	}
+	restoreTimeout()
+	restoreMode()
 	return q.SendBatch(ctx, batch).Close()
 }
 

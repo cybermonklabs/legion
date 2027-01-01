@@ -113,7 +113,7 @@ func commentScopes(rows, askIDs, param string) string {
 			join comments c on c.id = f.reply_to ` + commentOwnScopeJoin + `
 			where f.own_doc is null
 			  and not (f.reply_to = any(f.path))
-			  and not exists (select 1 from listed l where l.id = f.reply_to)
+			  and f.reply_to not in (select l.id from listed l)
 		),
 		nodes as materialized (
 			select id, issue_key, reply_to, own_doc from listed
