@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/topology/topology.go b/packages/envoy/topology/topology.go
+--- a/packages/envoy/topology/topology.go
++++ b/packages/envoy/topology/topology.go
+@@ -357,7 +357,6 @@
+ 			Owner:  "dispatch://INFRA-7056",
+ 			Source: "cmd/listener/intake_repeats.go, completed webhook IDs shared by HTTP and queue replay",
+ 			Limit:  webhookHandledLimit(),
+-			Global: NewInGlobal,
+ 		},
+ 		{
+ 			Stream: presenceStream(),
