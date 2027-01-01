@@ -252,6 +252,12 @@ html[data-issue-page-drawn] {
   }
 }
 
+@media (width < 80rem) and (pointer: fine) {
+  aside[data-details] input:not([type="checkbox"]):not([type="radio"]) {
+    font-size: revert-layer;
+  }
+}
+
 @media (width < 80rem) {
   html {
     /* biome-ignore lint/plugin: this is the room under what stands fixed at the foot of a narrow page. */
