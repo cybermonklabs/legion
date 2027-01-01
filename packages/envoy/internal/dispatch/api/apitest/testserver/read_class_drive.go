@@ -125,7 +125,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v2/issues/{key}/workflow": {
 		Target:        "/api/v2/issues/$workflowIssue/workflow",
 		Statement:     apitest.TaskSlotReadStatement,
-		AlsoStatement: apitest.StatementOf(`\bfrom\s+workflow_task_pull_requests\s+b\s+where\s+b\.issue_key\s*=\s*\$1\b.*\bleft\s+join\s+merge_window_repositories\s+r\b`),
+		AlsoStatement: apitest.StatementOf(`\bfrom\s+workflow_task_pull_requests\s+b\s+left\s+join\s+requested\s+r\b.*\bwhere\s+b\.issue_key\s*=\s*\$1\b.*\bleft\s+join\s+merge_window_repositories\s+r\b`),
 	},
 	apitest.TaskLaunchReadRow: {
 		Target:        "/api/v2/issues/$liveLaunchIssue/runs/$liveLaunchRun/launches/1?task=" + apitest.ReadProbeTask,
