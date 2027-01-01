@@ -250,14 +250,15 @@ func TestARequestThatComesDuringAReadOfThePodsDecidesAgain(t *testing.T) {
 	}
 }
 
-// viewerReads counts the reads of what a caller sees, and closes the connection of each once failing is on.
+// viewerReads counts the reads of a caller's projects, and closes the connection of each once failing is on. A statement
+// that finds the caller's projects for itself, as the count of open asks does, is none of them.
 type viewerReads struct {
 	count   atomic.Int32
 	failing atomic.Bool
 }
 
 func (reads *viewerReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(query.SQL, "VisibleProjectsSQL") {
+	if strings.Contains(query.SQL, access.VisibleProjectsSQL) {
 		reads.count.Add(1)
 		if reads.failing.Load() {
 			_ = conn.Close(ctx)
