@@ -276,7 +276,6 @@ func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
-	// The client names no project here, so each way stores under a subject of its own.
 	for id, row := range map[string]struct {
 		ways   [2]Directory
 		stored string

@@ -23,7 +23,6 @@ const SideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
 const SideQuestionClaimable = `(question_owed or
 	(side_question_claimed_at is not null and side_question_claimed_at + $3::interval <= now()))`
 
-// sideQuestionWaits are the waits before the later tries of a side question. The last one repeats.
 var sideQuestionWaits = [...]time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
 
 // SideQuestionClaim is one worker's hold of a side question, for one try. Its time is zero where the worker
@@ -129,8 +128,6 @@ func (s *Server) SendSideQuestion(ctx context.Context, id string) error {
 	return err
 }
 
-// sendSideQuestionAgain tries until the question went out, was refused or was answered, or its wait ended. A
-// process that stops leaves it owed, for the sweep of another one.
 func (s *Server) sendSideQuestionAgain(id string, first time.Time, cause error) {
 	lifetime := conversationkit.Of(s.Server).PostContext()
 	ctx, cancel := s.Clock().WithDeadline(lifetime, first.Add(core.SideQuestionWait))
@@ -170,15 +167,11 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 	return err
 }
 
-// sideQuestionTry is how one try ended: whether a later one may still send the question, and why this one
-// did not.
 type sideQuestionTry struct {
 	again bool
 	cause error
 }
 
-// trySideQuestion makes one try, and its error is that of the claim or of the settlement. first is the time of
-// the first try, zero where this process does not know it.
 func (s *Server) trySideQuestion(ctx, sending context.Context, id string, first time.Time) (sideQuestionTry, error) {
 	send, cancel := context.WithTimeout(sending, dispatchenvoy.CallWindow)
 	defer cancel()

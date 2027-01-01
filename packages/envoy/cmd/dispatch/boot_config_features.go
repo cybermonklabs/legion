@@ -133,8 +133,6 @@ func collectDeliveries(env settingValues, boot *bootConfig, problems *settingPro
 	}
 }
 
-// deliveryValue reads a setting that is listener or native, and says whether Dispatch then makes requests over
-// NATS.
 func deliveryValue(env settingValues, setting, native string, boot bootConfig, problems *settingProblems) (value string, calls bool) {
 	value, err := envconf.Delivery(env.lookup, setting, native)
 	switch {

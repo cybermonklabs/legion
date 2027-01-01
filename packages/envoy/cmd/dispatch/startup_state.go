@@ -77,17 +77,16 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsTries        bus.StartTries
-	natsClient       *bus.Client
-	replyPath        *bus.ReplyPath
-	outboxLaneWindow int
-	outboxRoundTrips *outbox.RoundTrips
-	presence         *streamPresence
-	agentStream      agentstream.Source
-	agentPublisher   core.AgentPublisher
-	natsAccess       natsAccesses
-	envoyDirectory   func(*dispatchenvoy.Client) dispatchenvoy.Directory
-	// privateCopyRefusal is outbox.Deps.PrivateCopyRefusal, nil at a listener.
+	natsTries          bus.StartTries
+	natsClient         *bus.Client
+	replyPath          *bus.ReplyPath
+	outboxLaneWindow   int
+	outboxRoundTrips   *outbox.RoundTrips
+	presence           *streamPresence
+	agentStream        agentstream.Source
+	agentPublisher     core.AgentPublisher
+	natsAccess         natsAccesses
+	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
 	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	roleSender         rolesend.Sender
 	// roleHolders asks the role service who holds a role, and is nil where the listener says it.

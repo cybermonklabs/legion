@@ -20,7 +20,6 @@ func WithCredential(credential natscred.Credential) ConnectOption {
 	return func(s *connectSettings) { s.credential = &credential }
 }
 
-// credentialOf is nil where no option names a credential, so each dial reads the environment's.
 func credentialOf(options []ConnectOption) (bus.DialOption, error) {
 	var settings connectSettings
 	for _, option := range options {

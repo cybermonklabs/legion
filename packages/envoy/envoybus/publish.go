@@ -23,8 +23,6 @@ var (
 	ErrStreamFull           error = bus.ErrStreamFull
 )
 
-// checkPublicationID refuses an id that its header would change: NATS trims the spaces around a value and
-// writes a line break as a space, so two such ids would be one to the stream.
 func checkPublicationID(id string) error {
 	if id == "" || textproto.TrimString(id) != id || strings.ContainsAny(id, "\r\n") {
 		return ErrPublicationID

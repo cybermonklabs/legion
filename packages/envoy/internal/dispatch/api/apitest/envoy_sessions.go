@@ -23,8 +23,7 @@ type EnvoySessions struct {
 	Found     func(sessionID string) (listenerwire.ResolvedSession, error)
 	// Unregistered is every session that runs with no registration.
 	Unregistered func() []listenerwire.UnregisteredSession
-	// Resolved answers each send's question. Without it the session is connected.
-	Resolved func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
+	Resolved     func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
 
 	mu    sync.Mutex
 	asked []string
@@ -116,7 +115,6 @@ func (s *EnvoySessions) EverySession(context.Context) ([]presence.SessionPresenc
 
 // EnvoyPublisher stands in for the stream under an envoy.Direct. It stores each message whose id is new.
 type EnvoyPublisher struct {
-	// Failed, where it is not nil, is asked before each message is stored, and its error ends the publish.
 	Failed func(subject string, item listenerwire.Envelope) error
 
 	mu     sync.Mutex

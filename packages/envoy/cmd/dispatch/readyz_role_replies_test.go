@@ -27,7 +27,6 @@ const (
 	rightAccount = "system:serviceaccount:dispatch:dispatch"
 )
 
-// rightDenial is what the auth service holds back from Dispatch's grant.
 type rightDenial struct{ publish, subscribe []string }
 
 var (

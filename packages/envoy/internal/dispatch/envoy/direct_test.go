@@ -24,13 +24,12 @@ import (
 
 // standInSessions answers each operation with err, and without one with what it holds.
 type standInSessions struct {
-	err     error
-	present map[string]presence.SessionPresence
-	read    func() (listenerwire.SendsResolveAnswer, error)
-	roles   listenerwire.SessionsRolesAnswer
-	reads   int
-	asked   listenerwire.SendsResolveReadRequest
-	// resolve answers each of the requests, which resolved keeps.
+	err      error
+	present  map[string]presence.SessionPresence
+	read     func() (listenerwire.SendsResolveAnswer, error)
+	roles    listenerwire.SessionsRolesAnswer
+	reads    int
+	asked    listenerwire.SendsResolveReadRequest
 	resolve  func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
 	resolved []listenerwire.SendsResolveRequest
 }

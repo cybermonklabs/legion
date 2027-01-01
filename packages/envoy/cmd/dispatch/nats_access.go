@@ -16,8 +16,7 @@ const (
 	natsAccessStartWait   = 5 * time.Second
 	natsAccessFollowEvery = 10 * time.Second
 	natsAccessLineEvery   = time.Minute
-	// Each check of a refused right makes the connection anew, which ends the requests that are under way.
-	natsAccessCheckEvery = 30 * time.Second
+	natsAccessCheckEvery  = 30 * time.Second
 
 	roleServiceReplies     = "role_service_replies"
 	roleServiceConnection  = "dispatch-role-service"
@@ -34,12 +33,9 @@ type natsAccess struct {
 		ReplyState() (envoybus.ReplyState, string)
 		WasConfirmed() bool
 	}
-	// check asks for the right until it is confirmed. It is nil where the client does that itself.
 	check func(ctx context.Context) error
 }
 
-// presenceRight is Dispatch's right to read the presence records. Before the first answer nothing is known of
-// it, and that state is the one before a connection, which holds up no process.
 type presenceRight struct {
 	sessions interface {
 		CheckPresence(ctx context.Context) error
@@ -131,8 +127,6 @@ func connectRoleService(caller dispatchenvoy.RoleCaller, urls []string, lookup f
 	return envoybus.ConnectRoleService(roleServiceConnection, urls, lookup, caller.ReplyPrefix, caller.Subject, envoybus.WithRoleServiceCredential(credential))
 }
 
-// connectSessions opens what DISPATCH_SESSION_DELIVERY=envoy reaches sessions with: the requests and the
-// presence records on one connection, and the messages on another.
 func connectSessions(machineID string, urls []string, lookup func(string) (string, bool), credential natscred.Credential) (*envoybus.DispatchSessions, *envoybus.Publisher, error) {
 	sessions, err := envoybus.ConnectDispatchSessions(sessionsConnection, urls, lookup, natsgrant.DispatchEndpointsReplyPrefix(machineID), machineID, envoybus.WithCredential(credential))
 	if err != nil {

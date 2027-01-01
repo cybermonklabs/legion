@@ -141,8 +141,6 @@ func dispatchAnswerError(id, echoed, outcome, reason, words string, retry int64)
 	return nil
 }
 
-// callDispatch asks once more where the endpoint was busy. It did nothing for the first request, and a
-// burst of requests is over, or another pod answers, by the time that it names.
 func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, decode func([]byte) (T, error), verdict func(T) error) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchCallWindow)
 	defer cancel()
@@ -229,8 +227,6 @@ func (s *DispatchSessions) Read(ctx context.Context, request listenerwire.SendsR
 	}
 }
 
-// resolve refuses for a send, acts, the outcome of a read. That tells nothing of a hand-off that the
-// endpoint may have made.
 func (s *DispatchSessions) resolve(ctx context.Context, request any, id string, acts bool) (listenerwire.SendsResolveAnswer, error) {
 	return callDispatch(ctx, s, native.DispatchEndpointSendsResolve, request, acts, listenerwire.DecodeSendsResolveAnswer, func(a listenerwire.SendsResolveAnswer) error {
 		err := dispatchAnswerError(id, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)

@@ -159,10 +159,9 @@ func defineFailure(failed *reviewer.ModelError) string {
 
 type systemFrame struct {
 	id, body, writer, key, mode, project string
-	// private is that project is private now.
-	private   bool
-	expects   contracts.ExpectsReply
-	protected access.ProtectedProjects
+	private                              bool
+	expects                              contracts.ExpectsReply
+	protected                            access.ProtectedProjects
 }
 
 func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
