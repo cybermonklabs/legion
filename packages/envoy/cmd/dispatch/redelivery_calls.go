@@ -40,11 +40,20 @@ const redeliveryCountedOrigin = "https://api.github.com"
 // Dispatch process of the service's queue group takes it: before it counts a request that names a
 // batch (bus.DispatchRedeliveryRequest.Batch), the counter creates the batch's key counted.<batch>
 // in the webhook redelivery bucket open opens, one NATS write a request, and counts nothing where
-// the key exists. The bucket's TTL removes the key after 72 hours, long after the sweep's next
-// batch or sweep sends the request again. Named limit: where the bucket cannot be opened or the key
-// cannot be created, the counter counts the request and logs it, as before (fail-open), so a
-// request another process counted too counts twice. It also remembers the last
-// redeliveryBatchesKept batches it counted, which count nothing in this process with no write.
+// the key exists. The bucket's TTL removes the key after 72 hours; the listener drops a request it
+// has kept for 71 hours (redeliver's maxReportAge), so it sends none again once its key is gone.
+// Where the bucket cannot be opened or the key cannot be created, the counter counts nothing, logs
+// it and answers the error (fail-closed): Dispatch answers the request not OK, and the listener
+// keeps it and sends it again, to this process or another, which counts it once. It also
+// remembers the last redeliveryBatchesKept batches it counted, which count nothing in this process
+// with no write.
+//
+// Named limit: the counter creates a batch's key before it counts the batch's calls, so a Dispatch
+// process that dies between the two loses that request: the listener, which got no answer, sends it
+// again, and the process that takes it finds the key and counts nothing. So at most one report
+// request, a batch of at most bus.DispatchRedeliveryRequestBytes, about 55 calls, is lost per
+// Dispatch crash during a request. Main's Dispatch, which counted the sweep's calls in its own
+// memory, lost the counts it held on a crash too.
 type redeliveryCallCounter struct {
 	counter *githubrate.Counter
 	// app is the App's name on the counter, as githubapp.New names it: its ID where configured,
@@ -79,16 +88,40 @@ func newRedeliveryCallCounter(counter *githubrate.Counter, app *auth.AppConfig, 
 	return &redeliveryCallCounter{counter: counter, app: name, token: rand.Text(), open: open, counted: map[string]bool{}}
 }
 
-// firstCount reports whether no Dispatch process counted batch before, and records it: in this
-// process, then by creating its key in the bucket. An empty batch, from a sweep that names none,
-// is always counted.
-func (c *redeliveryCallCounter) firstCount(ctx context.Context, hook, batch string) bool {
+// firstCount reports whether no Dispatch process counted batch before, and records it: by creating
+// its key in the bucket, then in this process. An empty batch, from a sweep that names none, is
+// always counted. Where the bucket cannot be opened or the key cannot be created it records
+// nothing, logs it and answers the error, so the request counts nothing here and the listener sends
+// it again.
+func (c *redeliveryCallCounter) firstCount(ctx context.Context, hook, batch string) (bool, error) {
 	if batch == "" {
-		return true
+		return true, nil
+	}
+	if c.open == nil {
+		return c.remember(batch), nil
 	}
 	c.mu.Lock()
+	taken := c.counted[batch]
+	c.mu.Unlock()
+	if taken {
+		return false, nil
+	}
+	first, err := c.createBatch(ctx, hook, batch)
+	if err != nil {
+		slog.Warn("dispatch: webhook redelivery call report not counted: its batch could not be recorded in the redelivery bucket, so the listener sends it again",
+			"hook", hook, "batch", batch, "error", err)
+		return false, fmt.Errorf("record webhook redelivery call report %s as counted: %w", batch, err)
+	}
+	c.remember(batch)
+	return first, nil
+}
+
+// remember records batch as taken in this process, forgetting the oldest past
+// redeliveryBatchesKept, and reports whether it was not recorded before.
+func (c *redeliveryCallCounter) remember(batch string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.counted[batch] {
-		c.mu.Unlock()
 		return false
 	}
 	if len(c.order) >= redeliveryBatchesKept {
@@ -97,17 +130,7 @@ func (c *redeliveryCallCounter) firstCount(ctx context.Context, hook, batch stri
 	}
 	c.counted[batch] = true
 	c.order = append(c.order, batch)
-	c.mu.Unlock()
-	if c.open == nil {
-		return true
-	}
-	first, err := c.createBatch(ctx, hook, batch)
-	if err != nil {
-		slog.Warn("dispatch: webhook redelivery call report counted without checking the other Dispatch processes; one that counted it too counts it twice",
-			"hook", hook, "batch", batch, "error", err)
-		return true
-	}
-	return first
+	return true
 }
 
 // createBatch creates batch's key in the bucket, and reports whether it did: false where the key
@@ -174,10 +197,14 @@ func (redeliveryAnswers) RoundTrip(request *http.Request) (*http.Response, error
 }
 
 // count counts request's holds and calls, once for each batch; nil counts nothing. It sends no
-// request anywhere.
+// request anywhere. Where it cannot record the batch as counted it counts nothing and answers the
+// error (firstCount).
 func (c *redeliveryCallCounter) count(ctx context.Context, hook string, request bus.DispatchRedeliveryRequest) error {
-	if c == nil || !c.firstCount(ctx, hook, request.Batch) {
+	if c == nil {
 		return nil
+	}
+	if first, err := c.firstCount(ctx, hook, request.Batch); err != nil || !first {
+		return err
 	}
 	ctx = githubrate.WithApp(githubrate.WithCaller(context.WithoutCancel(ctx), string(githubreads.WebhookRedelivery)), c.app)
 	if holds := c.counter.Accumulator(); holds != nil {

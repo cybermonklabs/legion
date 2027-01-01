@@ -975,8 +975,7 @@ func TestAListenerStoppedMidSweepLeavesItsReportedBatchesCounted(t *testing.T) {
 // report the listener sends again after an answer it did not get can reach a process that did not
 // count it. The report must count once across both, as main counted each call once: each process
 // creates the report's key in the redelivery bucket before it counts, and counts nothing where the
-// key exists. A process that cannot open the bucket counts the report (fail-open). Fails with the
-// control that keeps the reports counted in each process alone
+// key exists. Fails with the control that keeps the reports counted in each process alone
 // (controls/round3/counter-dedupe-per-process.patch).
 func TestAReportSentAgainCountsOnceAcrossDispatchProcesses(t *testing.T) {
 	t.Parallel()
@@ -1007,10 +1006,50 @@ func TestAReportSentAgainCountsOnceAcrossDispatchProcesses(t *testing.T) {
 	if _, err := h.state.Get("counted.SENTAGAIN.1"); err != nil {
 		t.Errorf("UNKNOWN: the bucket holds no key for the counted report: %v", err)
 	}
-	down := process(func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected })
-	report.Batch = "SENTAGAIN.2"
-	if err := down.count(ctx, h.hook, report); err != nil || recorded.Load() != 6 {
-		t.Errorf("a process that cannot open the bucket recorded %d of the report's 3 calls (%v), want all 3 (fail-open)", recorded.Load()-3, err)
+}
+
+// A Dispatch process that cannot record a report as counted, because the redelivery bucket cannot
+// be opened or written, counts none of it and answers an error, so Dispatch answers the listener
+// not OK and the listener sends the report again (fail-closed): the report then counts once, in
+// the process that takes it again. Here process A's bucket cannot be opened: A must record none of
+// the report's 3 calls and answer an error. The report sent again to process B must record its 3
+// calls; sent again to A once A's bucket opens, it must record none. Fails with the control that
+// counts a report whose batch could not be recorded
+// (controls/round4/counter-fail-open.patch): A records the 3 calls, then B records them again.
+func TestAReportDispatchCannotRecordCountsOnceWhenSentAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	var recorded atomic.Int64
+	process := func(open func(context.Context) (bus.KeyValue, error)) *redeliveryCallCounter {
+		counter := githubrate.NewCounter()
+		counter.SetRecorder(func(call githubrate.Call) {
+			if call.Caller == string(githubreads.WebhookRedelivery) {
+				recorded.Add(1)
+			}
+		})
+		return newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, open)
+	}
+	var reachable atomic.Bool
+	a := process(func(context.Context) (bus.KeyValue, error) {
+		if !reachable.Load() {
+			return bus.KeyValue{}, errNATSNotConnected
+		}
+		return h.state, nil
+	})
+	b := process(func(context.Context) (bus.KeyValue, error) { return h.state, nil })
+	call := bus.RedeliveryCall{Method: http.MethodPost, Path: "/app/hook/deliveries/{delivery_id}/attempts", Status: http.StatusAccepted}
+	report := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: h.hook, Batch: "UNRECORDED.1", Calls: []bus.RedeliveryCall{call, call, call}}
+	if err := a.count(ctx, h.hook, report); err == nil || recorded.Load() != 0 {
+		t.Fatalf("process A, whose bucket cannot be opened, recorded %d of the report's 3 calls and answered %v, want none and an error, so the listener sends the report again",
+			recorded.Load(), err)
+	}
+	if err := b.count(ctx, h.hook, report); err != nil || recorded.Load() != 3 {
+		t.Fatalf("process B, which took the report sent again, recorded %d of its 3 calls (%v), want all 3", recorded.Load(), err)
+	}
+	reachable.Store(true)
+	if err := a.count(ctx, h.hook, report); err != nil || recorded.Load() != 3 {
+		t.Errorf("process A, once its bucket opens, recorded %d more calls of the report B counted (%v), want none", recorded.Load()-3, err)
 	}
 }
 

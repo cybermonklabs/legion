@@ -1,6 +1,7 @@
 package redeliver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // callsDispatch answers a sweep's call reports as Dispatch's webhook redelivery service does,
@@ -145,5 +148,70 @@ func TestTheSweepKeepsABoundedReportForTheNextSend(t *testing.T) {
 	}
 	if left, _ := reportSize(s.reports.kept); left != 0 {
 		t.Errorf("the sweeper keeps %d calls after Dispatch counted them", left)
+	}
+}
+
+// Dispatch counts a report request once across its processes by its batch's key in the redelivery
+// bucket, which the bucket's TTL removes 72 hours after Dispatch writes it, so the sweeper keeps a
+// request Dispatch did not answer for less than that: it drops one it first kept maxReportAge, 71
+// hours, or more ago, with a WARN line that names the calls and holds Dispatch's counter misses,
+// and sends the rest. Here Dispatch answers no request while a sweep reports 3 calls and a hold;
+// the sweeper's clock then moves on, Dispatch answers again, and the next sweep reports 1 call.
+// Kept 70 hours 59 minutes, Dispatch must count the 4 calls and the hold, with no such line; kept
+// 71 hours 1 minute, only the new call, and the line must name 3 calls and 1 hold at WARN. Fails
+// with the control that keeps a request however long ago it was kept
+// (controls/round4/calls-keep-past-71-hours.patch).
+func TestTheSweepDropsAReportItKeptFor71Hours(t *testing.T) {
+	t.Parallel()
+	const dropped = "webhook redelivery GitHub calls not counted in Dispatch's GitHub rate counter: Dispatch took none of their reports in the time the sweeper keeps them"
+	for _, row := range []struct {
+		name         string
+		after        time.Duration
+		calls, holds int
+		drops        bool
+	}{
+		{name: "kept 70 hours 59 minutes", after: maxReportAge - time.Minute, calls: 4, holds: 1},
+		{name: "kept 71 hours 1 minute", after: maxReportAge + time.Minute, calls: 1, holds: 0, drops: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			down := true
+			dispatch := &callsDispatch{}
+			dispatch.fail = func(int) bool { return down }
+			clock := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+			var logs bytes.Buffer
+			s := &Sweeper{Dispatch: dispatch, Logger: slog.New(slog.NewJSONHandler(&logs, nil)), Clock: clock}
+			calls := s.newSweepCalls(t.Context())
+			now := clock.Now()
+			calls.hold(limitstate.Limit{StartedAt: now, Until: now.Add(time.Minute)}, 1)
+			for range 3 {
+				calls.observe(sweepAnswer())
+			}
+			calls.finish()
+			if kept, holds := reportSize(s.reports.kept); kept != 3 || holds != 1 {
+				t.Fatalf("UNKNOWN: with Dispatch down the sweeper keeps %d calls and %d holds, want 3 and 1", kept, holds)
+			}
+			clock.Advance(row.after)
+			dispatch.mu.Lock()
+			down = false
+			dispatch.mu.Unlock()
+			next := s.newSweepCalls(t.Context())
+			next.observe(sweepAnswer())
+			next.finish()
+			dispatch.mu.Lock()
+			counted, holds := len(dispatch.calls), dispatch.holds
+			dispatch.mu.Unlock()
+			if counted != row.calls || holds != row.holds {
+				t.Errorf("%s after the sweeper kept 3 calls and a hold, Dispatch counted %d calls and %d holds, want %d and %d",
+					row.after, counted, holds, row.calls, row.holds)
+			}
+			line, found := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool { return line["msg"] == dropped })
+			if found != row.drops || found && (line["level"] != "WARN" || line["calls"] != float64(3) || line["holds"] != float64(1)) {
+				t.Errorf("the line %q is %v (found %t), want it found %t, at WARN with calls 3 and holds 1", dropped, line, found, row.drops)
+			}
+			if left, _ := reportSize(s.reports.kept); left != 0 {
+				t.Errorf("the sweeper keeps %d calls after Dispatch answered", left)
+			}
+		})
 	}
 }

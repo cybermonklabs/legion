@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"math/bits"
@@ -33,20 +34,31 @@ type ConditionalReads struct {
 	loggedNotModified, loggedKept int64
 	durable                       DurableRead
 	// synced holds, for at most durableSynced durable reads, the revision of the answer the
-	// client last loaded from durable or saved in it for the read (noteSynced).
+	// client last loaded from durable or saved in it for the read (noteSynced), or, where the
+	// client's last Load of the read found no answer, the revision the store holds of the read's
+	// key in its place, none where it holds nothing (noteMissed): the revision the client's next
+	// Save of the read is made over.
 	synced map[string]uint64
 }
 
 // DurableRead keeps conditional reads' answers outside the process, each under its read's key, so
 // that a process started later sends each such read with the validator an earlier process kept,
 // where GitHub answers an unchanged resource with a 304, which does not count against the App's
-// rate limit. Load answers the value kept for key and its revision, a nil value where none is kept;
-// Save keeps value for key in place of any earlier one and answers the revision written. A revision
-// grows with each Save, of any key.
+// rate limit. Load answers the value kept for key and its revision, and a nil value where none is
+// kept, with the revision of what the store holds under key in its place, 0 where it holds
+// nothing. Save keeps value for key in place of the value of revision last, the revision a Load or
+// Save of key last answered, 0 for none, and answers the revision written; where the store holds
+// another revision of key, as after another process's Save, it keeps that one and answers an error
+// that wraps ErrDurableSaveStale. A revision grows with each Save, of any key.
 type DurableRead interface {
 	Load(ctx context.Context, key string) (value []byte, revision uint64, err error)
-	Save(ctx context.Context, key string, value []byte) (revision uint64, err error)
+	Save(ctx context.Context, key string, value []byte, last uint64) (revision uint64, err error)
 }
+
+// ErrDurableSaveStale is what a DurableRead's Save answers, wrapped, where the store no longer holds
+// the revision of the key the Save was made over: another process saved an answer for the read
+// since this one last loaded or saved it, and the store keeps that newer answer.
+var ErrDurableSaveStale = errors.New("another process saved an answer for the read since this one last loaded or saved it")
 
 // DurableReadTimeout bounds each Load and Save of a DurableRead.
 const DurableReadTimeout = 2 * time.Second
@@ -67,9 +79,18 @@ const durableFlate = 1
 // (packDurable) so that any answer memory keeps can be kept there too: before such a read the
 // client loads the read's answer from store and takes it where memory holds none for the read or
 // store holds one saved since the client last loaded or saved it; after GitHub answers the read in
-// full with an ETag, the client saves that answer. A 304 saves nothing here: the store keeps an
-// answer GitHub keeps confirming alive itself (redeliver.ListingValidator saves again an answer a
-// Load finds past its refresh age). Each such read therefore costs at most one Load and one Save.
+// full with an ETag, the client saves that answer, over the revision it last loaded or saved. A
+// 304 saves nothing where the Load found an answer: the store keeps an answer GitHub keeps
+// confirming alive itself (redeliver.ListingValidator saves again an answer a Load finds past its
+// refresh age). A 304 to a read whose Load found none, as after the store's TTL removed an answer
+// memory still holds, saves the answer memory holds, so a process started later sends the read
+// with its validator as this one does. Each such read therefore costs at most one Load and one
+// Save.
+//
+// A Save made over a revision the store no longer holds, because another process saved the read
+// since, keeps nothing (ErrDurableSaveStale): the store keeps the other process's answer, which
+// that process's memory holds, and this client keeps its own answer in memory and logs the loss.
+// So an answer saved from an older read never replaces a newer one.
 //
 // Named limit: a Load or Save that fails, times out or finds a value it cannot read is logged and
 // leaves the read to memory alone. So a read whose answer was not kept sends no validator and is
@@ -114,8 +135,9 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	}
 	reads := c.conditional
 	key := conditionalKey(call.scope, request.Header.Get("Accept"), request.URL.String())
+	missed := false
 	if call.durable {
-		reads.adoptDurable(request.Context(), key)
+		missed = reads.adoptDurable(request.Context(), key)
 	}
 	sent := request
 	held, conditional := reads.held(key)
@@ -130,7 +152,10 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	switch {
 	case response.StatusCode == http.StatusNotModified && conditional && call.readErr == nil:
 		call.answer, call.replayed = nil, true
-		replayed := reads.replay(key, request, response, held)
+		replayed, value := reads.replay(key, request, response, held)
+		if call.durable && missed {
+			reads.saveDurable(request.Context(), key, value)
+		}
 		c.readRESTAnswer(request, replayed, call)
 		return replayed, nil
 	case response.StatusCode != http.StatusOK:
@@ -151,48 +176,65 @@ func (r *ConditionalReads) durableStore() DurableRead {
 
 // adoptDurable loads the answer the client's DurableRead keeps for key and takes it for key where
 // memory holds none for key or the store holds one saved since the client last loaded or saved it.
-func (r *ConditionalReads) adoptDurable(ctx context.Context, key string) {
+// It reports whether the store answered and holds no answer for key it can read (missed): it then
+// remembers the revision the store holds of key in its place (noteMissed), so that a Save of the
+// read is made over that revision.
+func (r *ConditionalReads) adoptDurable(ctx context.Context, key string) (missed bool) {
 	store := r.durableStore()
 	if store == nil {
-		return
+		return false
 	}
 	loadCtx, cancel := context.WithTimeout(ctx, DurableReadTimeout)
 	value, revision, err := store.Load(loadCtx, key)
 	cancel()
 	if err != nil {
 		slog.Warn("github conditional reads: the kept answer of a durable read was not loaded; the read uses the answer this process kept", "error", err)
-		return
+		return false
 	}
 	encoded, ok := unpackDurable(value)
-	if !ok {
-		return
-	}
-	if _, decoded := decodeAnswer(encoded); !decoded {
-		return
+	if ok {
+		_, ok = decodeAnswer(encoded)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.durable != store {
+		return false
+	}
+	if !ok {
+		r.noteMissed(key, revision)
+		return true
+	}
 	synced := r.synced[key]
 	if _, held := r.kept.Get(key); held && revision <= synced {
-		return
+		return false
 	}
-	if r.durable != store || revision < synced {
-		return
+	if revision < synced {
+		return false
 	}
 	r.kept.Replace(key, encoded, conditionalEntrySize(key, encoded))
 	r.noteSynced(key, revision)
+	return false
 }
 
 // saveDurable saves the answer value, encoded as memory keeps it, for key in the client's
-// DurableRead, packed by packDurable.
+// DurableRead, packed by packDurable, over the revision the client last loaded or saved for key
+// (synced). A Save another process's Save of the read overtook keeps nothing and is logged; memory
+// keeps value.
 func (r *ConditionalReads) saveDurable(ctx context.Context, key string, value []byte) {
 	store := r.durableStore()
 	if store == nil {
 		return
 	}
+	r.mu.Lock()
+	last := r.synced[key]
+	r.mu.Unlock()
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DurableReadTimeout)
-	revision, err := store.Save(saveCtx, key, packDurable(value))
+	revision, err := store.Save(saveCtx, key, packDurable(value), last)
 	cancel()
+	if errors.Is(err, ErrDurableSaveStale) {
+		slog.Info("github conditional reads: the answer of a durable read was not kept outside this process: another process kept a later answer for the read, which a process started later sends the read with", "error", err)
+		return
+	}
 	if err != nil {
 		slog.Warn("github conditional reads: the answer of a durable read was not kept outside this process; a process started later sends the read unconditional", "error", err)
 		return
@@ -202,6 +244,16 @@ func (r *ConditionalReads) saveDurable(ctx context.Context, key string, value []
 		r.noteSynced(key, revision)
 	}
 	r.mu.Unlock()
+}
+
+// noteMissed remembers revision, what the store holds of key where it holds no answer for key it
+// can read, 0 where it holds nothing, as the revision the client's next Save of key is made over.
+// The caller holds r.mu.
+func (r *ConditionalReads) noteMissed(key string, revision uint64) {
+	delete(r.synced, key)
+	if revision > 0 {
+		r.noteSynced(key, revision)
+	}
 }
 
 // noteSynced remembers revision as the one the client last loaded or saved for key, forgetting the
@@ -281,7 +333,10 @@ func (r *ConditionalReads) held(key string) (keptAnswer, bool) {
 	return answer, decoded
 }
 
-func (r *ConditionalReads) replay(key string, request *http.Request, notModified *http.Response, held keptAnswer) *http.Response {
+// replay answers the 304 notModified to the read of key with held, the answer memory keeps, and
+// updates memory with the headers and validator the 304 carries where its ETag selects held. It
+// also answers the encoded answer it kept: held's, or held's with the 304's headers.
+func (r *ConditionalReads) replay(key string, request *http.Request, notModified *http.Response, held keptAnswer) (*http.Response, []byte) {
 	_, _ = io.Copy(io.Discard, notModified.Body)
 	_ = notModified.Body.Close()
 	etag := notModified.Header.Get("ETag")
@@ -300,8 +355,10 @@ func (r *ConditionalReads) replay(key string, request *http.Request, notModified
 		changed = changed || held.etag != etag
 		held.etag = etag
 	}
+	kept := held.encoded
 	if persist && changed {
 		value := encodeAnswer(held)
+		kept = value
 		size := conditionalEntrySize(key, value)
 		r.mu.Lock()
 		if current, exists := r.kept.Get(key); exists && len(current) > 0 && &current[0] == &held.encoded[0] {
@@ -323,7 +380,7 @@ func (r *ConditionalReads) replay(key string, request *http.Request, notModified
 		ContentLength: int64(len(body)),
 		Request:       request,
 		Uncompressed:  held.uncompressed,
-	}
+	}, kept
 }
 
 func etagMatchesHeld(held, incoming string) bool {

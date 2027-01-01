@@ -8,17 +8,28 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 )
 
-// maxUnreportedCalls bounds the calls and holds a sweeper keeps for Dispatch after requests
-// Dispatch did not answer (reportQueue), about 1 MiB of memory at most. Named limit: past it the
-// oldest kept requests are dropped, never counted, and a WARN log line says how many calls and holds
-// Dispatch's counter misses; main counted each call inline, so it dropped none.
+// maxUnreportedCalls bounds what a sweeper keeps for Dispatch after requests Dispatch did not
+// answer (reportQueue): the total of the calls and the holds the kept requests carry, about 1 MiB
+// of memory at most. Named limit: past it the oldest kept requests are dropped whole, never
+// counted, and a WARN log line says how many calls and holds Dispatch's counter misses; main
+// counted each call inline, so it dropped none.
 const maxUnreportedCalls = 4096
+
+// maxReportAge bounds how long a sweeper keeps a request Dispatch did not answer: an hour inside
+// the 72 hours (retention) after which the bucket's TTL removes the key counted.<batch> by which
+// Dispatch counts a request once across its processes (cmd/dispatch's redeliveryCallCounter), so
+// a request Dispatch counted, whose answer was lost, is never sent again once that key may be gone
+// and counted a second time. Named limit: a request kept longer is dropped, never counted, with a
+// WARN log line that says how many calls and holds Dispatch's counter misses; this loses counts
+// only where Dispatch took none of the sweeper's requests for 71 hours.
+const maxReportAge = retention - time.Hour
 
 // batchIDBytes bounds a report request's batch ID: rand.Text's 26 characters, a dot and a count.
 const batchIDBytes = 26 + 1 + 20
@@ -40,9 +51,9 @@ const batchIDBytes = 26 + 1 + 20
 // Named limit: the report lives in the listener's memory, so a listener that stops or dies before
 // its report reaches Dispatch loses the calls and holds of the batch it was filling and those of
 // the requests it kept after a Dispatch that did not answer (reportQueue), at most
-// maxUnreportedCalls, none of which Dispatch's counter ever counts. A stop that runs the deferred
-// finish sends the batch it was filling; a crash does not. Main counted each call inline, in the
-// process that sent it, so it lost none.
+// maxUnreportedCalls, each for at most maxReportAge, none of which Dispatch's counter ever counts.
+// A stop that runs the deferred finish sends the batch it was filling; a crash does not. Main
+// counted each call inline, in the process that sent it, so it lost none.
 type sweepCalls struct {
 	s     *Sweeper
 	ctx   context.Context
@@ -160,10 +171,18 @@ func (c *sweepCalls) report(calls []bus.RedeliveryCall, holds []bus.RedeliveryCa
 }
 
 // reportQueue keeps, oldest first, the requests of the sweeper's call reports that Dispatch did not
-// answer, for the next send, at most maxUnreportedCalls calls and holds in all.
+// answer, for the next send, at most maxUnreportedCalls calls and holds in all, each for at most
+// maxReportAge.
 type reportQueue struct {
 	mu   sync.Mutex
-	kept []bus.DispatchRedeliveryRequest
+	kept []keptReport
+}
+
+// keptReport is a request Dispatch did not answer, and when the sweeper first kept it, on its
+// clock.
+type keptReport struct {
+	request bus.DispatchRedeliveryRequest
+	since   time.Time
 }
 
 // send sends Dispatch the requests an earlier send kept, oldest first, then requests, one at a
@@ -172,15 +191,25 @@ type reportQueue struct {
 // a failed request drops none after it, and a Dispatch that does not answer costs one request's
 // timeout a send. A kept request goes again under its batch ID, which Dispatch counts once across
 // its processes (cmd/dispatch's redeliveryCallCounter creates the batch's key in the bucket), where
-// a Dispatch process counted it and its answer was lost.
+// a Dispatch process counted it and its answer was lost. Before it sends, it drops each request it
+// first kept maxReportAge or more ago (expire), whose key the bucket's TTL may remove before
+// Dispatch reads it, with a WARN log line.
 func (q *reportQueue) send(ctx context.Context, s *Sweeper, requests []bus.DispatchRedeliveryRequest) {
+	now := s.clock().Now()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	pending := append(q.kept, requests...)
+	if expiredCalls, expiredHolds := q.expire(now); expiredCalls+expiredHolds > 0 {
+		s.Logger.Warn("webhook redelivery GitHub calls not counted in Dispatch's GitHub rate counter: Dispatch took none of their reports in the time the sweeper keeps them",
+			append(s.hookAttrs(), "calls", expiredCalls, "holds", expiredHolds, "kept_for_at_most", maxReportAge.String())...)
+	}
+	pending := slices.Clone(q.kept)
+	for _, request := range requests {
+		pending = append(pending, keptReport{request: request, since: now})
+	}
 	q.kept = nil
-	for i, request := range pending {
-		if _, err := s.Dispatch.RequestDispatchRedelivery(ctx, request); err != nil {
-			q.kept = slices.Clone(pending[i:])
+	for i, kept := range pending {
+		if _, err := s.Dispatch.RequestDispatchRedelivery(ctx, kept.request); err != nil {
+			q.kept = pending[i:]
 			droppedCalls, droppedHolds := q.bound()
 			keptCalls, keptHolds := reportSize(q.kept)
 			s.Logger.Warn("webhook redelivery GitHub calls not yet counted in Dispatch's GitHub rate counter; the sweeper sends them with its next report",
@@ -194,6 +223,19 @@ func (q *reportQueue) send(ctx context.Context, s *Sweeper, requests []bus.Dispa
 	}
 }
 
+// expire drops each kept request the sweeper first kept maxReportAge or more before now, and
+// answers the calls and holds it dropped.
+func (q *reportQueue) expire(now time.Time) (calls, holds int) {
+	q.kept = slices.DeleteFunc(q.kept, func(kept keptReport) bool {
+		if now.Sub(kept.since) < maxReportAge {
+			return false
+		}
+		calls, holds = calls+len(kept.request.Calls), holds+len(kept.request.Holds)
+		return true
+	})
+	return calls, holds
+}
+
 // bound drops the oldest kept requests until those left hold at most maxUnreportedCalls calls and
 // holds, and answers the calls and holds it dropped.
 func (q *reportQueue) bound() (calls, holds int) {
@@ -202,15 +244,15 @@ func (q *reportQueue) bound() (calls, holds int) {
 		if keptCalls+keptHolds <= maxUnreportedCalls {
 			break
 		}
-		calls, holds = calls+len(q.kept[0].Calls), holds+len(q.kept[0].Holds)
+		calls, holds = calls+len(q.kept[0].request.Calls), holds+len(q.kept[0].request.Holds)
 		q.kept = q.kept[1:]
 	}
 	return calls, holds
 }
 
-func reportSize(requests []bus.DispatchRedeliveryRequest) (calls, holds int) {
-	for _, request := range requests {
-		calls, holds = calls+len(request.Calls), holds+len(request.Holds)
+func reportSize(requests []keptReport) (calls, holds int) {
+	for _, kept := range requests {
+		calls, holds = calls+len(kept.request.Calls), holds+len(kept.request.Holds)
 	}
 	return calls, holds
 }

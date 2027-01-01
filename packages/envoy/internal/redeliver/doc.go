@@ -213,26 +213,33 @@
 //     the sweeper that holds it, and until, when it lapses on that sweeper's clock, which a holder
 //     that stops sets to its own now (releaseLease). Only a sweeper with a Holder reads or writes
 //     it, by compare-and-set over the revision it read from the stream's leader.
-//   - validator (validatorKey), validator.index.<part> and validator.<page>[.<part>]: the answers
-//     GitHub gave the pages of the delivery listing a sweep read, with their ETags and headers, so
-//     a listener started later sends each such page with the kept ETag and GitHub answers an
-//     unchanged page with a 304, which does not count against the App's rate limit
+//   - validator (validatorKey), validator.index.<gen>.<part> and validator.<page>[.<gen>.<part>]:
+//     the answers GitHub gave the pages of the delivery listing a sweep read, with their ETags and
+//     headers, so a listener started later sends each such page with the kept ETag and GitHub
+//     answers an unchanged page with a 304, which does not count against the App's rate limit
 //     (ListingValidator, githubapp.ConditionalReads.KeepDurably). validator.<page>, where page is
 //     the hex of the first 8 bytes of the SHA-256 of the key the client's conditional reads keep
-//     the answer under, holds that key, the count of its keys, the SHA-256 of the packed answer and
-//     the answer's first validatorPartBytes; validator.<page>.<part> holds each later share, up to
-//     validatorParts in all. validator is the index, binary: a version byte, then for each page,
-//     most recently used first, its 8-byte ID, its charge, its count of keys and the minute of its
-//     last Save, at most validatorPages pages and validatorBytes charged; validator.index.<part>
-//     holds each later share of it. The listener reads a page's keys before each page, and reads
-//     and writes the index, writes the page's keys and deletes those of the pages it evicts after
-//     each full answer that carries an ETag. Dispatch and the operator's command neither read nor
-//     write them.
+//     the answer under, holds that key, the count of its keys, the generation of its later keys
+//     (8 random bytes each Save draws), the time of the Save, the SHA-256 of the packed answer and
+//     the answer's first validatorPartBytes; validator.<page>.<gen>.<part> holds each later share,
+//     up to validatorParts in all. validator is the index, binary: a version byte, then for each
+//     page, most recently used first, its 8-byte ID, its charge, the generation of its keys and the
+//     minute of its last Save, at most validatorPages pages and validatorBytes charged;
+//     validator.index.<gen>.<part> holds each later share of it. The listener writes validator.<page>
+//     and validator by compare-and-set over the revision it last read, so an answer saved from an
+//     older read never replaces a newer one, and deletes an evicted page's keys only where its
+//     first key still holds the generation the index named. It reads a page's keys before each
+//     page; after each full answer that carries an ETag, and after a 304 for a page the bucket
+//     holds no answer for, it reads the page's first key and the index, writes both and deletes the
+//     keys of the pages it evicts: for pages of one key, 1 read a page and 2 reads and 2 writes for
+//     each page it saves. Dispatch and the operator's command neither read nor write them.
 //   - counted.<batch>: a report of the sweep's GitHub calls Dispatch has counted on its GitHub rate
 //     counter (bus.DispatchRedeliveryRequest.Batch). Dispatch creates it, value 1, before it counts
 //     the report, and counts nothing where it exists, so a report the sweep sends again counts once
-//     whichever Dispatch process takes it. The bucket's TTL removes it after 72 hours. The listener
-//     neither reads nor writes it.
+//     whichever Dispatch process takes it. Where Dispatch cannot create it, it counts nothing and
+//     answers the request not OK, so the listener sends the report again. The bucket's TTL removes
+//     it after 72 hours; the listener drops a report it has kept for 71 hours (maxReportAge), so it
+//     sends none again once its key may be gone. The listener neither reads nor writes it.
 //
 // The rules the bytes do not carry:
 //
