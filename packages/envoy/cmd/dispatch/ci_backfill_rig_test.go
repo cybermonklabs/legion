@@ -57,6 +57,9 @@ type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
 	statuses                   []map[string]any
 	failPage                   int
+	refusal                    string
+	shortReads                 int
+	nullPage, movedPage        bool
 }
 
 type backfillGitHub struct {
@@ -153,6 +156,11 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if head == nil {
 			head = &fakeHead{}
 		}
+		if head.refusal != "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": head.refusal, "documentation_url": "https://docs.github.com/rest", "status": "422"})
+			return
+		}
 		switch parts[5] {
 		case "check-runs":
 			writeBackfillList(w, "check_runs", head.runs)
@@ -241,13 +249,28 @@ func (g *backfillGitHub) writeRollups(w http.ResponseWriter, body string) {
 			break
 		}
 		after, _ := asked.Variables["a"+index].(string)
-		data["h"+index] = map[string]any{"object": map[string]any{"oid": sha, "statusCheckRollup": g.heads[sha].rollup(int(first), after)}}
+		head := g.heads[sha]
+		if head == nil {
+			head = &fakeHead{}
+		}
+		data["h"+index] = map[string]any{"object": head.commit(sha, int(first), after)}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
+func (h *fakeHead) commit(sha string, first int, after string) any {
+	if h.refusal != "" {
+		return nil
+	}
+	suites := []map[string]any{}
+	for _, suite := range h.suites {
+		suites = append(suites, map[string]any{"databaseId": suite["id"], "status": strings.ToUpper(suite["status"].(string))})
+	}
+	return map[string]any{"oid": sha, "statusCheckRollup": h.rollup(first, after), "checkSuites": map[string]any{"nodes": suites}}
+}
+
 func (h *fakeHead) rollup(first int, after string) any {
-	if h == nil || len(h.runs)+len(h.statuses) == 0 {
+	if len(h.runs)+len(h.statuses) == 0 || after != "" && h.nullPage {
 		return nil
 	}
 	upper := func(value any) any {
@@ -259,20 +282,30 @@ func (h *fakeHead) rollup(first int, after string) any {
 	nodes := []map[string]any{}
 	for _, run := range h.runs {
 		nodes = append(nodes, map[string]any{
-			"__typename": "CheckRun", "databaseId": run["id"], "name": run["name"],
+			"__typename": "CheckRun", "id": fmt.Sprintf("CR_%v", run["id"]), "databaseId": run["id"], "name": run["name"],
 			"status": upper(run["status"]), "conclusion": upper(run["conclusion"]),
 			"checkSuite": map[string]any{"databaseId": run["check_suite"].(map[string]any)["id"], "status": upper(run["status"])},
 		})
 	}
 	for _, status := range h.statuses {
 		nodes = append(nodes, map[string]any{
-			"__typename": "StatusContext", "context": status["context"], "state": upper(status["state"]), "createdAt": status["created_at"],
+			"__typename": "StatusContext", "id": fmt.Sprintf("SC_%v", status["id"]), "context": status["context"],
+			"state": upper(status["state"]), "createdAt": status["created_at"],
 		})
+	}
+	total := len(nodes)
+	if after == "" && h.shortReads > 0 {
+		h.shortReads--
+		nodes = nodes[:total-1]
 	}
 	begin, _ := strconv.Atoi(after)
 	end := min(begin+first, len(nodes))
+	page := nodes[begin:end]
+	if after != "" && h.movedPage {
+		page = nodes[begin-1 : end-1]
+	}
 	return map[string]any{"contexts": map[string]any{
-		"pageInfo": map[string]any{"hasNextPage": end < len(nodes), "endCursor": strconv.Itoa(end)}, "nodes": nodes[begin:end],
+		"totalCount": total, "pageInfo": map[string]any{"hasNextPage": end < len(nodes), "endCursor": strconv.Itoa(end)}, "nodes": page,
 	}}
 }
 

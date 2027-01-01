@@ -93,6 +93,7 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	open, owed, newer, older, former, gone := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
+	missing, refused := backfillSHA(7), backfillSHA(8)
 	rig.exec(`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`)
 	rig.exec(`insert into issues (key, project_key, number, title, created_by, rank)
 		values ('ACME-1', 'ACME', 1, 'Not done', '{"kind":"user","id":"alice"}', 'U')`)
@@ -104,6 +105,8 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	rig.exec(`update pull_request_heads set issue_key = 'ACME-1' where number = 4`)
 	rig.mergedPR(5, gone, backfillStart.Add(-72*time.Hour))
 	rig.exec(`update pull_request_heads set repo = 'gone/tools' where number = 5`)
+	rig.openPR(6, missing)
+	rig.github.head(missing, &fakeHead{refusal: "No commit found for SHA: " + missing})
 	rig.github.head(open, &fakeHead{runs: []map[string]any{fakeCheckRun(101, 11, open, "build", "completed", "success")}})
 	rig.github.onRequest = func(request backfillRequest) {
 		if !strings.Contains(request.path, owed) {
@@ -141,12 +144,22 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	if want := []string{open, owed, newer, older, former}; !slices.Equal(order, want) {
 		t.Errorf("the run asked GitHub in the order %v, want %v", order, want)
 	}
-	if want := "ci-backfill: GitHub answers 404: gone/tools " + gone; !strings.Contains(out, want) {
-		t.Errorf("the run did not write %q", want)
+	for _, commit := range []string{"gone/tools " + gone, "acme/widgets " + missing} {
+		if want := "ci-backfill: GitHub answers not found: " + commit; !strings.Contains(out, want) {
+			t.Errorf("the run did not write %q", want)
+		}
 	}
 	var served bytes.Buffer
 	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}); code != 0 {
 		t.Errorf("ci-lane serve exited %d after the run, want 0:\n%s", code, served.String())
+	}
+
+	rig.openPR(7, refused)
+	rig.github.head(refused, &fakeHead{refusal: "Validation Failed"})
+	code, again := rig.run()
+	if code != 1 || strings.Contains(again, "ci-backfill: complete:") ||
+		!strings.Contains(again, "ci-backfill: not complete: 1 heads of open pull requests were not read") {
+		t.Errorf("with a head that GitHub refuses for another reason the run exited %d, want 1 and no full backfill:\n%s", code, again)
 	}
 	if t.Failed() {
 		t.Logf("the backfill wrote:\n%s", out)
