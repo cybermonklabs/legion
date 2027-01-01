@@ -274,7 +274,7 @@ function DetailsDrawer({
     if (field !== null && selection !== null) field.setSelectionRange(selection[0], selection[1]);
   }, [dock, holder]);
   useDetailsFocusKeeper(box, open);
-  useColumnSide(box, open && !isPhoneViewport && !docked);
+  useColumnSide(box, open && !isPhoneViewport);
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
   const pageNow = useRef(page);
