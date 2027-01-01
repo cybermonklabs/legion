@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func AbsentPointer(route, member string) (string, bool) {
+func AbsentPointer(fields []AbsentField, member string) (string, bool) {
 	segments := strings.Split(member, "/")
-	for _, field := range AbsentFields[route] {
+	for _, field := range fields {
 		if pointerNames(strings.Split(field.Pointer, "/"), segments) {
 			return field.Pointer, true
 		}
@@ -49,7 +49,7 @@ func isArrayIndex(segment string) bool {
 	return true
 }
 
-func WriteHeaders(header http.Header, route string, cut Cut, members []string) error {
+func WriteHeaders(header http.Header, route string, absent []AbsentField, cut Cut, members []string) error {
 	header.Set(contracts.DispatchAsOfHeader, cut.String())
 	if len(members) == 0 {
 		return nil
@@ -57,7 +57,7 @@ func WriteHeaders(header http.Header, route string, cut Cut, members []string) e
 	pointers := make([]string, 0, len(members))
 	var unheld []string
 	for _, member := range members {
-		pointer, held := AbsentPointer(route, member)
+		pointer, held := AbsentPointer(absent, member)
 		if !held {
 			unheld = append(unheld, member)
 			continue
@@ -65,8 +65,8 @@ func WriteHeaders(header http.Header, route string, cut Cut, members []string) e
 		pointers = append(pointers, pointer)
 	}
 	if len(unheld) > 0 {
-		return fmt.Errorf("asof: AbsentFields holds no pointer for %s, which the answer of %s leaves out",
-			strings.Join(unheld, ", "), route)
+		return fmt.Errorf("asof: %s declares no absent field that holds %s, which its answer leaves out",
+			route, strings.Join(unheld, ", "))
 	}
 	header.Set(contracts.DispatchAsOfAbsentHeader, HeaderValue(pointers))
 	return nil

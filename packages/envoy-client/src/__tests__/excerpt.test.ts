@@ -10,13 +10,21 @@ test("the token held now and the same token presented are one token to redact", 
   expect(sent.with("")).toEqual([live]);
 });
 
-test("a client keeps the tokens it presented, newest first, each once, at most four", () => {
+test("a client keeps every token it presented, newest first, each once", () => {
   const tokens = Array.from({ length: 6 }, (_, index) => fixtureSecret(`t${index}`));
   const sent = new SentTokens();
   for (const token of tokens) sent.note({ Authorization: `Bearer ${token}` });
   sent.note({ authorization: `Bearer ${tokens[4]}` });
   const current = fixtureSecret("current");
-  expect(sent.with(current)).toEqual([current, tokens[4], tokens[5], tokens[3], tokens[2]]);
+  expect(sent.with(current)).toEqual([
+    current,
+    tokens[4],
+    tokens[5],
+    tokens[3],
+    tokens[2],
+    tokens[1],
+    tokens[0],
+  ]);
 });
 
 test("an excerpt redacts every token a client presented and the one it holds now", () => {

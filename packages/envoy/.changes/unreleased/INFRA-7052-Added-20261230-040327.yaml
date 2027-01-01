@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `envoy-infra census readers` names each JetStream consumer that delivers to a subject that a
+  stream of the same account stores, now or only after a deploy of this release. It asks the
+  monitoring port of each server that `--server <name>=<URL>` names, direct consumers included,
+  and changes nothing. Run it before you roll out a NATS server build that refuses such consumers:
+  one from before goes on, but nobody can make it again. It exits 0 with or without a finding,
+  and 1 when a server did not answer.
+  `natscensus.FindStoredReaders` is the same rule for a program that has the servers' answers.
+time: 2026-12-30T04:03:27Z
+custom:
+    Issue: INFRA-7052

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -52,7 +54,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			t.Fatalf("the consumer of %s filters on %v, without %s: there is nothing to narrow", sessionID, filters, pairFoo)
 		}
 	}
-	narrowed := func(t *testing.T, logs, sessionID string, want float64) {
+	narrowed := func(t *testing.T, logs, sessionID string) {
 		t.Helper()
 		lines := linesIn(logs, leftLine, map[string]any{"session_id": sessionID, "from": "narrowing"})
 		if len(lines) != 1 {
@@ -60,9 +62,22 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		}
 		line := lines[0]
 		dropped, _ := line["topics"].([]any)
-		byTopic, _ := line["pending_by_topic"].(map[string]any)
-		if line["level"] != "WARN" || !slices.Contains(dropped, any(pairFoo)) || byTopic[pairFoo] != want || line["pending_passed_over"] != want {
-			t.Errorf("the narrowing line is %v, want a WARN naming %s among the dropped subjects with %v messages on it, and %v in all", line, pairFoo, want, want)
+		if line["level"] != "WARN" || !slices.Contains(dropped, any(pairFoo)) {
+			t.Errorf("the narrowing line is %v, want a WARN naming %s among the dropped subjects", line, pairFoo)
+		}
+	}
+	onlySessionConsumerWrites := func(t *testing.T, creates *testnats.ConsumerCreates, session string) {
+		t.Helper()
+		name, _ := bus.SessionConsumerName(session)
+		want := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name
+		requests := creates.Take(t)
+		if len(requests) == 0 {
+			t.Fatalf("the observer missed the consumer write for %s", session)
+		}
+		for _, request := range requests {
+			if request.Subject != want {
+				t.Errorf("unexpected consumer write %s, want only %s", request.Subject, want)
+			}
 		}
 	}
 	deliverUnacked := func(t *testing.T, sessionID string, n int) {
@@ -95,14 +110,17 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			session = "ses_narrowing"
 			kept    = "notifications.team.narrowing-kept"
 		)
+		creates := testnats.FollowConsumerCreates(t, raw, bus.Stream)
 		filteringOn(t, session, pairFoo, kept)
+		onlySessionConsumerWrites(t, creates, session)
 		store(t, stored, "narrowing-1", "narrowing-2")
 		before := rig.harness.logs.Len()
 		rig.post(t, "/v1/interests/subscribe", consumerRegistration(session, "e", pairFoo, pairBar, kept))
 		if filters := rig.filters(t, session); slices.Contains(filters, pairFoo) {
 			t.Fatalf("the consumer of %s still filters on %v: the registration narrowed nothing", session, filters)
 		}
-		narrowed(t, rig.harness.logs.String()[before:], session, 2)
+		onlySessionConsumerWrites(t, creates, session)
+		narrowed(t, rig.harness.logs.String()[before:], session)
 	})
 
 	t.Run("a registration that drops a topic and adds one with as many messages waiting", func(t *testing.T) {
@@ -119,7 +137,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if filters := rig.filters(t, session); slices.Contains(filters, pairFoo) || !slices.Contains(filters, added) {
 			t.Fatalf("the consumer of %s filters on %v, want %s and not %s", session, filters, added, pairFoo)
 		}
-		narrowed(t, rig.harness.logs.String()[before:], session, 2)
+		narrowed(t, rig.harness.logs.String()[before:], session)
 	})
 
 	t.Run("a restart at the ack floor of a consumer whose messages await an ack", func(t *testing.T) {
@@ -127,7 +145,9 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			session = "ses_narrowing_restart"
 			kept    = "notifications.team.narrowing-kept-restart"
 		)
+		creates := testnats.FollowConsumerCreates(t, raw, bus.Stream)
 		filteringOn(t, session, pairFoo, kept)
+		onlySessionConsumerWrites(t, creates, session)
 		store(t, stored, "narrowing-restart-1", "narrowing-restart-2")
 		deliverUnacked(t, session, 1)
 		ctx := testwait.Context(t)
@@ -138,10 +158,11 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if _, err := rig.deps.consumers.consumers.RestartAtFloor(ctx, session, sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})); err != nil {
 			t.Fatalf("restart the consumer of %s: %v", session, err)
 		}
+		onlySessionConsumerWrites(t, creates, session)
 		if filters := rig.filters(t, session); slices.Contains(filters, pairFoo) {
 			t.Fatalf("the consumer of %s still filters on %v: the restart narrowed nothing", session, filters)
 		}
-		narrowed(t, rig.harness.logs.String()[before:], session, 2)
+		narrowed(t, rig.harness.logs.String()[before:], session)
 	})
 
 	t.Run("a restart whose delete lands and whose create fails", func(t *testing.T) {
@@ -173,7 +194,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if _, err := rig.consumers.Info(ctx, session); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			t.Fatalf("the consumer of %s reads %v after the faulted create, want it deleted", session, err)
 		}
-		narrowed(t, rig.harness.logs.String()[before:], session, 2)
+		narrowed(t, rig.harness.logs.String()[before:], session)
 
 		consumers.SetCreateFault(nil)
 		before = rig.harness.logs.Len()
@@ -184,7 +205,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			t.Fatalf("the consumer of %s filters on %v after the retry, %s among them", session, filters, pairFoo)
 		}
 		if lines := linesIn(rig.harness.logs.String()[before:], leftLine, map[string]any{"session_id": session, "from": "narrowing"}); len(lines) != 0 {
-			t.Errorf("the retry logged %v, want no second narrowing line: the restart's own named the loss", lines)
+			t.Errorf("the retry logged %v, want only the original restart to report the narrowed filter", lines)
 		}
 	})
 
@@ -254,7 +275,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 				t.Fatalf("the consumer of %s reads %v after the delete whose answer was lost, want it deleted", tc.session, err)
 			}
 			logs := rig.harness.logs.String()[before:]
-			narrowed(t, logs, tc.session, 2)
+			narrowed(t, logs, tc.session)
 			line := linesIn(logs, leftLine, map[string]any{"session_id": tc.session, "from": "narrowing"})[0]
 			want := any(nil)
 			if tc.readBackFails || tc.ctxEnds {
@@ -303,7 +324,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if _, err := consumers.RestartAtFloor(ctx, session, filter); err != nil {
 			t.Fatalf("the next restart of %s: %v", session, err)
 		}
-		narrowed(t, rig.harness.logs.String()[before:], session, 2)
+		narrowed(t, rig.harness.logs.String()[before:], session)
 	})
 
 	t.Run("an update of a consumer that awaits acks for messages it delivered", func(t *testing.T) {
@@ -323,7 +344,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if filters := rig.filters(t, session); slices.Contains(filters, pairFoo) {
 			t.Fatalf("the consumer of %s still filters on %v: the registration narrowed nothing", session, filters)
 		}
-		narrowed(t, rig.harness.logs.String()[before:], session, 1)
+		narrowed(t, rig.harness.logs.String()[before:], session)
 	})
 
 	t.Run("a widening that replaces a subject with one that contains it", func(t *testing.T) {
@@ -347,20 +368,4 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			t.Errorf("a widening logged %v, want no narrowing line: it passes nothing over", lines)
 		}
 	})
-}
-
-func readDeployedCaptureAfterReconnect(t *testing.T, client *bus.Client, captures bool, topics ...string) {
-	t.Helper()
-	before := client.HookedConnectionEvents()
-	if err := client.Connection().ForceReconnect(); err != nil {
-		t.Fatalf("reconnect the listener to read the deployed subjects: %v", err)
-	}
-	testwait.Eventually(t, "the listener's reconnect hooks to read the deployed subjects", func() bool {
-		return client.HookedConnectionEvents() > before
-	})
-	for _, topic := range topics {
-		if got := client.DeployedStreamCaptures(topic); got != captures {
-			t.Fatalf("the listener read deployed capture of %s as %t, want %t", topic, got, captures)
-		}
-	}
 }

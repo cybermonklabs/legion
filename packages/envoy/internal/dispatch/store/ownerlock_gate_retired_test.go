@@ -49,7 +49,7 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 					t.Errorf("%s still names %s", row.function, forbidden)
 				}
 			}
-			for _, required := range []string{"check_violation", "use a build that carries 91be99d7ce57 or later"} {
+			for _, required := range []string{"check_violation", "use legion-envoy-v51.5.9 or later"} {
 				if !strings.Contains(definition, required) {
 					t.Errorf("%s does not name %s", row.function, required)
 				}
@@ -290,7 +290,7 @@ func TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = blocker.Rollback(ctx) }()
-				if _, err := blocker.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2))`, OwnerLockNamespace, keys[1]); err != nil {
+				if _, err := blocker.Exec(ctx, `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, OwnerLockNamespace, keys[1]); err != nil {
 					t.Fatalf("hold the middle key: %v", err)
 				}
 				wantKeys = []string{keys[0], keys[2]}
@@ -341,7 +341,7 @@ func TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema(t *testing.T) {
 				var held bool
 				if err := tx.QueryRow(ctx, `
 					select exists (select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'
-					  and objsubid = 2 and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)
+					  and objsubid = 2 and classid::bigint = $1 and objid::bigint = (pg_catalog.hashtext($2::pg_catalog.text)::bigint & 4294967295)
 					  and mode = $3 and granted)`, int64(OwnerLockNamespace), key, mode.lockMode).Scan(&held); err != nil {
 					t.Fatal(err)
 				}

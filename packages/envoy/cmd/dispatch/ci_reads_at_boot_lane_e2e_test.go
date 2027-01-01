@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -10,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,14 +15,16 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func bootReadsMergeGroup(head string, n int64, base time.Time) (run, suite, workflowRun map[string]any) {
@@ -37,6 +36,13 @@ func bootReadsMergeGroup(head string, n int64, base time.Time) (run, suite, work
 	workflowRun = bootReadsWorkflowRunObject(head, runID, suiteID, 1, "success", base, base.Add(6*time.Minute))
 	workflowRun["event"], workflowRun["head_branch"] = "merge_group", branch
 	return run, suite, workflowRun
+}
+
+func bootReadsWhole(head string, number int, n int64, base time.Time) (run, suite, workflowRun map[string]any) {
+	suiteID, runID := n*1000+101, n*1000+201
+	run = bootReadsRunObject(head, n*1000+1, suiteID, runID, "whole", base, base.Add(5*time.Minute), "success")
+	suite = bootReadsSuiteObject(head, number, suiteID, 1, "success", base, base.Add(6*time.Minute))
+	return run, suite, bootReadsWorkflowRunObject(head, runID, suiteID, 1, "success", base, base.Add(6*time.Minute))
 }
 
 func (l *bootReadsLane) publishWhole(runs []map[string]any, suite, workflowRun map[string]any) uint64 {
@@ -58,7 +64,7 @@ type bootReadsLane struct {
 
 func (l *bootReadsLane) copyStream() string {
 	if l.stream == "" {
-		return bus.Stream
+		return testnatsstream.NotificationsStream
 	}
 	return l.stream
 }
@@ -116,7 +122,7 @@ func (l *bootReadsLane) publish(envelope contracts.Envelope) uint64 {
 	if err != nil {
 		l.t.Fatalf("encode the envelope of %s: %v", envelope.Topic, err)
 	}
-	header := nats.Header{nats.MsgIdHdr: []string{bus.ForwardMsgID(envelope.DedupeKey, envelope.Topic)}}
+	header := nats.Header{nats.MsgIdHdr: []string{envoybustest.ForwardMsgID(envelope.DedupeKey, envelope.Topic)}}
 	ack, err := l.js.PublishMsg(&nats.Msg{Subject: envelope.Topic, Data: data, Header: header})
 	if err != nil {
 		l.t.Fatalf("publish %s: %v", envelope.Topic, err)
@@ -173,8 +179,8 @@ func (l *bootReadsLane) rerun(r bootReadsRerun) {
 
 func (l *bootReadsLane) awaitApplied(seq uint64) {
 	l.t.Helper()
-	bootReadsAwait(l.t, fmt.Sprintf("the CI intake to apply stream sequence %d", seq), func() (string, bool) {
-		info, err := l.js.ConsumerInfo(l.copyStream(), bus.DispatchCIDurable)
+	testwait.Until(l.t, fmt.Sprintf("the CI intake to apply stream sequence %d", seq), func() (string, bool) {
+		info, err := l.js.ConsumerInfo(l.copyStream(), envoybustest.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false
 		}
@@ -191,14 +197,14 @@ type bootReadsRepair struct {
 
 func (l *bootReadsLane) repairs(after uint64) []bootReadsRepair {
 	l.t.Helper()
-	info, err := l.js.StreamInfo(bus.Stream)
+	info, err := l.js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
-		l.t.Fatalf("read %s: %v", bus.Stream, err)
+		l.t.Fatalf("read %s: %v", testnatsstream.NotificationsStream, err)
 	}
 	subject := contracts.GithubCIRepairSubject(bootReadsOwner, bootReadsName)
 	var repairs []bootReadsRepair
 	for seq := max(after+1, info.State.FirstSeq); seq <= info.State.LastSeq; seq++ {
-		msg, err := l.js.GetMsg(bus.Stream, seq)
+		msg, err := l.js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			continue
 		}
@@ -333,34 +339,17 @@ func bootReadsSample(text, name string) (float64, bool) {
 	return 0, false
 }
 
-func bootReadsAwait(t *testing.T, what string, read func() (string, bool)) {
-	t.Helper()
-	bootReadsAwaitFor(t, bootReadsWait, what, read)
-}
-
-func bootReadsAwaitFor(t *testing.T, bound time.Duration, what string, read func() (string, bool)) {
-	t.Helper()
-	var last string
-	if !testwait.Holds(bound, testwait.Poll, func() bool {
-		var holds bool
-		last, holds = read()
-		return holds
-	}) {
-		t.Fatalf("waited %v for %s; the last reading: %s", bound, what, last)
-	}
-}
-
 func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Pool) *nats.ConsumerInfo {
 	t.Helper()
 	var bound *nats.ConsumerInfo
-	bootReadsAwait(t, "the CI intake to make dispatch-ci and store its position", func() (string, bool) {
-		info, err := js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	testwait.Until(t, "the CI intake to make dispatch-ci and store its position", func() (string, bool) {
+		info, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false
 		}
 		bound = info
 		var positions int
-		if err := pool.QueryRow(context.Background(), `select count(*) from ci_event_positions where durable = $1`, bus.DispatchCICopiesPosition).Scan(&positions); err != nil {
+		if err := pool.QueryRow(context.Background(), `select count(*) from ci_event_positions where durable = $1`, envoybustest.DispatchCICopiesPosition).Scan(&positions); err != nil {
 			return "ci_event_positions: " + err.Error(), false
 		}
 		return fmt.Sprintf("%d positions stored", positions), positions > 0
@@ -370,7 +359,6 @@ func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Poo
 
 func bootReadsLaneControl(t *testing.T, binary string, pool *store.Pool, databaseURL, natsURL, op string, generation int64, id string) time.Time {
 	t.Helper()
-	home := t.TempDir()
 	args := []string{"ci-lane", op, "--generation", strconv.FormatInt(generation, 10), "--id", id}
 	if op == contracts.LaneActivate {
 		evidence, err := json.Marshal(contracts.LaneEvidence{ObservedAt: time.Now().UTC(), Receivers: []contracts.LaneReceiver{{
@@ -379,16 +367,13 @@ func bootReadsLaneControl(t *testing.T, binary string, pool *store.Pool, databas
 		if err != nil {
 			t.Fatal(err)
 		}
-		file := filepath.Join(home, "evidence.json")
+		file := filepath.Join(t.TempDir(), "evidence.json")
 		if err := os.WriteFile(file, evidence, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		args = append(args, "--evidence", file)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
-	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + databaseURL, "NATS_URLS=" + natsURL}
-	output, err := cmd.CombinedOutput()
+	output, err := dispatchCommand(t, binary, map[string]string{"DATABASE_URL": databaseURL, "NATS_URLS": natsURL}, args...).CombinedOutput()
 	t.Logf("envoy-dispatch %s: %v\n%s", strings.Join(args, " "), err, output)
 	if err != nil {
 		t.Fatalf("envoy-dispatch %s: %v", strings.Join(args, " "), err)
@@ -457,5 +442,5 @@ func (s *bootReadsServer) dumpRepairFactsOnFailure(suite int64) {
 		}
 		rows.Close()
 	}
-	s.t.Logf("the CI repair and intake lines:\n%s", s.process.Output.Lines(`msg="dispatch ci `))
+	s.t.Logf("the CI repair and intake lines:\n%s", rawLines(s.process.linesMatching(logLineStarting("dispatch ci "))))
 }

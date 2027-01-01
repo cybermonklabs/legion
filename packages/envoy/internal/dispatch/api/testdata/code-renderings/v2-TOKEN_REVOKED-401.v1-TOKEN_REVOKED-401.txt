@@ -1,0 +1,3 @@
+v1 v2 TOKEN_REVOKED 401, v1 TOKEN_REVOKED 401	401	application/json	{}	{"code":"TOKEN_REVOKED","error":"m"}
+v2 problem v2 TOKEN_REVOKED 401, v1 TOKEN_REVOKED 401	401	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#token_revoked","title":"Unauthorized","status":401,"detail":"m","code":"TOKEN_REVOKED","error":"m"}
+v2 v2 TOKEN_REVOKED 401, v1 TOKEN_REVOKED 401	401	application/json	{}	{"code":"TOKEN_REVOKED","error":"m"}

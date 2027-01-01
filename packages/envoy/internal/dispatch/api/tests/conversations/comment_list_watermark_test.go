@@ -1,0 +1,473 @@
+//go:build testhooks
+
+package conversations_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The resolution the relay records on its claimed attempt before it sends moves the validator:
+// recordCommentIntentResolution writes the session the frame is going to onto the pending row in a
+// transaction of its own and appends no event, and the list shows that session.
+func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "RESOLVEW", "A delivery resolution", "A spec")
+	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "A comment whose delivery is about to be resolved.", "mentions": []map[string]any{{"target": "session:s1"}},
+	}))
+	target := apitest.CommentListOf(issue.Key)
+
+	ctx := context.Background()
+	intent := model.DeliveryIntent{PostKind: model.IntentPostComment, PostID: comment.ID, Target: "session:s1", Attempt: 1}
+	claim := *conversations.NewAttemptClaimForTest(conversations.AttemptClaimFieldsForTest{Attempt: 1})
+	if err := database.Pool.QueryRow(ctx, `
+		select i.id::text, d.claimed_at from delivery_intents i
+		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+		where i.post_kind = 'comment' and i.post_id = $1 and i.target = 'session:s1' and i.attempt = 1
+	`, comment.ID).Scan(&intent.ID, &(*conversations.AttemptClaimClaimedAtForTest(&claim))); err != nil {
+		t.Fatalf("read the mention's intent and the claim its write committed: %v", err)
+	}
+	stored, err := api.ServerLoadCommentForTest(served, ctx, database.Pool, comment.ID)
+	if err != nil {
+		t.Fatalf("load comment %s: %v", comment.ID, err)
+	}
+
+	before := testserver.CommentListValidator(t, handler, target, "GET "+target+" after the write")
+	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
+	resolved := conversations.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
+	recorded, _, held, err := api.ServerRecordCommentIntentResolutionForTest(served, ctx, intent, stored, resolved, claim, nil)
+	if err != nil {
+		t.Fatalf("record the delivery's resolution: %v", err)
+	}
+	if !held || recorded.SessionID == nil || *recorded.SessionID != "s1" {
+		t.Fatalf("the resolution was not written onto the claimed attempt: held=%t row=%#v", held, recorded)
+	}
+
+	if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
+		t.Fatalf("the issue's last_seq moved from %d to %d; this case needs a write that appends no event", lastSeq, moved)
+	}
+	testserver.RequireMovedValidator(t, handler, target, before, "the delivery's resolution")
+}
+
+// The block index's re-index of an owed post moves the validator of the comment list showing a
+// reply that names one of its blocks, though it writes no row of comments, comment_mentions or
+// comment_deliveries and appends no event (refs.IndexOwedItemBlocks). A reply carries
+// the text of the block it answers, read from the post's block rows (refs.ReplyBlocks):
+// a block of the comment it answers, or a part of the ask it was asked under. Each post's stored
+// excerpt and body checksum differ from the current index output, so the index rewrites the
+// excerpt. Nothing else writes between the two reads; the list's validator must change with
+// the reply's text.
+func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
+	t.Parallel()
+	for _, post := range []struct {
+		name, project, blocks, state, item, text string
+		kind                                     refs.ItemKind
+		write                                    func(t *testing.T, handler http.Handler, key string) (string, map[string]any)
+	}{
+		{
+			name: "a block of the comment the reply answers", project: "REINDEXC",
+			blocks: "comment_blocks", state: "comment_block_state", item: "comment_id", kind: refs.ItemComment,
+			text: "Beta.",
+			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
+				parent := apitest.CreateReferenceAPIComment(t, handler, key, "Alpha.\n\nBeta.")
+				return parent.ID, map[string]any{"body": "On beta.", "reply_to": parent.ID, "reply_to_block": "b2"}
+			},
+		},
+		{
+			name: "a part of the ask the reply was asked under", project: "REINDEXA",
+			blocks: "ask_blocks", state: "ask_block_state", item: "ask_id", kind: refs.ItemAsk,
+			text: "Monday — Ship at the start of the week.",
+			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
+				ask := apitest.CreatePartAsk(t, handler, key, "Which day do we ship?",
+					map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+					map[string]string{"label": "Tuesday"})
+				return ask.ID, map[string]any{"body": "Monday works for us.", "ask_id": ask.ID, "reply_to_block": "b2"}
+			},
+		},
+	} {
+		t.Run(post.name, func(t *testing.T) {
+			t.Parallel()
+			const older = "As an older build cut it."
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			issue := apitest.CreateInteractionIssue(t, handler, post.project, "A re-indexed post", "A spec")
+			id, input := post.write(t, handler, issue.Key)
+			reply := apitest.CreateThreadComment(t, handler, issue.Key, input, "alice")
+			ctx := context.Background()
+			if tag, err := database.Pool.Exec(ctx, `update `+post.blocks+` set excerpt = $2 where `+post.item+` = $1::uuid and block_id = 'b2'`,
+				id, older); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("write b2 of %s %s as an older build cut it: %s, %v", post.kind, id, tag, err)
+			}
+			if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set body_sha256 = 'an older build''s sum', owed_at = now() where `+post.item+` = $1::uuid`,
+				id); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("owe %s %s its block index, with the sum an older build wrote: %s, %v", post.kind, id, tag, err)
+			}
+			target := apitest.CommentListOf(issue.Key)
+			first := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true})
+			before := apitest.ListETagOf(t, first, "GET "+target+" before the block index")
+			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
+			lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
+
+			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
+				t.Fatalf("the block index indexed %s %s = %v (%v), want it indexed", post.kind, id, indexed, err)
+			}
+			if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
+				t.Fatalf("the issue's last_seq moved from %d to %d; this case needs a write that appends no event", lastSeq, moved)
+			}
+			testserver.RequireMovedValidator(t, handler, target, before, "the block index rewrote the block the reply names")
+			requireReplyBlockText(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), reply.ID, post.text, "after the block index")
+		})
+	}
+}
+
+// A batch that indexes two items raises the comment lists replying to their blocks after every
+// lock its other statements take (store.WriteBatch.QueueLast, refs.ItemIndexing.Queue).
+// The held transaction takes ask 2's ask_block_state row and writes a comment on ask 1's
+// issue, whose commit raises that list's counter. One batch then indexes ask 1's changed parts,
+// then ask 2's, and waits on ask 2's state row. Had the batch raised ask 1's list between the two
+// indexes, the held transaction's commit would wait on that counter row while the batch waits on
+// the held one, a deadlock Postgres ends by aborting one of them (40P01). Raised last, the batch
+// takes no counter row before the held transaction commits, and both commit.
+func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	ctx := context.Background()
+	type side struct {
+		issue string
+		ask   model.Ask
+	}
+	sides := make([]side, 2)
+	for index, project := range []string{"RAISEA", "RAISEB"} {
+		issue := apitest.CreateInteractionIssue(t, handler, project, "A list a batch raises", "A spec")
+		ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+			map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+			map[string]string{"label": "Tuesday"})
+		apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+			"body": "Monday works for us.", "ask_id": ask.ID, "reply_to_block": "b2",
+		}, "alice")
+		sides[index] = side{issue: issue.Key, ask: ask}
+	}
+	before := make([]string, len(sides))
+	for index, side := range sides {
+		target := apitest.CommentListOf(side.issue)
+		before[index] = testserver.CommentListValidator(t, handler, target, "GET "+target)
+	}
+
+	batch, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the batch's transaction: %v", err)
+	}
+	defer func() { _ = batch.Rollback(ctx) }()
+	indexings := make([]refs.ItemIndexing, len(sides))
+	for index, side := range sides {
+		held, err := refs.ReadItemIndex(ctx, batch, refs.ItemAsk, side.ask.ID)
+		if err != nil {
+			t.Fatalf("read the parts of ask %s: %v", side.ask.ID, err)
+		}
+		reworded := side.ask
+		reworded.Options = []model.AskOption{{Label: "Monday", Description: "Ship on Monday morning."}, {Label: "Tuesday"}}
+		reader := refs.NewReader(ctx, batch, side.ask.Author, "ask", side.ask.ID, apitest.TestOrigins)
+		if indexings[index], err = refs.PlanAskParts(held, reader, reworded, refs.AskIndexedText(reworded, false), time.Now()); err != nil {
+			t.Fatalf("plan the reworded parts of ask %s: %v", side.ask.ID, err)
+		}
+	}
+
+	held, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the held transaction: %v", err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `select 1 from ask_block_state where ask_id = $1::uuid for no key update`, sides[1].ask.ID); err != nil {
+		t.Fatalf("take ask 2's state row: %v", err)
+	}
+	if _, err := held.Exec(ctx, `
+		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A comment the held transaction writes.')
+	`, sides[0].issue); err != nil {
+		t.Fatalf("write a comment on ask 1's issue: %v", err)
+	}
+	sent := make(chan error, 1)
+	go func() {
+		sent <- func() error {
+			if err := store.RunWrite(ctx, batch, func(b *store.WriteBatch) error {
+				for _, indexing := range indexings {
+					indexing.Queue(b)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			return batch.Commit(ctx)
+		}()
+	}()
+	const atAsk2 = "%from ask_block_state where ask_id%for no key update%"
+	testwait.Until(t, "the batch to wait on a lock at ask 2's state row (the sessions waiting there)", func() (int, bool) {
+		select {
+		case err := <-sent:
+			t.Fatalf("the batch ended (%v) before it waited on ask 2's state row, so this test proves nothing", err)
+		default:
+		}
+		waiting, err := storetest.CountLockWaits(ctx, database, atAsk2)
+		if err != nil {
+			t.Fatalf("read the lock waits: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+	if err := held.Commit(ctx); err != nil {
+		t.Fatalf("commit the held transaction: %v", err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatalf("the batch that indexes both asks: %v", err)
+	}
+	for index, side := range sides {
+		testserver.RequireMovedValidator(t, handler, apitest.CommentListOf(side.issue), before[index], "the batch indexed the parts of ask "+side.ask.ID)
+	}
+}
+
+func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, reply, text, when string) {
+	t.Helper()
+	comments := apitest.DecodeBody[[]struct {
+		ID         string            `json:"id"`
+		ReplyBlock *model.ReplyBlock `json:"reply_block"`
+	}](t, response)
+	found := 0
+	for _, comment := range comments {
+		if comment.ID != reply {
+			continue
+		}
+		found++
+		if comment.ReplyBlock == nil || comment.ReplyBlock.Text != text {
+			t.Errorf("%s, the list's reply %s names the block %+v, want the text %q", when, reply, comment.ReplyBlock, text)
+		}
+	}
+	if found != 1 {
+		t.Fatalf("%s, the list holds the reply %s %d times, want once: %s", when, reply, found, response.Body.String())
+	}
+}
+
+// The second read of an unchanged comment list builds nothing. It costs the one statement its
+// validator is read with and nothing else: no comment row, no mention, no delivery attempt, and
+// so no shape, no encode and no compression either. This is the whole point of the watermark -
+// the validator over the answer's own bytes could only be known by building the answer - and the
+// count below is the number that says the build is gone. The sight gate's resolve of the
+// caller's viewer, which every request of the route sends before the handler, is left out
+// (withoutViewerResolve), as the sign-in lookup is.
+// If this test fails because it is brittle, delete it.
+func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	counter := &testserver.RoundTrips{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store:    traced,
+		Identity: apitest.HeaderIdentity(database),
+		Settle:   time.Hour,
+	})
+	key := apitest.IssueWithComments(t, handler, "WARMW", 5)
+	target := apitest.CommentListOf(key)
+
+	first := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true})
+	etag := apitest.ListETagOf(t, first, "the first read of "+target)
+	answered := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served)))
+	counter.Take()
+	second := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true, Counted: true})
+	counted := apitest.WithoutViewerResolve(t, counter.Take())
+
+	if got := apitest.ListETagOf(t, second, "the second read of "+target); got != etag {
+		t.Fatalf("the second read of %s answers %s, want the %s the first gave", target, got, etag)
+	}
+	if written := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served))) - answered; written != 1 {
+		t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept", written, target)
+	}
+	if len(counted) != 1 || !strings.Contains(counted[0], "comment_watermarks") {
+		t.Fatalf("the warm read ran %d statements, want the one its validator is read with:\n%s",
+			len(counted), strings.Join(apitest.RoundTripLines(counted), "\n"))
+	}
+	t.Logf("a warm comment-list read costs %d round trip: %s", len(counted), strings.Join(apitest.RoundTripLines(counted), "\n"))
+}
+
+// No two comment lists of one deploy share a validator: not two issues standing at the same
+// counts, and not an issue's whole list and the same list scoped to one of its documents. The
+// owner and the ?artifact= scope are hashed in beside the watermark for this, and a validator
+// crossed between them is answered the whole list rather than a 304.
+func TestNoTwoCommentListsShareAValidator(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	first := apitest.CreateInteractionIssue(t, handler, "SCOPEW", "The first issue", "A spec")
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "SCOPEW", "title": "The second issue", "spec": "A spec",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the second issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	second := apitest.DecodeBody[struct {
+		Key string `json:"key"`
+	}](t, created)
+	apitest.CreateReferenceAPIComment(t, handler, first.Key, "A comment on the first issue.")
+	apitest.CreateReferenceAPIComment(t, handler, second.Key, "A comment on the second issue.")
+
+	lists := map[string]string{
+		apitest.CommentListOf(first.Key):                                          "",
+		apitest.CommentListOf(second.Key):                                         "",
+		apitest.CommentListOf(first.Key) + "?artifact=" + first.PrimaryArtifactID: "",
+	}
+	for target := range lists {
+		lists[target] = testserver.CommentListValidator(t, handler, target, "GET "+target)
+	}
+	seen := map[string]string{}
+	for target, etag := range lists {
+		if other, held := seen[etag]; held {
+			t.Errorf("GET %s and GET %s answer one validator %s", target, other, etag)
+		}
+		seen[etag] = target
+	}
+	crossed := testserver.ListRead(t, handler, apitest.CommentListOf(second.Key),
+		apitest.ListReadOptions{Trees: true, Etag: lists[apitest.CommentListOf(first.Key)]})
+	if crossed.Code != http.StatusOK {
+		t.Errorf("GET %s holding the other issue's validator: status=%d, want 200", apitest.CommentListOf(second.Key), crossed.Code)
+	}
+}
+
+// A project document's comment list answers under a validator of its own, moves it for a comment
+// written on that document, and answers its own 304 with the two Vary lines every list carries:
+// it is the same list as an issue's, through the same handler (answerCommentList).
+func TestADocumentsCommentListAnswersItsOwnNotModified(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "DOCW", "name": "Documents",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	document := testserver.CreateProjectDocument(t, handler, "DOCW", "Design notes", "# Design notes\n")
+	target := "/api/v1/artifacts/" + document.ID + "/comments"
+
+	etag := testserver.CommentListValidator(t, handler, target, "GET "+target)
+	testserver.RequireListVary(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), "the 200 of GET "+target)
+	notModified := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true, Etag: etag})
+	apitest.RequireNotModified(t, notModified, etag, "GET "+target+" holding its own validator")
+	testserver.RequireListVary(t, notModified, "the 304 of GET "+target)
+
+	written := apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
+		"body": "A comment on the document itself.",
+	}, "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("comment on the document: status=%d body=%s", written.Code, written.Body.String())
+	}
+	testserver.RequireMovedValidator(t, handler, target, etag, "the document was commented on")
+}
+
+// A comment write held open blocks no other write on the same issue. This is what the triggers
+// are deferred for: an immediate trigger would take the issue's counter row where the write
+// happens and hold it until that transaction ended, so one long-running comment transaction would
+// serialise every comment write of its issue for its whole life. The second writer sets a lock
+// timeout, so an immediate trigger fails this test in seconds instead of hanging the suite.
+func TestACommentWriteHeldOpenBlocksNoOtherWriteOnTheSameIssue(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "HELDW", "A write held open", "A spec")
+	ctx := context.Background()
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the held transaction: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `
+		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The write that stays open.')
+	`, issue.Key); err != nil {
+		t.Fatalf("write the uncommitted comment: %v", err)
+	}
+
+	other, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the second writer's transaction: %v", err)
+	}
+	defer func() { _ = other.Rollback(ctx) }()
+	if _, err := other.Exec(ctx, `set local lock_timeout = '5s'`); err != nil {
+		t.Fatalf("set the second writer's lock timeout: %v", err)
+	}
+	if _, err := other.Exec(ctx, `
+		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"bob"}', 'The write that must not wait.')
+	`, issue.Key); err != nil {
+		t.Fatalf("the second write on %s waited on the held one: %v", issue.Key, err)
+	}
+	if err := other.Commit(ctx); err != nil {
+		t.Fatalf("the second write on %s could not commit while the first was held open: %v", issue.Key, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the held write: %v", err)
+	}
+
+	target := apitest.CommentListOf(issue.Key)
+	if listed := apitest.DecodeBody[[]map[string]any](t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{})); len(listed) != 2 {
+		t.Fatalf("the list carries %d comments, want the two both writers committed", len(listed))
+	}
+}
+
+// Two transactions whose commits overlap each add to the counter. Both write a row the triggers
+// watch and both are committed from goroutines of their own, so the second commit's bump waits on
+// the first's row lock and is applied to what that commit left, never to what it read before it.
+func TestOverlappingCommitsEachAddToTheWatermark(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "RACEW", "Overlapping commits", "A spec")
+	ctx := context.Background()
+	start := apitest.CommentWatermark(t, database, issue.Key)
+
+	const writers = 8
+	open := make([]pgx.Tx, 0, writers)
+	for writer := range writers {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("open writer %d's transaction: %v", writer, err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `
+			insert into comments (issue_key, author, body) values ($1, $2, 'A comment.')
+		`, issue.Key, model.Actor{Kind: "user", ID: fmt.Sprintf("writer-%d", writer)}); err != nil {
+			t.Fatalf("writer %d's comment: %v", writer, err)
+		}
+		open = append(open, tx)
+	}
+
+	var wait sync.WaitGroup
+	failures := make([]error, writers)
+	for writer, tx := range open {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			failures[writer] = tx.Commit(ctx)
+		}()
+	}
+	wait.Wait()
+	for writer, err := range failures {
+		if err != nil {
+			t.Fatalf("writer %d's commit: %v", writer, err)
+		}
+	}
+
+	if moved := apitest.CommentWatermark(t, database, issue.Key); moved != start+writers {
+		t.Fatalf("the watermark moved from %d to %d over %d committed writes, want %d: bumps were lost",
+			start, moved, writers, start+writers)
+	}
+}

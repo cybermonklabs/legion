@@ -21,10 +21,11 @@ const (
 )
 
 const (
-	FixedRoot     = "/var/run/legion"
-	Home          = "/home/legion"
-	HomeMountsDir = FixedRoot + "/home"
-	ConfigHomeDir = ".config"
-	RoleTestPGLog = "testpg.log"
-	RoleTempDir   = VolumeRoot + "/.role-tmp"
+	FixedRoot         = "/var/run/legion"
+	Home              = "/home/legion"
+	HomeMountsDir     = FixedRoot + "/home"
+	ConfigHomeDir     = ".config"
+	RoleTestPGLog     = "testpg.log"
+	RoleTempDir       = VolumeRoot + "/.role-tmp"
+	RoleHomeLayersDir = VolumeRoot + "/.role-homes"
 )

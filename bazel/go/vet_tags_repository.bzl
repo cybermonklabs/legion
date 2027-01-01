@@ -13,8 +13,8 @@ bazel/go/vet_tag_sets.bzl loads the result, and only the three Go module roots l
 edit reanalyses those packages alone.
 """
 
-# The platforms a derived vet checks: the host, where a Linux runner builds the code rules
-# (`derived_host`), on either architecture CI runs, and the one the darwin_arm64 variants take.
+# The platforms a derived vet checks: the Linux host (`derived_host`), on either architecture CI
+# runs, and the one the darwin_arm64 variants take.
 # A set must build each file the platform builds, so the matrix covers all three.
 _PLATFORMS = [["linux", "amd64"], ["linux", "arm64"], ["darwin", "arm64"]]
 
@@ -63,6 +63,16 @@ def _directive_tags(ctx, build_file, not_vet_tags):
                 out.append(tag)
     return out
 
+def _prefetch_go_files(ctx, path, names):
+    """Prime Bazel's per-file watches in parallel on large, fixed CI checkouts."""
+    if len([name for name in names if name.endswith(".go")]) < 32:
+        return
+    special = ["!", "-type", "f", "!", "-type", "d"]
+    ignored = ["-name", "node_modules", "-o", "-name", ".git"]
+    unsafe = ctx.execute(["find", str(path), "("] + special + ["-o"] + ignored + [")", "-print", "-quit"], quiet = True)
+    if unsafe.return_code == 0 and not unsafe.stdout:
+        ctx.watch_tree(path)
+
 def _walk(ctx, not_vet_tags):
     """(tags, files) of each Go module of the main repository, keyed by the module's directory.
 
@@ -72,10 +82,18 @@ def _walk(ctx, not_vet_tags):
     """
     tags = {}
     files = {}
+    workflow = (ctx.getenv("GITHUB_WORKFLOW_REF") or "").partition("@")[0]
+    prefetch = ctx.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and workflow in [
+        "cybermonklabs/legion/.github/workflows/ci.yaml",
+        "cybermonklabs/legion/.github/workflows/main-cache.yaml",
+    ]
     level = [(ctx.workspace_root.realpath, "", "")]
-    for _ in range(128):
+    level_breaks = ctx.path(Label("@bazel_tools//tools:BUILD")).dirname
+    for depth in range(128):
         if not level:
             break
+        if depth:
+            ctx.watch(level_breaks.get_child("legion-vet-tags-level-%d" % depth))  # keep: bazelbuild/bazel#30883, as in workspace_packages_repository.bzl. Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
         below = []
         for path, relative, module in level:
             entries = path.readdir(watch = "yes")
@@ -88,11 +106,14 @@ def _walk(ctx, not_vet_tags):
                 build_file = "BUILD.bazel" if "BUILD.bazel" in names else ("BUILD" if "BUILD" in names else None)
                 if build_file:
                     tags[module] = tags[module] + _directive_tags(ctx, path.get_child(build_file), not_vet_tags)
+                if prefetch:
+                    _prefetch_go_files(ctx, path, names)
             for entry in entries:
                 name = entry.basename
                 if entry.is_dir:
                     if (name.startswith((".", "_")) or name in _SKIP or entry != entry.realpath):
                         continue
+                    ctx.watch(entry)  # keep: a directory's type, which its parent's listing does not record (bazelbuild/bazel#30883). Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
                     below.append((entry, relative + "/" + name if relative else name, module))
                 elif module and name.endswith(".go") and not name.startswith((".", "_")):
                     ctx.watch(entry)

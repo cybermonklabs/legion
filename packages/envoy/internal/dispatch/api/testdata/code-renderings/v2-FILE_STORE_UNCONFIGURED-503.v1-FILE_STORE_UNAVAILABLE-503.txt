@@ -1,0 +1,3 @@
+v1 v2 FILE_STORE_UNCONFIGURED 503, v1 FILE_STORE_UNAVAILABLE 503	503	application/json	{}	{"code":"FILE_STORE_UNAVAILABLE","error":"m"}
+v2 problem v2 FILE_STORE_UNCONFIGURED 503, v1 FILE_STORE_UNAVAILABLE 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#file_store_unconfigured","title":"Service Unavailable","status":503,"detail":"m","code":"FILE_STORE_UNCONFIGURED","error":"m"}
+v2 v2 FILE_STORE_UNCONFIGURED 503, v1 FILE_STORE_UNAVAILABLE 503	503	application/json	{}	{"code":"FILE_STORE_UNCONFIGURED","error":"m"}

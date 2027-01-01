@@ -1,0 +1,3 @@
+v1 v2 ANCHOR_MISSING 409, v1 ANCHOR_MISSING 409	409	application/json	{}	{"code":"ANCHOR_MISSING","error":"m"}
+v2 problem v2 ANCHOR_MISSING 409, v1 ANCHOR_MISSING 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#anchor_missing","title":"Conflict","status":409,"detail":"m","code":"ANCHOR_MISSING","error":"m"}
+v2 v2 ANCHOR_MISSING 409, v1 ANCHOR_MISSING 409	409	application/json	{}	{"code":"ANCHOR_MISSING","error":"m"}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where Oh My Pi cannot take back a message that waits as a card, a Stop tells its person that the
+  outcome is not known. Before, the Stop said nothing about it. The agent still reads such a message
+  after the Stop.
+time: 2026-12-31T01:00:00Z
+custom:
+  Issue: INFRA-8612

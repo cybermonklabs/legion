@@ -3,7 +3,14 @@ import { existsSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
-import { call, type Request } from "@legion/pi-shared/test/omp-harness";
+import {
+  call,
+  isSelfCheck,
+  isSummarization,
+  messageStream,
+  pluginCall,
+  type Request,
+} from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { span } from "@legion/test-fixtures/wait";
@@ -17,6 +24,7 @@ import {
   noWakeAfterNewestTurn,
   OWED_ROUTE,
   PANE_ROW_GUARD_MS,
+  QUICK_LIMITS,
   STALL_WORK,
   stallCounts,
   toolNames,
@@ -63,11 +71,7 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain("WAITING or PROCEEDING");
-    expect(pane.askReads()).toEqual([
-      { gap: 0, kind: "arming" },
-      { gap: 1, kind: "turn-end" },
-      { gap: 1, kind: "self-check" },
-    ]);
+    expect(pane.askReads()).toEqual({ whole: 2, selfCheckGaps: [1] });
   },
   COLD_PANE_GUARD_MS
 );
@@ -111,12 +115,7 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain(heldQuestion);
-    expect(pane.askReads()).toEqual([
-      { gap: 0, kind: "arming" },
-      { gap: 1, kind: "turn-end" },
-      { gap: 1, kind: "self-check" },
-      { gap: 2, kind: "turn-end" },
-    ]);
+    expect(pane.askReads()).toEqual({ whole: 3, selfCheckGaps: [1] });
   },
   COLD_PANE_GUARD_MS
 );
@@ -187,6 +186,59 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+const FILLED_CONTEXT_TOKENS = 150_000;
+
+test.skipIf(skip)(
+  "a turn that ends on a compaction the provider refuses is reminded in the same run, not by a later timer",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    const summaries: Request[] = [];
+    let filled = false;
+    const pane = await stallPane(setup(), [[{ type: "text", text: "Understood." }], NEVER], {
+      env: QUICK_LIMITS,
+      config: [
+        "compaction:",
+        "  thresholdTokens: 100000",
+        "  asyncEnabled: false",
+        "  keepRecentTokens: 1",
+        "  methodOrder: [soft]",
+      ],
+      settledWhen: {
+        what: "the reminder's turn, or the activity report of the timer that would send it later",
+        done: (progress) => progress.turns().length >= 2 || wakesAfter(progress, 1).length > 0,
+      },
+      answer: (url, body) => {
+        const request: Request = { path: url.pathname, body };
+        if (url.pathname !== "/anthropic/v1/messages" || isSelfCheck(request)) return undefined;
+        if (isSummarization(request)) {
+          summaries.push(request);
+          return Response.json(
+            { type: "error", error: { type: "invalid_request_error", message: "refused" } },
+            { status: 400 }
+          );
+        }
+        if (filled) return undefined;
+        filled = true;
+        return new Response(
+          messageStream(
+            [{ type: "text", text: "Still on the change." }],
+            "msg_filled",
+            FILLED_CONTEXT_TOKENS
+          ),
+          { headers: { "content-type": "text/event-stream" } }
+        );
+      },
+    });
+
+    expect(summaries.length).toBeGreaterThan(0);
+    const turns = pane.turns().filter((turn) => !isSummarization(turn));
+    expect(
+      turns.map((turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`))
+    ).toEqual([false, true]);
+  },
+  60_000
+);
+
 const REPORTED_WAKE_SLACK_MS = 1_000;
 
 test.skipIf(skip)(
@@ -200,8 +252,8 @@ test.skipIf(skip)(
     const pane = await stallPane(
       setup(),
       [
-        [
-          call("legion", {
+        (request) => [
+          pluginCall(request, "legion", {
             op: "declare_wait",
             waiting_on: "the check result",
             wake_at: "2030-01-01T13:00:00Z",

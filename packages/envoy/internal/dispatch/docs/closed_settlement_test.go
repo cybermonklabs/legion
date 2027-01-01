@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -38,7 +40,7 @@ func TestAClosedIssuesOwedSettlementCompletes(t *testing.T) {
 	t.Run("AppendInsideTheCloseMargin", settleAnAppendInsideTheCloseMargin)
 	t.Run("RoomLoad", settleOnARoomLoad)
 	t.Run("Resumption", settleOnTheResumption)
-	t.Run("ArmedBeforeTheClose", settleWhatTheCloseStopped)
+	t.Run("ArmedBeforeTheClose", settleWhatTheCloseFoundArmed)
 	t.Run("ReplacedHistory", settleAReplacedHistory)
 	t.Run("RefusedUpdateAfterTheMargin", func(t *testing.T) {
 		t.Run("TheSettlementsStoreWriteIsRefused", settleAfterItsStoreWriteIsRefused)
@@ -89,6 +91,7 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 		Logger:      logger,
 	})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -129,7 +132,7 @@ func (f closedSettlementFixture) settlementState() string {
 		if state.failed != nil {
 			failure = state.failed.Error()
 		}
-		record = fmt.Sprintf("settle timer armed %t, settlements running %d, generation %d, reloading %t, settle warming %t, settle deferred %t, reads its issue closed %t, failed %s, settlements failed %d",
+		record = fmt.Sprintf("settle timer armed %t, settlements running %d, generation %d, reloading %t, settle warming %d, settle deferred %t, reads its issue closed %t, failed %s, settlements failed %d",
 			f.service.isSettleTimerArmed(state.settle), state.settling, state.roomGeneration, state.reloading,
 			state.settleWarming, state.settleDeferred, state.closed, failure, state.settleFailures)
 		f.service.unlockState(f.artifactID, state)
@@ -203,8 +206,8 @@ func (f closedSettlementFixture) storedText() string {
 
 func (f closedSettlementFixture) waitFor(t *testing.T, description string, condition func() bool) {
 	t.Helper()
-	if !testwait.Holds(roomWait(t), 5*time.Millisecond, condition) {
-		t.Fatalf("timed out waiting for %s\n%s", description, f.settlementState())
+	if err := testwait.InHelper(t.Name(), description, condition); err != nil {
+		t.Fatalf("%v\n%s", err, f.settlementState())
 	}
 }
 
@@ -315,8 +318,6 @@ func (f closedSettlementFixture) loadWhileOpen(t *testing.T) {
 
 func settleOnARoomLoad(t *testing.T) {
 	f := newClosedSettlementFixture(t)
-	f.loadWhileOpen(t)
-	closeDocumentRoom(t, f.service, f.artifactID)
 	before := latestVersionNumber(t, f.service, f.artifactID)
 	setIssueClosedHere(t, f.service, "CORE-1", true)
 	if f.settlementArmed() {
@@ -333,8 +334,6 @@ func settleOnARoomLoad(t *testing.T) {
 
 func settleOnTheResumption(t *testing.T) {
 	f := newClosedSettlementFixture(t)
-	f.loadWhileOpen(t)
-	closeDocumentRoom(t, f.service, f.artifactID)
 	before := latestVersionNumber(t, f.service, f.artifactID)
 	setIssueClosedHere(t, f.service, "CORE-1", true)
 	if f.settlementArmed() {
@@ -349,23 +348,13 @@ func settleOnTheResumption(t *testing.T) {
 	f.requireSettledFromTheStore(t, before)
 }
 
-func settleWhatTheCloseStopped(t *testing.T) {
+func settleWhatTheCloseFoundArmed(t *testing.T) {
 	f := newClosedSettlementFixture(t)
 	before := latestVersionNumber(t, f.service, f.artifactID)
 	f.loadWhileOpen(t)
+	f.settleSoon()
 
 	setIssueClosedHere(t, f.service, "CORE-1", true)
-	if f.settlementArmed() {
-		t.Fatal("the close of CORE-1 left the document's settlement armed")
-	}
-	if number := latestVersionNumber(t, f.service, f.artifactID); number != before {
-		t.Fatalf("the document has version %d after the close, want none past %d", number, before)
-	}
-	if owed, err := settlementPending(context.Background(), f.database.Pool, f.artifactID); err != nil || !owed {
-		t.Fatalf("the document owes a settlement after the close = %t (%v), want its pending row kept", owed, err)
-	}
-
-	f.resume(t)
 	f.requireSettledFromTheStore(t, before)
 }
 

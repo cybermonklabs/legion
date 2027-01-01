@@ -103,19 +103,27 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	conn := tx.Conn()
+	if len(args) > 0 {
+		if _, isMode := args[0].(pgx.QueryExecMode); isMode {
+			args = args[1:]
+		}
+	}
 	name := fmt.Sprintf("explaintest_plan_%d", preparedPlans.Add(1))
-	description, err := conn.Prepare(ctx, name, statement)
-	if err != nil {
+	if _, err := tx.Exec(ctx, "prepare "+name+" as "+statement); err != nil {
 		return nil, fmt.Errorf("prepare the statement explained: %w", err)
 	}
-	defer func() { _ = conn.Deallocate(context.WithoutCancel(ctx), name) }()
-	if len(description.ParamOIDs) != len(args) {
-		return nil, fmt.Errorf("the statement takes %d parameters and was given %d arguments", len(description.ParamOIDs), len(args))
+	defer func() { _, _ = tx.Exec(context.WithoutCancel(ctx), "deallocate "+name) }()
+	var parameters []uint32
+	if err := tx.QueryRow(ctx, "select parameter_types::oid[] from pg_prepared_statements where name = $1", name).Scan(&parameters); err != nil {
+		return nil, fmt.Errorf("read the parameters of the statement explained: %w", err)
 	}
+	if len(parameters) != len(args) {
+		return nil, fmt.Errorf("the statement takes %d parameters and was given %d arguments", len(parameters), len(args))
+	}
+	types := pgtype.NewMap()
 	literals := make([]string, len(args))
 	for index, argument := range args {
-		text, err := conn.TypeMap().Encode(description.ParamOIDs[index], pgtype.TextFormatCode, argument, []byte{})
+		text, err := types.Encode(parameters[index], pgtype.TextFormatCode, argument, []byte{})
 		if err != nil {
 			t.Fatalf("write argument %d (%T) as a literal: %v", index+1, argument, err)
 		}
@@ -171,6 +179,22 @@ func explainAfter(t testing.TB, ctx context.Context, db Beginner, before []State
 		}
 	}
 	return explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", format)
+}
+
+func ExplainEach(t testing.TB, ctx context.Context, db Beginner, statements []Statement, mode string) []json.RawMessage {
+	t.Helper()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction the plans are read in: %v", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	plans := make([]json.RawMessage, len(statements))
+	for index, statement := range statements {
+		if plans[index], err = explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", "json"); err != nil {
+			t.Fatalf("%v\n%s", err, statement.SQL)
+		}
+	}
+	return plans
 }
 
 func ExplainBuffered(t testing.TB, ctx context.Context, db Beginner, statement Statement, mode, format string) []byte {

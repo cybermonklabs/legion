@@ -1,0 +1,4 @@
+kind: Changed
+body: |-
+  A stored ask has a Go type of its own, `asks.Ask`, without JSON names. `Ask.Wire` makes the form that
+  answers and stored events carry, `model.Ask`. No answer, stored row or event changes.

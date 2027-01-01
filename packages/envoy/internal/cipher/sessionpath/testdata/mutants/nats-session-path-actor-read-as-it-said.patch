@@ -1,0 +1,15 @@
+# nats-session-path-actor-read-as-it-said: the read of an actor's session answers what its program said, and not what its move is judged by.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestASessionReadsAsAbleToRunWhatItsMoveIsJudgedBy/an-actor-that-names-none
+# must fail: TestASessionReadsAsAbleToRunWhatItsMoveIsJudgedBy/an-actor-that-names-legacy
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -461,7 +461,7 @@
+ 		if !found && len(changes) > 0 {
+ 			path, link, _ = withoutARow(&changes[len(changes)-1])
+ 		}
+-		state = State{Path: word(path), Link: link, Programs: canRun(row.actor, row.programs), Changes: changes}
++		state = State{Path: word(path), Link: link, Programs: row.programs, Changes: changes}
+ 		return true, nil
+ 	})
+ 	if err != nil {

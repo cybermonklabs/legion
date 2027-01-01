@@ -3,8 +3,8 @@ import { roleToken, roleTopic } from "@legion/contracts";
 import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
-  EnvoyApiError,
   type KeyTakenResult,
+  lastAnswerOf,
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
@@ -32,6 +32,7 @@ import {
 import type { PiApi } from "./pi-types";
 import type { SessionActivityPhase } from "./session-activity";
 import type { StallLimits } from "./stall-limits";
+import { taskReportWaits } from "./task-report-store";
 
 export type EnvoyPublish = (
   input: PublishInput
@@ -99,10 +100,11 @@ export const OWED_READ_BOUND_MS = 3_000;
 export const TASK_READ_BOUND_MS = 30_000;
 
 function roleUnheld(error: unknown): boolean {
-  if (!(error instanceof EnvoyApiError) || error.details.status !== 404) return false;
+  const answer = lastAnswerOf(error);
+  if (answer?.details.status !== 404) return false;
   let body: unknown;
   try {
-    body = JSON.parse(error.details.responseBody);
+    body = JSON.parse(answer.details.responseBody);
   } catch {
     return false;
   }
@@ -405,6 +407,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     if (architect) return { reminds: true, work: "", quiet: waitStands() };
     if (!answer.owes) {
       deps.log.debug("legion: the daemon says this claim owes nothing; no reminder is sent", {
+        issue: claim.issue,
+        role: claim.role,
+      });
+      return { reminds: false, unread: false };
+    }
+    if (taskReportWaits(claim.sessionID, answer.workId)) {
+      deps.log.debug("legion: this claim's report waits for Dispatch; no reminder is sent", {
         issue: claim.issue,
         role: claim.role,
       });

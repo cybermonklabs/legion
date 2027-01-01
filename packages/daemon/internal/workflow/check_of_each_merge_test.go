@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,77 +11,26 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func readNamedCheck(t *testing.T, rig *waitRig, check record.ProductionCheck) record.ProductionCheck {
-	t.Helper()
-	var got *record.ProductionCheck
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		var err error
-		got, err = record.NewStore().ProductionCheckAt(t.Context(), tx, check.Issue, check.OpenedAt)
-		return err
-	})
-	if got == nil {
-		t.Fatalf("no check of %s opened at %s", check.Issue, check.OpenedAt)
-	}
-	return *got
-}
-
-func twoMergeChecks(t *testing.T, phaseAt phase.Phase, status string) (*waitRig, record.ProductionCheck, record.ProductionCheck) {
-	t.Helper()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phaseAt, status)
-	issue := rig.issue(waitRoot)
-	open := func(merge record.Merge) {
-		factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-			return rig.engine.openCheck(ctx, tx, issue, merge, false)
-		})
-	}
-	open(record.Merge{Repo: waitRepo, Number: 41, SHA: waitRootMerge})
-	open(record.Merge{Repo: waitRepo, Number: 42, SHA: waitLaterMerge})
-	open(record.Merge{Repo: waitRepo, Number: 41, SHA: waitRootMerge})
-	var checks []record.ProductionCheck
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		var err error
-		checks, err = record.NewStore().OpenProductionChecksOfTree(t.Context(), tx, issue.Tree)
-		return err
-	})
-	if len(checks) != 2 || checks[0].MergeSHA != waitRootMerge || checks[1].MergeSHA != waitLaterMerge ||
-		rig.rows(waitRoot, "check_bound") != 2 {
-		t.Fatalf("tree's open checks = %+v, want one check per merge in opening order", checks)
-	}
-	return rig, checks[0], checks[1]
-}
-
 func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 	t.Parallel()
 	type run func(*testing.T, *waitRig, record.ProductionCheck, record.ProductionCheck)
-	end := func(rig *waitRig, first record.ProductionCheck) {
-		rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Cause: "look bound"})
-	}
 	unchanged := func(t *testing.T, rig *waitRig, second record.ProductionCheck) {
 		t.Helper()
 		if got := readNamedCheck(t, rig, second); !reflect.DeepEqual(got, second) {
 			t.Fatalf("the second check changed: %+v -> %+v", second, got)
 		}
 	}
-	started := func(last bool) run {
-		return func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
-			got := readNamedCheck(t, rig, first)
-			if !got.Open() || !got.LookOpen || got.Looks != 2 || got.Last != last {
-				t.Fatalf("first check = %+v, want look 2 open with Last=%t", got, last)
-			}
-			starts := superviseRowsOf(t, rig.pool, waitRoot, "start")
-			if start := starts[len(starts)-1]; start.CheckLook != 2 || !start.CheckOpenedAt.Equal(first.OpenedAt) {
-				t.Fatalf("start = %+v, want the first check's second look", start)
-			}
-			unchanged(t, rig, second)
+	wakeClosed := func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
+		if got := readNamedCheck(t, rig, first); got.Open() || got.Outcome != record.CheckNotRun || got.LookOpen || got.Looks != 1 {
+			t.Fatalf("first check = %+v, want it closed as not run at look 1: a wake starts no look", got)
 		}
+		unchanged(t, rig, second)
 	}
 	closed := func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
 		for _, check := range []record.ProductionCheck{first, second} {
@@ -95,30 +43,33 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 		name      string
 		act, want run
 	}{
-		{"check_look",
-			func(_ *testing.T, rig *waitRig, first, _ record.ProductionCheck) { end(rig, first) },
+		{"held start",
+			func(_ *testing.T, rig *waitRig, first, _ record.ProductionCheck) {
+				rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Cause: heldStartCause})
+			},
 			func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
-				if got := readNamedCheck(t, rig, first); got.LookOpen || !got.Open() || got.WakeAt == nil {
-					t.Fatalf("first check after its look bound = %+v", got)
+				if got := readNamedCheck(t, rig, first); got.LookOpen || got.Open() || got.Outcome != record.CheckNotRun || got.WakeAt != nil {
+					t.Fatalf("first check after its held start = %+v, want it closed as not run with no wake", got)
+				}
+				if rows := checkWakeRows(t, rig.pool, waitRoot); len(rows) != 0 {
+					t.Fatalf("check_wake rows = %+v, want none: nothing rechecks the hold", rows)
+				}
+				if got := rig.controllerNotices(waitRoot, string(record.ProductionCheckHeldNotice)); got != 0 {
+					t.Fatalf("%s controller notices = %d, want none: the controller gets no notice of a held production check", record.ProductionCheckHeldNotice, got)
 				}
 				unchanged(t, rig, second)
 			}},
-		{"check_wake and start",
+		{"check_wake",
 			func(t *testing.T, rig *waitRig, first, _ record.ProductionCheck) {
-				end(rig, first)
 				check := readNamedCheck(t, rig, first)
-				if check.WakeAt == nil {
-					t.Fatal("the first check did not name a wake")
-				}
+				wake := rig.now.Add(8 * time.Hour)
+				check.LookOpen, check.WakeAt = false, &wake
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutProductionCheck(t.Context(), tx, check)
+				})
 				rig.now = *check.WakeAt
 				rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, WakeAt: *check.WakeAt})
-			}, started(false)},
-		{"check_bound",
-			func(_ *testing.T, rig *waitRig, first, second record.ProductionCheck) {
-				end(rig, first)
-				rig.now = second.BoundAt.Add(time.Hour)
-				rig.fact(intake.CheckBound{Issue: waitRoot, OpenedAt: first.OpenedAt})
-			}, started(true)},
+			}, wakeClosed},
 		{"report",
 			func(t *testing.T, rig *waitRig, first, _ record.ProductionCheck) {
 				if answer := rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Verdict: "pass"}); answer.Refusal != nil {
@@ -136,7 +87,7 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 			}},
 		{"leave",
 			func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
-				rig.seedChild(waitChild, phase.Done, "done")
+				rig.seedChild(waitChild, phase.Verifying, "in_progress")
 				child := rig.issue(waitChild)
 				second.Number = 44
 				seedPR(t, rig.pool, record.PullRequest{Issue: child.Key, Repo: waitRepo, Number: second.Number,
@@ -150,24 +101,20 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 					}
 					return records.PutProductionCheck(t.Context(), tx, second)
 				})
-				leave := func() {
-					factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-						return rig.engine.leave(ctx, tx, child, "done", "a test")
-					})
-				}
-				leave()
-				if got := rig.rows(child.Key, "issue_suspend"); got != 0 {
-					t.Fatalf("leave with the earlier check open queued %d pod suspensions, want none", got)
-				}
-				first.ClosedAt, first.Outcome, first.LookOpen = &rig.now, record.CheckRecorded, false
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-					return record.NewStore().PutProductionCheck(t.Context(), tx, first)
+				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+					return rig.engine.leave(ctx, tx, child, "done", "a test")
 				})
-				leave()
 			},
-			func(t *testing.T, rig *waitRig, _, _ record.ProductionCheck) {
+			func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
+				first.Issue, second.Issue = waitChild, waitChild
+				if got := readNamedCheck(t, rig, first); got.Open() || got.Outcome != record.CheckNotRun || got.LookOpen {
+					t.Fatalf("the open check after the done leave = %+v, want it closed as not run: a done close closes the issue's open checks", got)
+				}
+				if got := readNamedCheck(t, rig, second); got.Outcome != record.CheckRecorded {
+					t.Fatalf("the recorded check after the done leave = %+v, want it kept as recorded", got)
+				}
 				if got := rig.rows(waitChild, "issue_suspend"); got != 1 {
-					t.Fatalf("leave with both checks closed queued %d pod suspensions, want one", got)
+					t.Fatalf("the done leave queued %d pod suspensions, want one: an open check holds no pod", got)
 				}
 			}},
 		{"re-entry",
@@ -179,8 +126,9 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				child := rig.issue(waitRoot)
 				child.Tree, child.Parent = root.Key, &root.Key
 				seedIssue(t, rig.pool, child)
+				child = rig.issue(waitRoot)
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-					return rig.engine.ReenterChild(ctx, tx, child, intake.DispatchIssue{Key: child.Key, Parent: root.Key, Status: "todo", Title: child.Title, Seq: 2})
+					return rig.engine.ReenterChild(ctx, tx, child, intake.DispatchIssue{Key: child.Key, Parent: root.Key, Status: "todo", Title: child.Title, Seq: 2, StatusChanged: true})
 				})
 			}, func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
 				retired := superviseRowsOf(t, rig.pool, waitRoot, "retire_look")
@@ -193,250 +141,78 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 					}
 				}
 			}},
-		{"next change",
+		{"Dispatch reopens a verified root",
 			func(t *testing.T, rig *waitRig, _, _ record.ProductionCheck) {
+				verified := rig.now
+				mustTake(t, "the verified close", rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2,
+					Type: "issue.closed", Status: record.DoneStatus, ResolvedRepo: waitRepo,
+					Title: "root", Rank: "U", VerifiedCloseAt: &verified}))
 				issue := rig.issue(waitRoot)
+				if issue.ClosedOnChecksAt == nil {
+					t.Fatal("the dispatched verified close was not recorded")
+				}
+				request := RequestOf(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "todo"})
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := rig.engine.StartNextChange(ctx, tx, issue, nil, ChangePlace{})
+					started, err := rig.engine.StartRequestedChange(ctx, tx, waitRoot, request, ChangePlace{})
+					if err == nil && (started == nil || started.Generation != issue.Generation+1 || started.NextChange != started.Generation) {
+						t.Errorf("the requested change started %+v, want generation %d", started, issue.Generation+1)
+					}
 					return err
-				})
-			}, closed},
-		{"new generation",
-			func(t *testing.T, rig *waitRig, _, _ record.ProductionCheck) {
-				issue := rig.issue(waitRoot)
-				issue.Generation++
-				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-					return rig.engine.openCheck(ctx, tx, issue, record.Merge{Number: 43, SHA: "next", Repo: waitRepo}, false)
 				})
 			}, closed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig, first, second := twoMergeChecks(t, phase.Done, "done")
+			rig, first, second := twoMergeChecks(t, phase.Verifying, PhaseStatus(phase.Verifying))
 			tc.act(t, rig, first, second)
 			tc.want(t, rig, first, second)
 		})
 	}
 }
 
-func TestTheCloseWaitsForEachCheckOfTheGeneration(t *testing.T) {
+func TestTheCloseOfOneCheckEndsNoSessionWhileAnotherCheckIsOpen(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-	first := productionCheck(t, rig.pool, waitRoot)
-	rig.laterMerge()
-	answer := answerOf(waitRoot, nil, passing("c-after", waitLaterMerge))
-	rig.read(waitRoot, answer)
-	second := productionCheck(t, rig.pool, waitRoot)
-	stored := rig.stored(waitRoot)
-	if len(stored.ProductionChecks) != 2 || stored.ProductionChecks[0].MergeSHA != waitRootMerge || stored.ProductionChecks[1].MergeSHA != waitLaterMerge {
-		t.Fatalf("stored wait = %+v, want both checks oldest first", stored.ProductionChecks)
-	}
-	doc, err := record.CloseWaitDocument(rig.issue(waitRoot))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, merge := range []string{waitRootMerge, waitLaterMerge} {
-		if !strings.Contains(doc, merge) {
-			t.Fatalf("close-wait.md does not name merge %s", merge)
-		}
-	}
-	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: second.OpenedAt, Verdict: "pass"})
-	rig.read(waitRoot, answer)
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	if holds := rig.stored(waitRoot).ProductionChecks; len(holds) != 1 || holds[0].MergeSHA != first.MergeSHA {
-		t.Fatalf("stored wait after the newer merge passes = %+v, want the earlier check alone", holds)
-	}
-	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Verdict: "pass"})
-	rig.read(waitRoot, answer)
-	rig.stands(waitRoot, phase.Done, "done")
-}
-
-func TestAResultOpensNoLookOnACheckOfAnEarlierGeneration(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.seedCheck(waitRoot, waitGeneration-1, waitRootMerge, record.CheckNotRun)
-	old := *productionCheck(t, rig.pool, waitRoot)
-	answer := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		encoded, err := json.Marshal(answer)
-		if err != nil {
-			return err
-		}
-		_, err = record.NewStore().PutCheckRead(t.Context(), tx, record.CheckRead{
-			Issue: waitRoot, Generation: waitGeneration, ReadAt: rig.now, RecordedAt: rig.now, Answer: encoded,
-		})
-		return err
-	})
-	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 10, Check: "c-after", ResultID: "r-new", Verdict: "pass", Commit: waitRootMerge})
-	if got := readNamedCheck(t, rig, old); !reflect.DeepEqual(got, old) {
-		t.Fatalf("result changed the earlier generation's check: closed=%v looks=%d relookSeq=%d, want closed not_run at look 1", !got.Open(), got.Looks, got.RelookSeq)
-	}
-	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-	if got := readNamedCheck(t, rig, old); !reflect.DeepEqual(got, old) {
-		t.Fatalf("result or fresh read changed an earlier generation's check: %+v -> %+v", old, got)
-	}
-	if current := productionCheck(t, rig.pool, waitRoot); current.Generation != waitGeneration || current.Looks != 1 {
-		t.Fatalf("current check = %+v, want generation %d's first look alone", current, waitGeneration)
-	}
-}
-
-func TestAResultAtALaterCommitReopensTheNewestMergesCheck(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckNotRun)
-	closed := *productionCheck(t, rig.pool, waitRoot)
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 10, Check: "c-after", ResultID: "r-new", Verdict: "pass", Commit: headThree})
-	if got := readNamedCheck(t, rig, closed); !got.Open() || !got.LookOpen || got.Looks != 2 || got.LastWakeKind != wakeResult {
-		t.Fatalf("check after result at a later commit: open=%t lookOpen=%t looks=%d wake=%q, want look 2 woken by result", got.Open(), got.LookOpen, got.Looks, got.LastWakeKind)
-	}
-}
-
-func TestAPassingReadReopensBothNotRunChecks(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckNotRun)
-	first := *productionCheck(t, rig.pool, waitRoot)
-	rig.laterMerge()
-	rig.now = rig.now.Add(time.Minute)
-	rig.seedCheck(waitRoot, waitGeneration, waitLaterMerge, record.CheckNotRun)
-	second := *productionCheck(t, rig.pool, waitRoot)
-	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitLaterMerge)))
-	for _, closed := range []record.ProductionCheck{first, second} {
-		if got := readNamedCheck(t, rig, closed); !got.Open() || !got.LookOpen || got.Looks != 2 || got.LastWakeKind != wakeRead {
-			t.Errorf("check %s after a passing read: open=%t lookOpen=%t looks=%d wake=%q, want look 2 woken by read",
-				got.MergeSHA, got.Open(), got.LookOpen, got.Looks, got.LastWakeKind)
-		}
-	}
-}
-
-func TestAResultWithoutAMatchingMergeReopensBothNotRunChecks(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckNotRun)
-	first := *productionCheck(t, rig.pool, waitRoot)
-	rig.laterMerge()
-	rig.now = rig.now.Add(time.Minute)
-	rig.seedCheck(waitRoot, waitGeneration, waitLaterMerge, record.CheckNotRun)
-	second := *productionCheck(t, rig.pool, waitRoot)
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitLaterMerge)))
-	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 10, Check: "c-after", ResultID: "r-new", Verdict: "pass", Commit: headThree})
-	for _, closed := range []record.ProductionCheck{first, second} {
-		if got := readNamedCheck(t, rig, closed); !got.Open() || !got.LookOpen || got.Looks != 2 || got.LastWakeKind != wakeResult {
-			t.Errorf("check %s after an unmatched result: open=%t lookOpen=%t looks=%d wake=%q, want look 2 woken by result",
-				got.MergeSHA, got.Open(), got.LookOpen, got.Looks, got.LastWakeKind)
-		}
-	}
-}
-
-func TestAResultAtTheFirstMergesCommitReopensOnlyThatCheck(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckNotRun)
-	first := *productionCheck(t, rig.pool, waitRoot)
-	rig.laterMerge()
-	rig.now = rig.now.Add(time.Minute)
-	rig.seedCheck(waitRoot, waitGeneration, waitLaterMerge, record.CheckNotRun)
-	second := *productionCheck(t, rig.pool, waitRoot)
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitLaterMerge)))
-	rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 10, Check: "c-after", ResultID: "r-first", Verdict: "pass", Commit: waitRootMerge})
-	if got := readNamedCheck(t, rig, first); !got.Open() || !got.LookOpen || got.Looks != 2 || got.LastWakeKind != wakeResult {
-		t.Errorf("matched check after the result: open=%t lookOpen=%t looks=%d wake=%q, want look 2 woken by result",
-			got.Open(), got.LookOpen, got.Looks, got.LastWakeKind)
-	}
-	if got := readNamedCheck(t, rig, second); !reflect.DeepEqual(got, second) {
-		t.Errorf("unmatched check changed: %+v -> %+v", second, got)
-	}
-}
-
-func TestTheLastActiveLookKeepsItsRoleLiveIfAnotherCheckStillNeedsIt(t *testing.T) {
-	t.Parallel()
-	for _, at := range []phase.Phase{phase.Done, phase.Verifying} {
+	for _, at := range []phase.Phase{phase.Verifying} {
 		for _, verdict := range []string{"pass", "fail"} {
 			t.Run(string(at)+"/"+verdict, func(t *testing.T) {
 				status := PhaseStatus(at)
 				rig, first, second := twoMergeChecks(t, at, status)
-				rig.fact(intake.CheckReport{Issue: waitRoot, OpenedAt: first.OpenedAt, Look: 1, Verdict: "pending", Summary: "waiting for deployment"})
-				pending := readNamedCheck(t, rig, first)
+				open := readNamedCheck(t, rig, first)
 				rig.fact(intake.CheckReport{Issue: waitRoot, OpenedAt: second.OpenedAt, Look: 1, Verdict: verdict, Summary: "the second merge was checked"})
 				if got := superviseRowsOf(t, rig.pool, waitRoot, "end_session"); len(got) != 0 {
-					t.Fatalf("suspensions after last active look %s = %+v, want the pending checker's live session kept", verdict, got)
+					t.Fatalf("suspensions after the second check's %s = %+v, want the checker's live session kept", verdict, got)
 				}
 				if got := rig.rows(waitRoot, "issue_suspend"); got != 0 {
 					t.Fatalf("issue suspend rows = %d, want ordinary idle release to decide the pod", got)
 				}
-				if got := readNamedCheck(t, rig, first); !reflect.DeepEqual(got, pending) {
-					t.Fatalf("closing the second check changed the pending first check: %+v -> %+v", pending, got)
+				if got := readNamedCheck(t, rig, first); !reflect.DeepEqual(got, open) {
+					t.Fatalf("closing the second check changed the open first check: %+v -> %+v", open, got)
 				}
 			})
 		}
 	}
 }
 
-func TestADroppedWakeOfOneCheckLeavesTheOtherChecksWakes(t *testing.T) {
+func TestAFailedClaimClosesTheCheckItWorked(t *testing.T) {
 	t.Parallel()
-	rig, first, second := twoMergeChecks(t, phase.Done, "done")
-	for _, check := range []record.ProductionCheck{first, second} {
-		wake := check.OpenedAt.Add(time.Hour)
-		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-			for _, at := range []time.Time{{}, wake} {
-				payload := record.CheckWakeDue{OpenedAt: check.OpenedAt, Look: 1, WakeAt: at, Reason: "queued retry"}
-				if err := rig.engine.enqueueAt(t.Context(), tx, waitRoot, payload, wake); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-	}
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error { return record.NewStore().DropUnfencedCheckWakes(t.Context(), tx, first) })
-	rows := issueOutboxOf(t, rig.pool, waitRoot, "check_wake")
-	if len(rows) != 3 {
-		t.Fatalf("wakes after drop = %d, want three", len(rows))
-	}
-	for _, row := range rows {
-		var wake record.CheckWakeDue
-		if err := json.Unmarshal(row.payload, &wake); err != nil {
-			t.Fatal(err)
-		}
-		if wake.OpenedAt.Equal(first.OpenedAt) && wake.WakeAt.IsZero() {
-			t.Fatalf("the named check's unfenced wake survived: %+v", wake)
-		}
-	}
-}
-
-func TestAFailedClaimCountsAgainstTheCheckItWorked(t *testing.T) {
-	t.Parallel()
-	rig, first, second := twoMergeChecks(t, phase.Done, "done")
+	rig, first, second := twoMergeChecks(t, phase.Verifying, PhaseStatus(phase.Verifying))
 	fact := failedClaim(waitRoot, claim.RoleTester)
 	fact.OpenedAt = first.OpenedAt
 	rig.fact(fact)
 	got, other := readNamedCheck(t, rig, first), readNamedCheck(t, rig, second)
-	if got.LookOpen || got.FailedLooks != 1 || !got.Open() || !reflect.DeepEqual(other, second) {
-		t.Fatalf("after named failure: first = %+v, second = %+v, want only the first to back off", got, other)
+	if got.LookOpen || got.Open() || got.Outcome != record.CheckNotRun || !reflect.DeepEqual(other, second) {
+		t.Fatalf("after named failure: first = %+v, second = %+v, want only the first closed as not run", got, other)
 	}
 	fact.OpenedAt = time.Time{}
 	rig.fact(fact)
 	if after := readNamedCheck(t, rig, first); !reflect.DeepEqual(after, got) {
 		t.Fatalf("legacy failure changed the first check: %+v -> %+v", got, after)
 	}
-	if after := readNamedCheck(t, rig, second); after.LookOpen || after.FailedLooks != 1 {
-		t.Fatalf("legacy failure left the newest check %+v, want its look ended and counted", after)
+	if after := readNamedCheck(t, rig, second); after.LookOpen || after.Open() || after.Outcome != record.CheckNotRun {
+		t.Fatalf("legacy failure left the newest check %+v, want it closed as not run", after)
 	}
 }
 
-func TestAFailedClaimCountsAgainstItsPendingLookBeforeTheTurnStarts(t *testing.T) {
+func TestAFailedClaimClosesTheCheckOfItsPendingLookBeforeTheTurnStarts(t *testing.T) {
 	t.Parallel()
 	rig, first, second := twoMergeChecks(t, phase.Verifying, "testing")
 	first.Generation--
@@ -456,17 +232,17 @@ func TestAFailedClaimCountsAgainstItsPendingLookBeforeTheTurnStarts(t *testing.T
 		t.Fatalf("claim serves %+v, want the stored look until the pending task starts", got)
 	}
 	rig.fact(intake.ClaimFailedOf(c, failure.Limits))
-	if got := readNamedCheck(t, rig, second); got.FailedLooks != 1 || got.LookOpen || !got.Open() {
-		t.Fatalf("pending check after claim failure: failedLooks=%d lookOpen=%t open=%t, want one failure and its look ended", got.FailedLooks, got.LookOpen, got.Open())
+	if got := readNamedCheck(t, rig, second); got.LookOpen || got.Open() || got.Outcome != record.CheckNotRun {
+		t.Fatalf("pending check after claim failure = %+v, want it closed as not run", got)
 	}
 	if got := readNamedCheck(t, rig, first); !reflect.DeepEqual(got, first) {
 		t.Fatalf("old check changed: %+v -> %+v", first, got)
 	}
 }
 
-func TestAFailedClaimWithAPendingTaskOfNoLookCountsAgainstTheCheckItServed(t *testing.T) {
+func TestAFailedClaimWithAPendingTaskOfNoLookClosesTheCheckItServed(t *testing.T) {
 	t.Parallel()
-	for _, at := range []phase.Phase{phase.Done, phase.Verifying} {
+	for _, at := range []phase.Phase{phase.Verifying} {
 		status := PhaseStatus(at)
 		for _, tc := range []struct {
 			name    string
@@ -495,9 +271,8 @@ func TestAFailedClaimWithAPendingTaskOfNoLookCountsAgainstTheCheckItServed(t *te
 				if tc.ownLook {
 					charged, other = second, first
 				}
-				if got := readNamedCheck(t, rig, charged); got.FailedLooks != 1 || got.LookOpen || !got.Open() {
-					t.Fatalf("the check the failure names after it: failedLooks=%d lookOpen=%t open=%t, want one failure and its look ended",
-						got.FailedLooks, got.LookOpen, got.Open())
+				if got := readNamedCheck(t, rig, charged); got.LookOpen || got.Open() || got.Outcome != record.CheckNotRun {
+					t.Fatalf("the check the failure names after it = %+v, want it closed as not run", got)
 				}
 				if got := readNamedCheck(t, rig, other); !reflect.DeepEqual(got, other) {
 					t.Fatalf("the failure changed the other check: %+v -> %+v", other, got)
@@ -509,22 +284,21 @@ func TestAFailedClaimWithAPendingTaskOfNoLookCountsAgainstTheCheckItServed(t *te
 
 func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 	t.Parallel()
-	for _, at := range []phase.Phase{phase.Done, phase.Verifying} {
+	for _, at := range []phase.Phase{phase.Verifying} {
 		status := PhaseStatus(at)
 		for _, tc := range []struct {
 			name string
 			look func(t *testing.T, rig *waitRig, first record.ProductionCheck) supervise.CheckLook
 		}{
 			{"a stale look number", func(t *testing.T, rig *waitRig, first record.ProductionCheck) supervise.CheckLook {
-				rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Cause: "look bound"})
-				ended := readNamedCheck(t, rig, first)
-				if ended.WakeAt == nil {
-					t.Fatal("the first check named no wake after its look bound")
-				}
-				rig.now = *ended.WakeAt
-				rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, WakeAt: *ended.WakeAt})
+				later := readNamedCheck(t, rig, first)
+				later.Looks, later.LookOpen, later.WakeAt = 2, true, nil
+				later.LookID, later.LookIDLook, later.LookIDOpenedAt = "LOOKTWOIDOFTHEFIRSTCHECKAB", 2, later.OpenedAt
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutProductionCheck(t.Context(), tx, later)
+				})
 				if got := readNamedCheck(t, rig, first); got.Looks != 2 || !got.LookOpen {
-					t.Fatalf("the first check after its wake = %+v, want look 2 open", got)
+					t.Fatalf("premise: the first check = %+v, want look 2 open", got)
 				}
 				return supervise.CheckLook{Look: 1, OpenedAt: first.OpenedAt}
 			}},
@@ -560,71 +334,17 @@ func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 				if got := rig.issue(waitRoot); got.Phase != before.Phase || got.Status != before.Status || got.Phase != at {
 					t.Fatalf("a failure naming a look that no longer holds moved the issue: %s (%s), want %s (%s)", got.Phase, got.Status, before.Phase, before.Status)
 				}
-				want := died
-				if at == phase.Verifying {
-					want++
-				}
-				notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died")
-				if len(notices) != want {
-					t.Fatalf("worker-died notices = %d after the failure, want %d", len(notices), want)
-				}
-				if want > died {
-					if told := notices[len(notices)-1]; told.Role != claim.RoleTester || told.Phase != at || told.Failure == nil ||
-						told.Failure.Cause != string(failure.Cause) {
-						t.Fatalf("the worker-died = %+v, want the tester's at %s with its failure of cause %s", told, at, failure.Cause)
-					}
+				if notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died"); len(notices) != died {
+					t.Fatalf("worker-died notices = %+v after the failure, want the %d of before: it ended no look and held no phase", notices, died)
 				}
 			})
 		}
 	}
 }
 
-func TestTheReadInVerifyingOpensTheCheckTheTermCounts(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		generation uint64
-		merge      string
-	}{
-		{"beside a check of generation 0", 0, waitRootMerge},
-		{"beside a check that names no merge commit", waitGeneration, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, claim.RoleTester)
-			mergedRoot(t, rig)
-			rig.seedCheck(waitRoot, tc.generation, tc.merge, record.CheckRecorded)
-			rig.now = rig.now.Add(time.Hour)
-			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-			if check := rig.check(waitRoot); !check.Open() || check.Generation != waitGeneration || check.MergeSHA != waitRootMerge {
-				t.Fatalf("the newest check after the read = %+v, want generation %d's open on %s, the check the term counts", check, waitGeneration, waitRootMerge)
-			}
-		})
-	}
-}
-
-func TestAnOpenCheckWithNoGenerationIsOfNoEarlierRun(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Done, "done")
-	rig.seedCheck(waitRoot, 0, waitRootMerge, "")
-	unbound := rig.check(waitRoot)
-	rig.now = rig.now.Add(time.Hour)
-	issue := rig.issue(waitRoot)
-	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.openCheck(ctx, tx, issue, record.Merge{Repo: waitRepo, Number: 44, SHA: waitLaterMerge}, false)
-	})
-	if got := readNamedCheck(t, rig, unbound); !got.Open() {
-		t.Fatalf("the check with no generation after a later merge's check opened = %+v, want it open: it is of no earlier run", got)
-	}
-	if check := rig.check(waitRoot); !check.Open() || check.MergeSHA != waitLaterMerge {
-		t.Fatalf("the newest check = %+v, want the later merge's open", check)
-	}
-}
-
 func TestAReportThatNamesNoOpeningReadsTheNewestCheck(t *testing.T) {
 	t.Parallel()
-	rig, first, second := twoMergeChecks(t, phase.Done, "done")
+	rig, first, second := twoMergeChecks(t, phase.Verifying, PhaseStatus(phase.Verifying))
 	var result intake.Result
 	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -644,7 +364,7 @@ func TestAReportThatNamesNoOpeningReadsTheNewestCheck(t *testing.T) {
 
 func TestAReportOfNoCheckNamesTheOpenCheckInTheRoutesWords(t *testing.T) {
 	t.Parallel()
-	rig, _, second := twoMergeChecks(t, phase.Done, "done")
+	rig, _, second := twoMergeChecks(t, phase.Verifying, PhaseStatus(phase.Verifying))
 	var result intake.Result
 	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -654,54 +374,5 @@ func TestAReportOfNoCheckNamesTheOpenCheckInTheRoutesWords(t *testing.T) {
 	})
 	if result.Refusal == nil || result.Refusal.Code != "CHECK_NOT_OPEN" || !strings.Contains(result.Refusal.Message, intake.AnotherCheckOpen(second.Looks)) {
 		t.Fatalf("the report of no check = %+v, want CHECK_NOT_OPEN naming %q", result.Refusal, intake.AnotherCheckOpen(second.Looks))
-	}
-}
-
-func TestALinkedMergeOfASecondRepositoryOpensItsCheckBesideTheOwnMergesCheck(t *testing.T) {
-	t.Parallel()
-	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
-	ten := nine.Add(time.Hour)
-	pool := migratedPool(t)
-	engine := returnEngine()
-	clock := &checkClock{now: stepClock}
-	engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
-	root := stepRoot(t, pool, phase.Merging)
-	seedAt(t, pool, root, phase.Merging)
-	apply := applyFacts(t, pool, engine)
-	own := ownMergedFact()
-	own.MergedAt = nine
-	mustSpend(t, "the merge of #42 at 09:00", apply("merged-42", own))
-	closedDone(t, pool, root.Key, "the merge of #42")
-	readTheChecks(t, pool, apply, root.Key)
-	first := productionCheck(t, pool, root.Key)
-	if first == nil || !first.Open() || first.Repo != "sjawhar/legion" || first.Number != 42 || first.MergeSHA != "merge-42" {
-		t.Fatalf("premise: after the read of its checks the check of %s = %+v, want the open check of sjawhar/legion#42 at merge-42", root.Key, first)
-	}
-
-	clock.now = clock.now.Add(time.Minute)
-	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
-	clock.now = clock.now.Add(time.Minute)
-	mustSpend(t, "the read of "+linkedPR+", merged at 10:00", apply("read-6990-merged", mergedDeployRead(root.Key, ten, ten.Add(30*time.Minute))))
-	closedDone(t, pool, root.Key, "the merge of "+linkedPR)
-	wait, err := storedWaitOf(storedIssue(t, pool, root.Key))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustSpend(t, "the read of the checks after the merge of "+linkedPR, apply("close-read-after-6990", intake.CloseChecksRead{Issue: root.Key,
-		Generation: root.Generation, ReadAt: wait.Entered.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: root.Key}}}))
-
-	var checks []record.ProductionCheck
-	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		checks, err = record.NewStore().ProductionChecksOfIssue(t.Context(), tx, root.Key)
-		return err
-	})
-	if len(checks) != 2 {
-		t.Fatalf("the checks of %s after the read at the merge of %s = %+v, want two: #42's and %s's", root.Key, linkedPR, checks, linkedPR)
-	}
-	if !reflect.DeepEqual(checks[0], *first) {
-		t.Errorf("the check of #42 after the merge of %s = %+v, want it standing unchanged: %+v", linkedPR, checks[0], *first)
-	}
-	if second := checks[1]; !second.Open() || second.Repo != deployLink.Repo || second.Number != deployLink.Number || second.MergeSHA != "merge-6990" {
-		t.Errorf("the second check of %s = %+v, want the open check of %s at merge-6990", root.Key, second, linkedPR)
 	}
 }

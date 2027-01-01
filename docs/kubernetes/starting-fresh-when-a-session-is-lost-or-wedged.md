@@ -42,7 +42,7 @@ Oh My Pi commits the handoff document as the session's compaction entry, method 
 The daemon's instructions (`compactInstructions`, `packages/daemon/internal/api/compact.go`) are the focus the document is written to, and they keep the reviewer's entry in it.
 The answer says whether the session was shortened and, when it was not, why
 — Oh My Pi's own words for a handoff it refused, such as `Cannot hand off while a response is in progress` or `Nothing to hand off (already compacted)`, the daemon's `Oh My Pi made no handoff document. The session did not change.` for a handoff Oh My Pi answered with success and no document, the daemon's `Oh My Pi gave a handoff result that is not an object. The daemon cannot say if the session changed.` for a success whose data is a boolean, a number, a string or an array, and the daemon's for a wait that ran out or a transport that failed
-— and whatever task the claim owed has gone again either way.
+— and whatever task the claim owes goes again either way.
 Neither of the daemon's two sentences resets the claim's run of provider errors, since neither says the session was shortened.
 A task whose prompt Oh My Pi had accepted when the compaction was asked for is sent once: the handoff aborts no turn, so that prompt's turn is the task's.
 So is a prompt that reaches Oh My Pi while the handoff runs: Oh My Pi parks it until the handoff ends, and the daemon keeps a send whose prompt it wrote and whose wait ran out meanwhile as the task's prompt rather than sending it again.
@@ -50,6 +50,15 @@ A send that runs out before its prompt is written sent nothing, so the task stay
 The command's `--wait` bounds the whole call, one minute by default, as it does for every `legion claims` command, and the daemon goes on with a compaction that outlasts it.
 The daemon bounds that model call over the whole transcript at ten minutes (`runtime.CompactTimeout`).
 While it runs the claim reads `working`, the daemon's one word for a busy agent, so the ladder's re-send and any newer task wait for its end, a second compaction is refused in its own words, and a fresh session is refused `CLAIM_IN_A_TURN`, since a claim whose session is being compacted is read before its process and the compaction in flight owns what becomes of its agent.
+
+An agent whose program the launcher of its pod runs itself (`acp_roles`, first Claude Code) is compacted by that program.
+The daemon asks the launcher (`launcher_compact`), and the launcher gives the program its `/compact` command with the daemon's instructions, in a turn of its own.
+The answer says that the conversation was shortened only when the program says that its compaction completed, and otherwise gives the program's reason.
+The launcher does not try a failed compaction again: the caller has the reason, and can ask again.
+Work of the agent that failed and waits for its new try keeps that try, also when a compaction fails or is cancelled in between.
+A compaction in a turn is refused `CLAIM_IN_A_TURN`, and the refusal names that turn.
+The controller can cancel it (`POST /legion/v1/claims/cancel-turn` with the `turn`), which ends the turn as a person's stop does: the launcher starts no new try, and the agent stays with its conversation.
+`ORDER_OUTCOME_NOT_KNOWN` means that the launcher's answer did not come, so the agent can have followed the order.
 
 A session the compaction left refused is the fresh session's, and so is a claim stored working that no process stands behind, which the compaction refuses by name:
 
@@ -75,21 +84,23 @@ A claim stored working that records no process to read takes that code too, and 
 So does a claim that moved under the request where the daemon finds it no longer working or its process gone once more: the fresh session reads its process again when the machine refuses its stop and otherwise answers what that second read finds, and the compaction gives that code where the machine refused it as working and the claim is no longer stored working; either says the claim moved and changes nothing of it.
 Both refuse a claim between states, queued or with a launch in flight, and a claim left working under a relaunch the daemon's wake pacing parked, which has a launch in flight as much as those two (`CLAIM_UNSETTLED`).
 Where the read finds no process behind a claim stored working the two part: the fresh session reaches that claim, and the compaction refuses it `CLAIM_NOT_RUNNING`, naming `fresh_session` (`legion claims retry --fresh-session`) as what starts it again, because it has no agent to ask and no session to compact.
-The project's own controller claim is the one exception: the fresh session refuses it in every state, and the daemon's controller keeper ends a turn of a controller stored working only once that turn has stayed open longer than `controller_turn_bound_minutes` (90 by default, `0` off), so the compaction names the operator's `legion claims stop --claim <token>` instead, which waits for no bound, after which the keeper launches the queued controller.
+The project's own controller claim is the one exception: the fresh session refuses it in every state, so the compaction names the operator's `legion claims stop --claim <token>` instead, after which the keeper launches the queued controller.
 Each refusal says what the claim is doing when it is given, and which operation reaches each state `legion claims list` shows: it names no report, turn, hold or relaunch to come, and ends by telling the caller to ask again later and read the claim's state in that list.
-The compaction refuses three more: a claim that is queued or failed, which runs no session to ask and whose refusal names what starts it again, the fresh session for a workflow role and the daemon's controller keeper for the project's own controller claim, a claim whose agent has registered and is not ready yet, which has no session to ask either and which the fresh session reaches, and a claim whose role runs on the Claude Code harness, which has no Oh My Pi session to compact at all.
+The compaction refuses three more: a claim that is queued or failed, which runs no session to ask and whose refusal names what starts it again, the fresh session for a workflow role and the daemon's controller keeper for the project's own controller claim, a claim whose agent has registered and is not ready yet, which has no session to ask either and which the fresh session reaches, and a claim whose role runs on the Claude Code harness behind a shim, which has no Oh My Pi session to compact at all.
 The daemon routes a `provider-errors on <KEY>` alert outside the controller, as it routes every other alert.
-The daemon serves compaction, fresh session, stop and retry to the project's controller alone.
+The daemon serves compaction, fresh session, stop, retry and the cancel of a turn to the project's controller alone.
 The routes refuse every other grant, including an architect's, with `403 CONTROLLER_REQUIRED` before reading the claim (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
-For all four controller actions, pass the agent token from `read_state` as `claim`.
+For each of these actions, pass the agent token from `read_state` as `claim`.
 The daemon reads the issue and role from that claim.
 It returns `404 NO_CLAIM` for an unknown claim, a claim outside the project, or the controller's own claim.
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
+The compaction of an agent that the pod's launcher runs has no such check: it changes the conversation alone, and `dispatch start-task` asks the daemon which task the agent may work.
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.
 An architect asks the controller with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`); a phase worker asks its architect.
 The controller's compaction and fresh session have the operator's effect, codes and answer, and only the authentication differs.
-The controller's own agent is a case of its own: a fresh session of it is refused whatever state its claim is in, because the daemon's controller keeper is what starts the controller — it launches a queued one, retries one that failed, and ends a turn that stays open longer than `controller_turn_bound_minutes` (90 by default, `0` off) — where a compaction of it is not refused, since the session, its process and everything the controller holds stay and only the transcript gets shorter.
+The keeper launches the project's queued controller and retries a failed controller claim.
+The operator can compact the controller's transcript while keeping its session and process.
 The controller cannot target its own claim through these actions.
 So the operator's `--claim` is the one way onto that claim.
 A relaunch the daemon makes of a controller whose session is older than `controller_session_max_age_hours` (72 by default, `0` off) starts a fresh session instead of resuming it, and the daemon stops no live controller for its age.

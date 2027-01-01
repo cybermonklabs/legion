@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In tmux mode, the daemon refuses an `AGENT_SECRETS_URL` of `http://127.0.0.1.`, `http://localhost..` or `localhost` with an ideographic full stop at its end, as it refuses `http://LOCALHOST`: Go sends each to `HTTP_PROXY`, and the credential with it.
+time: 2026-12-29T01:20:00Z
+custom:
+  Issue: INFRA-9626

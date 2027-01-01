@@ -29,11 +29,11 @@ type Closer struct {
 	github     *githubapp.Client
 	broker     *events.Broker
 	attributor *delivery.Attributor
-	envoy      *envoy.Client
+	envoy      envoy.Directory
 }
 
-func New(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *envoy.Client) *Closer {
-	return &Closer{pool: pool, github: github, broker: broker, attributor: attributor, envoy: envoyClient}
+func New(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, directory envoy.Directory) *Closer {
+	return &Closer{pool: pool, github: github, broker: broker, attributor: attributor, envoy: directory}
 }
 
 var _ delivery.PullRequestCloses = (*Closer)(nil)
@@ -166,6 +166,10 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 		return p.abandonAttempt(ctx, row)
 	}
+	if head.Overtaken {
+		p.rejudged++
+		return nil
+	}
 	if !head.AttributionComplete || head.CloseCommitReadFailed {
 		if head.CommitReadUnanswered {
 			p.incomplete++
@@ -218,7 +222,11 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 	}
 	if row.attempt.commentID == nil {
-		comment, err := p.github.CreateIssueComment(ctx, token, owner, repo, row.number, row.commentBody())
+		comment, err := p.postComment(ctx, token, owner, repo, row)
+		if errors.Is(err, errProjectTurnedPrivate) {
+			p.rejudged++
+			return nil
+		}
 		if err != nil {
 			return p.githubWriteRefusal(ctx, row, "post the close comment", err, false)
 		}
@@ -233,7 +241,7 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	if err := p.markCloseSent(ctx, &row); err != nil {
 		return err
 	}
-	if err := p.github.ClosePullRequest(ctx, token, owner, repo, row.number); err != nil {
+	if err := p.github.ClosePullRequest(p.whileFenced(ctx, nil), token, owner, repo, row.number); err != nil {
 		return p.githubWriteRefusal(ctx, row, "close the pull request", err, true)
 	}
 	return p.finish(ctx, row, commentURL)
@@ -336,6 +344,10 @@ func (p *pass) closeToken(ctx context.Context, row candidate, key, ownerKey, own
 }
 
 func (p *pass) githubRefusal(ctx context.Context, row candidate, operation string, err error) error {
+	var unsent *notSent
+	if errors.As(err, &unsent) {
+		return unsent
+	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		p.rateLimits++
 		return limited

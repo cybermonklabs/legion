@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"time"
 
 	"authelia.com/provider/oauth2"
 	"golang.org/x/sync/errgroup"
@@ -22,19 +23,22 @@ import (
 type IntrospectionResult struct {
 	Answer oauthwire.Introspection
 	Err    error
+
+	authorizedAt time.Time
 }
 
-// IntrospectBatch answers each token in order, including duplicates, for reader, the listed
-// caller (BROKER_API_ACCOUNTS) that asks, whom each token's binding holds as IntrospectAs's does.
-// Invalid HMACs cost no storage read. One primary statement reads every remaining access-token
-// row, ordinary and narrowed, without trying refresh storage. A failed statement fails the whole
-// call. The issuer ring is pinned once, first, for every token of the call (pinIssuer), and an
-// unreadable ring fails the whole call with *oauthstore.IssuerUnavailableError rather than
-// answering any token. Every live position's validity is counted from one reading of the
-// provider's clock, taken once every position's token checks and hold decision are done, as
-// IntrospectAs counts its one answer's (withValidity). The hold gate is asked on goroutines of the
-// call's own, where no HTTP server recovers a panic, so a check that panics leaves its person
-// uncheckable (decideHold) rather than ending the broker.
+// IntrospectBatch answers each token in order, including duplicates, for reader, the listed caller
+// (BROKER_API_ACCOUNTS) that asks, whom each token's binding holds as IntrospectAs's does. Invalid
+// HMACs cost no storage read. One primary statement reads every remaining access-token row,
+// ordinary and narrowed, without trying refresh storage, and a second one reads who holds the
+// session names of those that name a person. A failed statement fails the whole call. The issuer
+// ring is pinned once, first, for every token of the call (pinIssuer), and an unreadable ring
+// fails the whole call with *oauthstore.IssuerUnavailableError rather than answering any token.
+// Every live position's validity is counted from one reading of the provider's clock, taken once
+// every position's token checks and hold decision are done, as IntrospectAs counts its one
+// answer's (withValidity). The hold gate is asked on goroutines of the call's own, where no HTTP
+// server recovers a panic, so a check that panics leaves its person uncheckable (decideHold)
+// rather than ending the broker.
 func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader identity.Account) ([]IntrospectionResult, error) {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
@@ -70,6 +74,8 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 	var distinct []string
 	var elsewhere *boundElsewhere
 	boundCount := 0
+	principals := make(map[int]string)
+	var sessions []string
 	for i, row := range rows {
 		at := positions[i]
 		switch {
@@ -87,16 +93,20 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 		}
 		request := oauth2.NewAccessRequest(row.Request.GetSession())
 		request.Merge(row.Request)
-		answer, person, refused, err := introspectionAnswer(request, reader)
+		answer, person, refused, err := introspectionAnswer(request, reader, p.exchange.SessionMoveLegacyAccount)
 		if refused != nil {
 			if elsewhere == nil {
 				elsewhere = refused
 			}
 			boundCount++
 		}
-		results[at] = IntrospectionResult{Answer: answer, Err: err}
+		results[at] = IntrospectionResult{Answer: answer, Err: err, authorizedAt: request.GetRequestedAt()}
 		if err != nil || !answer.Active {
 			continue
+		}
+		if namesPersonAndSession(answer) {
+			principals[at] = request.GetSession().GetUsername()
+			sessions = append(sessions, answer.Session)
 		}
 		people[at] = person
 		if person != "" {
@@ -112,6 +122,16 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 	}
 	if elsewhere != nil {
 		elsewhere.log(boundCount)
+	}
+	if len(sessions) > 0 {
+		holdings, err := p.store.LiveSessionHolders(ctx, sessions)
+		if err != nil {
+			return nil, err
+		}
+		for at, principal := range principals {
+			answer := &results[at].Answer
+			answer.SessionHeldByAnother = p.heldByAnother(holdings[answer.Session], *answer, principal)
+		}
 	}
 	verdicts := make([]hold.Verdict, len(distinct))
 	var deciding errgroup.Group
@@ -130,6 +150,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 			results[i].Answer, results[i].Err = HoldAnswer(results[i].Answer, verdict)
 		}
 	}
+	p.mailProjects(ctx, results)
 	now := p.validityNow()
 	for i := range results {
 		results[i].Answer = withValidity(results[i].Answer, now)

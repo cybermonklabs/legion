@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `dispatch ask --under REF` and `dispatch comment --under REF` write an ask or a comment under a
+  node of an issue's conversation tree. REF is the issue itself, `dispatch://KEY`, or an ask, a
+  comment or a message of that issue; with no `--issue`, the issue comes from REF. Under an ask or
+  a comment, the comment is a reply to it. Under a message, `dispatch comment` replies to the
+  message, so you need not know which kind of node you answer; that reply takes no mentions. A
+  reply names its node in its reply fields; for any other item, the confirmation, the `dispatch
+  read` event lines and the session's delivery records name the node in `under`. Against a
+  Dispatch server older than `under`, the command reports that the item stands at the top of the
+  issue instead. With `--under`, `--after REF` puts the ask or comment right below REF, a node
+  right under the same node, or first when REF is the `--under` address itself; a reply to a
+  message takes no `--after`. `--responds-to REF` names the earlier ask or comment the new one
+  responds to, beside it under the same node: without `--under` it goes under that node too, and
+  without `--after` right after REF and the rows that respond to it.
+time: 2026-12-29T03:02:30Z
+custom:
+  Issue: conversation-tree-under

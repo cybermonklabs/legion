@@ -126,7 +126,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	phase.Store(1)
 	seen := r.decisions.count(operatorName)
 	operator := r.connectOperator(t, hourLong(operatorAccount))
-	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
+	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), "")
 	operator.Close()
 	testwait.Until(t, "connections during the outage", func() (int64, bool) {
 		ended := during.refused.Load() + during.admitted.Load()
@@ -223,7 +223,11 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	require.Equal(t, 1, refused, "the replica counted: %s", decisionCounts(t, r.registry))
 	seen := r.decisions.count(operatorName)
 	operator := r.connectOperator(t, hourLong(operatorAccount))
-	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
+	missing := r.decisions.after(t, operatorName, seen)
+	for _, store := range roleServiceStores {
+		require.False(t, matchesAny(missing.Grant.Publish, "$JS.API.STREAM.DELETE."+store, false), "the operator may delete %s while the hold row is missing", store)
+	}
+	requireOperatorDecision(t, missing, "")
 
 	table.write(t, 4, natsgrant.OperatorPhaseHeld, "hold-1")
 	seen = r.decisions.count(operatorName)
@@ -255,26 +259,13 @@ func startHoldAdmission(t *testing.T, read func(context.Context) (natshold.Readi
 		opts.Routes = append(opts.Routes, routes...)
 		opts.NoSigs = true
 		opts.DisableShortFirstPing = true
-		member, err := natsserver.NewServer(&opts)
-		require.NoError(t, err, "create member %s", name)
-		t.Cleanup(func() {
-			member.Shutdown()
-			member.WaitForShutdown()
-		})
-		testwait.Returns(t, "NATS member "+name+" to start", member.Start)
-		route := testwait.Until(t, "NATS member "+name+" to listen for clients and routes", func() (string, bool) {
-			addr := member.ClusterAddr()
-			if addr == nil || member.Addr() == nil {
-				return "", false
-			}
-			return addr.String(), true
-		})
+		member, _ := testnats.StartOptions(t, &opts)
 		nc, err := testnats.ConnectSeed(t, member.ClientURL(), keys.ServiceSeed)
 		require.NoError(t, err, "member %s did not admit the auth service's user", name)
 		nc.Close()
 		members[i] = member
 		urls = append(urls, member.ClientURL())
-		routes = append(routes, &url.URL{Scheme: "nats-route", Host: route})
+		routes = append(routes, &url.URL{Scheme: "nats-route", Host: member.ClusterAddr().String()})
 	}
 	return startOperatorAdmission(t, urls, func(subject string) []string {
 		var without []string

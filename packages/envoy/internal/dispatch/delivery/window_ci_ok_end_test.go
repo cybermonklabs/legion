@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -33,9 +33,9 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 	}{
 		{name: "a ci-ok success that started after the end", want: mergebot.Readiness{Ready: true},
 			runs: []cievidence.CheckRun{{ID: 100, Name: "ci-ok"}}},
-		{name: "a record holding no ci-ok", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed},
+		{name: "a record holding no ci-ok", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed, Copied: true},
 			runs: []cievidence.CheckRun{{ID: 101, Name: "lint"}}},
-		{name: "the ci-ok job posted only qualified names", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed},
+		{name: "the ci-ok job posted only qualified names", want: mergebot.Readiness{Reason: mergebot.LeftOutCIOKNotPassed, Copied: true},
 			runs: []cievidence.CheckRun{
 				{ID: 102, Name: "ci-ok (run 8 tests this head)"},
 				{ID: 103, Name: "ci-ok (not tested: the merge window holds this pull request)"},
@@ -59,7 +59,7 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 							}
 							wire["checks"] = checks
 						})
-						recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(settlement))
+						recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(settlement))
 					} else {
 						head := cievents.Head{Known: true, Generation: 1}
 						for _, run := range row.runs {

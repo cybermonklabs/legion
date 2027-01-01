@@ -1,0 +1,17 @@
+# nats-visible-recorded-quote-counts-as-unplaced: a record with a quote of an unknown project does not wait for unread rights, though its message does.
+# package: ./internal/visible/
+# must fail: TestRecordedAsksOfAnEvent/quote-rights-unread
+# must fail: TestRecordedAsksOfAnEvent/quote-every-private-project-in-the-rights
+# package: ./cmd/listener/
+# must fail: TestARecordWaitsForAnAnswerWhereItsDeliveryDoes
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -259,8 +259,6 @@
+ 		}
+ 		unplacedHidden := false
+ 		switch {
+-		case facts.Quote:
+-			unplacedHidden = !by.SeesUnknownQuote()
+ 		case facts.Unplaced:
+ 			unplacedHidden = !by.SeesUnplaced()
+ 		}

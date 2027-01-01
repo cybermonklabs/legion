@@ -50,11 +50,11 @@ func TestARoleIsToldItsOwnOverlaysAfterTheOperators(t *testing.T) {
 	} {
 		t.Run(tc.role, func(t *testing.T) {
 			got := envOf(workerOf(t, with, tc.spec(t)))["PI_CONFIG_FILES"]
-			if got != tc.want {
-				t.Fatalf("the %s's PI_CONFIG_FILES = %q, want %q", tc.role, got, tc.want)
+			if configured := configuredWorkerOverlays(t, got, 1); configured != tc.want {
+				t.Fatalf("the %s's configured PI_CONFIG_FILES = %q, want %q", tc.role, configured, tc.want)
 			}
 			applied := podsafety.Apply([]string{"PI_CONFIG_FILES=" + got})
-			if want := "PI_CONFIG_FILES=" + tc.want; !slices.Contains(applied, want) {
+			if want := "PI_CONFIG_FILES=" + got; !slices.Contains(applied, want) {
 				t.Errorf("the %s's Oh My Pi starts on %q, want %q among them", tc.role, applied, want)
 			}
 			if !reflect.DeepEqual(podOf(t, with, tc.spec(t)), podOf(t, without, tc.spec(t))) {
@@ -69,8 +69,8 @@ func TestARoleIsToldItsOwnOverlaysAfterTheOperators(t *testing.T) {
 		if got, want := workerOf(t, with, tc.spec(t)), workerOf(t, without, tc.spec(t)); !reflect.DeepEqual(got, want) {
 			t.Errorf("the %s's process with another role's overlays =\n%+v\nwant the one without the key:\n%+v", tc.role, got, want)
 		}
-		if got := envOf(workerOf(t, with, tc.spec(t)))["PI_CONFIG_FILES"]; got != operator {
-			t.Errorf("the %s's PI_CONFIG_FILES = %q, want the operator's %q alone", tc.role, got, operator)
+		if got := configuredWorkerOverlays(t, envOf(workerOf(t, with, tc.spec(t)))["PI_CONFIG_FILES"], 1); got != operator {
+			t.Errorf("the %s's configured PI_CONFIG_FILES = %q, want %q", tc.role, got, operator)
 		}
 	}
 }
@@ -85,8 +85,32 @@ func TestARolesOwnOverlaysStandAloneWithoutTheOperators(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := envOf(workerOf(t, r, workerSpec(t)))["PI_CONFIG_FILES"], strings.Join(roleFiles[claim.RoleTester], ":"); got != want {
+	if got, want := configuredWorkerOverlays(t, envOf(workerOf(t, r, workerSpec(t)))["PI_CONFIG_FILES"], 1), strings.Join(roleFiles[claim.RoleTester], ":"); got != want {
 		t.Errorf("the tester's PI_CONFIG_FILES = %q, want %q", got, want)
+	}
+}
+
+func TestALaunchWithNoOverlayNamesTheDaemonsSettingsAlone(t *testing.T) {
+	t.Parallel()
+	opts := testOptions()
+	opts.Pod = operatorPod()
+	opts.Pod.Env = nil
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []runtime.SpawnSpec{workerSpec(t), controllerSpec(t)} {
+		l := launchOf(t, r, spec)
+		start := launcherCommand(l, r)
+		if got := configuredWorkerOverlays(t, startEnv(start)["PI_CONFIG_FILES"], start.Generation); got != "" {
+			t.Errorf("the %s starts with the overlays %q beside the daemon's own, want none", spec.Role, got)
+		}
+		if got := start.Files[runtime.OMPWorkerSettingsFile]; got != runtime.OMPWorkerSettingsYAML {
+			t.Errorf("the %s's launch carries the settings %q, want %q", spec.Role, got, runtime.OMPWorkerSettingsYAML)
+		}
+		if got, set := envOf(containerNamed(t, r.podTemplate(l).Spec, l.kind.container()))["PI_CONFIG_FILES"]; set {
+			t.Errorf("the %s's pod manifest names PI_CONFIG_FILES = %q, want it in the launch alone", spec.Role, got)
+		}
 	}
 }
 
@@ -109,9 +133,8 @@ func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfItsSlotsOverlays(t *testing.T)
 	g := newRig(t, nil, withOptions(withImplementerOverlay))
 	operator := operatorPod().Env["PI_CONFIG_FILES"]
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	if got := startEnv(lastStart(t, g, deploymentImplementer))["PI_CONFIG_FILES"]; got != operator+":"+implementerOverlay {
-		t.Fatalf("the implementer started with PI_CONFIG_FILES = %q, want %q: the pod must hold the overlay, or this case proves nothing",
-			got, operator+":"+implementerOverlay)
+	if got, want := configuredWorkerOverlays(t, startEnv(lastStart(t, g, deploymentImplementer))["PI_CONFIG_FILES"], 1), operator+":"+implementerOverlay; got != want {
+		t.Fatalf("the implementer started with PI_CONFIG_FILES = %q, want %q: the pod must hold the overlay, or this case proves nothing", got, want)
 	}
 
 	planned := testSpec(t, deploymentImplementer, "coder", testTree)
@@ -128,8 +151,8 @@ func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfItsSlotsOverlays(t *testing.T)
 	if start.Generation != 2 {
 		t.Fatalf("the implementer's launcher last received generation %d's start command, want generation 2's", start.Generation)
 	}
-	if got := startEnv(start)["PI_CONFIG_FILES"]; got != operator {
-		t.Errorf("the plan's coder in the kept pod started with PI_CONFIG_FILES = %q, want the operator's %q alone", got, operator)
+	if got := configuredWorkerOverlays(t, startEnv(start)["PI_CONFIG_FILES"], 2); got != operator {
+		t.Errorf("the plan's coder in the kept pod has configured PI_CONFIG_FILES = %q, want %q", got, operator)
 	}
 }
 
@@ -157,7 +180,7 @@ func TestTheProbesRoleOverlayRefusalIsTheBootsRefusal(t *testing.T) {
 		Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
 	}}}}
 	line := bootprobe.RoleOverlaysRefusedLine("tester", "/etc/legion-operator/creds/tester.yml cannot be read: stat /etc/legion-operator/creds/tester.yml: no such file or directory")
-	outcome := r.judge("legion-probe", "sha256:00", testImage, pod, line+"\n", nil, 5, true)
+	outcome := r.judge("legion-probe", "sha256:00", pod, probeTranscript{tail: line + "\n"}, nil, ImageProbe{Contract: 5, RequireResumeInCWD: true, image: testImage})
 	want := "the probe pod legion-probe refused role tester's Oh My Pi overlays: /etc/legion-operator/creds/tester.yml cannot be read: stat /etc/legion-operator/creds/tester.yml: no such file or directory; " +
 		"the probe pod mounts runtime.kubernetes.pod's volumes as every pod does, so the tester's Oh My Pi would not start: add the file to the ConfigMap its mount serves, or correct role_config_files.tester — log tail: " + line + "\n"
 	if outcome.Refusal == nil || outcome.Refusal.Error() != want {
@@ -203,7 +226,7 @@ func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
 	})()
 	g.connectRunning(workerToken, testerLoc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, testerLoc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, testerLoc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, testerLoc)[0]
@@ -246,8 +269,8 @@ func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
 	if !slices.ContainsFunc(containerNamed(t, pod.Spec, workerContainer).VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == roles.Name }) {
 		t.Errorf("the replaced pod does not mount %s", roles.Name)
 	}
-	if got := startEnv(lastStart(t, g, workerToken))["PI_CONFIG_FILES"]; !strings.HasSuffix(got, file) {
-		t.Errorf("the tester's generation 3 PI_CONFIG_FILES = %q, want it to end with %s", got, file)
+	if got := configuredWorkerOverlays(t, startEnv(lastStart(t, g, workerToken))["PI_CONFIG_FILES"], 3); !strings.HasSuffix(got, ":"+file) && got != file {
+		t.Errorf("the tester's generation 3 configured PI_CONFIG_FILES = %q, want it to end with %s", got, file)
 	}
 
 	reviewer.Generation, reviewer.BootToken, reviewer.ResumeSessionFile = 2, "boot-reviewer-g2", resumeSession

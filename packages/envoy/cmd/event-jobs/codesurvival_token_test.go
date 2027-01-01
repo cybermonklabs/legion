@@ -90,40 +90,43 @@ func TestGitHubClientReadsTheTokenFileAtEachRequest(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	list := "/repos/" + survivalRepo + "/pulls"
 	var mu sync.Mutex
 	var seen []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		seen = append(seen, r.URL.Path+" "+r.Header.Get("Authorization"))
 		mu.Unlock()
-		if r.URL.Path == "/first" {
+		switch r.URL.Path {
+		case list:
 			rewrite("ghs_second\n")
 			http.Redirect(w, r, "/redirected", http.StatusFound)
-			return
+		case "/redirected":
+			fmt.Fprint(w, "[]")
+		default:
+			fmt.Fprint(w, `{"number":2,"body":""}`)
 		}
-		fmt.Fprint(w, "[]")
 	}))
 	t.Cleanup(server.Close)
 	rewrite(envelope("ghs_first"))
 	client := newTokenGitHubClient(server.URL, githubToken{file: file}, 0, server.Client().Transport)
-	var into []any
-	if _, err := client.get(t.Context(), server.URL+"/first", &into); err != nil {
+	if _, err := client.openPulls(t.Context(), survivalRepo); err != nil {
 		t.Fatal(err)
 	}
 	rewrite(envelope("ghs_third"))
-	if _, err := client.get(t.Context(), server.URL+"/next", &into); err != nil {
+	if _, err := client.pullBody(t.Context(), survivalRepo, 2); err != nil {
 		t.Fatal(err)
 	}
 	rewrite(`{"expires_at":"2026-12-23T02:22:00Z","repository_selection":"selected"}`)
-	_, err := client.get(t.Context(), server.URL+"/none", &into)
+	_, err := client.pullBody(t.Context(), survivalRepo, 3)
 	if err == nil || !strings.Contains(err.Error(), file) || strings.Contains(err.Error(), "selected") {
 		t.Fatalf("a file with no token: %v, want an error naming the file and showing nothing it holds", err)
 	}
 	fixed := newGitHubClient(server.URL, "ghs_fixed", server.Client().Transport)
-	if _, err := fixed.get(t.Context(), server.URL+"/fixed", &into); err != nil {
+	if _, err := fixed.pullBody(t.Context(), survivalRepo, 4); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/first Bearer ghs_first", "/redirected Bearer ghs_second", "/next Bearer ghs_third", "/fixed Bearer ghs_fixed"}
+	want := []string{list + " Bearer ghs_first", "/redirected Bearer ghs_second", list + "/2 Bearer ghs_third", list + "/4 Bearer ghs_fixed"}
 	mu.Lock()
 	defer mu.Unlock()
 	if !slices.Equal(seen, want) {

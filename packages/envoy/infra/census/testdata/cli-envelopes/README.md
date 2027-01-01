@@ -1,6 +1,6 @@
 # The census command's envelopes
 
-Each `*.json` file is one line `envoy-infra census read` printed in `//packages/envoy/infra/census/integration:integration_test`, run against the broker's real hold route on PostgreSQL, under the hub rule `censusfixturetest.Fixture.Env` gives the command, with run id `9007199254740993`, attempt `2` and commit `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`.
+Each `*.json` file is one line `envoy-infra census read` printed in `//packages/envoy/infra/census/integration:integration_test`, run against the broker's real hold route on PostgreSQL, with run id `9007199254740993`, attempt `2` and commit `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`.
 The file is named after its row of that test.
 
 The test pins the fixture's clock to one instant at its start, so every time the command reports derives from it.

@@ -1,0 +1,14 @@
+# nats-private-daemon-refused: a hub with private projects refuses the named login of the daemons too.
+# package: ./infra/core/
+# must fail: TestPrivateProjectsDaemonStandsBesideTheAuthServicesUser
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -113,7 +113,7 @@
+ 		rule = fmt.Sprintf("every other client connects through the auth service, so callout.serviceUser %q and privateProjectsDaemon %q are the only users", a.Callout.ServiceUser, a.PrivateProjectsDaemon)
+ 	}
+ 	for i, u := range a.Users {
+-		if u.Name == a.Callout.ServiceUser || u.Name == a.PrivateProjectsDaemon {
++		if u.Name == a.Callout.ServiceUser {
+ 			continue
+ 		}
+ 		what := "a stored client seed"

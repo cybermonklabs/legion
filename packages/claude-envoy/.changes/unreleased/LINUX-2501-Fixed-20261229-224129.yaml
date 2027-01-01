@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Three repairs to a Claude Code subagent's page on the Agents page. An agent id becomes the path
+  of a subagent's record only when it is word characters and hyphens, at most 128 of them, the rule
+  the record's meta file already takes; an id from an Agent result that is not one opens no record
+  and gives no cursor. When a subagent's record is gone, the plugin says that it could not read
+  that record, where it said that it could not read the session's transcript, which it can. The
+  README says that a subagent's page leaves out a row a plugin wrote that nothing confirms, since a
+  subagent's record has no row-identity index.
+time: 2026-12-29T22:41:29Z
+custom:
+  Issue: LINUX-2501
