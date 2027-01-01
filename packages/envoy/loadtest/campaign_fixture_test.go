@@ -1528,6 +1528,7 @@ type testCampaign struct {
 	out        bytes.Buffer
 	public     func() []string
 	read       publicProjects
+	shipped    bool
 }
 
 // testCopyProjects are the projects of each dump's copies, beside one that the scrub replaced.
@@ -1582,8 +1583,12 @@ func (tc *testCampaign) run(args ...string) error {
 	defer cancel()
 	tc.read = publicProjects{}
 	tc.readPublic()
-	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tc.tools, now: tc.clock.now, sleep: tc.sleep, prepareRecall: tc.prepareRecall,
-		kube: func(campaignConfig) campaignCluster { return tc.cluster }, records: tc.recordsStore, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens})
+	deps := campaignDeps{out: &tc.out, tools: tc.tools, now: tc.clock.now, sleep: tc.sleep, prepareRecall: tc.prepareRecall,
+		kube: func(campaignConfig) campaignCluster { return tc.cluster }, records: tc.recordsStore, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens}
+	if tc.shipped {
+		deps.prepareRecall = nil
+	}
+	return campaignCommand(ctx, args, deps)
 }
 
 func (tc *testCampaign) recordsStore(namespace, campaign string) campaignRecordsStore {
@@ -1995,11 +2000,32 @@ func testSeedCopyJobs(st *campaignState) []string {
 	return out
 }
 
+func testNoCheckStart(start []string) []string {
+	start = slices.DeleteFunc(slices.Clone(start), func(a string) bool { return a == "-recall-launcher" })
+	return dropFlags(start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-goarch", "-recall-build-lock",
+		"-recall-root-issue", "-recall-time", "-depth-constant", "-recall-dry-run")
+}
+
 func testNoCheckRehearsal(tc *testCampaign, why string) []string {
-	start := slices.DeleteFunc(testDryRunStart(tc.start), func(a string) bool { return a == "-recall-launcher" })
-	return append(dropFlags(start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-goarch", "-recall-build-lock",
-		"-recall-root-issue", "-recall-time", "-depth-constant", "-schedule", "-schedule-full-count", "-neighbour-releases"),
+	return append(dropFlags(testNoCheckStart(testDryRunStart(tc.start)), "-schedule", "-schedule-full-count", "-neighbour-releases"),
 		"-rehearsal", why, "-floors", "none", "-no-recall-check")
+}
+
+const testRehearsalRun = "c0a03-d1-w1-r2"
+
+// testRehearsalReport writes the report of the rehearsal as the commit that ran it writes one.
+func testRehearsalReport(t *testing.T, dir string) string {
+	t.Helper()
+	file := filepath.Join(dir, "rehearsal-shapes.json")
+	if err := os.WriteFile(file, []byte(`{"rehearsal": "one small run of every step", "recall_check": "recall check: not run in this rehearsal", "rule": "a dry run's",
+ "shapes": [{"name": "ep-8-cache", "case": "alone", "tier": "db-perf-optimized-N-8", "layout": "A", "runs": [{"dir": "/campaign/runs/`+testRehearsalRun+`",
+  "run": {"copy": "example-scratch-copy", "wave": 1, "kind": "first", "layout": "A", "server_commit": "`+testRecallCommit+`", "harness_commit": "`+testBaseCommit+`"},
+  "late": false, "counted": true, "void": false, "passes": false, "lines": [{"id": "db.cpu.p95_1m", "state": "fail"}],
+  "planned_records": ["shape.json", "after-hour.json"], "planned_records_lacking": ["after-hour.json"]}]}],
+ "cases": [], "named": null, "recall_missed": null, "recalls": [], "copies_stopped": [], "copies_held_check": [], "recall_not_gating": true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return file
 }
 
 func testDryRunStart(start []string) []string {

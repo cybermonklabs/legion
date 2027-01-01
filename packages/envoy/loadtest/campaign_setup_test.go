@@ -498,6 +498,74 @@ func TestCampaignTakesNoRecallCheckForARehearsalAlone(t *testing.T) {
 	}
 }
 
+func TestPaidCampaignPlansRunsAndNamesAShapeWithNoRecallCheck(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.shipped = true
+	if err := tc.run(testNoCheckStart(tc.start)...); err != nil {
+		t.Fatalf("the counted campaign with no recall check ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	if st := tc.stateNow(); st.Outcome == nil || st.Outcome.Named == "" {
+		t.Errorf("the counted campaign's outcome is %+v, want a named shape", st.Outcome)
+	}
+	var plan campaignPlan
+	if err := readJSONFile(filepath.Join(tc.state, "estimate-plan.json"), &plan); err != nil || len(plan.Waves) == 0 || len(plan.Recalls) != 0 || plan.RecallS != 0 {
+		t.Errorf("the plan (%v) has %d waves, the recall checks %+v and %g s for one, want waves alone", err, len(plan.Waves), plan.Recalls, plan.RecallS)
+	}
+	for name, j := range tc.cluster.jobs {
+		if j.role == campaignRoleRecall || slices.ContainsFunc(j.args, func(a string) bool { return a == "--pause-after-measured" || strings.Contains(a, "recall") }) {
+			t.Errorf("the Job %s, a %s's, runs or waits for a recall check: %v", name, j.role, j.args)
+		}
+	}
+}
+
+func TestCampaignRefusesAnOldStartFilesRecallCheck(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.shipped = true
+	err := tc.run(tc.start...)
+	if err == nil || len(tc.cluster.creates) != 0 {
+		t.Fatalf("a start with the recall check's flags ended with %v and made %v, want its refusal", err, tc.cluster.creates)
+	}
+	for _, want := range []string{"no recall check", "-recall-command", "-recall-launcher", "-recall-time", "-depth-constant"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q does not name %s", err, want)
+		}
+	}
+}
+
+func TestStartAsksForTheRehearsalsReportAndACountedOneForSeedSharedsToo(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	rehearsal := testRehearsalReport(t, t.TempDir())
+	refused := func(what, flag string, start []string) {
+		t.Helper()
+		if err := tc.run(start...); err == nil || !strings.Contains(err.Error(), flag+" SHAPES_JSON") || len(tc.cluster.creates) != 0 {
+			t.Errorf("%s ended with %v and made %v, want a refusal that asks for %s SHAPES_JSON", what, err, tc.cluster.creates, flag)
+		}
+	}
+	counted := dropFlags(testNoCheckStart(tc.start), "-dry-run-alone", "-rehearsal-report")
+	refused("a counted start with seed-shared's report alone", "-rehearsal-report", counted)
+	refused("a counted start with the rehearsal's report alone", "-dry-run-shared", append(dropFlags(counted, "-dry-run-shared"), "-rehearsal-report", rehearsal))
+
+	table := testShapeTable()
+	table["shapes"].([]any)[0].(map[string]any)["name"] = "seed-shared"
+	shared := append(testNoCheckStart(testDryRunStart(tc.start)), "-table", writeShapeTable(t, t.TempDir(), table), "-first-wave-waits", "seed-shared")
+	refused("a start of seed-shared with no report", "-rehearsal-report", dropFlags(shared, "-rehearsal-report"))
+	if err := tc.run(append(shared, "-rehearsal-report", rehearsal)...); err != nil {
+		t.Fatalf("seed-shared with the rehearsal's report ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	b, err := os.ReadFile(rehearsal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{testRehearsalRun, testRecallCommit, testBaseCommit, sha256Hex(b)} {
+		if !strings.Contains(tc.out.String(), want) {
+			t.Errorf("the start does not print %s of the rehearsal's report:\n%s", want, &tc.out)
+		}
+	}
+}
+
 func TestCampaignGivesEachRunTheAuthProxyAndKeepsItAcrossAResume(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"void-cpu"}})

@@ -788,6 +788,23 @@ func TestShapesReportLetsNoRecallCheckGateAVerdictUnderRecallNotGating(t *testin
 	}
 }
 
+func TestShapesReportNamesTheCheapestPassingShapeWithNoRecallCheck(t *testing.T) {
+	const said = "no recall check ran, the plan asks for none, and recall was not measured at this size"
+	root := t.TempDir()
+	a := withRecall(shared("a", 3000, passingLines()), recallNone)
+	sum, err := runShapesReportIn(t, root, nil, a, a, withRecall(on(shared("b", 3500, passingLines()), testDump1, "copy-b", "first", 1), recallNone))
+	if err != nil || sum.Named == nil || *sum.Named != "a" || len(sum.Pending) != 0 || sum.RecallCheck != said {
+		t.Fatalf("named %v, pending %v, recall_check %q, err %v, want a named, nothing pending and %q", sum.Named, sum.Pending, sum.RecallCheck, err, said)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md := strings.ToLower(string(b)); strings.Count(md, said) != 1 || strings.Contains(md, "recall at ten times") || strings.Contains(md, "recall check on its dump") {
+		t.Errorf("%s does not say %q once, or speaks of a check's result:\n%s", shapesReportMarkdownFile, said, b)
+	}
+}
+
 func TestShapesReportSaysThatNoRecallCheckRan(t *testing.T) {
 	const said = "recall check: not run in this rehearsal"
 	run := withRecall(on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1), recallNone)
