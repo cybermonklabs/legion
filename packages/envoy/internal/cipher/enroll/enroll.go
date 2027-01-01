@@ -43,7 +43,7 @@ var (
 	ErrPodTokenRequired       = errors.New("a pod enrollment's renewal must carry its projected token")
 	ErrPodSelfEnrollOnly      = errors.New("a pod's own machine login enrols that pod alone")
 	ErrPodSelfEnrollNoSession = errors.New("a pod enrolling itself states no session name")
-	ErrSessionInvalid         = errors.New("an enrolment's session name must be usable as a session: " + exchange.SessionRule)
+	ErrSessionInvalid         = errors.New("an enrolment's session name breaks the broker's rule for one: " + exchange.SessionRule + "; and " + exchange.ReceiptSessionRule)
 	ErrSessionReserved        = errors.New("a session name opening " + oauthwire.PersonPodSessionPrefix + " is the broker's name for a person's pod, which no enrolment states for itself")
 	ErrPodNotLaunched         = errors.New("this machine login does not launch the pods of that service account")
 	ErrMachineLoginEnded      = errors.New("the machine login that enrolled this session has ended")
@@ -376,6 +376,9 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 	return cred, nil
 }
 
+// Create records in as an enrollment. Its session, the name a caller states or the name the broker
+// gives a person's pod, is where the broker sends the receipt for each of its requests, through
+// Envoy's listener, so Create takes only a name exchange.ReceiptSession takes.
 func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (Enrollment, error) {
 	if in.Slot != "" && (in.Kind != "pod" || !record.ValidSlot(in.Slot)) {
 		return Enrollment{}, ErrInvalidSlot
@@ -386,7 +389,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if in.SessionID != nil && exchange.PersonPodNamed(*in.SessionID) {
 		return Enrollment{}, ErrSessionReserved
 	}
-	if in.SessionID != nil && *in.SessionID != "" && !exchange.ValidSession(*in.SessionID) {
+	if in.SessionID != nil && *in.SessionID != "" && !exchange.ReceiptSession(*in.SessionID) {
 		return Enrollment{}, ErrSessionInvalid
 	}
 	if in.Operator != nil && (cred.Operator == nil || record.CanonicalLogin(*in.Operator) != *cred.Operator) {
@@ -430,7 +433,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 				return Enrollment{}, err
 			}
 			name := podperson.SessionName(claims.PodUID)
-			if !exchange.ValidPersonPodSession(name) {
+			if !exchange.ReceiptSession(name) {
 				return Enrollment{}, fmt.Errorf("%w: the pod UID %q does not make a valid broker-generated session name", ErrPodIdentity, claims.PodUID)
 			}
 			if recorded := sandbox.Recorded(); exchange.ValidSession(recorded) {
@@ -516,6 +519,8 @@ func (s *Service) checkProjects(ctx context.Context, in Enrollment) error {
 		slog.WarnContext(ctx, "broker: a session naming no project enrolled unchecked, since Dispatch could not be asked what kind of member its person is",
 			"person", *in.Operator, "runtime_id", in.RuntimeID, "error", err)
 		return nil
+	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
+		err = &projectaccess.UnreadKindError{Err: err}
 	}
 	return fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
 }
@@ -625,15 +630,49 @@ func (s *Service) namePrincipal(cred Credential, in Enrollment) *string {
 	if in.SessionID == nil || *in.SessionID == "" {
 		return nil
 	}
+	return nullable(NamePrincipal(s.Subjects, NameRow{Kind: in.Kind, Operator: loginOperator(in.Operator),
+		Subject: loginOperator(in.Subject), LauncherService: loginOperator(cred.Service), Session: *in.SessionID}))
+}
+
+// NameRow is what an enrollment's row records that decides whose its session name is
+// (NamePrincipal): its kind; the person it acts for (operator), "" for none; its subject, a pod's
+// account or the machine subject of a machine's own session, "" for none; the service of its
+// launcher credential, "" for none; and the session it records, "" for none.
+type NameRow struct {
+	Kind, Operator, Subject, LauncherService, Session string
+}
+
+// NamePrincipal is the principal the session name of the enrollment row records binds to. For a
+// pod whose row records its account (Subject) it is that account's
+// (identity.Subjects.PodPrincipal), also under a person's login, except for a person's pod named
+// for the session its Sandbox recorded, which is the person's: a pod under a person's pod login
+// (podperson.LoginService) whose session is not the broker's name for the pod
+// (exchange.PersonPodNamed). Otherwise it is the person's for an enrollment under a person's login
+// (exchange.PersonPrincipal of the canonical login), a pod whose row records no account included,
+// and the machine's for a machine's own session. It is "" for any other enrollment. Only the pod's
+// account's and the machine's principal are read from subjects: where subjects is nil, those
+// answers are "", and an enrollment whose name is the person's still answers the person.
+//
+// Create binds an enrollment's name to it (namePrincipal), and package requests reads with it
+// whether another principal holds the name an ended request named, so the two read one rule.
+func NamePrincipal(subjects identity.Subjects, row NameRow) string {
+	namedForItsSession := row.Operator != "" && row.LauncherService == podperson.LoginService &&
+		row.Session != "" && !exchange.PersonPodNamed(row.Session)
 	switch {
-	case in.Kind == "pod" && in.Subject != nil && in.personPod != personPodForSession:
-		return nullable(s.Subjects.PodPrincipal(*in.Subject))
-	case cred.Operator != nil:
-		return nullable(exchange.PersonPrincipal(*cred.Operator))
-	case s.machineCredential(cred):
-		return nullable(s.Subjects.ReadSubject(*cred.Subject).Principal)
+	case row.Kind == "pod" && row.Subject != "" && !namedForItsSession:
+		if subjects == nil {
+			return ""
+		}
+		return subjects.PodPrincipal(row.Subject)
+	case row.Operator != "":
+		return exchange.PersonPrincipal(record.CanonicalLogin(row.Operator))
+	case subjects == nil || row.Kind != "session" || row.Subject == "":
+		return ""
 	}
-	return nil
+	if read := subjects.ReadSubject(row.Subject); read.Kind == identity.SubjectMachine {
+		return read.Principal
+	}
+	return ""
 }
 
 var claimPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
@@ -892,7 +931,7 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	if err != nil {
 		return endedEnrollment{}, err
 	}
-	if session != nil && !exchange.ValidStoredSession(*session) {
+	if session != nil && !exchange.ReceiptSession(*session) {
 		session = nil
 	}
 	grants, requests, err := moveHeld(ctx, tx, from, to, actor, true, session)

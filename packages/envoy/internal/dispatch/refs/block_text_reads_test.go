@@ -13,11 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -155,9 +157,9 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Name: "respelledBlocks",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				respelled, err := respelledBlocks(ctx, tx, versions.HeadForm, document.ID, []respellCandidate{
-					{block: model.ArtifactBlock{ID: kept}, body: document.Item(3, 3), storedAt: 3},
-					{block: model.ArtifactBlock{ID: refstest.SeededList}, body: "Another text.", storedAt: 3},
-					{block: model.ArtifactBlock{ID: dropped}, body: "Another text.", storedAt: pin},
+					{block: pmdoc.BlockOffset{ID: kept}, body: document.Item(3, 3), storedAt: 3},
+					{block: pmdoc.BlockOffset{ID: refstest.SeededList}, body: "Another text.", storedAt: 3},
+					{block: pmdoc.BlockOffset{ID: dropped}, body: "Another text.", storedAt: pin},
 				})
 				var ids []string
 				for _, candidate := range respelled {
@@ -248,7 +250,7 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Name: "loadBlockNodes",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				nodes := map[[2]string]resolvedNode{}
-				err := loadBlockNodes(ctx, tx, textsReader, BlockNodeKind, false, noScopes, []string{node(kept)}, nodes)
+				err := loadNodes(ctx, tx, loadBlockNodes, textsReader, BlockNodeKind, false, noScopes, []string{node(kept)}, nodes)
 				return heldNode(nodes, BlockNodeKind, node(kept)), err
 			},
 			Want: "made by alice, held at 1",
@@ -257,7 +259,7 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Name: "loadAskNodes",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				nodes := map[[2]string]resolvedNode{}
-				err := loadAskNodes(ctx, tx, textsReader, graphstore.KindAsk, false, noScopes, []string{textsAsk}, nodes)
+				err := loadNodes(ctx, tx, loadAskNodes, textsReader, graphstore.KindAsk, false, noScopes, []string{textsAsk}, nodes)
 				return heldNode(nodes, graphstore.KindAsk, textsAsk), err
 			},
 			Want: "made by alice, held at 1",
@@ -266,7 +268,7 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Name: "loadReasoningNodes",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				nodes := map[[2]string]resolvedNode{}
-				err := loadReasoningNodes(ctx, tx, textsReader, graphstore.KindLens, false, noScopes, []string{textsLens}, nodes)
+				err := loadNodes(ctx, tx, loadReasoningNodes, textsReader, graphstore.KindLens, false, noScopes, []string{textsLens}, nodes)
 				return heldNode(nodes, graphstore.KindLens, textsLens), err
 			},
 			Want: fmt.Sprintf("made by alice, held at %d", pin-1),
@@ -354,12 +356,12 @@ func placeSeededBlocks(t *testing.T, database *store.Store, documents []refstest
 			t.Fatalf("seed %s: %v", seed.what, err)
 		}
 	}
-	row, err := versions.HeadForm.CopyRow(uuid.NewString(), owing.ID, owedVersion, owing.List(refstest.SeededEdit),
+	row, err := versionstest.CopyRow(versions.HeadForm, uuid.NewString(), owing.ID, owedVersion, owing.List(refstest.SeededEdit),
 		`[{"kind":"user","id":"alice"}]`, false, at, 1, map[string]int{})
 	if err != nil {
 		t.Fatalf("make the version the third document's index owes: %v", err)
 	}
-	if err := versions.HeadForm.CopyVersions(ctx, tx, [][]any{row}); err != nil {
+	if err := versionstest.CopyVersions(ctx, tx, versions.HeadForm, [][]any{row}); err != nil {
 		t.Fatalf("write the version the third document's index owes: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

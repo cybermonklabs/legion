@@ -72,6 +72,13 @@ function stubDispatch(
           return Response.json({ routes: ["GET /api/v1/whoami"] });
         case "/api/v1/whoami":
           return Response.json(WHOAMI);
+        case "/api/v2/me":
+          return Response.json(WHOAMI);
+        case "/api/v2/no-such-issue":
+          return Response.json(
+            { title: "Not Found", status: 404, code: "ISSUE_NOT_FOUND", error: "issue not found" },
+            { status: 404, headers: { "Content-Type": "application/problem+json" } }
+          );
         case "/api/v1/signed-out":
           return Response.json(NO_IDENTITY, { status: 401 });
         case "/api/v1/no-such-route":
@@ -127,6 +134,44 @@ function stubDispatch(
           return fileVersion(BINARY, "application/octet-stream");
         case "/api/v1/cut":
           return new Response(CUT_JSON, { headers: { "Content-Type": "application/json" } });
+        case "/api/v1/duplicate-top":
+          return new Response('{"kind":"user","kind":"agent"}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-nested":
+          return new Response('{"actors":[{"kind":"user","k\\u0069nd":"agent"}]}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-long":
+          return new Response(`{"label":"${"x".repeat(8 * 1024 * 1024)}","kind":1,"kind":2}`, {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-control":
+          return new Response('{"kind":"agent"}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-scopes":
+          return new Response('{"kind":"agent","actors":[{"kind":"user"},{"kind":"agent"}]}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-proof": {
+          const key = JSON.stringify(request.headers.get("DPoP"));
+          return new Response(`{${key}:1,${key}:2}`, {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        case "/api/v1/duplicate-write":
+          return new Response('{"kind":"user","kind":"agent"}', {
+            status: Number(url.searchParams.get("status")),
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-escaped-proof": {
+          const proof = JSON.stringify(request.headers.get("DPoP")).replace("e", "\\u0065");
+          return new Response(`{"proof":${proof},"kind":"user","kind":"agent"}`, {
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         case "/api/v1/empty":
           return new Response("", { headers: { "Content-Type": "application/json" } });
         case "/api/v1/accepted":
@@ -293,6 +338,83 @@ describe("a request", () => {
     expect(proof.jti).not.toBe(trade?.proof.jti);
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
   });
+
+  test.each(["top", "nested", "long"])("refuses duplicate JSON keys (%s)", async (scope) => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", `/api/v1/duplicate-${scope}`],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+
+    expect(ran.code, ran.stdout.slice(-160)).toBe(1);
+    expect(ran.stdout).toContain('duplicate JSON key "kind"');
+  });
+
+  test("keeps the presented proof out of a duplicate JSON key error", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/duplicate-proof"],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+    const proof = server.sent[0]?.headers.get("DPoP") ?? "";
+
+    expect(proof.length > 0).toBe(true);
+    expect(ran.code).toBe(1);
+    expect(ran.stdout.includes(proof)).toBe(false);
+    expect(ran.stdout).toContain("duplicate JSON key");
+  });
+
+  test.each([200, 500, 503])(
+    "warns that a write may have taken effect after HTTP %i with a duplicate JSON key",
+    async (status) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const ran = await dispatch(
+        ["api", "--method", "POST", "--path", `/api/v1/duplicate-write?status=${status}`],
+        sessionEnvironment(broker.url, server.url, tempDir())
+      );
+
+      expect(ran.code, ran.stdout).toBe(1);
+      expect(ran.stdout).toContain('duplicate JSON key "kind"');
+      expect(ran.stdout).toContain("it may or may not have taken effect");
+      expect(server.sent).toHaveLength(1);
+    }
+  );
+
+  test("reports an escaped credential before a duplicate JSON key in the same response", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/duplicate-escaped-proof"],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+    const proof = server.sent[0]?.headers.get("DPoP") ?? "";
+
+    expect(proof.startsWith("e")).toBe(true);
+    expect(ran.code).toBe(1);
+    expect(ran.stdout.includes(proof)).toBe(false);
+    expect(ran.stdout).toStartWith("CREDENTIAL_ECHOED:");
+  });
+
+  test.each([
+    ["control", { kind: "agent" }],
+    ["scopes", { kind: "agent", actors: [{ kind: "user" }, { kind: "agent" }] }],
+  ] as const)(
+    "accepts the duplicate JSON key %s with one key per object",
+    async (scenario, expected) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const ran = await dispatch(
+        ["api", "--path", `/api/v1/duplicate-${scenario}`],
+        sessionEnvironment(broker.url, server.url, tempDir())
+      );
+
+      expect(ran.code, ran.stdout).toBe(0);
+      expect(JSON.parse(ran.stdout)).toEqual(expected);
+    }
+  );
 
   test.each([400, 429, 201])(
     "a reservation response with status %d cannot disclose its body",
@@ -498,6 +620,30 @@ describe("a request", () => {
     );
     expect(ran.code, ran.stdout).toBe(0);
     expect(server.sent.map((sent) => sent.url.pathname)).toEqual(["/api/v1"]);
+  });
+
+  test("a route of /api/v2 is sent, its answer printed, and its problem document's code and words told", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const env = jobEnvironment(broker.url, server.url, tempDir());
+
+    const read = await dispatch(["api", "--path", "/api/v2/me"], env);
+    expect(read.code, read.stdout).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual(WHOAMI);
+
+    const refused = await dispatch(["api", "--path", "/api/v2/no-such-issue"], env);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toContain("issue not found");
+    expect(refused.stdout).toContain("ISSUE_NOT_FOUND");
+
+    const write = ["api", "--method", "PATCH", "--path", "/api/v2/me", "--body-file", "-"];
+    const written = await dispatch(write, env, COMMENT);
+    expect(written.code, written.stdout).toBe(0);
+    expect(server.sent.map(({ method, url, body }) => [method, url.pathname, body])).toEqual([
+      ["GET", "/api/v2/me", ""],
+      ["GET", "/api/v2/no-such-issue", ""],
+      ["PATCH", "/api/v2/me", COMMENT],
+    ]);
   });
 
   test("a redirect is not followed", async () => {
@@ -764,11 +910,12 @@ describe("the calls it refuses", () => {
   test.each([
     ["an absolute URL", ["--path", "https://other.example/api/v1/whoami"]],
     ["a URL with no scheme", ["--path", "//other.example/api/v1/whoami"]],
-    ["a path outside /api/v1", ["--path", "/healthz"]],
+    ["a path outside /api/v1 and /api/v2", ["--path", "/healthz"]],
     ["a dot segment", ["--path", "/api/v1/../healthz"]],
     ["an encoded dot segment", ["--path", "/api/v1/%2e%2e/healthz"]],
     ["a path that only begins as /api/v1 does", ["--path", "/api/v1x"]],
-    ["another version's path", ["--path", "/api/v2/whoami"]],
+    ["another version's path", ["--path", "/api/v3/me"]],
+    ["a session-move request that only a pod sends", ["--path", "/api/v2/%73ession-moves/consume"]],
     ["a path in backslashes", ["--path", "\\\\other.example/api/v1/whoami"]],
     ["no path", ["--method", "POST"]],
     ["an unknown method", ["--method", "FETCH", "--path", "/api/v1/whoami"]],
@@ -1144,7 +1291,7 @@ describe("each write method", () => {
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/);
+  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route/);
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);
   expect(api.stdout).toStartWith("Usage: dispatch api [flags]\n");

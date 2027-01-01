@@ -157,7 +157,7 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 		} else {
 			kind, _, _ := strings.Cut(e.Type, ".")
 			if p, _, ok, err := decodePost(e, kind); err == nil && ok {
-				post = rereadPost{key: item{kind, *p.ID}, named: true}
+				post = rereadPost{key: item{kind, p.ID}, named: true}
 			}
 		}
 		if !post.named {
@@ -329,7 +329,7 @@ func priorVersions(ctx context.Context, tx pgx.Tx, keys []priorKey) (map[int64]*
 
 const redoQuery = `
 	update public.search_text_versions t
-	   set body = r.body, body_from = r.body_from, search = search_vector('', search_text(r.body))
+	   set body = r.body, body_from = r.body_from, search = ` + ItemVectorSQL + `
 	  from unnest($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[]) as r (kind, id, event_seq, body, body_from)
 	 where t.kind = r.kind and t.id = r.id and t.event_seq = r.event_seq`
 

@@ -18,13 +18,13 @@ import (
 func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 	t.Parallel()
 	const root, member = "LEGION-208", "LEGION-209"
-	readmission := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}
+	readmission := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: handed}
 
 	seedTree := func(t *testing.T, pool *pgxpool.Pool, stands phase.Phase, status string) {
 		t.Helper()
 		putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-			Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
+			Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: handed, LastDispatchSeq: 4})
 		confirmNeverMerged(t, pool, root)
 		if stands == "" {
 			return

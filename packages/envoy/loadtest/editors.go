@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -19,6 +20,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -30,6 +32,7 @@ const proofFragment = "prosemirror"
 
 const (
 	hocuspocusSync       = 0
+	hocuspocusAwareness  = 1
 	hocuspocusAuth       = 2
 	hocuspocusSyncStatus = 8
 
@@ -50,6 +53,9 @@ type editorDoc struct {
 	key, artifactID string
 	editors         int
 	anyParagraph    bool
+	atEnd           bool
+	answered        func(marker int64, applied bool)
+	awarenessEvery  time.Duration
 
 	mu      sync.Mutex
 	members []*editorConn
@@ -57,19 +63,21 @@ type editorDoc struct {
 }
 
 type editorStats struct {
-	mu              sync.Mutex
-	sent            int
-	acked           int
-	refused         int
-	notSent         map[string]int
-	connects        int
-	readOnly        int
-	denied          int
-	connectFailures map[string]int
-	closes          map[string]int
-	relayMs         []float64
-	markers         int
-	markerRelayMs   map[int64][]float64
+	mu                sync.Mutex
+	sent              int
+	acked             int
+	refused           int
+	awarenessSent     int
+	awarenessReceived int
+	notSent           map[string]int
+	connects          int
+	readOnly          int
+	denied            int
+	connectFailures   map[string]int
+	closes            map[string]int
+	relayMs           []float64
+	markers           int
+	markerRelayMs     map[int64][]float64
 }
 
 func newEditorStats() *editorStats {
@@ -120,18 +128,25 @@ type editorConn struct {
 	ackMu  sync.Mutex
 	acks   []ackWait
 
+	awarenessMu    sync.Mutex
+	awarenessClock uint64
+	awarenessEdit  uint64
+
 	synced   atomic.Bool
 	closing  atomic.Bool
 	readOnly atomic.Bool
+	refused  atomic.Bool
 
 	sent       []sentUpdate
 	cursors    map[*editorConn]int
 	uncleanEnd bool
+	closeCode  int
 }
 
 type ackWait struct {
 	update   bool
 	inWindow bool
+	marker   int64
 }
 
 type sentUpdate struct {
@@ -211,6 +226,7 @@ func (c *editorConn) read() {
 				var ce *gws.CloseError
 				if errors.As(err, &ce) {
 					reason = strconv.Itoa(ce.Code)
+					c.closeCode = ce.Code
 				}
 				c.uncleanEnd = ce == nil || ce.Code == gws.CloseAbnormalClosure
 				c.stats.add(func(s *editorStats) { s.closes[reason]++ })
@@ -257,6 +273,10 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 		case ygsync.MsgSyncStep2:
 			if !c.synced.Load() {
 				c.join()
+				if c.doc.awarenessEvery > 0 {
+					_ = c.sendAwareness(false)
+					go c.renewAwareness()
+				}
 				c.synced.Store(true)
 			}
 			c.received(at)
@@ -276,6 +296,11 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 				c.stats.add(func(s *editorStats) { s.readOnly++ })
 			}
 		}
+	case hocuspocusAwareness:
+		if _, err := decoder.ReadVarBytes(); err != nil {
+			return err
+		}
+		c.stats.add(func(s *editorStats) { s.awarenessReceived++ })
 	case hocuspocusSyncStatus:
 		applied, err := decoder.ReadVarUint()
 		if err != nil {
@@ -284,9 +309,8 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 		c.ackMu.Lock()
 		var w ackWait
 		if len(c.acks) > 0 {
-			w, c.acks = c.acks[0], c.acks[1:]
+			w = c.acks[0]
 		}
-		c.ackMu.Unlock()
 		if w.update && w.inWindow {
 			c.stats.add(func(s *editorStats) {
 				if applied == 1 {
@@ -296,8 +320,77 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 				}
 			})
 		}
+		if w.update && applied != 1 {
+			c.refused.Store(true)
+		}
+		if w.marker != 0 && c.doc.answered != nil {
+			c.doc.answered(w.marker, applied == 1)
+		}
+		if len(c.acks) > 0 {
+			c.acks = c.acks[1:]
+		}
+		c.ackMu.Unlock()
 	}
 	return nil
+}
+
+func (c *editorConn) awaitsAnswer() bool {
+	c.ackMu.Lock()
+	defer c.ackMu.Unlock()
+	return slices.ContainsFunc(c.acks, func(w ackWait) bool { return w.update })
+}
+
+func (c *editorConn) over() bool {
+	select {
+	case <-c.ended:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *editorConn) sendAwareness(edited bool) error {
+	c.awarenessMu.Lock()
+	defer c.awarenessMu.Unlock()
+	if edited {
+		c.awarenessEdit++
+	}
+	c.awarenessClock++
+	state, err := json.Marshal(map[string]any{
+		"user":   map[string]any{"name": strconv.FormatUint(uint64(c.client), 10)},
+		"cursor": map[string]any{"edit": c.awarenessEdit},
+	})
+	if err != nil {
+		return err
+	}
+	update := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarUint(1)
+		e.WriteVarUint(uint64(c.client))
+		e.WriteVarUint(c.awarenessClock)
+		e.WriteVarString(string(state))
+	})
+	payload := encoding.EncodeBytes(func(e *encoding.Encoder) { e.WriteVarBytes(update) })
+	if err := c.write(hocuspocusAwareness, payload, nil); err != nil {
+		return err
+	}
+	c.stats.add(func(s *editorStats) { s.awarenessSent++ })
+	return nil
+}
+
+func (c *editorConn) renewAwareness() {
+	tick := time.NewTicker(c.doc.awarenessEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-c.ended:
+			return
+		case <-tick.C:
+			if err := c.sendAwareness(false); err != nil {
+				_ = c.ws.Close()
+				return
+			}
+		}
+	}
 }
 
 func (c *editorConn) join() {
@@ -371,7 +464,7 @@ func (c *editorConn) received(at time.Time) {
 var errNoParagraph = errors.New("no paragraph to edit")
 
 func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool, beforeSend func(at time.Time)) error {
-	update := editParagraph(c.ydoc, r, text, c.doc.anyParagraph)
+	update := editParagraph(c.ydoc, r, text, c.doc.anyParagraph, c.doc.atEnd)
 	if update == nil {
 		return errNoParagraph
 	}
@@ -381,18 +474,21 @@ func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool
 	if beforeSend != nil {
 		beforeSend(at)
 	}
-	err := c.write(hocuspocusSync, ygsync.EncodeUpdate(update), &ackWait{update: true, inWindow: inWindow})
+	err := c.write(hocuspocusSync, ygsync.EncodeUpdate(update), &ackWait{update: true, inWindow: inWindow, marker: marker})
 	if err != nil && track != nil {
 		c.doc.mu.Lock()
 		track.unsent = true
 		c.doc.mu.Unlock()
+	}
+	if err == nil && c.doc.awarenessEvery > 0 {
+		_ = c.sendAwareness(true)
 	}
 	return err
 }
 
 type editOrigin struct{ _ byte }
 
-func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph bool) []byte {
+func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph, atEnd bool) []byte {
 	fragment := doc.GetXmlFragment(proofFragment)
 	origin := &editOrigin{}
 	var update []byte
@@ -429,9 +525,12 @@ func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph bool) 
 		if len(runs) > 0 {
 			run := runs[r.IntN(len(runs))]
 			at := 0
-			if anyParagraph {
+			switch {
+			case atEnd:
+				at = run.Len()
+			case anyParagraph:
 				at = 1 + r.IntN(run.Len())
-			} else {
+			default:
 				at = 1 + r.IntN(run.Len()-1)
 			}
 			run.Insert(txn, at, text, nil)
@@ -489,7 +588,7 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	lg.Printf("editors: %d on %d documents at %g updates/s each, schema_version %s", cfg.editors, cfg.docs, cfg.rate, schema)
 	for i := range cfg.editors {
 		d := w.docs[i%cfg.docs]
-		url := base + "/ws/doc/" + d.artifactID + "?schema_version=" + schema
+		url := base + "/ws/doc/" + d.artifactID + "?" + schemapage.QueryTyping()
 		login := fmt.Sprintf("person-%d", i)
 		current := new(atomic.Pointer[editorConn])
 		w.current = append(w.current, current)
@@ -581,6 +680,8 @@ type editorsSummary struct {
 	SentPerS                         float64          `json:"sent_per_s"`
 	Acknowledged                     int              `json:"acknowledged"`
 	Refused                          int              `json:"refused"`
+	AwarenessSent                    int              `json:"awareness_sent"`
+	AwarenessReceived                int              `json:"awareness_received"`
 	NotSent                          map[string]int   `json:"not_sent"`
 	Connects                         int              `json:"connects"`
 	ConnectFailures                  map[string]int   `json:"connect_failures"`
@@ -670,6 +771,8 @@ func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 		TargetPerS: float64(w.cfg.editors) * w.cfg.rate, Sent: s.sent, Acknowledged: s.acked, Refused: s.refused,
 		NotSent: s.notSent, Connects: s.connects, ConnectFailures: s.connectFailures, ReadOnlyConnections: s.readOnly,
 		AuthDenied: s.denied, Closes: s.closes, RelayMs: mkStat(s.relayMs), Markers: s.markers,
+		AwarenessSent:     s.awarenessSent,
+		AwarenessReceived: s.awarenessReceived,
 	}
 	if durationS > 0 {
 		out.SentPerS = float64(s.sent) / durationS

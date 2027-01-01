@@ -65,6 +65,10 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
 		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1"}, Check: "k1", State: "yes"}},
+		{name: "TreeLeave with a parent Dispatch sent", fact: intake.TreeLeave{Issue: intake.DispatchIssue{Key: "LEGION-905", Seq: 4, Status: "in_progress",
+			Parent: "LEGION-800", ParentKnown: true, Blockers: []string{"LEGION-900"}}}, rows: []string{"LEGION-905"}},
+		{name: "TreeLeave with a null parent on an event that did not move it", fact: intake.TreeLeave{Issue: intake.DispatchIssue{Key: "LEGION-906", Seq: 4,
+			Status: "in_progress"}}},
 	}
 	for _, fact := range []intake.Fact{
 		intake.Handover{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{},
@@ -136,6 +140,8 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	read.AppliedSeq = 0
 	released := read
 	released.Labels, released.LabelsSeq, released.Rank, released.RankSeq = a.Labels, a.LabelsSeq, a.Rank, a.RankSeq
+	leaving := a
+	leaving.Parent, leaving.ParentSeq, leaving.Seq = parent, 20, 20
 	apply := func(fact intake.Fact) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {
 			result, err := mirror.Apply(context.Background(), tx, fact)
@@ -161,6 +167,8 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 		}, want: read},
 		{name: "the release's read", key: "LEGION-914", read: apply(intake.ChildAdoption{Tree: parent, Children: []intake.AdoptedChild{
 			{Issue: "LEGION-914", Parent: parent, Status: "todo", BlockedBy: blockedBy, Seq: 20}}}), want: released},
+		{name: "a tree leave", key: "LEGION-915", read: apply(intake.TreeLeave{Issue: intake.DispatchIssue{Key: "LEGION-915", Seq: 20, Status: "todo",
+			Parent: parent, ParentKnown: true, Blockers: blockedBy, Labels: labels, Rank: "UUU"}}), want: leaving},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -243,9 +251,15 @@ func TestReconcileMirrorsEverySummaryUnderTheFence(t *testing.T) {
 			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
 			t.Fatalf("seed a fresher event's row: %v", err)
 		}
+		if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "LEGION-903", Project: testProject, Seq: 8,
+			Status: record.Carry("done"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil),
+			Labels: record.Carry[[]string](nil), Rank: record.Carry("")}); err != nil {
+			t.Fatalf("seed the issue whose claim was unread: %v", err)
+		}
 		if err := Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{
 			{Key: "LEGION-900", Status: "todo", LastSeq: 4},
 			{Key: "LEGION-901", Status: "done", LastSeq: 6, BlockedBy: []string{"LEGION-902"}},
+			{Key: "LEGION-903", Status: "todo", LastSeq: 4, ClaimedBy: "session-3"},
 		}); err != nil {
 			t.Fatalf("reconcile the listing: %v", err)
 		}
@@ -253,6 +267,7 @@ func TestReconcileMirrorsEverySummaryUnderTheFence(t *testing.T) {
 	want := []record.DispatchIssueRow{
 		{Key: "LEGION-900", Project: testProject, Status: "in_progress", Blockers: []string{}, Seq: 9, ClaimSeq: 4, Labels: []string{}},
 		{Key: "LEGION-901", Project: testProject, Status: "done", Blockers: []string{"LEGION-902"}, Seq: 6, ClaimSeq: 6, Labels: []string{}},
+		{Key: "LEGION-903", Project: testProject, Status: "done", Blockers: []string{}, Seq: 8, ClaimedBy: "session-3", ClaimSeq: 4, Labels: []string{}},
 	}
 	if got := mirrored(t, pool, records); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the mirror holds %#v, want %#v", got, want)

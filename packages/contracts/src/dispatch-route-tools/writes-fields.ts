@@ -98,7 +98,7 @@ export const issueFieldWrites = ({
           .describe(
             `Initial spec in Markdown. ${SPEC_WRITING_POINTER} ` +
               "Use a fresh read-only reader when the spec is large or you cannot check a change alone. Legion architects use the readers their role names. " +
-              "On INVALID_ASK_BLOCK, give one or more question paragraphs followed by at most one bulleted list of options. " +
+              "On INVALID_ASK_BLOCK, follow the message: an ask block holds one or more question paragraphs, then at most one bulleted list of options. " +
               CHECK_WRITE_RULES +
               PLAN_TASK_WRITE_RULES
           )
@@ -150,7 +150,8 @@ export const issueFieldWrites = ({
       },
       description:
         "Update at least one field on an issue. Change blockers with dispatch issue blocker add or dispatch issue blocker remove. " +
-        "Update status as work advances outside Legion. For Legion-managed work, leave status changes to the daemon. The controller orders the board. " +
+        "Legion's daemon records ordinary progress. To stop a local team and keep its plan tasks, a person or the proven project controller can move its issue to backlog. " +
+        "A proven managing architect can move an active child in its tree to backlog. The controller orders the board. " +
         "Closing withdraws open asks. Reopening restores eligible withdrawn asks. Check the open asks after reopening. " +
         "If a document is deleted, its ask blocks and requests to approve it stay resolved. An ordinary ask that quotes the deleted document can still reopen. " +
         "If an approval request fails the spec check, its resolution records the findings. The issue still reopens. " +
@@ -173,23 +174,19 @@ export const issueFieldWrites = ({
         "Both flags skip children outside your credential's scope or hidden from you. They skip descendants reached through those children. " +
         "The parent-status rule can still refuse a close because of a skipped open descendant. Each planned change needs permission. " +
         "On a closed issue, change board rank or components, reopen it, or change external links without adding any URLs. " +
+        "On a Done issue, you can remove labels in a separate update. Send only the labels you want to keep, using their existing spelling. " +
         "Reopen it before making other changes. It still accepts comments and messages, but not asks or artifacts. " +
         "Where the parent-status rule applies, a closed issue cannot have open descendants. " +
         "On PARENT_STATUS_CONFLICT, read the issues listed in the refusal before changing status or parent. " +
         "Reopening an issue also moves its closed ancestors in projects with that rule to in_progress. " +
         "In a protected Legion tree, a proven managing architect may move an unstarted, unpaused child to todo. " +
-        "In listed projects and projects with proven sessions enabled, a managing architect may park an active child, but not one waiting in todo. " +
+        "In listed projects and projects with proven sessions enabled, that architect may park an active child in backlog, but not one waiting in todo. " +
         "The same architect session may resume its own park if the child is still under that parent and can run. " +
-        "Where proven sessions are enabled, other agents cannot move Legion work to triage, icebox, backlog or done, or change its parent. " +
-        "The proven controller and people retain those operations. The managing architect can move work inside its own tree. " +
+        "Where proven sessions are enabled, an agent other than the project's controller cannot otherwise move Legion work to triage, icebox, backlog or done, " +
+        "or change its parent (clear it, set it, or take off an open child with unlink_children). " +
+        "A person or the controller can make these writes. " +
+        "The managing architect can still fold a cancelled child with folded_into, and move work under another issue of its own tree. " +
         "A person or the child's proven project controller can reopen a closed child. " +
-        "Where the project's proven sessions are on, an agent other than the project's controller cannot " +
-        "move work in a Legion tree to triage, icebox, backlog or done, or change its parent (a clear, each " +
-        "open child unlink_children would take off, or any move): Dispatch refuses the write with " +
-        "STATUS_WRITE_NOT_PERMITTED, and a " +
-        "person or the controller can make it. The managing architect has two exceptions: it can move its " +
-        "child in flight to backlog, but not one waiting in todo; and it can " +
-        "move work under another issue of its own tree. " +
         "If Dispatch refuses a status change with STATUS_WRITE_NOT_PERMITTED, use the authorized person, controller, or daemon. " +
         "On LEGION_LABEL_NOT_PERMITTED, ask a person or the project's proven controller to remove the legion label.",
       arguments: (z) => ({
@@ -199,8 +196,9 @@ export const issueFieldWrites = ({
           .string()
           .describe(
             "With status done, give a nonblank reason. Omit reason with other statuses. A fold records its reason on the close event. " +
-              "For an ordinary close, the CLI posts the reason before trying the close. It posts nothing if the issue is already closed on the first read or a precheck stops the call. " +
-              "If the child precheck returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
+              "For an ordinary close, the CLI first sends the close as a dry run, with any link, repository or parent change of the call, then posts the reason, then tries the close. " +
+              "It posts nothing if the issue is already closed on the first read or the dry run refuses the close. " +
+              "If the dry run returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
               "After a failed close, read the issue. If done, stop. If open, fix the refusal. Cite an already posted note in the new reason. " +
               BODY_BLOCK_RULE
           )
@@ -280,7 +278,7 @@ export const issueFieldWrites = ({
             "Remove one exact URL and keep all other links, including their kind and order. " +
               "The URL must already be linked. This uses expected_sequence or the sequence from the command's own read. " +
               "Without a valid sequence, nothing is written. On ISSUE_CHANGED, read the issue again before retrying. " +
-              "Remove a URL separately from external_links or a close. Use dispatch issue-update --remove-external-link; the catalogue refuses this field with GOING_INPUT."
+              "Remove a URL separately from external_links or a close. Use dispatch issue-update --remove-external-link; no route of the catalogue takes this field."
           )
           .optional(),
         route: z
@@ -316,7 +314,7 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. " +
+            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'. " +
               "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
               "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
               "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
@@ -364,8 +362,8 @@ export const issueFieldWrites = ({
       description:
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
-        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers in total. ` +
-        "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself. " +
+        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers that you can see. ` +
+        "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +
         "To replace a blocker, add the new one before running dispatch issue blocker remove. If the cap prevents the addition, keep the old link.",

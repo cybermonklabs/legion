@@ -3,8 +3,6 @@
 
 package native
 
-import "regexp"
-
 // HeartbeatVerb is the verb of a session's heartbeat to the read service, as SessionServiceSubject
 // takes it. Generated from ENVOY_HEARTBEAT_VERB.
 const HeartbeatVerb = "heartbeat"
@@ -13,6 +11,11 @@ const HeartbeatVerb = "heartbeat"
 // itself. It has one part and a presence has two, so a read of all presences by *.* does not meet it.
 // Generated from ENVOY_READ_SERVICE_KEY.
 const ReadServiceKey = "_read_service"
+
+// ListenersKey is the key beside ReadServiceKey that all listeners of a stack share. Each one writes a
+// ReadServiceRecord there while it runs and reaches the store, also with no session, so their stop shows
+// beside a read service that goes on writing. Generated from ENVOY_LISTENERS_KEY.
+const ListenersKey = "_listeners"
 
 // ReadServiceProtocol is the version that the record carries. Generated from
 // ENVOY_READ_SERVICE_PROTOCOL.
@@ -26,6 +29,18 @@ const HeartbeatAnswerWaitMs = 10000
 // names: a session takes a RetryAfterMs above it as HeartbeatPauseMaxMs. Generated from
 // HEARTBEAT_PAUSE_MAX_MS.
 const HeartbeatPauseMaxMs = 30000
+
+// HeartbeatMailRetryMs is the service's wait after unreadable request mail; the valid presence is still stored.
+// Generated from HEARTBEAT_MAIL_RETRY_MS.
+const HeartbeatMailRetryMs = 60000
+
+const (
+	HeartbeatMailStateKnown   = "known"
+	HeartbeatMailStateUnknown = "unknown"
+)
+
+// heartbeatMailStates is every state, in HEARTBEAT_MAIL_STATES's order.
+var heartbeatMailStates = []string{HeartbeatMailStateKnown, HeartbeatMailStateUnknown}
 
 // HeartbeatPresence is what a heartbeat did: the presence stands as it was sent, or the process's
 // presence is ended. Generated from HEARTBEAT_PRESENCES.
@@ -54,7 +69,3 @@ const (
 
 // heartbeatRefusalCodes is every code, in HEARTBEAT_REFUSAL_CODES's order.
 var heartbeatRefusalCodes = []HeartbeatRefusalCode{HeartbeatRefusalUnavailable, HeartbeatRefusalBadRequest}
-
-// heartbeatRefusalCodePattern is the form of a refusal's code. Generated from
-// HEARTBEAT_REFUSAL_CODE_PATTERN.
-var heartbeatRefusalCodePattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)

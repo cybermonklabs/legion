@@ -11,24 +11,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	// kept for one release: decisions-step
-	owed, err := graphcensus.AsksOwed(ctx, database)
+	owed, err := graphcensus.ObjectsOwed(ctx, database)
 	if err != nil {
-		t.Fatalf("ask graphcensus.AsksOwed over the seeded database: %v", err)
+		t.Fatalf("ask graphcensus.ObjectsOwed over the seeded database: %v", err)
 	}
 	if owed {
-		t.Error("graphcensus.AsksOwed answers true over the seeded database, so a server's boot runs the asks backfill before it serves")
+		t.Error("graphcensus.ObjectsOwed answers true over the seeded database, so a server's boot runs the object backfill before it serves")
 	}
 
 	var followerRows, followersUnnamed int
@@ -87,7 +89,7 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 				ask.nodeKind, ask.nodeAddress, ask.nodeHeld))
 			continue
 		}
-		state, held, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswerState)
+		state, held, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswerState)
 		if err != nil {
 			t.Fatalf("read the answer state of ask %s: %v", ask.id, err)
 		}
@@ -98,7 +100,7 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 			wrong = append(wrong, fmt.Sprintf("ask %s is %s on its row and %s on its node", ask.id, ask.state, state))
 		}
 		if ask.state == asks.StateAnswered && ask.answer != nil && ask.answer.Text != nil {
-			words, _, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswer)
+			words, _, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswer)
 			if err != nil {
 				t.Fatalf("read the answer of ask %s: %v", ask.id, err)
 			}
@@ -107,7 +109,7 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 			}
 		}
 		if ask.state == asks.StateResolved && ask.resolution != nil {
-			stated, _, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleResolution)
+			stated, _, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleResolution)
 			if err != nil {
 				t.Fatalf("read the resolution of ask %s: %v", ask.id, err)
 			}
@@ -162,12 +164,12 @@ func resolutionText(t *testing.T, resolution model.AskResolution) string {
 func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, database)
+	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, database)
 	if err != nil {
-		t.Fatalf("ask api.IssueAsksOwed over the seeded database: %v", err)
+		t.Fatalf("ask usecases.IssueAsksOwed over the seeded database: %v", err)
 	}
 	if closedWithOpen != 0 || openWithWithdrawn != 0 {
-		t.Errorf("api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (api.RunIssueAskRepair) acts on them",
+		t.Errorf("usecases.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (usecases.RunIssueAskRepair) acts on them",
 			closedWithOpen, openWithWithdrawn)
 	}
 
@@ -213,9 +215,9 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 		switch {
 		case !closed:
 			wrong = append(wrong, fmt.Sprintf("ask %s is withdrawn on %q, which is no closed issue", id, issueKey))
-		case reason != api.WithdrawnReason(issueKey):
+		case reason != asking.WithdrawnReason(issueKey):
 			wrong = append(wrong, fmt.Sprintf("ask %s is withdrawn by the close of %s with the reason %q, not %q",
-				id, issueKey, reason, api.WithdrawnReason(issueKey)))
+				id, issueKey, reason, asking.WithdrawnReason(issueKey)))
 		}
 		return nil
 	}); err != nil {
@@ -228,31 +230,31 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 }
 
 // kept for one release: decisions-step
-func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
+func assertSettleRefusesAnAskWithNoNode(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
 	if err := run.settleOwedWork(ctx); err != nil {
 		t.Fatalf("the settle step refuses the data set the seed left: %v", err)
 	}
-	var cleared string
+	var taken string
 	if err := run.database.Pool.QueryRow(ctx, `
-		update asks set node_kind = null, node_address = null
-		where id = (select id from asks order by id limit 1)
-		returning id::text
-	`).Scan(&cleared); err != nil {
-		t.Fatalf("clear the node columns of one ask: %v", err)
+		update graph_nodes set state = $2
+		where kind = $1 and id = (select id::text from asks order by id limit 1)
+		returning id
+	`, graphstore.KindAsk, graphstore.StateGone).Scan(&taken); err != nil {
+		t.Fatalf("take away the node of one ask: %v", err)
 	}
 	err := run.settleOwedWork(ctx)
-	if _, restored := run.database.Pool.Exec(ctx, `update asks set node_kind = $2, node_address = id::text where id = $1::uuid`,
-		cleared, graphstore.KindAsk); restored != nil {
-		t.Fatalf("put back the node columns of ask %s: %v", cleared, restored)
+	if _, restored := run.database.Pool.Exec(ctx, `update graph_nodes set state = $3 where kind = $1 and id = $2`,
+		graphstore.KindAsk, taken, graphstore.StateLive); restored != nil {
+		t.Fatalf("put back the node of ask %s: %v", taken, restored)
 	}
 	if err == nil {
-		t.Fatalf("the settle step passed a data set whose ask %s names no node", cleared)
+		t.Fatalf("the settle step passed a data set whose ask %s has no node", taken)
 	}
-	if !strings.Contains(err.Error(), "graphcensus.AsksOwed") {
-		t.Errorf("the settle step refused the data set whose ask %s names no node without naming graphcensus.AsksOwed: %v",
-			cleared, err)
+	if !strings.Contains(err.Error(), "graphcensus.ObjectsOwed") {
+		t.Errorf("the settle step refused the data set whose ask %s has no node without naming graphcensus.ObjectsOwed: %v",
+			taken, err)
 	}
 }
 
@@ -273,8 +275,8 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			t.Errorf("the settle step passed a data set holding %s", made)
 			return
 		}
-		if !strings.Contains(err.Error(), "api.IssueAsksOwed") {
-			t.Errorf("the settle step refused the data set holding %s without naming api.IssueAsksOwed: %v", made, err)
+		if !strings.Contains(err.Error(), "usecases.IssueAsksOwed") {
+			t.Errorf("the settle step refused the data set holding %s without naming usecases.IssueAsksOwed: %v", made, err)
 		}
 	}
 
@@ -285,15 +287,13 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			where state = $1 and resolution->>'kind' = $2
 			order by id limit 1
 		)
-		update asks a set state = $3, resolution = null
-		from withdrawn where a.id = withdrawn.id
-		returning a.id::text, withdrawn.resolution::text
+		select withdrawn.id::text, withdrawn.resolution::text
+		from withdrawn cross join lateral by_hand.settle(withdrawn.id, $3)
 	`, asks.StateResolved, model.AskResolutionWithdrawn, asks.StateOpen).Scan(&askID, &resolution); err != nil {
 		t.Fatalf("set a withdrawn ask of a closed issue open: %v", err)
 	}
 	refuses(fmt.Sprintf("a closed issue whose ask %s is open", askID), func() error {
-		_, err := pool.Exec(ctx, `update asks set state = $2, resolution = $3::jsonb where id = $1::uuid`,
-			askID, asks.StateResolved, resolution)
+		_, err := pool.Exec(ctx, `select by_hand.settle($1, $2, null, $3)`, askID, asks.StateResolved, resolution)
 		return err
 	})
 

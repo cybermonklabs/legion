@@ -70,7 +70,7 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "grant opens every subject: its "+direction+" allow list is empty", response.Error)
 			require.Empty(t, response.Jwt, "a user was encoded for a grant that opens its %s direction", direction)
-			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{Grant: grant}, nil)
+			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey, Received: now}, Decision{Grant: grant}, nil, now, nil)
 			require.Equal(t, labelOpenDirection, refused.Label)
 		})
 	}

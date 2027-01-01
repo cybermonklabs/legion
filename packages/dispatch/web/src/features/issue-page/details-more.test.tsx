@@ -17,14 +17,17 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
+import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import {
   type FakeLiveSocket,
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
@@ -62,6 +65,7 @@ import {
   safeRetryGuidance,
 } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
+import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
   DESKTOP_WIDTH,
   issue as drawerIssue,
@@ -410,6 +414,7 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
 
+    expect(enterPresses(subscribers), "Enter held on Subscribers").toEqual(ONCE);
     await userEvent.click(subscribers);
     await screen.findByRole("button", { name: "Unsubscribe" });
     getIssueSubscribers.mockRejectedValueOnce(
@@ -536,6 +541,10 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
       retry,
       "Unsubscribe's Retry reads busy while its write is out, as a read's Retry does"
     ).not.toHaveAttribute("aria-busy");
+    expect(
+      retry,
+      "Unsubscribe's Retry does not say why it takes no press"
+    ).toHaveAccessibleDescription(UNSUBSCRIBE_SENDING);
     await userEvent.click(retry);
     expect(
       unsubscribeIssueSession,
@@ -656,6 +665,10 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
       );
     });
     expect(retry, "Retry turned disabled while the read it sent again is out").toBeEnabled();
+    expect(
+      retry,
+      "Retry does not say that it takes no press while the read it sent again is out"
+    ).toHaveAttribute("aria-disabled", "true");
     expect(document.activeElement, "Retry lost the focus while the read it sent again is out").toBe(
       retry
     );
@@ -1101,6 +1114,7 @@ test("each following of the collaborators' address opens their list, though the 
   try {
     const collaborators = screen.getByRole("button", { name: PROPERTY_LABELS.collaborators });
     expect(collaborators.getAttribute("aria-expanded")).toBe("true");
+    expect(enterPresses(collaborators), "Enter held on Collaborators").toEqual(ONCE);
     await userEvent.click(collaborators);
     expect(collaborators.getAttribute("aria-expanded")).toBe("false");
 
@@ -1352,9 +1366,26 @@ test("a focused question's facts draw its edit history, its recipients and its c
     expect(drawnHandles(), "the handles were open before the asker's name was pressed").toEqual([]);
     const asker = within(facts).getByRole("button", { name: "Planner" });
     expect(asker.getAttribute("aria-expanded")).toBe("false");
+    expect(enterPresses(asker), "Enter held on the asker's name").toEqual(ONCE);
     await userEvent.click(asker);
     expect(asker.getAttribute("aria-expanded")).toBe("true");
     expect(drawnHandles()).toEqual(handles);
+    expect(
+      handles.map((name) => {
+        const copy = within(facts).getByRole("button", { name });
+        const words = copy.querySelector("span");
+        return {
+          author: words?.matches("[data-author-text]"),
+          chrome: words?.matches("[data-page-chrome]"),
+          palette: copy.getAttribute("data-palette"),
+          text: copy.textContent,
+        };
+      })
+    ).toEqual([
+      { author: false, chrome: true, palette: "page", text: "Session ID" },
+      { author: false, chrome: true, palette: "page", text: "Session title" },
+      { author: true, chrome: false, palette: "page", text: "legion:4" },
+    ]);
 
     expect(
       getAsk,
@@ -1516,7 +1547,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
         keyedAttempt
       )
     );
-    expect(control(CONTROL_LABELS.unpin)?.getAttribute("aria-pressed")).toBe("true");
+    expect(control(CONTROL_LABELS.unpin)?.hasAttribute("aria-pressed")).toBe(false);
 
     await userEvent.click(within(controls).getByRole("button", { name: CONTROL_LABELS.resolve }));
     await waitFor(() => expect(resolveComment).toHaveBeenCalledWith("comment-3", keyedAttempt));
@@ -1529,6 +1560,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     const resolve = control(CONTROL_LABELS.resolve);
     expect(resolve).toHaveProperty("disabled", false);
     expect(resolve?.getAttribute("aria-busy")).toBe("true");
+    expect(resolve?.getAttribute("aria-disabled")).toBe("true");
     expect(document.activeElement, "the focus fell to the page with the facts' Retry").toBe(
       resolve
     );
@@ -1681,6 +1713,7 @@ function drawCommentFacts(comment: Comment) {
   );
   const view = render(drawn(issue));
   return {
+    client,
     closeIssue: () =>
       view.rerender(drawn({ ...issue, closed_at: "2026-11-18T10:00:00Z", status: "done" })),
     control: (name: string) =>
@@ -1731,6 +1764,74 @@ test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Rejec
     expect(facts.control(CONTROL_LABELS.pin)).not.toBeNull();
   } finally {
     facts.unmount();
+  }
+});
+
+const REPLACED = { accepted: null, replace_with: "the drafts store" };
+
+test("an Accept refused because the suggestion was already decided takes Accept, Reject and Resolve away until a new read shows the decision", async () => {
+  const suggestion = bobsComment("comment-7", {
+    anchor: HELD_ANCHOR,
+    suggestion: REPLACED,
+  });
+  const reread = Promise.withResolvers<Comment[]>();
+  const listComments = spyOn(api, "listComments").mockReturnValue(reread.promise);
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const facts = drawCommentFacts(suggestion);
+  try {
+    await facts.landed();
+    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.accept }));
+    await screen.findByText("This suggestion was already decided.");
+    expect(facts.control(CONTROL_LABELS.accept)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.reject)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.resolve)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.pin)).toHaveFocus();
+
+    const rejected = { ...suggestion, suggestion: { ...REPLACED, accepted: false } };
+    await act(async () => reread.resolve([{ ...rejected, resolved: true }]));
+    await waitFor(() => expect(facts.control(CONTROL_LABELS.reopen_thread)).not.toBeNull());
+    facts.read({ ...rejected, resolved: false });
+    expect(facts.control(CONTROL_LABELS.resolve)).not.toBeNull();
+    expect(listComments).toHaveBeenCalledTimes(1);
+    expect(acceptComment).toHaveBeenCalledTimes(1);
+  } finally {
+    facts.unmount();
+    listComments.mockRestore();
+    acceptComment.mockRestore();
+  }
+});
+
+test("an Accept the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
+  const suggestion = bobsComment("comment-8", {
+    anchor: HELD_ANCHOR,
+    suggestion: REPLACED,
+  });
+  const listComments = spyOn(api, "listComments").mockResolvedValue([suggestion]);
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/comment-8/accept", new TypeError("Failed to fetch"))
+  );
+  const facts = drawCommentFacts(suggestion);
+  try {
+    await facts.landed();
+    await onFakeClock(async () => {
+      await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.accept }));
+      await stopTheLateWrite(facts.client);
+    });
+    expect(screen.getByText(/may have been saved/)).toBeDefined();
+    expect(facts.control(CONTROL_LABELS.retry)).not.toBeNull();
+    act(() => facts.control(CONTROL_LABELS.retry)?.focus());
+
+    facts.read({ ...suggestion, resolved: true, suggestion: { ...REPLACED, accepted: false } });
+    await waitFor(() => expect(facts.control(CONTROL_LABELS.reopen_thread)).toHaveFocus());
+    expect(screen.queryByText(/may have been saved/)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
+  } finally {
+    facts.unmount();
+    listComments.mockRestore();
+    acceptComment.mockRestore();
   }
 });
 
@@ -1926,6 +2027,7 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockImplementation(
     async (_id, delivery) => messageAttempt({ attempt: 3, delivery })
   );
+  const known = stubKnownSessions();
   const client = readsHeld();
   client.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } });
   client.setQueryData(["comments", KEY], [mentioned], { updatedAt: Date.now() - 60_000 });
@@ -2054,6 +2156,47 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     listIssueMessages.mockRestore();
     createCommentDelivery.mockRestore();
     createMessageDelivery.mockRestore();
+    known.mockRestore();
+  }
+});
+
+test("a delivery fact links its session only once the delivery found it or Dispatch has a record of it", async () => {
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("session:waiting", { state: "pending" }),
+        attempt("session:nobody", { error: "no live session nobody", state: "failed" }),
+        attempt("session:recorded", { error: "no live session recorded", state: "failed" }),
+        attempt("session:found", { session_id: "found", state: "queued" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    const names = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) => {
+        const name = row.querySelector<HTMLElement>("[data-agent-name]");
+        const link = name?.querySelector("a")?.getAttribute("href");
+        return [name?.dataset.agentName, name?.querySelector('[role="img"]') !== null, link];
+      });
+    await waitFor(() =>
+      expect(names()).toEqual([
+        ["waiting", true, undefined],
+        ["nobody", true, undefined],
+        ["recorded", true, "/agents/recorded/live"],
+        ["found", true, "/agents/found/live"],
+      ])
+    );
+  } finally {
+    facts.unmount();
+    states.mockRestore();
+    known.mockRestore();
   }
 });
 

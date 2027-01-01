@@ -22,10 +22,7 @@ export function NodeFacts({
   useOutOfTabOrder(list, !tabStops && facts.length > 0);
   if (facts.length === 0) return null;
   return (
-    <dl
-      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs"
-      ref={list}
-    >
+    <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs" ref={list}>
       {facts.map((fact, index) => (
         <Fact
           fact={fact}
@@ -81,7 +78,7 @@ function Command({ command, tabStops }: { command: string; tabStops: boolean }):
   return (
     <span className="flex min-w-0 items-start gap-1 xl:any-pointer-coarse:items-baseline">
       <code
-        className={`min-w-0 flex-1 rounded px-1 font-mono break-all whitespace-pre-wrap ${pageMarkBg} ${pageMutedText}`}
+        className={`min-w-0 flex-1 rounded-md px-1 font-mono break-all whitespace-pre-wrap ${pageMarkBg} ${pageMutedText}`}
         data-node-command=""
         {...authorText}
       >

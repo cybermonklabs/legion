@@ -1,13 +1,16 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
-import type { Comment, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import type { Comment, InboxRow, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskShortRow } from "./AskShortRow";
+import { answeredAsk, openAsk } from "./ask-card-fixture";
 import { InboxAskWrites } from "./Inbox";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadShortRow } from "./ThreadShortRow";
@@ -134,7 +137,8 @@ test("a pane within its thread's issue names that issue neither in its head nor 
   const within = await drawnPane("CORE-1");
 
   expect(issueLinks(within)).toEqual([]);
-  expect(screen.getByRole("link", { name: "Open page" })).toBeTruthy();
+  await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+  expect(screen.getByRole("menuitem", { name: "Open page" })).toBeTruthy();
   expect(within.querySelectorAll("[data-inbox-thread-turn]")).toHaveLength(2);
 });
 
@@ -146,6 +150,45 @@ test("a pane without the issue, or within another one, names the thread's issue 
   expect(plain.length).toBeGreaterThan(2);
   expect(other).toEqual(plain);
 });
+
+for (const [withinIssue, named] of [
+  ["CORE-1", false],
+  ["CORE-2", true],
+] as const) {
+  test(`an answered question's thread within ${withinIssue} holds its status until its read lands, then ${named ? "names" : "does not name"} its issue`, async () => {
+    const ask = answeredAsk({ id: "ask-1", issue_key: "CORE-1" });
+    const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsk>>>();
+    restores.push(
+      spyOn(api, "getAsk").mockReturnValue(read.promise),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssue").mockResolvedValue({
+        closed_at: null,
+        status: "todo",
+      } as unknown as IssueDetails)
+    );
+    const container = drawn(
+      <InboxAskWrites>
+        <ThreadPane
+          thread={{
+            ...THREAD,
+            issue_status: "todo",
+            kind: "ask",
+            ref: "/issues/CORE-1/asks/ask-1",
+            thread_id: "ask-1",
+          }}
+          withinIssue={withinIssue}
+        />
+      </InboxAskWrites>
+    );
+    const status = () => container.querySelector("[data-ask-head-status]");
+    expect(await screen.findByRole("status", { name: "Opening the thread" })).toBeTruthy();
+    expect(status()).toBeNull();
+
+    read.resolve({ ask, replies: [] } as unknown as Awaited<ReturnType<typeof api.getAsk>>);
+    await waitFor(() => expect(status()?.textContent).toContain("Answered"));
+    expect(container.querySelector("[data-ask-head-issue]") !== null).toBe(named);
+  });
+}
 
 test("a row within its thread's issue drops its whole second line and keeps its copy button on the first", () => {
   const row = drawnRow("CORE-1");
@@ -168,4 +211,78 @@ test("a row without the issue, or within another one, keeps its second line with
     expect(issueLinks(row).length).toBeGreaterThan(0);
     cleanup();
   }
+});
+
+const ASK: InboxRow = {
+  ...openAsk({ question: "Ship the retry budget change today?", urgency: "high" }),
+  approval_gate: [{ approval: null, artifact_id: "artifact-1" }],
+  issue: { assignee: null, key: "CORE-1", title: "Fix the thing" },
+  last_reply: null,
+  priority: 1,
+  priority_from: null,
+  resolved_priority: 1,
+  snoozed_until: null,
+  thread: {
+    answers: null,
+    claimant: null,
+    edits: null,
+    followers: null,
+    replies: null,
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  },
+};
+
+function drawnAsk(withinIssue: string | undefined, onMark?: () => void): HTMLElement {
+  return drawn(
+    <InboxAskWrites>
+      <ul>
+        <AskShortRow
+          age="2h"
+          ask={ASK}
+          group="threads"
+          onMark={onMark}
+          onSelect={() => {}}
+          ordinal={undefined}
+          phone={false}
+          row={{ ask: ASK, kind: "ask" }}
+          section="human"
+          selected={false}
+          viewer="alice"
+          withinIssue={withinIssue}
+        />
+      </ul>
+    </InboxAskWrites>
+  );
+}
+
+test("an ask's row within its issue drops the issue's key, title and priority, and keeps its own urgency and approval mark on its first line", () => {
+  const row = drawnAsk("CORE-1");
+  const head = row.querySelector("[data-inbox-row-head]");
+
+  expect(row.querySelector("[data-inbox-row-context]")).toBeNull();
+  expect(issueLinks(row)).toEqual([]);
+  expect(row.querySelector("[data-inbox-priority]")).toBeNull();
+  expect(head?.querySelector('[data-inbox-urgency="high"]')).not.toBeNull();
+  expect(head?.querySelector("[data-inbox-approval]")).not.toBeNull();
+});
+
+test("an ask's row without the issue, or within another one, keeps the issue, its priority and its marks on its second line", () => {
+  for (const withinIssue of [undefined, "CORE-2"]) {
+    const row = drawnAsk(withinIssue);
+    const context = row.querySelector("[data-inbox-row-context]");
+    expect(issueLinks(row).length).toBeGreaterThan(0);
+    expect(context?.querySelector('[data-inbox-priority="P1"]')).not.toBeNull();
+    expect(context?.querySelector('[data-inbox-urgency="high"]')).not.toBeNull();
+    expect(context?.querySelector("[data-inbox-approval]")).not.toBeNull();
+    cleanup();
+  }
+});
+
+test("an ask's row draws its mark box only when it is given a way to mark it", () => {
+  expect(drawnAsk("CORE-1").querySelector("input[type='checkbox']")).toBeNull();
+  cleanup();
+  expect(drawnAsk("CORE-1", () => {}).querySelector("input[type='checkbox']")).not.toBeNull();
 });

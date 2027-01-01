@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch search` takes the words before its first flag as the query, so `dispatch search broker token`
+  means `dispatch search --query 'broker token'`. Words together with `--query` or `--query-file`, a
+  word after a flag, a lone `-` and a short flag such as `-h` stay refused.
+time: 2026-12-31T13:10:00Z
+custom:

@@ -561,6 +561,43 @@ func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 	}
 }
 
+func TestEveryTypedBlockIsValidInEachStateOfItsAttributes(t *testing.T) {
+	t.Parallel()
+	for _, typ := range active.Load().schema.Types {
+		states := map[string]BlockValues{"left out": {}, "null": {}, "at their defaults": {}}
+		for _, attribute := range typ.Attributes {
+			if nullReadsAbsent(typ, attribute, nil) {
+				states["null"][attribute.Name] = nil
+			}
+			if attribute.Default != nil {
+				states["at their defaults"][attribute.Name] = attribute.Default
+			}
+			for _, choice := range attribute.Choices {
+				states[attribute.Name+"="+choice] = BlockValues{attribute.Name: choice}
+			}
+		}
+		markdown := ":::" + typ.Name + "{#held}\nText.\n:::\n"
+		if len(typ.Parents) > 0 {
+			markdown = "::::" + typ.Parents[0] + "{#holder}\nText.\n\n" + markdown + "::::\n"
+		}
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Errorf("parse %q: %v", markdown, err)
+			continue
+		}
+		block := doc.Children[0]
+		if len(typ.Parents) > 0 {
+			block = block.Children[len(block.Children)-1]
+		}
+		for state, values := range states {
+			block.Attrs.Block = values
+			if err := doc.Validate(); err != nil {
+				t.Errorf("a %s whose attributes are %s: %v", typ.Name, state, err)
+			}
+		}
+	}
+}
+
 func TestTypedBlockAttributeValuesCarryTheKindTheSchemaDeclares(t *testing.T) {
 	t.Parallel()
 	const markdown = ":::check{#k1 serves=\"dispatch://CORE-1/spec#b-r1\" surface=\"cli\" run=\"dispatch read --ref dispatch://CORE-1/spec#b-r1\" when=\"before_merge\"}\nThe spec is read.\n:::\n"

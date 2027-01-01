@@ -26,14 +26,23 @@ Put the pinned executor image in the execution platform so a change to the image
 The executors build the prepared PostgreSQL database and restore it in the tests that use it.
 PostgreSQL clones it only where GNU libc has the version that it was made with, so give all executors of a run one image.
 A server refuses an archive of another version, and its message names both versions.
-No test of this database is tagged to run on the Bazel client. Such a test would need an archive that the client builds.
+The `postgres_dispatch_client` service uses a snapshot action that runs on the Bazel client, where its test also runs.
 
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
 ## GitHub Actions
 
-The GitHub Actions workflow builds affected targets and runs their small tests on GitHub's runners, using the repository owner's Cloudflare cache.
-The merge bot runs the full suite on the deployment's runners. Configure the build service in the deployment, not in this repository's GitHub workflow.
+On a pull request, the GitHub Actions workflow runs the small tests of each changed Bazel package on the head merged into its base branch; on a merge bot staging push, and in `Main cache` after a merge, the workflows build affected targets and run their small tests.
+When the step has the secret below and an OIDC token, the comparison base's `.github/scripts/ci-required.py` also selects the docs site's checks on each pull request that is not a draft, as `CONTRIBUTING.md` says under "Pull requests and merging".
+Without the secret, as on a pull request from a fork or from Dependabot, it adds none of them to every pull request, since the runner has no cache for the build's inputs; a change in `docs/site` still selects that package's small tests.
+Once the secret is set, a docs site build that fails on `main` fails the `ci` of every such pull request until a change takes `//docs/site:build` out with `KNOWN_FAILURES`, as `CONTRIBUTING.md` says.
+With the secret `BUILD_SERVICE` of the `build-service` environment, `.github/scripts/build-service.sh` signs in to the operator's build service with the job's GitHub OIDC token, and each build and test of the "Build and test" step runs its actions there, on instance `rocq/legion-ci`.
+The `ci`, `package-part` and `main-cache` jobs name that environment with `deployment: false`, so GitHub records no deployment for them, and the identity provider admits a token only when its job names an environment of that name.
+The secret holds the identity provider, the service account, the project of the build service's caller values and the workers' image: names that no file of this public repository may hold. The instance name is not private, and the script holds it.
+The `ci`, `package-part` and `main-cache` jobs and the larger tests grant `id-token: write`. Without the secret (a fork's pull request), or in a job without that permission, the step says so and the actions run on GitHub's runner, with no remote cache. Once both are there, a sign-in that fails fails the step.
+With the repository secret `BUILD_SERVICE_TAILNET` as well, the job joins the build service's private network before "Build and test" (`build-service.sh tailnet`, then `tailscale/github-action`), and the sign-in reaches the build service by its private name, which it asks the resolver that the secret names for. A run without `BUILD_SERVICE` does not join. Only those two steps read `BUILD_SERVICE_TAILNET`, since Bazel writes its whole environment into its event file: `tailnet` leaves the resolver in a private directory for the sign-in, and `check-ci-workflow-steps.sh` refuses the secret in any other step.
+Bazel writes its options into the event files and execution logs that CI uploads as a public artifact. So once the job signs in, Bazel writes those files into a private directory, and the script moves each into the upload directory only as a finished copy with each private value replaced by x's.
+The merge bot runs the full suite on the deployment's runners. Configure that suite's build service in the deployment.
 
 ## The platforms and the property sets
 
@@ -59,13 +68,18 @@ Each capability's executor provides the following environment to tests that decl
 | `userns=1` | `requires-userns` | Unprivileged user namespaces |
 | `network=1` | `requires-network` without `requires-docker` | Egress to the internet. Such a test stays `external`, so its result is never cached |
 
+Each pool must also let a test trace the processes it starts with `ptrace`, as strace does. Such a test needs no tag and no property.
+
 A test that must run alone carries `exclusive-if-local` and `cpu:16`.
 On a developer's machine or in a CI leg, Bazel runs it alone, as it ran an `exclusive` test.
 Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends an `exclusive-if-local` one to the executor with the platform's properties alone: `cpu:16` is a tag, not an execution property, so no pool reads it.
 So `cpu:<N>` reserves N CPUs of the machine that runs Bazel, in a CI leg or on a developer's machine, and on an executor the test's own parallelism, such as its `-test.parallel`, is its only bound.
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
-The full-suite runner must allow this for the tests tagged `requires-docker`, `requires-userns` or `requires-ptrace`: `bazel/sh/defs.bzl` adds `no-remote-exec` to each, so they use the runner's test Docker, unprivileged user namespaces or `ptrace` rather than a remote worker.
-A test that traces a program, as strace does, is tagged `requires-ptrace`: no capability above promises `ptrace`, and an executor's seccomp filter can refuse it.
-`property-sets.json` lists no pool with egress, so a build action that reads the network runs there too: `GoModuleProxy`, `BaselineHistory`, `DispatchReleaseFetch`, `DispatchReleaseSource` and `ProofSdkOfflineFetch` carry `no-remote-exec` beside `requires-network`.
+Both tests in `//tools/testservices/sandboxcanary` use `no-remote` to check the runner's own sandbox and its mounted `/etc/hosts`. They must not use an executor's sandbox or a remote test result. Unlike `local`, `no-remote` keeps the sandbox enabled.
+`//packages/daemon/internal/memoryguard:memoryguard_real_child_test` uses `no-remote` because an executor starts each test at `oom_score_adj` 1000, the highest score, so the test could not see the guard raise it.
+The full-suite runner must allow this for the tests tagged `requires-docker` or `requires-userns`: `test_tags` (`bazel/sh/deadline.bzl`, which `bazel/sh/defs.bzl` re-exports) adds `no-remote-exec` to each, so they use the runner's test Docker or unprivileged user namespaces rather than a remote worker.
+`property-sets.json` lists no pool with egress, so a build action that reads the network runs there too: `GoModuleProxy`, `DispatchReleaseFetch`, `DispatchReleaseSource` and `ProofSdkOfflineFetch` carry `no-remote-exec` beside `requires-network`.
 When the remote cache holds no result for one, that machine needs egress to `proxy.golang.org` and the hosts its downloads redirect to (such as `storage.googleapis.com`), to `sum.golang.org`, to `registry.npmjs.org` and to `github.com` and `codeload.github.com`.
+`BaselineHistory` carries `block-network` instead (`packages/envoy/internal/dispatch/store/cmd/baseline/history_fixture.bzl`): its repository rule downloads its inputs on the machine that runs Bazel, and the action builds from them without the network.
+`//docs/site:build` runs on an executor, as the Dispatch browser tests do: it starts its own PostgreSQL and browser there, and the executor caches its result.

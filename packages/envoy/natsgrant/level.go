@@ -36,9 +36,12 @@ func LevelDenies(protected *ProtectedConsumers) []natslevel.Deny {
 	}
 	var denies []natslevel.Deny
 	for _, family := range protectedFamilies() {
-		denies = append(denies, levelDeny(family.deny, slices.DeleteFunc(family.Writers, func(writer string) bool {
-			return strings.HasPrefix(writer, "static:")
-		})))
+		writers := slices.DeleteFunc(family.Writers, func(writer string) bool { return strings.HasPrefix(writer, "static:") })
+		if index := slices.IndexFunc(denies, func(deny natslevel.Deny) bool { return deny.Subject == family.deny }); index >= 0 {
+			denies[index] = levelDeny(family.deny, append(denies[index].Exempt, writers...))
+			continue
+		}
+		denies = append(denies, levelDeny(family.deny, writers))
 	}
 	for _, key := range RoleLeaseKeys() {
 		denies = append(denies, levelDeny(key, roleLeaseKeepers(key)))
@@ -77,7 +80,7 @@ func roleLeaseKeepers(key string) []string {
 }
 
 func levelDeny(subject string, exempt []string) natslevel.Deny {
-	return natslevel.Deny{Subject: subject, Exempt: slices.Sorted(slices.Values(exempt))}
+	return natslevel.Deny{Subject: subject, Exempt: slices.Compact(slices.Sorted(slices.Values(exempt)))}
 }
 
 func builderOwner(name, key string) ConsumerOwner {
@@ -86,7 +89,7 @@ func builderOwner(name, key string) ConsumerOwner {
 		return SessionListenerOwner(key)
 	case "WebhookListener", "WebhookListenerHost":
 		return WebhookListenerOwner(key)
-	case "Edge", "Host":
+	case "Edge", "Host", "DispatchListener":
 		return ListenerPairOwner(key)
 	case "Dispatch":
 		return DispatchOwner(key)

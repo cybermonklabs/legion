@@ -1,0 +1,220 @@
+//go:build testhooks
+
+package store
+
+import (
+	"fmt"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+type turnWatch struct {
+	report  func(TurnSighting)
+	openers sync.Map
+}
+
+// TurnSighting is a transaction that waited for an owner's lock without the owner's turn, or for an
+// advisory lock or a row's lock while its opening ran, or, where InTurn, one that BeginInTurn opened
+// (WatchOwnerLocksForTest). Opener is the function that opened the transaction, as package path, a
+// dot and the function's name.
+type TurnSighting struct {
+	Database string
+	Opener   string
+	What     string
+	InTurn   bool
+}
+
+type turnOpening struct {
+	opener  string
+	test    bool
+	opening bool
+}
+
+var watchedTurns atomic.Pointer[turnWatch]
+
+// WatchOwnerLocksForTest reports each transaction of this process that waits for an owner's lock
+// without the owner's turn (Pool.BeginInTurn), each that waits for an advisory lock or a row's lock
+// while its opening runs, and each that BeginInTurn opens. The last call's report is the one in
+// force.
+func WatchOwnerLocksForTest(report func(TurnSighting)) {
+	watchedTurns.Store(&turnWatch{report: report})
+}
+
+func watchOpened(conn *pgconn.PgConn) (forget func()) {
+	if watch := watchedTurns.Load(); watch != nil {
+		return watch.opened(conn)
+	}
+	return nil
+}
+
+func watchOpening(tx pgx.Tx, runs bool) {
+	if watch := watchedTurns.Load(); watch != nil {
+		if opened, _ := watch.openedOn(tx); opened != nil {
+			opened.opening = runs
+		}
+	}
+}
+
+func watchRows(tx pgx.Tx, sql string) {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.rows(tx, sql)
+	}
+}
+
+var rowLockClause = regexp.MustCompile(`(?i)\bfor\s+(no\s+key\s+)?(update|share|key\s+share)\b(\s+of\s+[\w.]+(\s*,\s*[\w.]+)*)?(\s+(nowait|skip\s+locked)\b)?`)
+
+func waitsForRows(sql string) bool {
+	for _, clause := range rowLockClause.FindAllStringSubmatch(sql, -1) {
+		if clause[len(clause)-1] == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func watchInTurn(p *Pool) {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.inTurn(p.pool.Config().ConnConfig.Database)
+	}
+}
+
+func watchLocks(q any, owners []Owner) {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.locks(q, owners)
+	}
+}
+
+// WatchDocument reports a write in its turn that changes a document which its opening did not claim
+// (ClaimDocument).
+func WatchDocument(tx pgx.Tx, document string) {
+	watch := watchedTurns.Load()
+	turn := turnOf(tx)
+	if watch != nil && turn != nil && !turn.writer.queue.claimed(turn.writer.turn, document) {
+		watch.fault(tx, "changes a document, which its opening did not claim (store.ClaimDocument)")
+	}
+}
+
+func (q *turnQueue) claimed(t *turn, document string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for lock := range t.claims {
+		if lock.load == document {
+			return true
+		}
+	}
+	return false
+}
+
+func watchWaits(q any, queued []*pgx.QueuedQuery) {
+	if watch := watchedTurns.Load(); watch != nil {
+		for _, query := range queued {
+			watch.waits(q, query.SQL)
+		}
+	}
+}
+
+type queuedLocks struct{ owners []Owner }
+
+func (l *queuedLocks) add(owners ...Owner) {
+	if watchedTurns.Load() != nil {
+		l.owners = append(l.owners, owners...)
+	}
+}
+
+func (l *queuedLocks) sent(tx pgx.Tx) {
+	watchLocks(tx, l.owners)
+	l.owners = nil
+}
+
+func (w *turnWatch) opened(conn *pgconn.PgConn) (forget func()) {
+	opening := new(turnOpening)
+	opening.opener, opening.test = turnOpener()
+	w.openers.Store(conn, opening)
+	return func() { w.openers.CompareAndDelete(conn, opening) }
+}
+
+func (w *turnWatch) locks(q any, owners []Owner) {
+	turn := turnOf(q)
+	for _, owner := range owners {
+		if turn == nil {
+			w.fault(q, "locks "+owner.LockKey()+" outside the queue")
+		} else if !turn.writer.queue.holds(turn.writer.turn, turnLock{owner: owner}) {
+			w.fault(q, "locks "+owner.LockKey()+", which its opening did not lock")
+		}
+	}
+}
+
+func (w *turnWatch) waits(q any, sql string) {
+	if openingTurn(q) != nil && strings.Contains(sql, "pg_advisory") {
+		w.fault(q, "waits in its opening for "+sql)
+	}
+}
+
+func (w *turnWatch) rows(tx pgx.Tx, sql string) {
+	if opened, _ := w.openedOn(tx); opened != nil && opened.opening && waitsForRows(sql) {
+		w.fault(tx, "waits in its opening for a row's lock, which store.LockRows only tries: "+strings.Join(strings.Fields(sql), " "))
+	}
+}
+
+func (w *turnWatch) inTurn(database string) {
+	if opener, test := turnOpener(); !test {
+		w.report(TurnSighting{Database: database, Opener: opener, InTurn: true})
+	}
+}
+
+func (w *turnWatch) fault(q any, what string) {
+	tx, ok := q.(pgx.Tx)
+	if !ok {
+		return
+	}
+	if opened, conn := w.openedOn(tx); opened != nil && !opened.test {
+		w.report(TurnSighting{Database: conn.Config().Database, Opener: opened.opener, What: what})
+	}
+}
+
+func (w *turnWatch) openedOn(tx pgx.Tx) (*turnOpening, *pgx.Conn) {
+	conn := pgxConnOf(tx)
+	if conn == nil {
+		return nil, nil
+	}
+	opened, ok := w.openers.Load(conn.PgConn())
+	if !ok {
+		return nil, nil
+	}
+	return opened.(*turnOpening), conn
+}
+
+func (q *turnQueue) holds(t *turn, lock turnLock) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return t.claims[lock] != 0
+}
+
+var (
+	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|BeginInTurnLoading|beginWith)$|internal/dispatch/api/core\.fencedInTurn$)`)
+	turnClosure = regexp.MustCompile(`(\.func\d+|\.gowrap\d+|\.\d+|-range\d+|-fm)+$`)
+)
+
+var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/(storetest|apitest)/`)
+
+func turnOpener() (opener string, test bool) {
+	callers := make([]uintptr, 64)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	for {
+		frame, more := frames.Next()
+		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
+		name = turnClosure.ReplaceAllString(name, "")
+		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
+			return name, test
+		}
+		if !more {
+			return fmt.Sprintf("a function outside the module (%s)", frame.Function), false
+		}
+	}
+}

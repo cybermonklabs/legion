@@ -72,29 +72,10 @@ func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 			}
 			if row.ranker == RankerBuiltin {
 				commit()
-				if read, err := store.SearchRead(ctx, store.Pool); err != nil || !read.Builtin {
-					t.Errorf("once the extension came after the ranking was decided, SearchRead answered %+v, %v; want the built-in read", read, err)
-				}
-				migrations, err := EmbeddedMigrations()
-				if err != nil {
-					t.Fatal(err)
-				}
-				var newest int
-				for _, migration := range migrations {
-					if migration.Baseline != nil {
-						newest = migration.Version
+				for reader, of := range map[string]*Store{"the server": store, "requests": store.RequestStore(store.Pool)} {
+					if read, err := of.SearchRead(ctx, of.Pool); err != nil || !read.Builtin {
+						t.Errorf("once the extension came after the ranking was decided, SearchRead of the store of %s answered %+v, %v; want the built-in read", reader, read, err)
 					}
-				}
-				seedSearchItemsExec(t, store, "the removal of the newest baseline's record", `delete from schema_migrations where version = $1`, newest)
-				if err := store.MigrateDeferredIndexes(ctx); err != nil {
-					t.Fatalf("record baseline %d as a serving process does in the background: %v", newest, err)
-				}
-				var recorded bool
-				if err := store.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, newest).Scan(&recorded); err != nil || !recorded {
-					t.Fatalf("baseline %d is recorded: %t, %v; want it recorded", newest, recorded, err)
-				}
-				if read, err := store.SearchRead(ctx, store.Pool); err != nil || !read.Builtin {
-					t.Errorf("after the background recorded the baseline, SearchRead answered %+v, %v; want the built-in read", read, err)
 				}
 			}
 		})

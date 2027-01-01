@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -148,30 +149,30 @@ func Error(err error, raw string) error {
 	ue, checked, printable := printable(err, raw)
 	text := class(err, "the broker")
 	if printable {
-		text = checked
+		text = checked.text
 	}
 	var named *called
 	switch {
 	case errors.As(err, &named):
-		return &called{named.text, &classified{text, err}}
+		return &called{named.text, &classified{text: text, err: err}}
 	case ue != nil:
 		line := ue.Op + " " + strconv.Quote(Call(raw, ue.URL)) + ": " + text
 		if printable && line == err.Error() {
 			return err
 		}
-		return &called{line, &classified{text, err}}
+		return &called{line, &classified{text: text, err: err}}
 	}
 	if printable && text == err.Error() {
 		return err
 	}
-	return &classified{text, err}
+	return &classified{text: text, err: err}
 }
 
 func Named(err error, raw, name string) error {
 	if err == nil {
 		return nil
 	}
-	return &called{name + ": " + Cause(err, raw).Error(), &classified{class(err, "the broker"), err}}
+	return &called{name + ": " + Cause(err, raw).Error(), &classified{text: class(err, "the broker"), err: err}}
 }
 
 type called struct {
@@ -200,15 +201,16 @@ func printedCause(err error, raw string, accepted func(named string) bool, serve
 	switch {
 	case !ok:
 		if text, ended := contextEnd(err); ended {
-			return &classified{text, err}
+			return &classified{text: text, err: err}
 		}
-		return &classified{class(err, server), err}
-	case ue != nil && ue.Err != nil && ue.Err.Error() == checked:
+		return &classified{text: class(err, server), err: err}
+	case ue != nil && ue.Err != nil && ue.Err.Error() == checked.text:
 		return ue.Err
-	case ue == nil && err.Error() == checked:
+	case ue == nil && err.Error() == checked.text:
 		return err
 	default:
-		return &classified{checked, err}
+		checked.err = err
+		return checked
 	}
 }
 
@@ -243,31 +245,31 @@ func ownCall(raw, callURL string) bool {
 	return rest == "" || strings.ContainsRune("/?#", rune(rest[0]))
 }
 
-func printable(err error, raw string) (ue *url.Error, text string, ok bool) {
+func printable(err error, raw string) (ue *url.Error, text *classified, ok bool) {
 	return printableAt(err, raw, func(named string) bool { return callClean(raw, named) })
 }
 
-func printableAt(err error, raw string, accepted func(named string) bool) (ue *url.Error, text string, ok bool) {
+func printableAt(err error, raw string, accepted func(named string) bool) (ue *url.Error, text *classified, ok bool) {
 	if !errors.As(err, &ue) {
 		ue = nil
 	}
 	if raw == "" || !clean(raw) {
-		return ue, "", false
+		return ue, nil, false
 	}
 	var worded *classified
 	if errors.As(err, &worded) {
-		return ue, "", false
+		return ue, nil, false
 	}
 	inner := err
 	if ue != nil {
 		if !accepted(ue.URL) || ue.Err == nil {
-			return ue, "", false
+			return ue, nil, false
 		}
 		inner = ue.Err
 	}
 	var nested *url.Error
 	if errors.As(inner, &nested) {
-		return ue, "", false
+		return ue, nil, false
 	}
 	text, ok = checked(inner)
 	return ue, text, ok
@@ -278,22 +280,33 @@ type Printable interface {
 	PrintableText() string
 }
 
-func checked(err error) (string, bool) {
+func checked(err error) (*classified, bool) {
 	if text := err.Error(); clean(text) {
-		return text, true
+		return &classified{text: text}, true
 	}
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		if p, ok := e.(Printable); ok && trustedAnswer(errors.Unwrap(e)) {
 			if text := p.PrintableText(); !hasControl(text) {
-				return text, true
+				return printing(text, errors.Unwrap(e)), true
 			}
 			continue
 		}
 		if transport(e) || trustedAnswer(e) {
-			return e.Error(), true
+			return printing(e.Error(), e), true
+		}
+		if re, ok := codedAnswer(e); ok {
+			return printing(fmt.Sprintf("oauth2: %q %s", re.ErrorCode, descriptionNotPrinted), re), true
 		}
 	}
-	return "", false
+	return nil, false
+}
+
+func printing(text string, source error) *classified {
+	printed := &classified{text: text}
+	if answer, coded := codedAnswer(source); coded {
+		printed.code, printed.description = answer.ErrorCode, Description(answer.ErrorDescription)
+	}
+	return printed
 }
 
 func OneLine(text string) string {
@@ -332,14 +345,81 @@ func transport(err error) bool {
 	return tlsError(err)
 }
 
+// AnswerLimit is the most of an answer that a client reads, golang.org/x/oauth2's own among them.
+const AnswerLimit = 1 << 20
+
+const descriptionNotPrinted = "(description not printed: it may hold a credential)"
+
+var (
+	errorCode      = regexp.MustCompile(`^[A-Za-z_]{1,64}$`)
+	plainWord      = regexp.MustCompile("^[\\p{L}\\p{N}.,;!()'\"`*>\\[\\]—_-]+:?$")
+	authorization  = regexp.MustCompile(`(?i)^[^\pL]*(?:bearer|basic|authorization[^\pL]*:)[^\pL]*$`)
+	serviceAccount = regexp.MustCompile(`^system:serviceaccount:[a-z0-9.-]{1,63}:[a-z0-9.-]{1,63}('s)?[.,;)]*$`)
+	mailbox        = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,32}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+('s)?[.,;)]*$`)
+)
+
+// Code returns the error code of a server's answer, or "" where it is not of a code's form: at most
+// 64 letters and underscores.
+func Code(code string) string {
+	if errorCode.MatchString(code) {
+		return code
+	}
+	return ""
+}
+
+// Description returns the description of a server's refusal, and a fixed text in its place where it
+// may hold a credential.
+func Description(text string) string {
+	prints, known := brokersRefusal(text)
+	if prints || !known && plainWords(text) {
+		return text
+	}
+	return descriptionNotPrinted
+}
+
+// Cut reports whether body reached AnswerLimit, so that what it holds may end inside a value.
+func Cut(body []byte) bool { return len(body) >= AnswerLimit }
+
+func plainWords(text string) bool {
+	addressed, mailed := false, false
+	for word := range strings.SplitSeq(text, " ") {
+		if holdsToken(word) {
+			return false
+		}
+		switch {
+		case word == "":
+		case plainWord.MatchString(word):
+			if tokenSized(word) || authorization.MatchString(word) {
+				return false
+			}
+		case clean(word) || serviceAccount.MatchString(word):
+			if valueHoldsToken(word) {
+				return false
+			}
+			addressed = true
+		case mailbox.MatchString(word):
+			mailed = true
+		default:
+			return false
+		}
+	}
+	return !addressed || !mailed
+}
+
 func trustedAnswer(err error) bool {
+	re, ok := codedAnswer(err)
+	return ok && Description(re.ErrorDescription) == re.ErrorDescription
+}
+
+func codedAnswer(err error) (*oauth2.RetrieveError, bool) {
 	re, ok := err.(*oauth2.RetrieveError)
-	return ok && re.ErrorCode != "" && re.ErrorURI == ""
+	return re, ok && Code(re.ErrorCode) != "" && re.ErrorURI == "" && !Cut(re.Body)
 }
 
 type classified struct {
-	text string
-	err  error
+	text              string
+	err               error
+	code, description string
 }
 
 func (c *classified) Error() string { return c.text }

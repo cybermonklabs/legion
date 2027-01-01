@@ -64,7 +64,7 @@ func planOfTwoTasksThroughMigration(t *testing.T, reason string, needs bool) {
 	}
 	status := workflow.PhaseStatus(phase.Implementing)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
+		if err := seedLegacyBootIssue(ctx, tx, heldPredecessorRecords{records}, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
 			Status: status, DispatchStatus: status, HandedOver: true, Phase: phase.Admitted}); err != nil {
 			return err

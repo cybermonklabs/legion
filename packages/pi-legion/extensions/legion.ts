@@ -28,7 +28,10 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops";
+import {
+  replayPendingTaskReports,
+  taskReportWaitPublisher,
+} from "@legion/pi-shared/legion-phase-ops";
 import {
   createPhaseReminder,
   type EnvoyPublish,
@@ -247,6 +250,12 @@ export default function legionExtension(pi: PiApi): void {
       });
     return noticePublisher;
   };
+  const publishWait = taskReportWaitPublisher(
+    (sessionID) => claimSession.capability(sessionID),
+    process.env.LEGION_PROJECT,
+    publisher,
+    (input, signal) => roleDaemon().owed(input, { signal })
+  );
   const phaseReminder = createPhaseReminder({
     sendReminder: ompReminderSender(pi),
     turnPending: () =>
@@ -360,6 +369,12 @@ export default function legionExtension(pi: PiApi): void {
     carried: () => phaseReminder.turnCarried(),
   });
 
+  const tellAgent = (content: string): void | Promise<void> =>
+    pi.sendMessage(
+      { customType: "legion-task-report", content, display: true },
+      { deliverAs: "steer", triggerTurn: true }
+    );
+
   const claimSession = createClaimSession({
     daemon: roleDaemon,
     persistedTranscript,
@@ -371,6 +386,8 @@ export default function legionExtension(pi: PiApi): void {
         session: sessionID,
         dispatch: () => sessionDispatchClient(sessionID),
         signal,
+        tellAgent,
+        publishWait,
         warn: (message) => logger.warn(message),
       });
     },
@@ -1035,6 +1052,8 @@ export default function legionExtension(pi: PiApi): void {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: sessionDispatchClient,
+        tellAgent,
+        publishWait,
       })
     );
   };

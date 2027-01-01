@@ -3,6 +3,7 @@ package reviewer
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func seedRecords(t *testing.T, database *store.Store) seeded {
 	version(s.handbook, 1, "# Handbook\n\nHow we work.\n", at(-24*time.Hour))
 
 	// An ask's row holds its options with no id, as every write of one stores them
-	// (api.validateAskOptions): an option's id is its part's, which a read attaches.
+	// (asks/routes): an option's id is its part's, which a read attaches.
 	s.ask = exec(`insert into asks (issue_key, author, question, options, created_at) values ('PRJ-1', $1, 'Which store do we keep?',
 		'[{"label":"One"},{"label":"Two","description":"Keep both"}]', $2) returning id`, writerActor, at(-3*time.Hour))
 	s.blockAsk = exec(`insert into asks (issue_key, author, question, options, block_id, block_artifact_id, created_at) values ('PRJ-1', $1, 'Which store?',
@@ -130,7 +131,6 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 		t.Errorf("record = %+v", record)
 	}
 	if want := []string{
-		"ask, the writer agent: Which store do we keep?\n- One\n- Two: Keep both",
 		"comment, person sami: What is a store?",
 		"comment, the writer agent: The store is the database.",
 	}; !reflect.DeepEqual(entriesOf(record.Thread), want) {
@@ -161,6 +161,64 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	}
 	if want := []string{"tombstone", "store"}; !reflect.DeepEqual(later.ReaderWords, want) {
 		t.Errorf("reader words read at no time = %q, want %q", later.ReaderWords, want)
+	}
+}
+
+func TestTheReaderWordsOfAPrivateProjectReachItsOwnTextsAlone(t *testing.T) {
+	database := storetest.Open(t)
+	s := seedRecords(t, database)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into projects (key, name, default_assignee) values ('HID', 'Hidden One', 'sami'), ('OPN', 'Open One', 'sami')`)
+	exec(`insert into issues (key, project_key, number, title, created_by, rank) values ('HID-1', 'HID', 1, 'Move the vault', $1, 'a0')`, samiActor)
+	var manual string
+	if err := database.Pool.QueryRow(t.Context(), `insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('HID', 'manual', 'manual', 'doc', $1) returning id`, samiActor).Scan(&manual); err != nil {
+		t.Fatal(err)
+	}
+	exec(`insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '# Manual')`, manual)
+	for i, use := range []store.DefineUse{
+		{Project: "HID", Words: []string{"vault", "lease"}},
+		{Project: "OPN", Words: []string{"lease"}},
+		{Project: "PRJ", Words: []string{"shard"}},
+	} {
+		use.DefinitionID, use.Person, use.At = "of-a-project-"+string(rune('0'+i)), "sami", recordAt.Add(-time.Duration(i+1)*time.Hour)
+		if err := database.RecordDefineUse(t.Context(), database.Pool, use); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, state := range []struct {
+		private        []string
+		none, prj, hid []string
+	}{
+		{nil, []string{"lease", "shard", "store", "vault"}, []string{"lease", "shard", "store", "vault"}, []string{"lease", "shard", "store", "vault"}},
+		{[]string{"HID"}, []string{"lease", "shard"}, []string{"lease", "shard"}, []string{"lease", "shard", "vault"}},
+		{[]string{"HID", "PRJ"}, []string{"lease"}, []string{"lease", "shard"}, []string{"lease", "vault"}},
+	} {
+		exec(`update projects set visibility = 'private' where key = any($1)`, state.private)
+		for text, row := range map[string]struct {
+			subject Subject
+			want    []string
+		}{
+			"a message of no project": {Subject{InReplyTo: s.directReply}, state.none},
+			"an issue of PRJ":         {Subject{IssueKey: "PRJ-1"}, state.prj},
+			"a document of PRJ":       {Subject{DocumentID: s.handbook}, state.prj},
+			"an issue of HID":         {Subject{IssueKey: "HID-1"}, state.hid},
+			"a document of HID":       {Subject{DocumentID: manual}, state.hid},
+		} {
+			row.subject.Text, row.subject.Reader, row.subject.At = Text{Kind: KindMessage, Body: "It keeps rows."}, "sami", recordAt
+			record, err := BuildRecord(t.Context(), database, row.subject)
+			if err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+			if got := slices.Sorted(slices.Values(record.ReaderWords)); !slices.Equal(got, row.want) {
+				t.Errorf("while %q are private, the reader's words for %s = %q, want %q", state.private, text, got, row.want)
+			}
+		}
 	}
 }
 

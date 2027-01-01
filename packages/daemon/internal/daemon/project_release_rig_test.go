@@ -142,10 +142,7 @@ func (r *idleWakeRig) awaitReleaseFinished() (api.ProjectReleaseResponse, []byte
 
 func (r *idleWakeRig) stateRelease() any {
 	r.t.Helper()
-	status, body := r.api.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		r.t.Fatalf("GET /legion/v1/state = %d; body %s", status, body)
-	}
+	body := r.api.stateBody()
 	var state map[string]any
 	if err := json.Unmarshal(body, &state); err != nil {
 		r.t.Fatalf("decode the state %s: %v", body, err)
@@ -186,6 +183,12 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 		return c.State == string(api.ClaimQueued) && c.Locator == nil
 	})
 
+	before := map[string]string{}
+	for _, issue := range []idleRigIssue{clean, unpushed, unread} {
+		if before[issue.pod] = sandboxUID(rig.kube.sandbox(issue.pod)); before[issue.pod] == "" {
+			t.Fatalf("the Sandbox %s of %s stands with no uid before the release", issue.pod, issue.key)
+		}
+	}
 	started := rig.startRelease("45s")
 	release, _ := rig.awaitReleaseFinished()
 	if release.ID != started.ID {
@@ -238,15 +241,15 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 		}
 	})
 
-	t.Run("each deleted pod's Sandbox is gone", func(t *testing.T) {
+	t.Run("each deleted pod's Sandbox is gone, though the finish may start a new one", func(t *testing.T) {
 		for _, issue := range []idleRigIssue{clean, unpushed, unread} {
-			if rig.kube.sandbox(issue.pod) != nil {
+			if sandboxUID(rig.kube.sandbox(issue.pod)) == before[issue.pod] {
 				t.Errorf("the Sandbox %s of %s is still there", issue.pod, issue.key)
 			}
 		}
 	})
 
-	t.Run("each stopped claim is stored project_release and named with its session", func(t *testing.T) {
+	t.Run("each stopped claim is stored project_release and named with its session, and the finish starts it again", func(t *testing.T) {
 		if len(release.Result.Claims) != 2 {
 			t.Fatalf("the release names the claims %+v, want the two it stopped", release.Result.Claims)
 		}
@@ -256,10 +259,10 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 				line.Session != stored.Session || line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 				t.Errorf("the claim line %+v, want %s's implementer on session %q, ended project_release, which the boot starts", line, issue.key, stored.Session)
 			}
-			if marked := rig.claimReleaseStopped(rig.token(issue)); stored.State != string(api.ClaimQueued) || !marked || stored.UpdateRound != "" {
-				t.Errorf("the claim of %s is stored %s with the release mark %t in round %q, want queued with the project release's mark in no round",
-					issue.key, stored.State, marked, stored.UpdateRound)
-			}
+			idleRigEventually(t, "the finish starting the claim of "+issue.key+" again, its release mark cleared and in no round", func() bool {
+				stored = rig.api.claim(rig.token(issue))
+				return stored.State != string(api.ClaimQueued) && !rig.claimReleaseStopped(rig.token(issue)) && stored.UpdateRound == ""
+			})
 		}
 	})
 
@@ -270,6 +273,12 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 			t.Fatalf("a second POST = %d %s, want 200 with release %d", status, body, release.ID)
 		}
 	})
+}
+
+func sandboxUID(object map[string]any) string {
+	meta, _ := object["metadata"].(map[string]any)
+	uid, _ := meta["uid"].(string)
+	return uid
 }
 
 func TestProjectReleaseShowsInTheStateWithItsResult(t *testing.T) {
@@ -358,8 +367,10 @@ func (r *idleWakeRig) assertLeftStoppedByDaemon(release api.ProjectReleaseRespon
 		r.t.Errorf("the pod %s the release left was deleted", issue.pod)
 	}
 	token := r.token(issue)
-	if stored, marked := r.api.claim(token), r.claimReleaseStopped(token); stored.State != string(api.ClaimQueued) || marked {
-		r.t.Errorf("the claim is stored %s with the release mark %t, want queued with no mark", stored.State, marked)
+	// The finish's read of the task roster may already have started the claim again in the pod it
+	// left, so only its mark says how the release left it.
+	if marked := r.claimReleaseStopped(token); marked {
+		r.t.Errorf("the claim is stored with the release mark, want no mark")
 	}
 	if ended := releaseClaimLine(r.t, release, token); ended.Ended != api.ReleasedClaimEnd(supervise.StateQueued) || ended.BootStarts {
 		r.t.Errorf("the claim line is %+v, want it ended queued, which the next boot does not start", ended)
@@ -549,9 +560,10 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 	held = rig.issue("held")
 	rig.launchAll()
 	implementer, planner = rig.roleToken(held, claim.RoleImplementer), rig.roleToken(held, claim.RolePlanner)
-	idleRigEventually(t, "the implementer's first turn over, with neither role in a turn", func() bool {
+	idleRigEventually(t, "the end of the start task's turn of each role of "+held.key, func() bool {
 		claims := rig.claimsByToken()
-		return claims[implementer].LastTurnEnd != nil && !claims[implementer].InTurn && !claims[planner].InTurn
+		return claims[implementer].LastTurnEnd != nil && !claims[implementer].InTurn &&
+			claims[planner].LastTurnEnd != nil && !claims[planner].InTurn
 	})
 	controller := rig.startController("ses-idle-rig-controller", true)
 	rig.controllerAsksForPodUpdate(controller.session, controller.registerWithDaemon(), held)
@@ -612,8 +624,8 @@ func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 		if c.UpdateRound != "" || c.UpdateHead != "" {
 			t.Errorf("the left pod's claim %s is stored in round %q with head %q, want in no round", token, c.UpdateRound, c.UpdateHead)
 		}
-		if marked := rig.claimReleaseStopped(token); c.State != string(api.ClaimQueued) || marked {
-			t.Errorf("the left pod's claim %s is stored %s with the release mark %t, want queued with no mark", token, c.State, marked)
+		if marked := rig.claimReleaseStopped(token); marked {
+			t.Errorf("the left pod's claim %s is stored with the release mark, want no mark", token)
 		}
 	}
 }
@@ -716,6 +728,7 @@ func TestProjectReleaseKeepsTheCountOfAPodWhoseRoleEndedBeforeItsLastRead(t *tes
 	}, "ended")
 	ended := rig.issue("ended")
 
+	before := sandboxUID(rig.kube.sandbox(ended.pod))
 	rig.startRelease("15s")
 	idleRigEventually(t, "the release's ask to the pod's role", func() bool {
 		return len(rig.releaseAsks(ended.key, ended.role)) == 1
@@ -731,7 +744,7 @@ func TestProjectReleaseKeepsTheCountOfAPodWhoseRoleEndedBeforeItsLastRead(t *tes
 	if len(line.Asked) != 1 || line.Asked[0].Role != ended.role || !line.Asked[0].Bound {
 		t.Errorf("the pod's asked roles are %+v, want its implementer, which did not answer by the bound", line.Asked)
 	}
-	if rig.kube.sandbox(ended.pod) != nil {
+	if sandboxUID(rig.kube.sandbox(ended.pod)) == before {
 		t.Error("the pod's Sandbox is still there")
 	}
 }

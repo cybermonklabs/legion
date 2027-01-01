@@ -126,6 +126,17 @@ export interface RelayConnection {
   ): Promise<{ readonly data: Uint8Array }>;
 }
 
+export function natsConnection<C>(
+  connect: (options: { readonly servers: string; readonly timeout: number }) => Promise<C>,
+  servers: string,
+  purpose: string
+): Promise<C> {
+  return settled(
+    `the NATS server at ${servers} to take the connection for ${purpose}`,
+    connect({ servers, timeout: LONGEST_TIMER_MS })
+  );
+}
+
 export interface RelayFrameHeaders {
   set(name: string, value: string): void;
 }
@@ -446,6 +457,8 @@ export async function writeStandinProfile(
       ...providers.map(({ provider }) => `  - ${provider}/*`),
       ...registered.map((provider) => `  - ${provider}/*`),
       "disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]",
+      "composer:",
+      "  predictions: false",
       "modelRoles:",
       ...STANDIN_MODEL_ROLES.map((name) => `  ${name}: ${role}`),
       ...config,
@@ -516,7 +529,7 @@ export function spawnRpc(
     },
     async end() {
       child.stdin.end();
-      await child.exited;
+      await settled(`omp (pid ${child.pid}) to exit after its stdin closed`, child.exited);
     },
     closed,
     exited: child.exited,
@@ -638,7 +651,12 @@ export function spawnInteractive(
   };
 }
 
-export function messageStream(blocks: readonly Block[], id: string, inputTokens = 5): string {
+export function messageStream(
+  blocks: readonly Block[],
+  id: string,
+  inputTokens = 5,
+  outputTokens = 1
+): string {
   const events: [string, unknown][] = [
     [
       "message_start",
@@ -698,7 +716,7 @@ export function messageStream(blocks: readonly Block[], id: string, inputTokens 
     {
       type: "message_delta",
       delta: { stop_reason: stopReason, stop_sequence: null },
-      usage: { output_tokens: 1 },
+      usage: { output_tokens: outputTokens },
     },
   ]);
   events.push(["message_stop", { type: "message_stop" }]);
@@ -845,6 +863,18 @@ export function isSummarization(request: Request): boolean {
   return JSON.stringify(system ?? null).includes(
     "Summarize user–AI coding-assistant conversations"
   );
+}
+
+/** Calls a plugin's tool in the form its request offers: the tool itself, a write to `xd://`, or a command of `bash`. */
+export function pluginCall(request: Request, name: string, input: Record<string, unknown>): Block {
+  const { tools } = request.body;
+  if (Array.isArray(tools) && tools.some((tool) => tool?.name === name)) {
+    return { type: "tool_use", name, input };
+  }
+  const json = JSON.stringify(input);
+  return systemText(request).includes("xd://")
+    ? call("write", { path: `xd://${name}`, content: json })
+    : call("bash", { command: `${name} --json '${json.replaceAll("'", "'\\''")}'` });
 }
 
 export function systemText(request: Request): string {

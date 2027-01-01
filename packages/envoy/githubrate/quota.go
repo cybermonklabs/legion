@@ -196,7 +196,7 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 		q.storeWindow(answer.QuotaSource, Bucket{Used: answer.Used, Limit: answer.Limit, Reset: answer.Reset}, answer.Remaining, answer.At)
 	}
 	if isRefusalStatus(answer.Status) {
-		readRefusal(response, false, q.recorder(answer, response.Header))
+		readRefusal(response, false, false, q.recorder(answer, response.Header))
 	}
 }
 
@@ -502,12 +502,12 @@ func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *h
 	answer := QuotaResponse{QuotaSource: source, At: at, Status: response.StatusCode}
 	switch {
 	case isRefusalStatus(response.StatusCode):
-		readRefusal(response, isGraphQL, q.recorder(answer, response.Header))
+		readRefusal(response, isGraphQL, false, q.recorder(answer, response.Header))
 	case response.StatusCode == http.StatusOK && isGraphQL:
 		capture, _ := request.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt)
 		compressed, supported := quotaBodyEncoding(response.Header)
 		if capture == nil || !capture.bufferedQuota || compressed || !supported {
-			readRefusal(response, true, q.recorder(answer, response.Header))
+			readRefusal(response, true, false, q.recorder(answer, response.Header))
 			return
 		}
 		answer.RequestID = quotaRequestID(response.Header)
@@ -544,33 +544,37 @@ func (q *QuotaObserver) recordObservation(answer QuotaResponse, inspected bool) 
 // read whole. installation is as ObserveResponse takes it, app is the App the credential belongs
 // to (empty where the caller cannot name it), and body holds the body's first bytes, all of them
 // when complete: an answer whose body is not complete is read from its headers alone.
-func LogRefusal(log *slog.Logger, installation, app, path string, status int, header http.Header, body []byte, complete bool, at time.Time) {
+// It returns whether it recorded a refusal. Fields enrich the refusal line.
+func LogRefusal(log *slog.Logger, installation, app, path string, status int, header http.Header, body []byte, complete bool, at time.Time, fields ...slog.Attr) bool {
 	if !isRefusalStatus(status) {
-		return
+		return false
 	}
 	response := &http.Response{StatusCode: status, Header: header, Body: snapshotBody(body, complete)}
 	answer := quotaResponseHeaders(installation, path, response, at)
 	answer.App = app
-	readRefusal(response, false, func(result quotaBodyResult) {
+	recorded := false
+	readRefusal(response, false, false, func(result quotaBodyResult) {
 		answer.Kind = result.kind
 		if result.kind != NoLimit {
 			answer.RequestID = quotaRequestID(header)
 		}
-		logObservation(log, answer, result.inspected)
+		recorded = logObservation(log, answer, result.inspected, fields...)
 	})
+	return recorded
 }
 
-func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool) {
+func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool, fields ...slog.Attr) bool {
 	log = quotaLog(log)
-	if class := answer.Kind.RefusalClass(); class != "" {
-		attrs := make([]slog.Attr, 0, 6)
+	class := answer.Kind.RefusalClass()
+	if class != "" {
+		attrs := make([]slog.Attr, 0, 6+len(fields))
 		attrs = append(attrs, slog.String("resource", answer.Resource), slog.String("class", class),
 			slog.Int64("observed_timestamp_seconds", answer.At.Unix()))
 		attrs = credentialAttrs(attrs, answer.QuotaSource)
 		if answer.RequestID != "" {
 			attrs = append(attrs, slog.String("request_id", answer.RequestID))
 		}
-		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaRefusalMsg, attrs...)
+		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaRefusalMsg, append(attrs, fields...)...)
 	}
 	if !inspected {
 		attrs := credentialAttrs(make([]slog.Attr, 0, 5), answer.QuotaSource)
@@ -578,6 +582,7 @@ func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool) {
 			slog.Int64("observed_timestamp_seconds", answer.At.Unix()))
 		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaInspectionGapMsg, attrs...)
 	}
+	return class != ""
 }
 
 func safeQuotaRequestID(id string) bool {

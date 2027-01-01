@@ -1,0 +1,100 @@
+//go:build testhooks
+
+package rest_test
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testing.T) {
+	for _, tc := range []struct {
+		name, project string
+		verified      bool
+		retract       bool
+		childRecords  bool
+	}{
+		{name: "verified close", project: "VCRF", verified: true},
+		{name: "verified close with inherited child result", project: "VCRC", verified: true, childRecords: true},
+		{name: "ordinary close", project: "VCRO"},
+		{name: "retracted result", project: "VCRX", verified: true, retract: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := testserver.NewCloseRig(t, tc.project)
+			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+			recordingIssue := rig.Issue
+			if tc.childRecords {
+				child := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the child that records on the root's check",
+					apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+						map[string]any{"project": rig.Project, "title": "Child records the inherited check", "parent": rig.Issue}, "alice"),
+					http.StatusCreated))
+				recordingIssue = child.Key
+				rig.PatchDone(t, recordingIssue)
+			}
+			verification := rig.Verification(t, apitest.CloseDocumentCheck)
+			apitest.ApproveVersion(t, rig.Handler, verification, "alice", 1)
+			rig.Record(t, "d1", "pass", apitest.MergeCommit)
+			if tc.verified {
+				testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+			} else {
+				rig.PatchDone(t, rig.Issue)
+			}
+			late := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the exact failure while closed",
+				testserver.RecordResult(t, rig.Handler, recordingIssue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
+			if late.ID == "" || rig.Status(t) != "done" {
+				t.Fatalf("the exact failure should be stored with the root still closed: %+v", late)
+			}
+			if tc.childRecords {
+				var recording, owner string
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select issue_key, check_issue_key from check_results where id = $1`, late.ID).Scan(&recording, &owner); err != nil ||
+					recording != recordingIssue || owner != rig.Issue {
+					t.Fatalf("late result recorded on %q for %q, want child %s and root %s: %v", recording, owner, recordingIssue, rig.Issue, err)
+				}
+			}
+			if tc.retract {
+				apitest.WantStatus(t, "retract the exact late failure", apitest.RetractAsPerson(t, rig.Handler, late.ID, "The stand-in was pointed at the wrong document."), http.StatusCreated)
+			}
+			apitest.WantStatus(t, "a person reopens the same issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
+				map[string]any{"status": "todo"}, "alice"), http.StatusOK)
+			updatedCheck := strings.Replace(apitest.CloseDocumentCheck, "The trunk carries the document.", "The trunk carries the signed handover instructions.", 1)
+			if updated := rig.Verification(t, updatedCheck); updated != verification {
+				t.Fatalf("the newer check version was not written to Verification %s: %s", verification, updated)
+			}
+			apitest.ApproveVersion(t, rig.Handler, verification, "alice", 2)
+			apitest.WantStatus(t, "record a new pass after reopening", testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("d1", "pass", apitest.MergeCommit,
+				map[string]any{"observed": "The approved check now passes."})), http.StatusCreated)
+			rig.PassStands(t, "d1", model.PassStandsYes)
+
+			state := rig.CloseState(t, rig.Daemon)
+			open := slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+				return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{late.ID})
+			})
+			if open != (tc.verified && !tc.retract) {
+				t.Fatalf("close basis returned %+v for late result %s, want open=%t", state.Blockers, late.ID, tc.verified && !tc.retract)
+			}
+			if tc.verified && !tc.retract {
+				testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDefectOpen, late.ID)
+			}
+			plan := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("fix", map[string]any{"fixes_defect": late.ID})}})
+			if tc.verified {
+				selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select work for the exact result receipt", plan, http.StatusOK))
+				if len(selected.Tasks) != 1 || selected.Tasks[0].FixesDefect != late.ID {
+					t.Fatalf("selected plan lost its result-bound defect: %+v", selected.Tasks)
+				}
+			} else {
+				testserver.WantCloseError(t, plan, apicode.PlanInput)
+			}
+		})
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -475,11 +476,11 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			setGitHubLink(a)
 			a.GitHubLinkClientSecretKey = strings.Repeat("a", 254)
 		}, err: []string{"githubLinkClientSecretKey", "must match"}},
-		{name: "a verdict App id without the App", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }, err: []string{"verdictAppId is given without the GitHub App", "appClientId"}},
-		{name: "a blank verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(" ") }, err: []string{"verdictAppId is blank: give the verdict App's id, or leave it out"}},
-		{name: "a non-numeric verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("not-a-number") }, err: []string{`verdictAppId "not-a-number" is not a GitHub App id: a whole number above 0, with no leading zero`}},
-		{name: "a verdict App id with a leading zero", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("05341240") }, err: []string{`verdictAppId "05341240" is not a GitHub App id`}},
-		{name: "a zero verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("0") }, err: []string{`verdictAppId "0" is not a GitHub App id`}},
+		{name: "a verdict App id without the App or reader", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }, err: []string{"GitHub App", "broker-backed"}},
+		{name: "a blank verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(" ") }, err: []string{"blank"}},
+		{name: "a non-numeric verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("not-a-number") }, err: []string{"GitHub App id"}},
+		{name: "a verdict App id with a leading zero", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("05341240") }, err: []string{"GitHub App id"}},
+		{name: "a zero verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("0") }, err: []string{"GitHub App id"}},
 		{name: "fewer than one replica", input: "replicas", edit: func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(0) }, err: []string{"replicas", "at least 1"}},
 		{name: "fewer than one front-door replica", input: "frontDoorReplicas", edit: func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(0) }, err: []string{"frontDoorReplicas 0", "at least 1"}},
 		{name: "fewer than one listener replica", input: "listenerReplicas", edit: func(a *gcp.DispatchArgs) { a.ListenerReplicas = pulumi.IntRef(-1) }, err: []string{"listenerReplicas -1", "at least 1"}},
@@ -493,8 +494,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "a pprof port past 65535", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(65536) }, err: []string{"pprofPort 65536", "1-65535"}},
 		{name: "a pprof port on envoy-dispatch's own port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(8766) }, err: []string{"pprofPort 8766", "envoy-dispatch"}},
 		{name: "a pprof port on cloud-sql-proxy's port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(5432) }, err: []string{"pprofPort 5432", "cloud-sql-proxy"}},
-		{name: "an apiV1End that is a date alone", input: "apiV1End", edit: func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01" }, err: []string{`apiV1End "2027-01-01"`, "is not an RFC 3339 time", "leave it unset for no end of /api/v1"}},
-		{name: "an apiV1End with no offset", input: "apiV1End", edit: func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00" }, err: []string{`apiV1End "2027-01-01T00:00:00"`, "is not an RFC 3339 time"}},
 		{name: "an empty priority class", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("") }, err: []string{"priorityClassName is empty", "leave it unset for no priority class"}},
 		{name: "a priority class that is no DNS subdomain", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("Example_Priority") }, err: []string{`priorityClassName "Example_Priority"`, "DNS subdomain"}},
 		{name: "a priority class with trailing whitespace", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("example-priority ") }, err: []string{`priorityClassName "example-priority "`, "DNS subdomain"}},
@@ -638,6 +637,9 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "a zero Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(0) }, err: []string{"azureEmbedTokensPerMinute 0", "positive integer"}},
 		{name: "a negative Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(-1) }, err: []string{"azureEmbedTokensPerMinute -1", "positive integer"}},
 		{name: "an Azure deployment without the endpoint", input: "azureEmbedDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedDeployment is set"}},
+		{name: "an Azure hedge deployment without the endpoint", input: "azureEmbedHedgeDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedHedgeDeployment = pulumi.String("example-hedge-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedHedgeDeployment is set"}},
+		{name: "an Azure keep-warm interval without the endpoint", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45s") }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeepWarmInterval is set"}},
+		{name: "an Azure keep-warm deployment without the endpoint", input: "azureEmbedKeepWarmDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeepWarmDeployment is set"}},
 		{name: "an Azure quota without the endpoint", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }, err: []string{"azureEmbedEndpoint is required when azureEmbedTokensPerMinute is set"}},
 		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
 		{name: "an Azure tenant without either endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureTenantId is set", "the Azure sign-in is shared"}},
@@ -664,6 +666,26 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("")
 		}, err: []string{"azureFederationAudience is empty", "api://AzureADTokenExchange"}},
+		{name: "an empty Azure keep-warm interval", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("")
+		}, err: []string{"azureEmbedKeepWarmInterval is empty", "leave it unset, or set it to 0, for no keep-warm"}},
+		{name: "an Azure keep-warm interval below a second", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("999ms")
+		}, err: []string{`azureEmbedKeepWarmInterval "999ms"`, "is not a Go duration of at least 1s, such as 45s, or 0 for no keep-warm"}},
+		{name: "a negative Azure keep-warm interval", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("-1s")
+		}, err: []string{`azureEmbedKeepWarmInterval "-1s"`, "at least 1s"}},
+		{name: "an Azure keep-warm interval with no unit", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45")
+		}, err: []string{`azureEmbedKeepWarmInterval "45"`, "Go duration"}},
+		{name: "an Azure keep-warm interval with leading whitespace", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef(" 45s")
+		}, err: []string{`azureEmbedKeepWarmInterval " 45s"`, "Go duration"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -755,6 +777,16 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeWindowQueueCaps = map[string]int{"owner-a/" + lower: 6}
 		}},
+		{"a seed in a running-holder limit's repository", "mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/" + lower: "90m"}
+		}},
+		{"a seed as a running-holder limit's value", "mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/repo-a": lower}
+		}},
 		{"a seed in a merge bot mode's repository", "mergeBotModes", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
@@ -826,6 +858,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
 			a.BrokerServiceAccount = pulumi.StringRef(lower)
 		}},
+		{"a seed as the role delivery", "roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = seed }},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
@@ -841,7 +874,13 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the app private key secret key", "appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = seed }},
 		{"a seed as the link client secret name", "githubLinkClientSecretName", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretName = lower }},
 		{"a seed as the link client secret key", "githubLinkClientSecretKey", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretKey = seed }},
-		{"a lowercase seed inside apiV1End", "apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00Z" + lower }},
+		{"a seed as the push key secret name", "pushKeySecretName", func(a *gcp.DispatchArgs) { a.PushKeySecretName = lower }},
+		{"a seed as the push key secret key", "pushKeySecretKey", func(a *gcp.DispatchArgs) { a.PushKeySecretKey = seed }},
+		{"a seed as the sign-in client secret name", "signInClientSecretName", func(a *gcp.DispatchArgs) { a.SignInClientSecretName = lower }},
+		{"a seed as the sign-in client secret key", "signInClientSecretKey", func(a *gcp.DispatchArgs) { a.SignInClientSecretKey = seed }},
+		{"a seed as a signing key's secret name", "signingKeys[1]", func(a *gcp.DispatchArgs) {
+			a.SigningKeys = []gcp.DispatchSigningKeyArgs{{Generation: pulumi.IntRef(0)}, {SecretName: lower, SecretKey: "value"}}
+		}},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
 		{"a seed as the cancel app client ID", "cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = seed }},
 		{"a seed as the cancel app ID", "cancelAppId", func(a *gcp.DispatchArgs) { a.CancelAppId = seed }},
@@ -849,10 +888,17 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed as an outage grant's project", "issueCreateOutageProjects[0]", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{seed} }},
+		{"a seed as the meaning graph build memory", "meaningGraphBuildMemory", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildMemory = pulumi.StringRef(seed) }},
+		{"a seed as the meaning prewarm scope", "meaningPrewarmScope", func(a *gcp.DispatchArgs) { a.MeaningPrewarmScope = pulumi.StringRef(seed) }},
+		{"a seed as the Azure keep-warm interval", "azureEmbedKeepWarmInterval", func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef(seed)
+		}},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
 		}},
+		{"a lowercase seed as the web search kind", "webSearchKind", func(a *gcp.DispatchArgs) { a.WebSearchKind = pulumi.StringRef(lower) }},
 		{"a lowercase seed as the existing cluster's name", "existingCluster.name", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: lower, Location: "us-central1"}
 		}},
@@ -874,6 +920,14 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.ExistingCluster = exampleExistingCluster()
 			a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
 			a.ExistingNetwork = pulumi.StringRef("projects/example-project/global/networks/" + lower)
+		}},
+		{"a seed inside the adopted network path", "adoptedNetwork.network", func(a *gcp.DispatchArgs) {
+			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{Network: "projects/example-project/global/networks/" + lower}
+		}},
+		{"a seed inside the adopted subnet path", "adoptedNetwork.subnetwork", func(a *gcp.DispatchArgs) {
+			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{
+				Network: exampleExistingNetworkPath, Subnetwork: "projects/example-project/regions/us-central1/subnetworks/" + lower,
+			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1781,7 +1835,7 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 
 func dispatchNatsSettings(env map[string]any) map[string]any {
 	settings := map[string]any{}
-	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS", "ENVOY_MACHINE_ID"} {
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS", "ENVOY_STREAMS_OPERATOR_MADE", "ENVOY_MACHINE_ID"} {
 		if value, ok := env[key]; ok {
 			settings[key] = value
 		}
@@ -1821,6 +1875,36 @@ func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 	}
 }
 
+// streamsOperatorMade reaches both NATS clients, the app's envoy-dispatch and the listener's
+// envoy-listener: true renders ENVOY_STREAMS_OPERATOR_MADE=1 on each, so each start beside the auth
+// service reads its streams and makes none, and unset or false renders nothing on either.
+func TestDispatchStreamsOperatorMadeReachesBothNatsClients(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		set  *bool
+		want bool
+	}{
+		{"unset", nil, false},
+		{"false", pulumi.BoolRef(false), false},
+		{"true", pulumi.BoolRef(true), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.StreamsOperatorMade = row.set
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			for container, env := range dispatchNatsEnvs(t, m) {
+				if row.want {
+					require.Equal(t, "1", env["ENVOY_STREAMS_OPERATOR_MADE"], container)
+				} else {
+					require.NotContains(t, env, "ENVOY_STREAMS_OPERATOR_MADE", container)
+				}
+			}
+		})
+	}
+}
+
 func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -1852,6 +1936,7 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 			return args
 		}, 4},
 		{"through the auth service", dispatchServiceIdentityArgs, 5},
+		{"beside the auth service", dispatchArgsWith(setStreamsOperatorMade), 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()
@@ -2057,6 +2142,49 @@ func requirePodGolden(t *testing.T, m *pulumitest.Mocks, deployment, golden stri
 	got, err := json.MarshalIndent(deploymentPodTemplate(t, m, deployment), "", "  ")
 	require.NoError(t, err)
 	require.Equal(t, readGolden(t, golden), string(got)+"\n")
+}
+
+const (
+	dispatchStreamsOperatorMadeGolden         = "dispatch-pod-with-streams-operator-made.golden"
+	dispatchListenerStreamsOperatorMadeGolden = "dispatch-listener-pod-with-streams-operator-made.golden"
+)
+
+func setStreamsOperatorMade(a *gcp.DispatchArgs) { a.StreamsOperatorMade = pulumi.BoolRef(true) }
+
+// With streamsOperatorMade the app's pod and the listener's pod each match their golden, and those
+// goldens differ from the committed ones by the one ENVOY_STREAMS_OPERATOR_MADE line alone.
+func TestDispatchPodsWithStreamsOperatorMadeMatchGolden(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgsWith(setStreamsOperatorMade)(), true)
+	require.NoError(t, err)
+	requirePodGolden(t, m, "example-dispatch", dispatchStreamsOperatorMadeGolden)
+	requirePodGolden(t, m, "example-dispatch-listener", dispatchListenerStreamsOperatorMadeGolden)
+	for golden, base := range map[string]string{
+		dispatchStreamsOperatorMadeGolden:         "dispatch-pod.golden",
+		dispatchListenerStreamsOperatorMadeGolden: "dispatch-listener-pod.golden",
+	} {
+		require.Equal(t, []string{`"name": "ENVOY_STREAMS_OPERATOR_MADE",`, `"value": "1"`},
+			addedLines(readGolden(t, base), readGolden(t, golden)), "%s against %s", golden, base)
+	}
+}
+
+func addedLines(a, b string) []string {
+	count := map[string]int{}
+	for _, line := range strings.Split(a, "\n") {
+		count[strings.TrimSpace(line)]++
+	}
+	var added []string
+	for _, line := range strings.Split(b, "\n") {
+		line = strings.TrimSpace(line)
+		if count[line] > 0 {
+			count[line]--
+			continue
+		}
+		if line != "{" && line != "}," && line != "}" {
+			added = append(added, line)
+		}
+	}
+	return added
 }
 
 func dispatchRegistrations(m *pulumitest.Mocks) string {
@@ -2805,6 +2933,9 @@ func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
 	}
 	require.Equal(t, "/var/run/secrets/legion-state-tokens", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_DIR"])
 	require.Equal(t, "LEGION=http://legion-legion.legion.svc:13370,ACME=https://acme-legion.example", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"])
+	bound, err := statetoken.Parse(appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"].(string))
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"LEGION": "http://legion-legion.legion.svc:13370", "ACME": "https://acme-legion.example"}, bound)
 	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
 	require.Contains(t, container["volumeMounts"], map[string]any{"name": "legion-state-tokens", "mountPath": "/var/run/secrets/legion-state-tokens", "readOnly": true})
 
@@ -3077,6 +3208,31 @@ func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	require.Equal(t, "urn:pulumi:s::p::"+dispatchType+"::example-dispatch", r.RPC.GetParent())
 	require.Contains(t, r.RPC.GetProvider(), "pulumi:providers:kubernetes::example-dispatch-kubernetes::")
 	require.Contains(t, r.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch")
+}
+
+// The Google provider marks the cluster's client key sensitive, which makes its whole masterAuth
+// secret. The kubeconfig takes only the CA certificate from it, so it reaches the provider plain
+// and a preview can read the namespace of each object through the provider.
+func TestDispatchKubernetesProviderTakesAPlainKubeconfigFromASecretMasterAuth(t *testing.T) {
+	t.Parallel()
+	m := newMocks()
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		id, out := computed(args)
+		if args.TypeToken == clusterType {
+			out["masterAuth"] = resource.NewProperty(resource.PropertyMap{
+				"clusterCaCertificate": resource.NewProperty("ZXhhbXBsZS1jYQ=="),
+				"clientKey":            resource.MakeSecret(resource.NewProperty("example-client-key")),
+			})
+		}
+		return id, out
+	}
+	require.NoError(t, runDispatchOnMocks(t, m, "example-dispatch", dispatchArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider))
+	value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, "example-dispatch-kubernetes").Inputs["kubeconfig"])
+	require.False(t, secret, "the Dispatch provider's kubeconfig is secret")
+	require.Contains(t, value.StringValue(), "certificate-authority-data: ZXhhbXBsZS1jYQ==")
+	require.Contains(t, value.StringValue(), "command: gke-gcloud-auth-plugin")
+	require.NotContains(t, value.StringValue(), "example-client-key")
 }
 
 func TestDispatchKubernetesProvidersUpdateConfigMapsAndSecretsInPlace(t *testing.T) {

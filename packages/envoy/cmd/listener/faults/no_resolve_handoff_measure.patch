@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/send_target.go
++++ b/packages/envoy/cmd/listener/send_target.go
+@@ -160,7 +160,7 @@
+ 			return false, nil
+ 		}
+ 		handed, err := d.handoff.handOffToLegion(ctx, legionHandoffTarget{
+-			envelope: item, session: sessionID, stampSender: true, checkFinishedBody: d.stampedTooLarge, mustRead: true, read: read,
++			envelope: item, session: sessionID, stampSender: true, mustRead: true, read: read,
+ 		})
+ 		return handed != nil, err
+ 	}

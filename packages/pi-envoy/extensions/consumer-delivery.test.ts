@@ -4,7 +4,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { consumerSnapshot, REPLAY_NOTICE_ENTRY, REPLAY_STATE_ENTRY } from "../src/missed-messages";
+import { REPLAY_NOTICE_ENTRY } from "../src/missed-messages";
 import {
   bootConsumer,
   type InterestEntry,
@@ -36,6 +36,7 @@ import {
   type SubscriptionControls,
   standInFetch,
 } from "../test/listener-stand-in";
+import { followsIn, positionsIn } from "../test/stored-records";
 
 useExtensionHarness();
 
@@ -164,11 +165,9 @@ describe("consumer delivery", () => {
         rowProbe(() => first.replies(inbox).includes("done"))
       );
 
-      const states = first.fixture.entries
-        .filter((entry) => entry.customType === "envoy-consumer-state")
-        .map((entry) => entry.data as Record<string, unknown>);
+      const states = positionsIn(first.fixture.entries);
       expect(states.filter((state) => "follows" in state)).toHaveLength(1);
-      expect(states.at(-1)).toEqual({ session_id: SESSION, resume: { stream_id: STREAM, seq: 4 } });
+      expect(states.at(-1)).toEqual({ consumer: STREAM, sequence: 4 });
       await first.stop();
 
       const whole = {
@@ -184,12 +183,7 @@ describe("consumer delivery", () => {
       expect(third.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 4 });
       await third.follow(issueTopic);
       await settle();
-      expect(
-        third.fixture.entries
-          .filter((entry) => entry.customType === "envoy-consumer-state")
-          .map((entry) => entry.data as Record<string, unknown>)
-          .filter((state) => "follows" in state)
-      ).toEqual([]);
+      expect(positionsIn(third.fixture.entries).filter((state) => "follows" in state)).toEqual([]);
     })
   );
 
@@ -201,12 +195,10 @@ describe("consumer delivery", () => {
       const session = await bootConsumer("consumer-state-not-carried", {
         hostSessionID: () => live,
       });
-      const ledgerStates = () =>
-        session.fixture.entries.filter((entry) => entry.customType === REPLAY_STATE_ENTRY);
 
       await session.follow(kept);
       await settle();
-      expect(JSON.stringify(ledgerStates())).toContain(kept);
+      expect(followsIn(session.fixture.entries)?.topics).toContain(kept);
 
       const mark = session.fixture.entries.length;
       live = "ses_after_state";
@@ -215,7 +207,7 @@ describe("consumer delivery", () => {
 
       expect(session.registrations.at(-1)?.topics).toContain("notifications.team.moved-to");
       const appended = session.fixture.entries.slice(mark);
-      expect(appended.filter((entry) => entry.customType === REPLAY_STATE_ENTRY)).toEqual([]);
+      expect(followsIn(appended)).toBeUndefined();
       expect(JSON.stringify(appended)).not.toContain(kept);
       expect(JSON.stringify(appended)).not.toContain("notifications.team.moved-to");
     })
@@ -259,10 +251,7 @@ describe("consumer delivery", () => {
           .filter((published) => published.subject === inbox)
           .map((published) => new TextDecoder().decode(published.data));
       };
-      const consumerStates = () =>
-        JSON.stringify(
-          fixture.entries.filter((entry) => entry.customType === "envoy-consumer-state")
-        );
+      const consumerStates = () => JSON.stringify(positionsIn(fixture.entries));
       const cards = () =>
         fixture.deliveries.filter((delivery) => delivery.customType === "envoy-message");
       const first = "ses_probe_first";
@@ -355,7 +344,10 @@ describe("consumer delivery", () => {
           turn,
           refuseEntry: (customType) => customType === refused,
         });
-        const place = () => consumerSnapshot(session.entries(), SESSION)?.resume;
+        const place = () => {
+          const position = positionsIn(session.entries()).at(-1);
+          return position && { stream_id: position.consumer, seq: position.sequence };
+        };
         const done = (inbox: string) =>
           until(
             "the frame's done",
@@ -403,6 +395,36 @@ describe("consumer delivery", () => {
         rowProbe(() => session.replies(inbox).includes("done"))
       );
       expect(session.cards("evt-after-removal")).toHaveLength(0);
+    })
+  );
+
+  test(
+    "an unsubscribe is reported to Dispatch once the listener took the topic out",
+    inRow(async () => {
+      const issueTopic = legacyDispatchIssueSubject("INFRA-9", ">");
+      const steps: string[] = [];
+      const session = await bootConsumer("consumer-removal-report", {
+        unsubscribe: () => {
+          steps.push("unfollowed");
+          return new Response("{}", { headers: { "Content-Type": "application/json" } });
+        },
+        dispatch: (url, init) => {
+          const report = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(url.pathname);
+          if (report === null) return undefined;
+          steps.push(`reported ${report[1]}`);
+          const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+          return new Response(null, { status: 204, headers: { "Idempotency-Key": key } });
+        },
+      });
+      await session.follow(issueTopic);
+      await settle();
+      session.relay(1, removal("INFRA-9", issueTopic));
+      await until(
+        "the report",
+        rowProbe(() => steps.some((step) => step.startsWith("reported")))
+      );
+      expect(steps).toEqual(["unfollowed", "reported dispatch-INFRA-9"]);
+      expect(session.registrations.at(-1)?.topics).not.toContain(issueTopic);
     })
   );
 
@@ -468,7 +490,7 @@ describe("consumer delivery", () => {
     registry.refusing = true;
     const answer = await session.unfollow(topics);
     registry.refusing = false;
-    expect(answer?.details).toMatchObject({ registrationError: expect.any(String) });
+    expect(answer?.details).toMatchObject({ registration_error: expect.any(String) });
     return answer;
   }
 
@@ -493,10 +515,7 @@ describe("consumer delivery", () => {
       expect(second.registrations.at(-1)?.topics).not.toContain(base);
       expect([...registry.topics]).not.toContain(topic);
       expect([...registry.topics]).not.toContain(base);
-      const states = second.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
-      );
-      expect(states.at(-1)?.data).not.toHaveProperty("unfollowed");
+      expect(followsIn(second.fixture.entries)).not.toHaveProperty("unfollowed");
     })
   );
 
@@ -509,20 +528,22 @@ describe("consumer delivery", () => {
       let refusingState = false;
       const first = await bootConsumer("resume-unwritten-a", {
         registry,
-        refuseEntry: (customType) => refusingState && customType === REPLAY_STATE_ENTRY,
+        refuseEntry: (customType, data) =>
+          refusingState && followsIn([{ type: "custom", customType, data }]) !== undefined,
       });
       await first.follow(unfollowed);
       await settle();
       await unfollowRefused(first, registry, [unfollowed]);
       refusingState = true;
-      await first.follow(unwritten);
-      await settle();
-      expect([...registry.topics]).toContain(unwritten);
-      const states = first.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
+      const following = first.follow(unwritten);
+      await until(
+        "the listener's row to name the topic",
+        rowProbe(() => registry.topics.has(unwritten))
       );
-      expect(JSON.stringify(states.at(-1)?.data)).not.toContain(unwritten);
+      await settle();
+      expect(followsIn(first.fixture.entries)?.topics).not.toContain(unwritten);
       await first.stop();
+      await following;
 
       const releasesBefore = registry.releases.length;
       const second = await bootConsumer("resume-unwritten-b", {
@@ -586,6 +607,43 @@ describe("consumer delivery", () => {
       });
     })
   );
+
+  for (const [left, point] of [
+    ["the topic of the refused message", 11],
+    ["another topic", 9],
+  ] as const) {
+    test(
+      `once the session leaves ${left}, its saved point is ${point}`,
+      inRow(async () => {
+        const topic = "notifications.team.alpha";
+        const other = "notifications.team.deploys";
+        let live = SESSION;
+        const session = await bootConsumer(`consumer-left-${point}`, { hostSessionID: () => live });
+        await session.follow(topic);
+        await session.follow(other);
+        const saved = () => positionsIn(session.entries()).at(-1)?.sequence;
+        await onPassClock(async (clock) => {
+          live = "ses_elsewhere";
+          const post = JSON.stringify({ ...JSON.parse(peer("refused")), topic });
+          const refused = session.relay(10, post, { subject: topic });
+          await clock.hold("the refused post's nak", () =>
+            session.replies(refused).includes("nak")
+          );
+          live = SESSION;
+          const taken = session.relay(11, peer("taken"));
+          await clock.hold("the next message's done", () =>
+            session.replies(taken).includes("done")
+          );
+        });
+        await settle();
+        expect(saved()).toBe(9);
+
+        await session.unfollow([point === 11 ? topic : other]);
+        await settle();
+        expect(saved()).toBe(point);
+      })
+    );
+  }
 
   // If this test fails because it is brittle, delete it.
   test(

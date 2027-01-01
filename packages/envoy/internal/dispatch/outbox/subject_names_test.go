@@ -4,14 +4,14 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -67,7 +67,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		t.Parallel()
 		for _, node := range nodes {
 			event := &batchEvent{
-				pendingEvent: pendingEvent{event: model.Event{ID: 7, Type: "comment.created", Payload: map[string]any{"id": comment}}},
+				pendingEvent: pendingEvent{event: model.Event{ID: 7, Type: "comment.created", Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment}}}},
 				outcome:      outcome{reached: []string{node.form}},
 			}
 			write := deliveredGraph([]*batchEvent{event}, nil, at)
@@ -85,7 +85,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		seedIssue(t, database, "T-1", nil)
 		unrouted := appendEvent(t, database, events.NewBroker(), model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To no role."},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To no role."}},
 		})
 		for _, form := range legionForms {
 			var published, fallback, edited int64
@@ -202,19 +202,19 @@ func routedIn(ctx context.Context, database *store.Store, eventID int64, role st
 }
 
 type storedCopyRig struct {
-	client *bus.Client
+	client *envoybustest.Client
 	reader *natsgo.Conn
 }
 
 func newStoredCopyRig(t *testing.T) storedCopyRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return storedCopyRig{client: client, reader: testnats.Connect(t, url)}
 }
 
@@ -235,7 +235,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		var batch []*batchEvent
 		for index, form := range sessionForms {
 			event := model.Event{ID: int64(51 + index), IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To " + form}, CreatedAt: time.Now()}
+				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To " + form}}, CreatedAt: time.Now()}
 			item, err := envelope(event, "", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -257,7 +257,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			if send := batch[index].sends[0]; send.state != reached {
 				t.Fatalf("the send to %s came to %v (%v), want it reached", form, send.state, send.err)
 			}
-			want := []string{bus.ForwardMsgID(batch[index].item.DedupeKey, sessionForms[0])}
+			want := []string{envoybustest.ForwardMsgID(batch[index].item.DedupeKey, sessionForms[0])}
 			if got := storedMsgIDs(t, rig.reader, form); !slices.Equal(got, want) {
 				t.Errorf("the stream holds the batch's copy to %s under %q, want %q", form, got, want)
 			}
@@ -275,7 +275,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			t.Fatalf("open the project's follower stream: %v", err)
 		}
 		follower, err := js.SubscribeSync(contracts.DispatchIssueTopicPrefix+"TT.>",
-			natsgo.BindStream(bus.Stream), natsgo.Durable("project-form-follower"),
+			natsgo.BindStream(testnatsstream.NotificationsStream), natsgo.Durable("project-form-follower"),
 			natsgo.DeliverNew(), natsgo.ManualAck(), natsgo.AckExplicit())
 		if err != nil {
 			t.Fatalf("subscribe to the project's stored issues: %v", err)
@@ -287,7 +287,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		})
 		event := appendEvent(t, database, broker, model.Event{
 			IssueKey: new("TT-1"), Type: "message.created", Actor: alice,
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."}},
 		})
 		stop := runOutbox(t, database, rig.client, broker)
 		defer stop()
@@ -296,7 +296,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		for _, subject := range []string{
 			contracts.LegacyDispatchIssueSubject("TT-1", event.Type), contracts.DispatchIssueSubject("TT", "TT-1", event.Type),
 		} {
-			if got, want := storedMsgIDs(t, rig.reader, subject), []string{bus.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
+			if got, want := storedMsgIDs(t, rig.reader, subject), []string{envoybustest.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
 				t.Errorf("the stream holds the issue's copy on %s under %q, want %q", subject, got, want)
 			}
 		}
@@ -327,7 +327,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 				seedIssue(t, database, "TT-1", nil)
 				event := appendEvent(t, database, broker, model.Event{
 					IssueKey: new("TT-1"), Type: eventType, Actor: alice,
-					Payload: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."},
+					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."}},
 				})
 				if _, err := database.Pool.Exec(context.Background(), `
 					update events set published_destinations = array[$2], attempt_count = 1 where id = $1
@@ -343,12 +343,107 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 				if got := storedMsgIDs(t, rig.reader, row.recorded); len(got) != 0 {
 					t.Errorf("the stream holds %d copies on %s, which was reached before, want none", len(got), row.recorded)
 				}
-				if got, want := storedMsgIDs(t, rig.reader, row.owed), []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), row.owed)}; !slices.Equal(got, want) {
+				if got, want := storedMsgIDs(t, rig.reader, row.owed), []string{envoybustest.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), row.owed)}; !slices.Equal(got, want) {
 					t.Errorf("the stream holds the copy on %s under %q, want %q", row.owed, got, want)
 				}
 			})
 		}
 	})
+}
+
+type sentIDs struct {
+	publishOnly
+	mu  sync.Mutex
+	ids []string
+}
+
+func (s *sentIDs) add(id string) <-chan error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ids = append(s.ids, id)
+	return answered(nil)
+}
+
+func (s *sentIDs) PublishAsync(item contracts.Envelope) <-chan error {
+	return s.add("published on " + item.Topic)
+}
+
+func (s *sentIDs) Request(_ string, _ contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
+	return s.add(opts.MsgID)
+}
+
+func (s *sentIDs) PublishStoredAsync(_ string, _ contracts.Envelope, msgID string, _ *envoybustest.KeptCopyIdentity) <-chan error {
+	return s.add(msgID)
+}
+
+func (s *sentIDs) sent() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.ids)
+}
+
+func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
+	t.Parallel()
+	const mentionID = "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d2e:role:steer"
+	holderTopic := contracts.LegacyAgentSubject(namedSession)
+	for _, role := range []string{namedLegion, namedFreeForm} {
+		old := contracts.RoleTopicPrefix + role
+		keptID := envoybustest.KeptMsgID("dispatch-61", role)
+		for _, row := range []struct {
+			name      string
+			forward   roleForward
+			mentioned bool
+			keys, ids []string
+		}{
+			{name: "to its holder", forward: roleForward{holder: namedSession}, keys: []string{holderTopic},
+				ids: []string{envoybustest.ForwardMsgID(contracts.RoleForwardDedupePrefix+"dispatch-61", holderTopic)}},
+			{name: "kept for its next holder", forward: roleForward{keptFor: role}, keys: []string{old}, ids: []string{keptID}},
+			{name: "kept, with a mention of the role behind it", forward: roleForward{keptFor: role}, mentioned: true,
+				keys: []string{old, old}, ids: []string{keptID, mentionID}},
+		} {
+			for _, topic := range []string{old, contracts.RoleSubject(contracts.RoleProject(role), role)} {
+				t.Run(topic+" "+row.name, func(t *testing.T) {
+					t.Parallel()
+					event := model.Event{ID: 61, IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+						Payload: model.MessageEventPayload{Message: model.Message{ID: "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d61", IssueKey: new("T-1"), Body: "For the role."}}, CreatedAt: fixtureTime}
+					item, err := envelope(event, "", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					forward := row.forward
+					forward.resolvedAt = time.Now()
+					batch := []*batchEvent{{pendingEvent: pendingEvent{event: event, owner: "T-1", due: true}, item: item,
+						delivered: recordedSet{}, destinationsOf: []destination{{subject: topic, role: role, forward: &forward}}}}
+					if row.mentioned {
+						batch = append(batch, &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: 62}, owner: "T-1", due: true},
+							delivered: recordedSet{}, destinationsOf: []destination{{subject: intentSubject(mentionID),
+								intent: &model.DeliveryIntent{ID: mentionID, Target: "role:" + role, Addressee: role, DedupeID: mentionID}}}})
+					}
+					var keys []string
+					for _, sending := range batch {
+						keys = append(keys, sending.destinationsOf[0].key())
+						if owed := owedKeys(sending, nil, nil); !slices.Equal(owed, []string{old}) {
+							t.Errorf("event %d owes %q, want the old form %q", sending.event.ID, owed, old)
+						}
+					}
+					chains := planChains(batch)
+					if !slices.Equal(keys, row.keys) || len(chains) != 1 {
+						t.Fatalf("the copies are ordered under %q on %d chains, want %q on one", keys, len(chains), row.keys)
+					}
+
+					sender := &sentIDs{}
+					relay := func(_ context.Context, intent model.DeliveryIntent, _ *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
+						sender.add(intent.DedupeID)
+						return model.IntentOutcome{Settled: true}, nil
+					}
+					sendChains(testwait.Context(t), Deps{Intents: relay}, unfenced{}, uuid.Nil, sender, chains, func(string) {})
+					if got := sender.sent(); !slices.Equal(got, row.ids) {
+						t.Errorf("the copies went out under %q, want %q", got, row.ids)
+					}
+				})
+			}
+		}
+	}
 }
 
 // TestARefusedAddressKeepsItsOwnName holds an agent address the stack refuses to its own name where
@@ -381,7 +476,7 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 		seedFollower(t, database, askID, twin)
 		event := appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-			Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
+			Payload: answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}),
 		})
 		publisher := &recordingPublisher{failTopic: twinTopic}
 		outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker})
@@ -404,6 +499,20 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 		}
 		if got := copiesTo(publisher.all(), twinTopic); got != 1 {
 			t.Errorf("the retry sent %s %d copies, want one: the refusal of %s stood for it", twinTopic, got, refusedTopic)
+		}
+	})
+
+	t.Run("a refused address leaves its twin's later copy behind the failed recipient read", func(t *testing.T) {
+		t.Parallel()
+		refusals := recordedSet{}
+		refusals.add(refusedTopic)
+		unread := &batchEvent{pendingEvent: pendingEvent{owner: "T-1", due: true}, incomplete: true, delivered: refusals}
+		later := &batchEvent{pendingEvent: pendingEvent{owner: "T-1", due: true}, delivered: recordedSet{},
+			destinationsOf: []destination{{subject: twinTopic}}}
+		chains := planChains([]*batchEvent{unread, later})
+		if len(chains) != 0 || len(later.held) != 1 || later.held[0].event != unread {
+			t.Errorf("the later copy for %s goes on %d chains, held back by %d events; want it held behind the event whose recipient read failed, since that event had only %s refused",
+				twinTopic, len(chains), len(later.held), refusedTopic)
 		}
 	})
 }

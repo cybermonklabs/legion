@@ -21,6 +21,11 @@ import (
 
 const pgStatementsExtension = "pg_stat_statements"
 
+const (
+	pgStatementsFileName = "pg-statements.json"
+	pgSizeFileName       = "pg-size.json"
+)
+
 const pgLockInterval = 2 * time.Second
 
 const pgTopStatements = 50
@@ -571,7 +576,7 @@ func pgResetStatistics(ctx context.Context, db pgStatsDB) pgStatementsReset {
 }
 
 func runPGStatements(args []string) error {
-	fs := flag.NewFlagSet("pg-statements", flag.ExitOnError)
+	fs := newCommandFlagSet("pg-statements", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgStatementsFileName+")")
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, the slowest by total time first")
@@ -581,12 +586,6 @@ func runPGStatements(args []string) error {
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0]")
-		fmt.Fprintln(fs.Output(), "Resets "+pgStatementsExtension+" at the step's start, samples the lock waits of pg_locks")
-		fmt.Fprintln(fs.Output(), "until SIGTERM, and then writes the window's slowest statements and those waits as "+pgStatementsFileName+".")
-		fs.PrintDefaults()
-	}
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -643,7 +642,7 @@ const (
 )
 
 func runPGSize(args []string) error {
-	fs := flag.NewFlagSet("pg-size", flag.ExitOnError)
+	fs := newCommandFlagSet("pg-size", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgSizeFileName+")")
 	phase := fs.String("phase", "", "start, before the load, or end, after it (required)")
@@ -651,11 +650,6 @@ func runPGSize(args []string) error {
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen pg-size -step <step dir> -phase start|end (-pg <postgres url> | -pg-file <path>)")
-		fmt.Fprintln(fs.Output(), "Writes the database's size into "+pgSizeFileName+": -phase start writes start_bytes, -phase end adds end_bytes.")
-		fs.PrintDefaults()
-	}
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

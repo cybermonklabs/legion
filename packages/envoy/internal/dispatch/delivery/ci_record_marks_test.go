@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -79,12 +80,12 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 	storeMarksHead(t, ctx, pool, marksOtherRepo, unheldPull, watchH1, "open", "")
 	r := &recordWatchRig{t: t, ctx: ctx, pool: pool, url: url}
 	hook := func() {
-		r.attaches.Add(1)
 		if between := r.between.Swap(nil); between != nil {
 			(*between)()
 		}
+		r.attaches.Add(1)
 	}
-	tuningFor(t).recordWatchAttached.Store(&hook)
+	setRecordWatchAttached(t, tuningFor(t), &hook)
 	return r
 }
 
@@ -255,6 +256,7 @@ func (r *recordWatchRig) startKeyedIntake() *envoybustest.Client {
 	r.t.Cleanup(client.Close)
 	r.keyed = newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
 		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor())
+	r.keyed.outcomes = NewEventOutcomes(metrics.New())
 	startIntake(r.t, r.keyed)
 	return client
 }
@@ -602,6 +604,67 @@ func TestTheRecordWatchForgetsTheFactsOfAnExpiredRecord(t *testing.T) {
 	seen.forget(put.Add(time.Hour), time.Hour)
 	if _, kept := seen["acme.tools.pr70.h1"]; kept {
 		t.Fatal("the watch keeps what it saw of a record the bucket's age limit expired")
+	}
+}
+
+func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	r.record(watchedPull, watchH1, "job-a", 901, "in_progress", "")
+	r.record(betweenPull, watchH1, "acme-unit", 770, "in_progress", "")
+	creates := testnats.FollowConsumerCreates(t, r.conn, "KV_"+cievidence.BucketName)
+	relay := testnats.StartUnansweredRelayOn(t, r.url, "")
+	relay.OvercountPending(true)
+	logs := captureIntakeLogs(t)
+	timers := fakeIntakeClock()
+	tuningFor(t).clock = timers
+	r.startWatchOnly(r.pool, relay.URL())
+	reads := func() (made int) {
+		for _, create := range creates.Take(t) {
+			if create.DeliverPolicy == "last_per_subject" {
+				made++
+			}
+		}
+		return made
+	}
+	silences := func() (logged int) {
+		for _, record := range logs() {
+			if strings.Contains(fmt.Sprint(record["error"]), "delivered nothing for "+envoybustest.BackoffScanIdleTimeout.String()) {
+				logged++
+			}
+		}
+		return logged
+	}
+	testwait.Until(t, "the watch to read both records (its limit on silence armed 3 times)", func() (int, bool) {
+		arms := timers.Arms()
+		return arms, arms >= 3
+	})
+
+	for _, entry := range []struct {
+		what  string
+		write func()
+	}{
+		{"a deleted record", func() {
+			if err := r.bucket().Delete(testnats.Context(t), watchKey(betweenPull, watchH1)); err != nil {
+				t.Fatalf("delete the record of acme/tools#%d: %v", betweenPull, err)
+			}
+		}},
+		{"a written record", func() { r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "") }},
+	} {
+		timers.Advance(envoybustest.BackoffScanIdleTimeout - 3*time.Second)
+		entry.write()
+		timers.AwaitArmedAt(t, "the limit on the read's silence, begun again at "+entry.what+",", timers.Now().Add(envoybustest.BackoffScanIdleTimeout))
+	}
+	if made, attached, logged := reads(), r.attaches.Load(), silences(); made != 1 || attached != 0 || logged != 0 {
+		t.Fatalf("while entries kept coming the watch read the records %d times, attached %d times and logged %d silences; want one read alone", made, attached, logged)
+	}
+
+	relay.OvercountPending(false)
+	timers.Advance(envoybustest.BackoffScanIdleTimeout)
+	r.awaitAttaches(1)
+	if made, logged := reads(), silences(); made != 1 || logged != 1 {
+		t.Fatalf("after its silence the watch read the records %d times more and logged %d silences, want one of each", made, logged)
 	}
 }
 

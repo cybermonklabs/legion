@@ -136,6 +136,7 @@ func (h *levelHubs) reload(t *testing.T, level int, changed bool, runs ...int) {
 			require.ErrorIs(t, err, natsserver.ErrConfigReloadNotSupported)
 			require.ErrorContains(t, err, "AuthCallout")
 		}
+		require.NoError(t, h.signIn(index), "after the reload of server %d", index)
 	}
 	h.requireLevels(t, runs...)
 }
@@ -194,24 +195,19 @@ func (h *levelHubs) requireSignIns(t *testing.T, when string) {
 
 func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 	t.Helper()
+	h.cluster.AwaitInterest(t, authSubject)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	var (
-		workers  sync.WaitGroup
-		mu       sync.Mutex
-		faults   []error
-		admitted atomic.Int64
+		workers sync.WaitGroup
+		mu      sync.Mutex
+		faults  []error
 	)
 	for worker := range 4 {
 		workers.Go(func() {
 			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
 			for turn := worker; ; turn++ {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				}
 				h.signInsHeld.RLock()
 				err := h.signIn(turn % len(h.cluster.Servers))
 				h.signInsHeld.RUnlock()
@@ -219,8 +215,11 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 					mu.Lock()
 					faults = append(faults, err)
 					mu.Unlock()
-				} else {
-					admitted.Add(1)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
 				}
 			}
 		})
@@ -230,7 +229,6 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 		cancel()
 		workers.Wait()
 		require.NoError(t, errors.Join(faults...))
-		require.Positive(t, admitted.Load(), "no client signed in")
 	}
 }
 
@@ -608,7 +606,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	files := newLevelFiles(t)
 	hub := withHubTimeout(t, "jetstream {}\n"+files.text(t, 1, false), patientTimeout(t))
 	server, url := testnats.StartConfig(t, hub, []string{"-js"}, false, testnats.AwaitSeed(files.readySeed))
-	r := newPlacementRig(t, hubServiceKinds(t)...)
+	r := newPlacementRig(t, config.NATSServiceKinds()...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	settings := serviceSettings(t, url, files.keys)
 	settings.Services = r.services
@@ -617,7 +615,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	_, err := connectSession(t, url, r.session, nil)
 	require.NoError(t, err)
 	users := map[string]nats.Option{natsgrant.KindClickHouse: nats.UserInfo(natscred.ClickHouseUser, r.clickHouse)}
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
 	}
 	for kind, user := range users {

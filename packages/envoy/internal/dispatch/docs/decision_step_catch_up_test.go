@@ -11,25 +11,59 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func seedCatchUpAsk(t *testing.T, database *store.Store, project string) (string, string) {
 	t.Helper()
-	ask, issue := seedUnmarkedAsk(t, database, project)
-	if _, err := graphcensus.BackfillAsks(context.Background(), database); err != nil {
-		t.Fatalf("state the ask of %s on its node: %v", issue, err)
+	ctx := context.Background()
+	issue := project + "-1"
+	if _, err := database.Pool.Exec(ctx, `
+		with project as (
+			insert into projects (key, name, default_assignee) values ($1, $1, 'alice')
+		)
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($2, $1, 1, 'One', '{"kind":"user","id":"alice"}', 'U')
+	`, project, issue); err != nil {
+		t.Fatalf("seed issue %s: %v", issue, err)
 	}
-	if !askMarked(t, database, ask) {
-		t.Fatalf("the ask of %s names no node, want the backfill to have marked it", issue)
+	return openIssueAsk(t, database, issue, asks.New{Author: catchUpAlice, Kind: "question", Question: "Ship it?", Urgency: "med"}), issue
+}
+
+func openIssueAsk(t *testing.T, database *store.Store, issue string, new asks.New) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the ask of %s: %v", issue, err)
 	}
-	return ask, issue
+	defer tx.Rollback(ctx)
+	joined, ledger := queueWrites(ctx, tx)
+	lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(issue))
+	if err != nil {
+		t.Fatalf("take issue %s's owner lock: %v", issue, err)
+	}
+	new.IssueKey = &issue
+	ask, opened, err := asks.Open(joined, ledger.Asks, lock, new)
+	if err != nil {
+		t.Fatalf("open the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		return opened.Append(b, events.NewBroker(), func(model.Event) {})
+	}); err != nil {
+		t.Fatalf("queue the event of the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Commit(joined); err != nil {
+		t.Fatalf("commit the ask of %s: %v", issue, err)
+	}
+	return ask.ID
 }
 
 func asThePreviousBuild(t *testing.T, database *store.Store, issue string, write func(ctx context.Context, tx pgx.Tx) (model.Event, error)) int64 {
@@ -39,6 +73,7 @@ func asThePreviousBuild(t *testing.T, database *store.Store, issue string, write
 
 func beginAsThePreviousBuild(t *testing.T, database *store.Store, issue string) pgx.Tx {
 	t.Helper()
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -76,21 +111,31 @@ func answerAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask, s
 
 func previousBuildAnswer(ask, selected string) func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
 	return func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
-		answer, err := json.Marshal(model.AskAnswer{User: catchUpAlice.ID, Selected: []string{selected}, At: time.Now().UTC()})
-		if err != nil {
-			return model.Event{}, err
-		}
-		if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1::uuid`, ask, answer); err != nil {
-			return model.Event{}, err
-		}
-		answered, err := ScanAsk(tx.QueryRow(ctx, `select `+AskColumns+` from asks a where a.id = $1::uuid`, ask))
-		if err != nil {
-			return model.Event{}, err
-		}
-		return model.Event{Type: "ask.answered", Actor: catchUpAlice, Payload: model.AskAnsweredEventPayload{
-			AskEventPayload: model.NewAskEventPayload(answered, model.ReferenceChanges{}, ""),
-		}}, nil
+		answer := model.AskAnswer{User: catchUpAlice.ID, Selected: []string{selected}, At: time.Now().UTC()}
+		answered, err := settleAsThePreviousBuild(ctx, tx, `update asks set state = 'answered', answer = $2 where id = $1::uuid`, ask, answer)
+		return model.Event{Type: "ask.answered", Actor: catchUpAlice, Payload: model.AskAnsweredEventPayload{AskEventPayload: answered}}, err
 	}
+}
+
+func retractAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask string) int64 {
+	t.Helper()
+	return asThePreviousBuild(t, database, issue, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		resolution := model.AskResolution{Kind: "retracted", Reason: "Asked twice", Actor: catchUpAlice, At: time.Now().UTC()}
+		retracted, err := settleAsThePreviousBuild(ctx, tx, `update asks set state = 'resolved', resolution = $2 where id = $1::uuid`, ask, resolution)
+		return model.Event{Type: "ask.resolved", Actor: catchUpAlice, Payload: retracted}, err
+	})
+}
+
+func settleAsThePreviousBuild(ctx context.Context, tx pgx.Tx, update, ask string, outcome any) (model.AskEventPayload, error) {
+	stored, err := json.Marshal(outcome)
+	if err != nil {
+		return model.AskEventPayload{}, err
+	}
+	if _, err := tx.Exec(ctx, update, ask, stored); err != nil {
+		return model.AskEventPayload{}, err
+	}
+	settled, err := asks.Scan(tx.QueryRow(ctx, `select `+asks.Columns+` from asks a where a.id = $1::uuid`, ask))
+	return model.NewAskEventPayload(settled.Wire(), model.ReferenceChanges{}, ""), err
 }
 
 func followAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask string) int64 {
@@ -116,20 +161,20 @@ func retractAsThisBuild(t *testing.T, database *store.Store, issue, ask string) 
 	if _, err := tx.Exec(ctx, `select 1 from issues where key = $1 for no key update`, issue); err != nil {
 		t.Fatalf("take issue %s's row: %v", issue, err)
 	}
-	resolution := model.AskResolution{Kind: "retracted", Reason: SettlementRetractionReason + " 2", Actor: SettlementActor, At: time.Now().UTC()}
+	resolution := model.AskResolution{Kind: "retracted", Reason: asks.SettlementRetractionReason + " 2", Actor: SettlementActor, At: time.Now().UTC()}
 	var held graphstore.Uncaused
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
 	change.Who, change.At, change.Held = SettlementActor, resolution.At, &held
-	if _, err := asks.Settle(ctx, tx, ask, change); err != nil {
+	if _, err := asks.SettleAtOnce(ctx, tx, ask, change); err != nil {
 		t.Fatalf("retract ask %s: %v", ask, err)
 	}
-	retracted, err := ScanAsk(tx.QueryRow(ctx, `select `+AskColumns+` from asks a where a.id = $1::uuid`, ask))
+	retracted, err := asks.Scan(tx.QueryRow(ctx, `select `+asks.Columns+` from asks a where a.id = $1::uuid`, ask))
 	if err != nil {
 		t.Fatalf("read the retracted ask: %v", err)
 	}
 	appended, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: &issue, Type: "ask.resolved", Actor: SettlementActor,
-		Payload: model.NewAskEventPayload(retracted, model.ReferenceChanges{}, ""),
+		Payload: model.NewAskEventPayload(retracted.Wire(), model.ReferenceChanges{}, ""),
 	})
 	if err != nil {
 		t.Fatalf("append the ask.resolved: %v", err)
@@ -161,14 +206,7 @@ func newestAnswerState(t *testing.T, database *store.Store, ask string) (string,
 	return state, event
 }
 
-func backendOf(t *testing.T, runner *store.Store) uint32 {
-	t.Helper()
-	var pid uint32
-	if err := runner.Pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the run's backend: %v", err)
-	}
-	return pid
-}
+const catchUpApplication = "catch-up-under-test"
 
 func startCatchUp(step *DecisionStep) <-chan error {
 	done := make(chan error, 1)
@@ -187,9 +225,8 @@ func TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow(t *testing.T) {
 	database := storetest.Open(t)
 	ask, issue := seedCatchUpAsk(t, database, "CATCH")
 	answered := answerAsThePreviousBuild(t, database, issue, ask, "Ship")
-	runner := storetest.SingleConnection(t, database)
+	runner := storetest.SingleConnectionNamed(t, database, catchUpApplication)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
-	pid := backendOf(t, runner)
 
 	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{
 		Name: "issue " + issue + "'s owner lock", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: issue,
@@ -204,7 +241,9 @@ func TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow(t *testing.T) {
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CATCH's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for no key update`, "CATCH")
 
-	lockstep.Follow(t, database, "the catch-up", pid, startCatchUp(step), []*lockstep.Hold{owner, row, project})
+	done := startCatchUp(step)
+	pid := storetest.LockWaitingBackend(t, database, catchUpApplication, done)
+	lockstep.Follow(t, database, "the catch-up", pid, done, []*lockstep.Hold{owner, row, project})
 
 	if state, event := newestAnswerState(t, database, ask); state != asks.StateAnswered || event != answered {
 		t.Errorf("the ask's node holds answer_state %q under event %d, want answered under the previous build's ask.answered %d: the run followed is not one that committed",
@@ -218,12 +257,12 @@ func TestTheCatchUpStatesAWriteCommittedBetweenItsReadAndItsLock(t *testing.T) {
 	ctx := context.Background()
 	ask, issue := seedCatchUpAsk(t, database, "GAP")
 	answerAsThePreviousBuild(t, database, issue, ask, "Ship")
-	runner := storetest.SingleConnection(t, database)
+	runner := storetest.SingleConnectionNamed(t, database, catchUpApplication)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
-	pid := backendOf(t, runner)
 
 	change := beginAsThePreviousBuild(t, database, issue)
 	done := startCatchUp(step)
+	pid := storetest.LockWaitingBackend(t, database, catchUpApplication, done)
 	if failed, answered := storetest.WaitForQueuedBehind(t, change, pid, done); answered {
 		t.Fatalf("the pass answered (%v) without waiting on the issue the previous build's change holds", failed)
 	}
@@ -299,12 +338,7 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 	retraction := retractAsThisBuild(t, database, retractedIssue, retracted)
 	followed, followedIssue := seedCatchUpAsk(t, database, "FOLLOW")
 	followAsThePreviousBuild(t, database, followedIssue, followed)
-	if _, err := graphcensus.BackfillAsks(ctx, database); err != nil {
-		t.Fatalf("state the previous build's follower row: %v", err)
-	}
-	runner := storetest.SingleConnection(t, database)
-	step := NewDecisionStep(runner, catchUpCommit, nil)
-	pid := backendOf(t, runner)
+	step := NewDecisionStep(storetest.SingleConnectionNamed(t, database, catchUpApplication), catchUpCommit, nil)
 
 	if err := <-startCatchUp(step); err != nil {
 		t.Fatalf("run the first pass: %v", err)
@@ -320,37 +354,30 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 			`select 1 from asks where id = $1::uuid for update`, ask)
 	}
 	done := startCatchUp(step)
-	deadline := time.Now().Add(lockstep.Wait)
-	for answered := false; !answered; {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("run the second pass: %v", err)
-			}
-			answered = true
-			continue
-		default:
+	queuedBehind := testwait.Until(t, "the second pass to answer or to queue behind a row the test holds", func() (string, bool) {
+		if len(done) > 0 {
+			return "", true
 		}
 		for name, hold := range holds {
-			queued, err := storetest.QueuedBehind(ctx, hold.Tx, pid)
+			queued, err := storetest.LockWaitersFrom(ctx, hold.Tx, catchUpApplication)
 			if err != nil {
 				t.Fatalf("read what the second pass waits on: %v", err)
 			}
-			if queued {
-				for _, release := range holds {
-					release.Release()
-				}
-				<-done
-				t.Fatalf("the second pass queued behind %s: it read again an event the first pass had read", name)
+			if queued > 0 {
+				return name, true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the second pass did not answer within %s", lockstep.Wait)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return "", false
+	})
 	for _, hold := range holds {
 		hold.Release()
+	}
+	err := <-done
+	if queuedBehind != "" {
+		t.Fatalf("the second pass queued behind %s: it read again an event the first pass had read", queuedBehind)
+	}
+	if err != nil {
+		t.Fatalf("run the second pass: %v", err)
 	}
 
 	late := answerAsThePreviousBuild(t, database, followedIssue, followed, "Ship")
@@ -383,23 +410,33 @@ func TestTheCatchUpOfARollForwardAfterARollbackStatesWhatTheReleaseBeforeWroteIn
 				t.Fatalf("announce the release before ahead of migration %d: %d row(s) (%v), want one", askNodeMigration, before.RowsAffected(), err)
 			}
 			ask, issue := seedCatchUpAsk(t, database, "ROLL")
+			retracted, retractedIssue := seedCatchUpAsk(t, database, "DONE")
 			if err := NewDecisionStep(database, catchUpCommit, nil).Tick(ctx); err != nil {
 				t.Fatalf("run this build's final pass before the rollback: %v", err)
 			}
 			announce(catchUpCommit)
 
 			answered := answerAsThePreviousBuild(t, database, issue, ask, "Ship")
+			resolved := retractAsThePreviousBuild(t, database, retractedIssue, retracted)
 			announce(previousReleaseCommit)
-			if _, event := newestAnswerState(t, database, ask); event == answered {
-				t.Fatalf("the ask's node holds the release before's ask.answered %d before the roll forward, want it stated by none", answered)
+			settled := []struct {
+				ask, state string
+				event      int64
+			}{{ask, asks.StateAnswered, answered}, {retracted, asks.StateResolved, resolved}}
+			for _, want := range settled {
+				if _, event := newestAnswerState(t, database, want.ask); event == want.event {
+					t.Fatalf("the ask's node holds the release before's event %d, which makes the ask %s, before the roll forward, want it stated by none", want.event, want.state)
+				}
 			}
 
 			if err := NewDecisionStep(database, commit, nil).Tick(ctx); err != nil {
 				t.Fatalf("run the first tick of the roll forward: %v", err)
 			}
-			if state, event := newestAnswerState(t, database, ask); state != asks.StateAnswered || event != answered {
-				t.Errorf("the ask's node holds answer_state %q under event %d after the roll forward's first tick, want answered under the release before's ask.answered %d",
-					state, event, answered)
+			for _, want := range settled {
+				if state, event := newestAnswerState(t, database, want.ask); state != want.state || event != want.event {
+					t.Errorf("the ask's node holds answer_state %q under event %d after the roll forward's first tick, want %s under the release before's event %d",
+						state, event, want.state, want.event)
+				}
 			}
 		})
 	}

@@ -86,8 +86,14 @@ type composedWorkerReportInput struct {
 	Replay                                  bool
 	AwaitNextTask                           bool
 	ExpectClosedStream                      bool
+	WaitForStop                             bool
 	OtherSession, OtherSubject, OtherKeyDir string
-	Review                                  *api.ReviewSubmitRequest
+	Review                                  *composedWorkerReviewInput
+}
+
+type composedWorkerReviewInput struct {
+	GitHub, Path string
+	Head, Body   string
 }
 
 type composedWorkerRefusal struct {
@@ -97,13 +103,13 @@ type composedWorkerRefusal struct {
 }
 
 type composedWorkerMessage struct {
-	Start         *composedWorkerStart      `json:"start,omitempty"`
-	ReportKey     string                    `json:"report_key,omitempty"`
-	Receipt       *report.Receipt           `json:"receipt,omitempty"`
-	ReplayReceipt *report.Receipt           `json:"replay_receipt,omitempty"`
-	Refusal       *composedWorkerRefusal    `json:"refusal,omitempty"`
-	Review        *api.ReviewSubmitResponse `json:"review,omitempty"`
-	Error         string                    `json:"error,omitempty"`
+	Start         *composedWorkerStart   `json:"start,omitempty"`
+	ReportKey     string                 `json:"report_key,omitempty"`
+	Receipt       *report.Receipt        `json:"receipt,omitempty"`
+	ReplayReceipt *report.Receipt        `json:"replay_receipt,omitempty"`
+	Refusal       *composedWorkerRefusal `json:"refusal,omitempty"`
+	Review        *githubReviewAnswer    `json:"review,omitempty"`
+	Error         string                 `json:"error,omitempty"`
 }
 
 type composedWorkerRuntime struct {
@@ -754,16 +760,18 @@ func composedWorkerProcess(t *testing.T) error {
 			if submission.Review == nil {
 				break
 			}
-			var grant api.GrantResponse
-			if err := daemon("/legion/v1/grants", api.GrantRequest{
-				SessionID: start.Session, Secret: registration.Secret, Tree: start.TeamIssue, Issue: start.Issue,
-			}, &grant, http.StatusOK); err != nil {
-				return err
+			status, answer := dispatchAnswerWithClient(t, client, submission.Review.GitHub, http.MethodPost,
+				submission.Review.Path, map[string]string{
+					"commit_id": submission.Review.Head, "event": "APPROVE", "body": submission.Review.Body,
+				}, func(request *http.Request) {
+					request.Header.Set("Authorization", "Bearer "+workflowAppToken)
+				})
+			if status != http.StatusOK {
+				return fmt.Errorf("worker %s could not approve %s: HTTP %d %s", setup.Session, submission.Review.Path, status, answer)
 			}
-			submission.Review.GrantID = grant.GrantID
-			var review api.ReviewSubmitResponse
-			if err := daemon("/legion/v1/reviews/submit", submission.Review, &review, http.StatusOK); err != nil {
-				return err
+			var review githubReviewAnswer
+			if err := json.Unmarshal(answer, &review); err != nil {
+				return fmt.Errorf("read the GitHub review posted by %s: %w", setup.Session, err)
 			}
 			if err := output.Encode(composedWorkerMessage{Review: &review}); err != nil {
 				return err
@@ -857,6 +865,13 @@ func composedWorkerProcess(t *testing.T) error {
 			}
 			replayed = &repeated
 		}
+		if submission.WaitForStop {
+			if err := output.Encode(composedWorkerMessage{Receipt: &receipt, ReplayReceipt: replayed, ReportKey: key}); err != nil {
+				return err
+			}
+			_, err := io.Copy(io.Discard, os.Stdin)
+			return err
+		}
 		endErr := stream.writer.WriteFrame(shimwire.AgentEnd{})
 		if submission.ExpectClosedStream {
 			if !errors.Is(endErr, syscall.EPIPE) {
@@ -864,6 +879,10 @@ func composedWorkerProcess(t *testing.T) error {
 			}
 		} else if endErr != nil {
 			return endErr
+		} else if err := stream.writer.WriteFrame(shimwire.PromptResult{
+			ID: prompt.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted,
+		}); err != nil {
+			return err
 		}
 		next = submission.AwaitNextTask
 		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key})

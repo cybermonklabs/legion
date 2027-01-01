@@ -28,14 +28,6 @@
 # and its working directory, the runfiles root of the main repository, from which the target's
 # $(rootpath) arguments are found.
 #
-# Under deadline.sh, the inner runs with TEST_TIMEOUT set to the whole seconds left of the
-# deadline's budget (deadline.sh's LEGION_DEADLINE_END, 5 s before its TERM) less one, after what
-# this script and the runner that ran it spent first (the builds dispatch-build-test.sh prepares):
-# rules_go sets the inner's -test.timeout from TEST_TIMEOUT, so its alarm, and t.Deadline(), come
-# no later than the budget's end, before deadline.sh's TERM; an inner whose TestMain spends more
-# runs its tests through testwait.Run, which shortens the alarm to the budget's end again. At least
-# 1 s, as 0 would turn the alarm off.
-#
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
 # its alarm, if it still runs. So a checked inner's run waits for the inner, and tee ignores TERM,
@@ -88,12 +80,17 @@ find_run_filter() {
         shift
         run_filter=$1 run_flag=1 ;;
       -test.run=*|--test.run=*) run_filter=${1#*=} run_flag=1 ;;
+      -test.skip|--test.skip)
+        [ "$#" -ge 2 ] || break
+        shift
+        skip_filter=$1 ;;
+      -test.skip=*|--test.skip=*) skip_filter=${1#*=} ;;
     esac
     shift
   done
 }
 
-shard_filter='' run_filter='' run_flag=0
+shard_filter='' run_filter='' run_flag=0 skip_filter=''
 if [ -n "$shards" ]; then
   find_run_filter "$@"
   if [ "$run_flag" = 1 ]; then
@@ -111,6 +108,35 @@ if [ -n "$tag" ]; then
     exit 1
   fi
   set -- -test.run "$pattern" "$@"
+fi
+
+# The converter allows an empty report whenever -test.run, -test.skip or Bazel's --test_filter
+# (TESTBRIDGE_TEST_ONLY) is given, so an unsharded run that selects or skips tests by name (its
+# own args, the caller's or the filter) must record one case. A shard of Bazel's shard_count
+# (TEST_TOTAL_SHARDS of 2 or more) may hold none of the selected tests, so it is not checked here.
+zero_case=''
+if [ -z "$shards" ] && [ "${TEST_TOTAL_SHARDS:-0}" -le 1 ] 2>/dev/null; then
+  run_filter='' run_flag=0 skip_filter=''
+  find_run_filter "$@"
+  selector='' skipped=''
+  if [ "$run_flag" = 1 ]; then
+    selector=$run_filter
+  fi
+  if [ -n "$skip_filter" ]; then
+    skipped="-test.skip $skip_filter"
+  fi
+  case ,${TESTBRIDGE_TEST_ONLY:-} in
+    *,[!,-]*) [ "$run_flag" = 1 ] || selector=$TESTBRIDGE_TEST_ONLY ;;
+    *,-?*) [ -n "$skipped" ] || skipped="--test_filter $TESTBRIDGE_TEST_ONLY" ;;
+    *) [ "$run_flag" = 1 ] || selector=${TESTBRIDGE_TEST_ONLY:-} ;;
+  esac
+  if [ -n "$skipped" ] && [ -n "$selector" ]; then
+    zero_case="no tests matched filter $selector and $skipped"
+  elif [ -n "$skipped" ]; then
+    zero_case="$skipped skipped every test"
+  elif [ -n "$selector" ]; then
+    zero_case="no tests matched filter $selector"
+  fi
 fi
 
 valid_shard() {
@@ -155,6 +181,11 @@ if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 
+case " ${GORACE:-} " in
+  *[[:space:],:]atexit_sleep_ms=*) ;;
+  *) export GORACE="${GORACE:+$GORACE }atexit_sleep_ms=0" ;;
+esac
+
 case_error() { echo "wrapper.sh: case cap: $*" >&2; exit 2; }
 target=${LEGION_CASE_CAP_TARGET:-}
 caps=${LEGION_CASE_CAPS:-}
@@ -198,9 +229,12 @@ run_inner() {
 check_case_records() {
   "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
   if [ -n "$shard_filter" ]; then
-    IFS= read -r first_record < "$record"
-    if [ "$first_record" = '{"complete":true}' ]; then
-      echo "wrapper.sh: $target: no tests matched filter $shard_filter" >&2
+    zero_case="no tests matched filter $shard_filter"
+  fi
+  if [ -n "$zero_case" ]; then
+    first_record=''
+    if ! IFS= read -r first_record < "$record" || [ "$first_record" = '{"complete":true}' ]; then
+      echo "wrapper.sh: $target: $zero_case" >&2
       return 1
     fi
   fi
@@ -208,7 +242,7 @@ check_case_records() {
 
 if [ -z "$check" ]; then
   run_inner "$@" || exit "$?"
-  if [ -n "$shard_filter" ]; then
+  if [ -n "$shard_filter" ] || [ -n "$zero_case" ]; then
     check_case_records
     exit $?
   fi
@@ -221,6 +255,7 @@ status_file=${TEST_TMPDIR:-$outputs}/.go-case-status-$$
 log=$outputs/inner.log
 tee_status=0
 (
+  trap : TERM
   status=0
   run_inner "$@" || status=$?
   printf '%s\n' "$status" > "$status_file"

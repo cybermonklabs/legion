@@ -4,6 +4,7 @@ go_library(
     name = "advisorystore",
     srcs = [
         "batch.go",
+        "lifted_prepare_testhooks.go",
         "lockwait.go",
         "order.go",
         "recorder.go",
@@ -11,11 +12,14 @@ go_library(
         "take.go",
         "timers.go",
         "writeclock.go",
+        "writeclock_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/advisorystore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/metrics",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -51,6 +55,7 @@ go_test(
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -58,6 +63,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testpool",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
