@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -22,7 +23,7 @@ import (
 
 // TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead: a create the gate
 // would have refused, let in unchecked because the refusal's record could not be written, keeps a
-// near_copy_check note that names the near copy (nearCopyCheckUnrecorded). bob makes such a create
+// near_copy_check note that names the near copy (NearCopyCheckUnrecorded). bob makes such a create
 // under a key while another transaction holds near_copy_checks, as
 // TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing makes one. The repeat with nothing
 // changed is the first answer byte for byte. Once alice keeps the near copy to herself, with its
@@ -56,7 +57,7 @@ func TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead(
 		answered <- response
 	}()
 	firstWrite := awaitNearCopyInsert(t, database)
-	end := fake.Now().Add(core.NearCopyRecordTimeoutForTest)
+	end := fake.Now().Add(graphkit.NearCopyRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the refusal record's bound", end)
 	fake.Set(end)
 	awaitNearCopyInsertCancelled(t, database, firstWrite)
@@ -70,7 +71,7 @@ func TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead(
 	}
 	response := testwait.Receive(t, "the keyed create's answer once near_copy_checks is released", answered)
 	created := apitest.RequireCreatedIssue(t, response)
-	if note := testserver.CreatedSuggestions(t, response).NearCopyCheck; note != core.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: first.Key, Title: title}) {
+	if note := testserver.CreatedSuggestions(t, response).NearCopyCheck; note != graphkit.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: first.Key, Title: title}) {
 		t.Fatalf("create %s's near_copy_check = %q, want the unrecorded refusal naming %s", created.Key, note, first.Key)
 	}
 	kept := response.Body.Bytes()

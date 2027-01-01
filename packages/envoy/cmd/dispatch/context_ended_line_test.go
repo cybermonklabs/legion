@@ -14,7 +14,7 @@ func contextEndedFor(path, remote string) lineWant {
 }
 
 // cancelOnceHeld (multiprocess_test.go) finds the line that a POST's context ended by its path and
-// its client's address. The lines are api's writer's (reportsContextEnd), through slog's text
+// its client's address. The lines are api's writer's (ReportsContextEnd), through slog's text
 // handler and through logging.NewCloudHandler, and its reader finds the second handler's alone.
 func TestAContextEndedLineIsFoundByItsPathAndItsClient(t *testing.T) {
 	t.Parallel()

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -101,6 +102,12 @@ func (e *editTrace) counts(kind string, bytes int) {
 	}
 	e.decoded = e.decoded || kind == workDecode
 	e.work = append(e.work, editWork{kind: kind, bytes: bytes, phase: e.phase})
+}
+
+func (e *editTrace) holdsTheLock() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.phase == underTheLock
 }
 
 func (e *editTrace) begins() {
@@ -794,6 +801,23 @@ func TestARowIsJudgedByItsMedianAndItsLimits(t *testing.T) {
 				t.Fatalf("%d rows are over a limit and %d are not judged, want %d and %d", missed, unjudged, test.missed, test.unjudged)
 			}
 		})
+	}
+}
+
+func TestStoredRowsAreReadInTheOrderOfTheirNumbers(t *testing.T) {
+	t.Parallel()
+	rows, err := storedRowsOf([]string{"s/A-1.10.v99.bin", "s/A-1.9.v138.bin", "s/b.2.bin", "s/b.10.bin", "s/b.1.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"A-1": {"s/A-1.9.v138.bin", "s/A-1.10.v99.bin"}, "b": {"s/b.1.bin", "s/b.2.bin", "s/b.10.bin"}}
+	if !maps.EqualFunc(rows, want, slices.Equal[[]string]) {
+		t.Errorf("the stored rows of each document are %v, want %v", rows, want)
+	}
+	for _, name := range []string{"b.bin", "b.x.bin", "b.1.138.bin", ".1.bin"} {
+		if _, err := storedRowsOf([]string{name}); err == nil {
+			t.Errorf("the file %q was taken for a stored row", name)
+		}
 	}
 }
 

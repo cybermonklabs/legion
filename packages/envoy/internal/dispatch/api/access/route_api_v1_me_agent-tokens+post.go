@@ -24,6 +24,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:         core.SuccessorIs(http.MethodPost, "/me/agent-tokens"),
 	WriteClass:        core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.CreateAgentTokenResponse{}, Request: createAgentTokenInput{},
+		Status: http.StatusCreated, Response: CreateAgentTokenResponse{}, Request: createAgentTokenInput{},
 	},
 })
