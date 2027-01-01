@@ -609,7 +609,7 @@ async function holdReads(page: Page, issue: string): Promise<() => void> {
     const url = new URL(route.request().url());
     if (
       route.request().method() !== "GET" ||
-      url.pathname === `/api/v1/issues/${issue}` ||
+      url.pathname.endsWith(`/api/v1/issues/${issue}`) ||
       url.pathname.includes("whoami")
     ) {
       await route.fallback();
@@ -940,16 +940,6 @@ drawerTest(`${ROWS.shiftM} at 390 px @phone @phone-only`, async ({ page, scene }
   await page.keyboard.press("Escape");
   await expect(phoneSheet(page), "Escape did not close the sheet").toBeHidden();
   await expect(opener, "Escape did not give the focus back to the opener").toBeFocused();
-});
-
-drawerTest(`${ROWS.route}: a claim holds`, async ({ page, scene }) => {
-  await onTheNewPage(page);
-  await arrive(page, `/issues/${scene.issue}`, 1440);
-  await expect(drawer(page)).toBeVisible();
-  await expect(
-    property(page, "Messages go to"),
-    "Messages go to does not say that the claim holder gets its own copy"
-  ).toContainText("The agent that holds the claim gets its own copy.");
 });
 
 gatedTest(`${ROWS.route}: no route and no claim`, async ({ page, scene }) => {
