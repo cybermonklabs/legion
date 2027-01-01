@@ -24,52 +24,21 @@ func storedMemoryRun(shape string) *atomic.Int64 {
 	return run.(*atomic.Int64)
 }
 
-type storedReading struct {
-	uploadResult
-	peak int64
+func storedCopyKey(shape admittedShape) string {
+	return fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun(shape.name).Load())
 }
 
-func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
-	t.Helper()
-	requireMemoryLinux(t)
-	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun(shape.name).Load())
-	return memorySnapshotFromSeed(t, key, func(t *testing.T, h *memoryHarness) string {
-		markdown := withSentinelWord(t, shape.markdown)
-		requireStoredCopyWeight(t, shape, markdown)
-		writer := h.start(t)
-		var upload uploadResult
-		peak := writer.peakAboveIdle(t, func() {
-			upload = writer.upload(t, "json", h.issue, markdown)
-			h.waitForSettlement(t, upload)
-		})
-		if upload.status != http.StatusCreated {
-			t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
-		}
-		writer.stop(t)
-		h.drainAfterSnapshotBuild(t, writer.base, nil)
-		onBuilt(storedReading{uploadResult: upload, peak: peak})
-		return upload.artifactID
-	})
-}
-
-func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[string] {
-	t.Helper()
-	return storedCopy(t, shape, func(reading storedReading) {
-		t.Logf("built the stored copy of %s: %d MiB above idle in %s (want at most %d MiB, not asserted here: the TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound part that holds this shape asserts it)",
-			shape.name, reading.peak>>20, reading.elapsed, requestMemoryBound>>20)
-	})
-}
-
-func fullMarginStoredCopy(t *testing.T, shape admittedShape, documentIndexSlot chan struct{}) memoryTemplate[string] {
+func storedCopy(t *testing.T, shape admittedShape, documentIndexSlot chan struct{}) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
 	seed := &seededMemory
+	key := storedCopyKey(shape)
 	if documentIndexSlot != nil {
 		seed = mediumMemorySeed(t)
+		key = "full-margin stored " + shape.name
 	}
-	return memorySnapshot(t, "full-margin stored "+shape.name, seed, func(t *testing.T, h *memoryHarness) string {
-		markdown := withSentinelWord(t, shape.markdown)
-		requireStoredCopyWeight(t, shape, markdown)
+	return memorySnapshot(t, key, seed, func(t *testing.T, h *memoryHarness) string {
+		markdown := storedCopyMarkdown(t, shape)
 		body, err := json.Marshal(map[string]any{
 			"name":    fmt.Sprintf("memory-%d.md", time.Now().UnixNano()),
 			"content": markdown,
@@ -132,6 +101,13 @@ func requireLiveUploadSettles(t *testing.T) {
 	h.waitForSettlement(t, replaced)
 	t.Log("live replacement upload settled before its server stopped")
 	writer.stop(t)
+}
+
+func storedCopyMarkdown(t *testing.T, shape admittedShape) string {
+	t.Helper()
+	markdown := withSentinelWord(t, shape.markdown)
+	requireStoredCopyWeight(t, shape, markdown)
+	return markdown
 }
 
 func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string) {
@@ -256,19 +232,31 @@ func requireStoredMemoryBound(t *testing.T) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			var reading storedReading
+			requireMemoryLinux(t)
 			var built bool
-			stored := storedCopy(t, shape, func(measured storedReading) {
-				reading, built = measured, true
+			stored := memorySnapshotFromSeed(t, storedCopyKey(shape), func(t *testing.T, h *memoryHarness) string {
+				markdown := storedCopyMarkdown(t, shape)
+				writer := h.start(t)
+				var upload uploadResult
+				peak := writer.peakAboveIdle(t, func() {
+					upload = writer.upload(t, "json", h.issue, markdown)
+					h.waitForSettlement(t, upload)
+				})
+				if upload.status != http.StatusCreated {
+					t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
+				}
+				writer.stop(t)
+				h.drainSnapshotFixture(t, writer.base, nil)
+				t.Logf("%s: stored, %d MiB above idle in %s", shape.name, peak>>20, upload.elapsed)
+				if peak > requestMemoryBound {
+					t.Errorf("storing %s held %d MiB above idle, want at most %d MiB", shape.name, peak>>20, requestMemoryBound>>20)
+				}
+				built = true
+				return upload.artifactID
 			})
 			textDB, artifactID := stored.open(t)
 			if !built {
 				t.Fatalf("copy %q was built by another test before this row ran", stored.built.Key)
-			}
-			peak := reading.peak
-			t.Logf("%s: stored, %d MiB above idle in %s", shape.name, peak>>20, reading.elapsed)
-			if peak > requestMemoryBound {
-				t.Errorf("storing %s held %d MiB above idle, want at most %d MiB", shape.name, peak>>20, requestMemoryBound>>20)
 			}
 
 			blocksDB, _ := stored.open(t)

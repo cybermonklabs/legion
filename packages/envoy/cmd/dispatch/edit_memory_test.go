@@ -90,7 +90,7 @@ func requireColdEditMemoryBound(t *testing.T) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			memory, artifactID := storedCopyForConsumer(t, shape).open(t)
+			memory, artifactID := storedCopy(t, shape, nil).open(t)
 			server := memory.start(t)
 			peak := server.peakAboveIdle(t, func() {
 				answer := server.edit(t, artifactID, map[string]any{"op": "replace", "find": sentinelWord, "with": "wird"})
