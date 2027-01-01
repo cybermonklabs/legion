@@ -1405,7 +1405,7 @@ func queueAnsweredDelivery(
 		return nil
 	}
 	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
+		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.LinkDeliveredTo,
 		ToKind: graphstore.KindSession, ToID: session,
 		At: at, Who: actor, SourceEvent: event, Asserted: true,
 	}})
