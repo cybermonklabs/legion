@@ -794,7 +794,13 @@ func putBlockOf(at int, markdown string) onePlaceEdit {
 func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	for _, suggestion := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
+	for _, suggestion := range []struct {
+		onePlaceKind
+		accepted string
+	}{
+		{onePlaceReplace, "Intro. | green | Tail."},
+		{onePlaceDelete, "Intro. |  | Tail."},
+	} {
 		for _, test := range []struct {
 			name, markdown, kind string
 		}{
@@ -814,7 +820,7 @@ func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 			for _, settled := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s, %s, a settlement %t", suggestion.name, test.name, settled), func(t *testing.T) {
 					t.Parallel()
-					d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion, 1, 2)
+					d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion.onePlaceKind, 1, 2)
 					between := putBlockOf(2, test.markdown)
 					if test.markdown == "" {
 						between = writeParagraph(2, "")
@@ -827,6 +833,10 @@ func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 						if err := d.accept(bob); err != nil {
 							t.Fatalf("accept over an empty paragraph: %v", err)
 						}
+						d.requireDrawnUntilSettled(t, "after the accept", suggestion.accepted)
+						if text := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); text != suggestion.accepted {
+							t.Errorf("the accept left the text\n\t%s\nwant\n\t%s", text, suggestion.accepted)
+						}
 						return
 					}
 					d.requireRefusedAccept(t, bob)
@@ -837,7 +847,7 @@ func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 			}
 			t.Run(fmt.Sprintf("%s, %s, the reject", suggestion.name, test.name), func(t *testing.T) {
 				t.Parallel()
-				d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion, 1, 2)
+				d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion.onePlaceKind, 1, 2)
 				if test.markdown == "" {
 					d.peerEdits(t, writeParagraph(2, ""))
 				} else {

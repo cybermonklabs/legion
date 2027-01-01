@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -319,14 +320,24 @@ func (d *onePlaceDocument) requireDrawnUntilSettled(t *testing.T, when, want str
 
 func (d *onePlaceDocument) requireRefusedAccept(t *testing.T, actor model.Actor) {
 	t.Helper()
-	before := drawPlaces(liveTree(t, d.service, d.artifactID), "", "")
-	err := d.accept(actor)
-	after := drawPlaces(liveTree(t, d.service, d.artifactID), "", "")
-	if err == nil {
-		t.Errorf("the accept of %s was taken, want it refused", d.anchors[0].name)
+	document := func() (tree *pmdoc.Node, encoded string) {
+		tree = liveTree(t, d.service, d.artifactID)
+		raw, err := tree.JSON()
+		if err != nil {
+			t.Fatalf("encode the document: %v", err)
+		}
+		return tree, string(raw)
 	}
-	if after != before {
-		t.Errorf("the accept of %s left the text\n\t%s\nwant it unchanged\n\t%s", d.anchors[0].name, after, before)
+	suggestion := d.anchors[0]
+	tree, before := document()
+	marked := len(markedBlocks(drawPlaces(tree, suggestion.mark, suggestion.id))) > 0
+	err := d.accept(actor)
+	var refused *ErrInvalidOp
+	if namesItsText := errors.As(err, &refused) && refused.Field == "anchor"; namesItsText != marked || (!marked && !errors.Is(err, ErrAnchorOrphaned)) {
+		t.Errorf("the accept of %s, with its mark on text %t, answers %v, want a refusal that names its anchor, or %v without a mark", suggestion.name, marked, err, ErrAnchorOrphaned)
+	}
+	if _, after := document(); after != before {
+		t.Errorf("the refused accept of %s left the document\n\t%s\nwant it unchanged\n\t%s", suggestion.name, after, before)
 	}
 	if t.Failed() {
 		t.FailNow()

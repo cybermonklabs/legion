@@ -351,7 +351,7 @@ func onePersonColumnFault(comment onePlaceAnchor, before, after *pmdoc.Node, row
 		return "the comment is an orphan, though its table holds its words"
 	case draw(after) != draw(before):
 		return "the comment does not stand on all its own words and on them alone"
-	case withoutSpace(row.quote) != own && withoutSpace(row.quote) != withoutSpace(comment.quote):
+	case withoutSpace(row.quote) != own && !(row.quote == comment.quote && strings.Contains(own, withoutSpace(comment.quote))):
 		return fmt.Sprintf("the quote is %q, want the words of the marked cells and those that follow them without a break", row.quote)
 	}
 	return ""
