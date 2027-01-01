@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -784,9 +785,12 @@ func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
 		for _, subject := range f.subjects(walk.kinds) {
 			response := walk.Send(t, route, f, subject)
 			requireDeletedAnswerOf(t, route, route+" for the deleted "+subject.name, subject, response)
-			if row.Version == core.ApiV2ForTest {
+			switch {
+			case deletedDocumentAnswers[route] == answer410OfItem:
+				contracts[row.Version].HoldRefusalAnswer(t, row, response, apicode.ArtifactDeleted)
+			case row.Version == core.ApiV2ForTest:
 				contracts[row.Version].Hold(t, row, response)
-			} else {
+			default:
 				contracts[row.Version].HoldStatusOrDefault(t, row, response)
 			}
 			held[row.Version]++
