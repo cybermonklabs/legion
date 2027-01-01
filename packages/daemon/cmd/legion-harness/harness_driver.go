@@ -252,8 +252,9 @@ func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Id
 }
 
 var (
-	lookupHarnessToolUser   = user.Lookup
-	lookupHarnessToolGroups = (*user.User).GroupIds
+	lookupHarnessToolUser     = user.Lookup
+	lookupHarnessToolGroups   = (*user.User).GroupIds
+	checkToolUserCapabilities = requireToolUserCapabilities
 )
 
 func harnessToolAccount(name string) (*toolwrap.Identity, error) {
@@ -284,7 +285,7 @@ func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
 	if identity == nil {
 		return nil, err
 	}
-	if err := requireToolUserCapabilities(); err != nil {
+	if err := checkToolUserCapabilities(); err != nil {
 		return nil, toolUserError(f.toolUser, err)
 	}
 	return identity, nil
