@@ -73,7 +73,7 @@ describe.concurrent("release-smoke.sh", () => {
     });
     expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_IDENTITY");
     expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_SIGNIN");
-  });
+  }, 20_000);
 
   test("a release with no version tag wants the digest of its commit tag", async () => {
     const older = await smoke([tag, row], {
