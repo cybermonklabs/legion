@@ -399,9 +399,9 @@ Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the enviro
 `legion start`. An unset or empty value opens no quota port. The daemon refuses to start if it
 cannot bind the address or if it runs without its own workflow GitHub counting transport.
 The daemon reserves the port before booting the workflow and releases it if startup fails.
-Scrape `GET /metrics` on that separate listener. It serves quota metrics only, without
-authentication, so use an address reachable only from the scraper. Do not expose it through
-the daemon API, the worker stream, or a public service.
+Scrape `GET /metrics` on that separate listener.
+It serves the quota metrics and, on a Kubernetes project whose issue Sandboxes keep volumes, the `legion_kept_volume_*` metrics, without authentication, so use an address reachable only from the scraper.
+Do not expose it through the daemon API, the worker stream, or a public service.
 
 The `github_api_rate_limit_*` metrics come from real upstream replies to the daemon's existing
 GitHub traffic, including boot requests. Each reported reset keeps its highest observed
@@ -659,7 +659,9 @@ Dispatch read them, delete the files, then install every App from
   - `pods`: get, list, watch; `pods/log`: get;
   - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
     own before an issue pod is told its address;
-  - `events`: list;
+  - `events`: list, and create for the `KeptVolumeLimitReached` Event that
+    `runtime.kubernetes.sandbox.microvm.keep_volume_limit` writes on a Sandbox it made without a
+    kept claim (without create the daemon logs the missing Event and goes on);
   - and a cluster-scoped get on the CRD `sandboxes.agents.x-k8s.io` and a get on the Deployment
     `agent-sandbox-controller` in `agent-sandbox-system`.
 
