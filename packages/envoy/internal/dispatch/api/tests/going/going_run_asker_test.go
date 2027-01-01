@@ -92,7 +92,7 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 		*token = w.mintToken(t, w.member, "the personal token that lists "+lists[at].name, lists[at].projects...)
 	}
 	for _, list := range lists {
-		agent, _ := w.agentThatLoses(t, "the agent whose token lists "+list.name, list.projects)
+		agent, _ := w.agentThatCanLoseProjects(t, "the agent whose token lists "+list.name, list.projects)
 		w.agents = append(w.agents, agent)
 	}
 	listener, err := api.ServerListenAgentAtItsDirectoryForTest(rig.Served, "")
@@ -104,7 +104,7 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 	return w
 }
 
-func (w goingWorld) agentThatLoses(t *testing.T, name string, projects []string) (agent goingCaller, lose func(left ...string)) {
+func (w goingWorld) agentThatCanLoseProjects(t *testing.T, name string, projects []string) (agent goingCaller, lose func(left ...string)) {
 	t.Helper()
 	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
 	says := apitest.LiveNamedToken(caller.Jkt)
@@ -116,8 +116,8 @@ func (w goingWorld) agentThatLoses(t *testing.T, name string, projects []string)
 		return caller.Presenting(t, method, path, token, body)
 	}}
 	return agent, func(left ...string) {
-		// Dispatch keeps the answer to a token for a while, so another token of the session gets the shorter one.
-		token = "token-" + uuid.NewString()
+		notYetAsked := "token-" + uuid.NewString()
+		token = notYetAsked
 		says.Projects, says.IssuedProjects = append([]string{}, left...), projects
 		w.rig.Broker.Says(token, says)
 	}

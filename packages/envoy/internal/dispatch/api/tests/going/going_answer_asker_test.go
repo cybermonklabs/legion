@@ -50,8 +50,8 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{frames: answerOfTheVault()}})
 	stranger := w.mintToken(t, w.outsider, "the outsider's token that lists the private project, which they never were in", apitest.PrivateTestProject)
 	const hidden, public = apitest.PrivateTestProject, apitest.BrokerTestProject
-	losesOne, loseOne := w.agentThatLoses(t, "the agent whose token loses one of its two projects", slices.Sorted(slices.Values([]string{hidden, public})))
-	losesAll, loseAll := w.agentThatLoses(t, "the agent whose token loses its only project", []string{hidden})
+	losesOne, loseOne := w.agentThatCanLoseProjects(t, "the agent whose token loses one of its two projects", slices.Sorted(slices.Values([]string{hidden, public})))
+	losesAll, loseAll := w.agentThatCanLoseProjects(t, "the agent whose token loses its only project", []string{hidden})
 	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider, stranger, losesOne, losesAll)
 	agent, tokens := w.agents[0], w.tokens()
 	only := func(callers ...goingCaller) []goingCaller { return callers }
