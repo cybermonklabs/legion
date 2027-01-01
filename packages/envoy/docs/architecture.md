@@ -5430,7 +5430,7 @@ So the intent of a role's post
 that Envoy took still holds the cause of a lost answer, whether a session has the post or Envoy keeps it,
 and a first try with no
 recorded outcome, which a stopped process leaves, counts as one that may have arrived.
-That is asked of every attempt of the post for the role, also one that a Retry took the place of: each text that leaves it open holds `rolesend.PossiblyDeliveredWords` (`readUndeliveredPost`).
+That is asked of every attempt of the post for the role, also one that a Retry took the place of: a text leaves it open where it holds `rolesend.PossiblyDeliveredWords` or ends with one of `rolesend.PossiblyDeliveredCauses`, as the failure of a kept copy whose forward was not confirmed does (`rolesend.SaysPossiblyDelivered`, `readUndeliveredPost`).
 No comment is written where the post, its
 mention or its document is gone, or where another attempt of it for the role is on its way or
 arrived, nor about an event's copy while a later release still sends the role the comment or the

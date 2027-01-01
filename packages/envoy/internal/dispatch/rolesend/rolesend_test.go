@@ -2,7 +2,6 @@ package rolesend_test
 
 import (
 	"cmp"
-	"strings"
 	"testing"
 	"time"
 
@@ -227,11 +226,35 @@ func TestTheEndOfAKeptCopyLeavesItsCause(t *testing.T) {
 	}
 }
 
+// TestEachTextOfAPostThatMayHaveArrivedSaysSo holds rolesend.SaysPossiblyDelivered, by which the end of a later
+// attempt knows that an earlier one may have arrived, to each text that Dispatch keeps of such an attempt: one that
+// holds rolesend.PossiblyDeliveredWords, each of rolesend.PossiblyDeliveredCauses, and the failure of a kept copy
+// whose forward was not confirmed, whatever its cause, which ends with contracts.KeptForwardUnconfirmedCause and
+// holds no such words. The failure of a kept copy that no session was sent, for each other cause, says no such
+// thing, and neither does a text that holds that cause before its end.
 func TestEachTextOfAPostThatMayHaveArrivedSaysSo(t *testing.T) {
 	t.Parallel()
-	for _, text := range append([]string{model.MessageSupersededByModeChange}, rolesend.PossiblyDeliveredCauses...) {
-		if !strings.Contains(text, rolesend.PossiblyDeliveredWords) {
-			t.Errorf("the text %q does not say %q, by which the end of a later attempt knows it", text, rolesend.PossiblyDeliveredWords)
+	mayHaveArrived := append([]string{model.MessageSupersededByModeChange}, rolesend.PossiblyDeliveredCauses...)
+	for _, cause := range []string{"", "expired", "delivery_mode", "key_conflict", "too_large", "a_later_cause"} {
+		end := rolesend.KeptEnd{Role: "planner", KeptFor: time.Hour, ForwardUnconfirmed: true, Cause: cause, Mode: "aside"}
+		mayHaveArrived = append(mayHaveArrived, end.Failure())
+	}
+	for _, text := range mayHaveArrived {
+		if !rolesend.SaysPossiblyDelivered(text) {
+			t.Errorf("the text %q does not say that the post may have arrived, by which the end of a later attempt knows it", text)
+		}
+	}
+	for _, text := range []string{
+		"",
+		rolesend.KeptEnd{Role: "planner", KeptFor: time.Hour}.Failure(),
+		rolesend.KeptEnd{Role: "planner", Cause: "delivery_mode", Mode: "aside"}.Failure(),
+		rolesend.KeptEnd{Role: "planner", Cause: "key_conflict"}.Failure(),
+		rolesend.KeptEnd{Role: "planner", Cause: "too_large"}.Failure(),
+		rolesend.Words("expired"),
+		contracts.KeptForwardUnconfirmedCause + " It was sent again.",
+	} {
+		if rolesend.SaysPossiblyDelivered(text) {
+			t.Errorf("the text %q says that the post may have arrived, want it not to", text)
 		}
 	}
 }
