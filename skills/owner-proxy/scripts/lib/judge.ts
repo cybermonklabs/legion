@@ -11,6 +11,7 @@ import { preloadJudgePolicies } from "./judge-policy-preload.ts";
 import {
   type JudgeLaunchResult,
   type JudgePrelaunch,
+  refuseOwnLearningApproval,
   resumeJudge,
   startJudge,
 } from "./judge-runtime.ts";
@@ -108,7 +109,10 @@ async function startStandaloneJudge(ref: string, config: ProxyConfig, ledger: st
       return await startJudge(
         { ...item, entry_id: null, free_at: null, mode: "shadow" },
         config,
-        undefined,
+        async () => {
+          await refuseOwnLearningApproval(item, config);
+          return undefined;
+        },
         ledger,
         started,
         undefined,

@@ -1,0 +1,113 @@
+[
+  {
+    "id": "01MB1CDPR9S3PCWTX2A4G6E335",
+    "at": "2026-12-29T17:07:51.534Z",
+    "kind": "code_owner_reviews",
+    "item": "https://github.com/sjawhar/legion-smoke/pull/23",
+    "project": "SMOKE",
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "type": "verdict",
+    "mode": "decide",
+    "session": "follow-review-replay",
+    "actor": "agent:follow-review-replay",
+    "action": "approve",
+    "verdict": "act",
+    "sample": false,
+    "judge_session": "follow-review-replay",
+    "act_text": "Approved by the owner's proxy."
+  },
+  {
+    "id": "01MB1CDQZY60K0FETKHWN98A3S",
+    "at": "2026-12-29T17:08:06.534Z",
+    "kind": "code_owner_reviews",
+    "item": "https://github.com/sjawhar/legion-smoke/pull/23",
+    "project": "SMOKE",
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "type": "confirmed",
+    "mode": "decide",
+    "session": "follow-review-replay",
+    "actor": "follow-review-replay",
+    "action": "approve",
+    "verdict": "act",
+    "sample": false,
+    "judge_session": "follow-review-replay",
+    "act_text": "Approved by the owner's proxy.",
+    "state": "confirmed",
+    "intent_id": "01MB1CDPR9S3PCWTX2A4G6E335",
+    "token_id": "fixture-task5-token",
+    "source_id": "301",
+    "source_id_kind": "native",
+    "acted_at": "2026-12-29T17:08:01.534Z",
+    "link": "https://github.com/sjawhar/legion-smoke/pull/23#pullrequestreview-301",
+    "read_back": {
+      "review": {
+        "id": 301,
+        "state": "APPROVED",
+        "commit_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "user": { "login": "reviewer" },
+        "submitted_at": "2026-12-29T17:08:01.534Z",
+        "body": "Approved by the owner's proxy.\n\nThe owner's proxy wrote this.\n\nOwner proxy act 01MB1CDPR9S3PCWTX2A4G6E335 (judge follow-review-replay).",
+        "html_url": "https://github.com/sjawhar/legion-smoke/pull/23#pullrequestreview-301"
+      },
+      "pull": {
+        "item": "https://github.com/sjawhar/legion-smoke/pull/23",
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "state": "open",
+        "title": "Fixture",
+        "body": "Fixture"
+      }
+    }
+  },
+  {
+    "id": "01MB1CDVWP2CBPE3WQK0TFB2FM",
+    "at": "2026-12-29T17:09:07.094Z",
+    "kind": "code_owner_reviews",
+    "item": "https://github.com/sjawhar/legion-smoke/pull/23",
+    "project": "SMOKE",
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mode": "shadow",
+    "type": "decision_observed",
+    "decision": {
+      "kind": "code_owner_reviews",
+      "item": "https://github.com/sjawhar/legion-smoke/pull/23",
+      "project": "SMOKE",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "at": "2026-12-29T17:08:01.534Z",
+      "outcome": "approved",
+      "receipt": "https://github.com/sjawhar/legion-smoke/pull/23#pullrequestreview-301"
+    },
+    "session": "follow-review-replay",
+    "actor": "agent:follow-review-replay"
+  },
+  {
+    "id": "01MB1CDZSXRV2JS9MFP1EXJSPB",
+    "at": "2026-12-29T17:09:11.101Z",
+    "kind": "code_owner_reviews",
+    "item": "https://github.com/sjawhar/legion-smoke/pull/23",
+    "project": "SMOKE",
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mode": "shadow",
+    "type": "decision_observed",
+    "decision": {
+      "kind": "code_owner_reviews",
+      "item": "https://github.com/sjawhar/legion-smoke/pull/23",
+      "project": "SMOKE",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "at": "2026-12-29T17:08:31.534Z",
+      "outcome": "changes_requested",
+      "receipt": "https://github.com/sjawhar/legion-smoke/pull/23#pullrequestreview-305"
+    },
+    "session": "follow-review-replay",
+    "actor": "agent:follow-review-replay"
+  },
+  {
+    "id": "01MB1CDQ8DTEPTCPSR8C4NY4BZ",
+    "at": "2026-12-29T17:07:46.534Z",
+    "type": "cover_cutoff",
+    "kind": "code_owner_reviews",
+    "project": "SMOKE",
+    "actor": "manual_cover",
+    "session": "fixture-cover"
+  }
+]

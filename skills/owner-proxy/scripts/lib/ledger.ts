@@ -10,6 +10,7 @@ import {
   renderEntry,
 } from "./entry.ts";
 import { datedDays, datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
+import "./learning-entries.ts";
 import { DispatchLedgerCreateUnknown } from "./ledger-day-create.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";

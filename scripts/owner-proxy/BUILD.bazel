@@ -1,10 +1,12 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":t7-shards.bzl", "T7_TEST_FILES", "owner_proxy_learning_tests")
 
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
+    "//packages/contracts:srcs",
     "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
@@ -13,16 +15,27 @@ _DATA = glob(
 ]
 
 _CHECK_DATA = glob(["**"]) + [
+    "//packages/contracts:srcs",
     "//packages/test-fixtures:srcs",
     "//skills:owner_proxy_files",
 ]
+
+_ROW_DEADLINE = [
+    "--preload",
+    "./packages/test-fixtures/src/row-deadline.ts",
+]
+
+_PER_FILE_TESTS = glob(
+    ["**/*.test.ts"],
+    exclude = T7_TEST_FILES,
+)
 
 [
     bun_test(
         name = "bun_test_" + test_file.removeprefix("__tests__/").removesuffix(".test.ts").replace("/", "_").replace("-", "_"),
         size = "small",
         srcs = [test_file],
-        bun_args = [
+        bun_args = _ROW_DEADLINE + [
             "--preload",
             "./scripts/owner-proxy/test-environment.ts",
             "scripts/owner-proxy/" + test_file,
@@ -32,8 +45,13 @@ _CHECK_DATA = glob(["**"]) + [
         env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
         script = None,
     )
-    for test_file in glob(["**/*.test.ts"])
+    for test_file in _PER_FILE_TESTS
 ]
+
+owner_proxy_learning_tests(
+    data = _DATA,
+    separate_files = _PER_FILE_TESTS,
+)
 
 bun_script_test(
     name = "lint",
