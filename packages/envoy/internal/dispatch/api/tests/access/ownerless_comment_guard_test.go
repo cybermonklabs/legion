@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
@@ -346,25 +347,62 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 // flight sent so with another body is answered 422 KEY_REUSED and changes neither the held key's
 // row nor the comment.
 func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
+	ownerlessCheckpoint(t, "schedule.begin")
 	t.Parallel()
+	ownerlessCheckpoint(t, "schedule.end")
+	ownerlessCheckpoint(t, "thread-fixture.begin")
 	thread := newOwnerlessThread(t)
+	ownerlessCheckpoint(t, "thread-fixture.end")
 	thread.tour.ShareCommentIssue(t)
+	ownerlessCheckpoint(t, "route-fixtures.begin")
 	walk := newOwnerlessWalk(t, thread)
+	ownerlessCheckpoint(t, "route-fixtures.end")
+	ownerlessCheckpoint(t, "control-reads.begin")
 	walk.readEach(t)
+	ownerlessCheckpoint(t, "control-reads.end")
+	ownerlessCheckpoint(t, "request-body.begin")
 	requireBodyPolicy(t, thread, walk)
+	ownerlessCheckpoint(t, "request-body.end")
+	ownerlessCheckpoint(t, "repeat-write.begin")
 	walk.refuseRepeat(t)
+	ownerlessCheckpoint(t, "repeat-write.end")
 
+	ownerlessCheckpoint(t, "initial-snapshot.begin")
 	ownerlessBefore, walkFrom := thread.walkStart(t)
+	ownerlessCheckpoint(t, "initial-snapshot.end")
+	ownerlessCheckpoint(t, "public-refusals.begin")
 	walk.refuseEach(t, false)
+	ownerlessCheckpoint(t, "public-refusals.end")
+	ownerlessCheckpoint(t, "openapi.begin")
 	walk.requireDocumented(t)
+	ownerlessCheckpoint(t, "openapi.end")
 	marksFrom := apitest.LastEventID(t, walk.tour.Database)
+	ownerlessCheckpoint(t, "thread-marks.begin")
 	walk.markThreads(t)
+	ownerlessCheckpoint(t, "thread-marks.end")
 	marksTo := apitest.LastEventID(t, walk.tour.Database)
+	ownerlessCheckpoint(t, "answer-lists.begin")
 	walk.listAnswers(t)
+	ownerlessCheckpoint(t, "answer-lists.end")
+	ownerlessCheckpoint(t, "other-routes.begin")
 	walk.sendOtherRoutes(t)
+	ownerlessCheckpoint(t, "other-routes.end")
+	ownerlessCheckpoint(t, "make-private.begin")
 	testserver.MadePrivateUntilHeld(t, walk.tour, walk.tour.Project(t))
+	ownerlessCheckpoint(t, "make-private.end")
+	ownerlessCheckpoint(t, "private-refusals.begin")
 	walk.refuseEach(t, true)
+	ownerlessCheckpoint(t, "private-refusals.end")
+	ownerlessCheckpoint(t, "final-snapshot.begin")
 	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
+	ownerlessCheckpoint(t, "final-snapshot.end")
+}
+
+func ownerlessCheckpoint(t *testing.T, phase string) {
+	t.Helper()
+	now := time.Now()
+	deadline, hasDeadline := t.Deadline()
+	t.Logf("ownerless-checkpoint %s unix_ns=%d deadline_ns=%d has_deadline=%t", phase, now.UnixNano(), deadline.UnixNano(), hasDeadline)
 }
 
 // On the fixture and the walk of TestEveryCommentRouteRefusesAnOwnerlessComment, every route of a
