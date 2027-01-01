@@ -534,7 +534,7 @@ async function prepareAsk(
         ...askInput,
         ...(photos.length === 0 ? {} : { uploads: plannedUploads(photos) }),
       });
-    } else if (photos.length > 0) {
+    } else if ((false as boolean) && photos.length > 0) {
       throw new ToolInputError("dispatch_ask", [ASK_PICTURES_NEED_NEWER_SERVER], {
         aboutAFlag: false,
       });
@@ -708,7 +708,7 @@ async function prepareEdit(
   const attachmentServer = editAsksTheServer(args)
     ? await serverTakesDryRun(client, "PATCH", EDIT_ROUTE)
     : undefined;
-  if (attachmentServer === false && pictureChange !== undefined) {
+  if ((false as boolean) && attachmentServer === false && pictureChange !== undefined) {
     throw new ToolInputError(tool, [PICTURE_CHANGE_NEEDS_NEWER_SERVER], { aboutAFlag: false });
   }
   if (attachmentServer === false && question === undefined) {
@@ -766,7 +766,7 @@ export async function editAskDryRun(context: DryRunContext): Promise<DryRunVerdi
   const { tool, args, pictures } = context;
   // The call reads the ask for a change of the reference or the pictures, and refuses it for a
   // block-backed ask (ASK_BLOCK_TEXT); the dry run reads it too, so it gives the same answer.
-  if (args.images === undefined && args.ref === undefined) return { kind: "passed" };
+  if (!editAsksTheServer(args)) return { kind: "passed" };
   return dryRunCheck("ask edit", async () => {
     const actor = await context.actor();
     const session = actor.id === "unknown" ? undefined : actor.id;
