@@ -321,7 +321,7 @@ var rankInputs = `
 		join issues i on i.key = asked.key
 		join readable_projects p on p.key = i.project_key
 	),
-	blockers as (
+	blockers as materialized (
 		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, ` +
 	store.IssueBlockerFact("t", "t_delivery", "l.issue_key") + `)) as unmet
 		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'

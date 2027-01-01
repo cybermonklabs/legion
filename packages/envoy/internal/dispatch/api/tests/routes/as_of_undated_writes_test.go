@@ -182,8 +182,8 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		map[string]string{"label": "No", "description": "Later."})
 	answered := apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
 	if tag, err := database.Pool.Exec(context.Background(), `
-		update events set published_destinations = array[$2::text], published_at = now()
-		where type = 'ask.answered' and payload->>'id' = $1
+		update event_delivery_state set published_destinations = array[$2::text], published_at = now()
+		where id in (select id from events where type = 'ask.answered' and payload->>'id' = $1)
 	`, ask.ID, contracts.LegacyAgentSubject(apitest.AsOfAgentSession)); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("mark the answer delivered to the asking session: %s, %v", tag, err)
 	}
