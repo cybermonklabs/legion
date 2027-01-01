@@ -421,6 +421,11 @@ func (j *sightJudge) words(part int, mine map[string]bool) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(planted)) {
 		home, named := sightShownAt[name]
+		// The hidden agent answers a direct message by somebody who does not see HIDDEN, whom the
+		// world where no project is private does not hold beside its limited readers, who may not send it.
+		if j.world != sightWhilePrivate && name == sightDirectAnswer {
+			continue
+		}
 		if reason, never := sightNeverShown[name]; never {
 			// What no route shows of a private project, its member neither, a public HIDDEN shows.
 			for _, route := range slices.Sorted(maps.Keys(j.shown)) {

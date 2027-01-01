@@ -230,7 +230,7 @@ func (world sightWorld) letsLimited(route, field, evidence string) bool {
 		return slices.Contains(sightLimitedSourceless, route)
 	}
 	_, target, _ := strings.Cut(evidence, "\t")
-	return strings.HasPrefix(field, "(tells) status 403, not ") && strings.Contains(target, "session-of-")
+	return strings.HasPrefix(field, "(tells) status 403, not ") && (strings.Contains(target, "session-of-") || sightID.MatchString(target))
 }
 
 // admitLimited gives the readers of the world where no project is private: the limited member
