@@ -1480,7 +1480,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have had none since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a session's consumer went missing, as its relay on this listener finds it, once however often the relay looks again ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each time this listener, relaying a session, finds another consumer there than it last found, by its reason ("Consumers and restarts", below) | sum |
-| `envoy_session_moves_oldest_unfinished_timestamp_seconds` | listener | gauge | none | since when the oldest record of a session's move that is open, says unknown or does not decode has been so, 0 where none is | minimum of those above 0 |
+| `envoy_session_moves_oldest_unfinished_timestamp_seconds` | listener | gauge | none | since when the oldest record of a session's move that is open, says unknown or cannot be read has been so, 0 where none is | minimum of those above 0 |
 | `envoy_session_moves_last_way_back_timestamp_seconds` | listener | gauge | none | when a session last went back from the new path to the old one, 0 where none did | maximum |
 | `envoy_session_moves_last_complete_scan_timestamp_seconds` | listener | gauge | none | when the listener last read the records of sessions' moves completely, 0 before the first time | minimum of those above 0 |
 | `envoy_session_moves_listener_start_timestamp_seconds` | listener | gauge | none | when the listener began to read those records | none: it stands in for the last complete read where that is 0 |
@@ -1690,6 +1690,8 @@ So this read leaves an open replacement open.
 A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time, until the next change.
 It takes more than 256 of these ranges, entries and messages, an open replacement of another listener and a confirmation in that time.
 A relay under the bound makes no such read.
+The read by a restart or a registration that cannot learn which path serves the session (`bus.SessionConsumers.Standing`) leaves it open too.
+A registration that does not know the session's place finishes the replacement while the consumer that it replaces stands, since the saved start was read from that consumer, and gives it up once that consumer is gone.
 A filter write or a read by the session, such as the walk for expired mail makes (`bus.SessionConsumers.Position`), can still give an open replacement up, with the same loss.
 The relay takes that floor only for the consumer its latest start left standing, by its creation time and the stream that start named (`relayConsumer`), since frames of a consumer created again since can still be queued for the pass, and a floor filed under another stream would take the place of its own; it keeps the first it took until a frame crosses it.
 A frame crosses it when the pass takes a message of the same stream above both the ack floor and that delivered position: the first message the consumer delivered after the read, so each copy delivered before that read was judged against the done ranges first.

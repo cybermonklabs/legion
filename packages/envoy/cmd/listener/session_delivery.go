@@ -95,6 +95,7 @@ type sessionRelay interface {
 type sessionDelivery struct {
 	consumers              *bus.SessionConsumers
 	paths                  *sessionpath.Records
+	sessions               *session.SessionRegistry
 	handedOver             handedOverSessions
 	checkCounters          productionCheckCounters
 	rewrites               *sessionRewrites

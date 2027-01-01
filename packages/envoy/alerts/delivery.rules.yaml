@@ -39,7 +39,7 @@ rules:
     params:
       none:
         value: 0
-        reason: The gauge is 0 while no record is open, says unknown or fails to decode.
+        reason: The gauge is 0 while no record is open, says unknown or cannot be read.
       seconds:
         value: 1800
         reason: A move that goes well takes about 13 minutes. The wait for old logins may take 15 minutes more, and so may the delete of the old consumer. The session hears "try again" for as long as the record stands.
