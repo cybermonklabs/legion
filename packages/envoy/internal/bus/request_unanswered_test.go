@@ -72,14 +72,16 @@ func TestACallAfterTheEndOfTheTimeKnowsItBehindTheMark(t *testing.T) {
 
 type endsAfterLooks struct {
 	context.Context
-	lost  *atomic.Bool
+	lost  atomic.Bool
 	looks atomic.Int32
+	back  func()
 }
 
 func (c *endsAfterLooks) Err() error {
 	if !c.lost.Load() || c.looks.Add(-1) >= 0 {
 		return nil
 	}
+	c.back()
 	return context.DeadlineExceeded
 }
 
@@ -151,19 +153,31 @@ func TestARequestSaysThatNobodyAnsweredHoweverItsWaitEnded(t *testing.T) {
 		})
 	}
 	for looks := range int32(8) {
-		t.Run(fmt.Sprintf("the time ends at look %d after the connection is cut", looks+1), func(t *testing.T) {
-			t.Parallel()
-			ctx := &endsAfterLooks{Context: within(t, time.Minute), lost: &atomic.Bool{}}
-			ctx.looks.Store(looks)
-			err := whileItWaits(t, ctx, func(relay *testnats.UnansweredRelay, _ *nats.Conn) {
-				ctx.lost.Store(true)
-				relay.Cut()
+		for when, isBack := range map[string]bool{"and it stays away": false, "and it is back by then": true} {
+			t.Run(fmt.Sprintf("the time ends at look %d after the connection is lost, %s", looks+1, when), func(t *testing.T) {
+				t.Parallel()
+				ctx := &endsAfterLooks{Context: within(t, time.Minute)}
+				ctx.looks.Store(looks)
+				err := whileItWaits(t, ctx, func(relay *testnats.UnansweredRelay, conn *nats.Conn) {
+					reconnects := conn.Stats().Reconnects
+					ctx.back = func() {
+						for isBack && conn.Stats().Reconnects == reconnects && ctx.Context.Err() == nil {
+							testwait.Pause(time.Millisecond)
+						}
+					}
+					ctx.lost.Store(true)
+					if isBack {
+						relay.Drop()
+					} else {
+						relay.Cut()
+					}
+				})
+				if !errors.Is(err, ErrUnanswered) {
+					t.Errorf("the request says %v, want that nobody answered it", err)
+				}
+				t.Logf("the request says: %v", err)
 			})
-			if !errors.Is(err, ErrUnanswered) {
-				t.Errorf("the request says %v, want that nobody answered it", err)
-			}
-			t.Logf("the request says: %v", err)
-		})
+		}
 	}
 
 	t.Run("the asker leaves", func(t *testing.T) {

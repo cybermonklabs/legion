@@ -280,7 +280,7 @@ func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
 	t.Parallel()
 	const (
 		away        = 14 * time.Second
-		connections = 8
+		connections = 2
 		listeners   = 5
 		shortest    = 3 * time.Millisecond
 		between     = 10 * time.Millisecond

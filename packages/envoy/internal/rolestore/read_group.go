@@ -10,7 +10,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -150,24 +149,21 @@ func lasts(stored storedGroup) bool {
 func (r *GroupReader) groupsOn(conn *nats.Conn) groups {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	before := r.groups.stores
 	if r.on != conn || r.groups.seen == nil {
-		r.on, r.groups = conn, asksFirst(conn, looksAt(conn, r.seen, nil, slog.New(slog.DiscardHandler)))
+		r.on, r.groups = conn, looksAt(conn, r.seen, nil, slog.New(slog.DiscardHandler))
+	}
+	if r.groups.stores != before && conn != nil {
+		asksFirst(conn, r.groups)
 	}
 	return r.groups
 }
 
-func asksFirst(conn *nats.Conn, g groups) groups {
-	if conn == nil {
-		return g
-	}
+func asksFirst(conn *nats.Conn, g groups) {
 	for _, store := range g.stores {
 		open := store.open
 		store.open = func(ctx context.Context) (*Bucket, error) {
-			_, err := askStreamInfo(ctx, conn, "KV_"+store.name, "")
-			if !bus.BucketMissing(err) {
-				eventline.APIError("asksFirst", "STREAM.INFO", err)
-			}
-			if err != nil {
+			if err := askForStores(ctx, conn, []string{"KV_" + store.name})[0]; err != nil {
 				return nil, fmt.Errorf("open bucket %s: %w", store.name, err)
 			}
 			bucket, err := open(ctx)
@@ -177,5 +173,4 @@ func asksFirst(conn *nats.Conn, g groups) groups {
 			return bucket, err
 		}
 	}
-	return g
 }

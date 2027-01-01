@@ -227,8 +227,8 @@ A record serves for 10 seconds from the moment its read was sent.
 
 - That the hub has no such stores is the one answer that silence does not end, as long as the listener has read neither record and still looks.
   Only NATS's meta leader can say it, so without that leader each role of a stack that runs no role service goes on.
-  Silence is a timeout, a lost connection of the listener, or the hub's word that JetStream has no leader.
-  Everything else is a sign and ends it for both records: no responder, a refused right, a bucket that is there without a leader, another store of the service, and any error that is none of these three.
+  Silence is a question to which no word of the hub came, whatever ended the wait, or the hub's word that JetStream has no leader.
+  Everything else is a sign and ends it for both records, also where silence follows it: no responder, a refused right, a store that is there without a leader, the other stores of the service, and a listener without any connection.
   A sign stands for its own record until that record is read again as having no such stores.
   The 10 seconds count from the last good answer, so a sign that comes after a longer silence stops every role at once.
   Each of the two buckets is judged by itself, so silence from one hides no sign from the other.

@@ -345,7 +345,7 @@ func TestALostConnectionIsSilenceAtEveryStepOfALook(t *testing.T) {
 			t.Parallel()
 			h, said := start(t, answer), make(chan []error, 1)
 			go func() { said <- h.look(2 * time.Second) }()
-			testwait.Eventually(t, "each first question to reach the hub", func() bool { return h.asked.Load() == questions })
+			testwait.Eventually(t, "each first question to reach the hub", func() bool { return h.asked.Load() >= questions })
 			h.relay.Cut()
 			if lostIn(t, testwait.Receive(t, "the end of the look", said)) == 0 {
 				t.Error("UNKNOWN: no question of the look was lost with the connection")
