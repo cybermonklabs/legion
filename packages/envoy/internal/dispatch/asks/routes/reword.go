@@ -111,7 +111,8 @@ func (h *Routes) preflightEdit(r *http.Request, id string, input EditAskPrefligh
 	if err := RefuseEmptyEdit(edit.EditAskInput); err != nil {
 		return err
 	}
-	who, _, err := h.Kit.Writer(r, edit.Actor)
+	// The writer is the PATCH's (writerOrPerson), without its charge: the preflight writes nothing.
+	who, _, err := h.Kit.WriterOrPerson(r, edit.Actor)
 	if err != nil {
 		return err
 	}
