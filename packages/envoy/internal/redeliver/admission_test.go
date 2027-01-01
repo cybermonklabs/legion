@@ -231,7 +231,7 @@ func reportingDispatch(t *testing.T, admit bus.DispatchRedeliveryAnswer) (*bus.C
 
 // A sweep beside Dispatch reports each pass that asked GitHub something to Dispatch as one attempt
 // of the webhook redelivery read, with the failure's kind and words, and reports nothing of a pass
-// that asked GitHub nothing.
+// whose state did not open, which stopped before it asked GitHub or Dispatch anything.
 func TestEachSweepReportsItsAttemptAtReadingGitHubToDispatch(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
