@@ -744,7 +744,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		} {
 			b.Queue("delete rebuilt document data", deletion, room)
 		}
-		b.Queue("delete rebuilt document's compaction entry", deleteCompactionOwedStatement, room)
+		b.Queue("delete rebuilt document's compaction entry", DeleteCompactionOwedStatement, room)
 		b.Queue("seed rebuilt document", `
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, $2, $3, true)
@@ -786,7 +786,7 @@ func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendin
 
 const deleteGuardedRangesStatement = `delete from doc_guarded_ranges where artifact_id = $1`
 
-const deleteCompactionOwedStatement = `delete from doc_compaction_owed where artifact_id = $1`
+const DeleteCompactionOwedStatement = `delete from doc_compaction_owed where artifact_id = $1`
 
 func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	return p.withRoomTx(ctx, room, true, p.pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -795,7 +795,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 			`delete from doc_updates where artifact_id = $1`,
 			`delete from doc_checkpoints where artifact_id = $1`,
 			deleteGuardedRangesStatement,
-			deleteCompactionOwedStatement,
+			DeleteCompactionOwedStatement,
 		} {
 			if _, err := tx.Exec(ctx, query, room); err != nil {
 				return fmt.Errorf("delete document data: %w", err)

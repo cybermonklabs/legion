@@ -87,9 +87,7 @@ func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bo
 	defer access.Span(ctx)()
 	var project string
 	var private bool
-	err := r.q.QueryRow(ctx, `
-		select p.key, p.visibility = 'private' from issues i join projects p on p.key = i.project_key
-		where i.key = $1`, issue).Scan(&project, &private)
+	err := r.q.QueryRow(ctx, access.IssueProjectQuery, issue).Scan(&project, &private, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

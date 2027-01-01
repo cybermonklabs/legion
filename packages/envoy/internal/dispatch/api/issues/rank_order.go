@@ -56,7 +56,7 @@ func (s *Server) publishPendingRankOrder(ctx context.Context) (bool, error) {
 		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 			return err
 		}
-		if err := store.ExecLockWait(ctx, tx, `select revision from delivery_rank_project_revisions where project_key = $1 for update`, project); err != nil {
+		if err := store.ExecLockWait(ctx, tx, issuekit.RankRevisionQuery+` for update`, project); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `delete from delivery_rank_order_wakes where project_key = $1 and advanced`, project)

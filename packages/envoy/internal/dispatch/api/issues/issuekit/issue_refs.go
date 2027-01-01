@@ -2,7 +2,6 @@ package issuekit
 
 import (
 	"context"
-	"errors"
 
 	"net/url"
 	"slices"
@@ -55,15 +54,11 @@ func OneIssueRefKey(ref string, keys []string) (string, error) {
 func IssueRefKeysOn(ctx context.Context, q core.Queryer, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
 	if text.IsIssueKey(ref) {
-		var key string
-		err := q.QueryRow(ctx, `select key from issues where key = $1`, ref).Scan(&key)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return []string{}, nil
+		var held bool
+		if err := q.QueryRow(ctx, core.IssueHeldQuery, ref).Scan(&held); err != nil || !held {
+			return []string{}, err
 		}
-		if err != nil {
-			return nil, err
-		}
-		return []string{key}, nil
+		return []string{ref}, nil
 	}
 	repo, number, err := ExternalRef(ref)
 	if err != nil {

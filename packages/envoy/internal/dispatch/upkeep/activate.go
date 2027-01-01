@@ -139,10 +139,11 @@ var reconcilePending = `select next_attempt_at, kind, id from embeddings
 	  and embedded_hash is distinct from content_hash and not dead
 	order by next_attempt_at, kind, id limit $4`
 
+var windowsAfter = `select kind, id from embeddings
+	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'`
+
 var reconcileItems = `with dead_windows as (
-	select kind, id from embeddings
-	where (kind, id) > ($1, $2)
-	  and kind ~ '^(` + windowKindAlternation + `)$'
+	` + windowsAfter + `
 	  and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash) and dead
 	order by kind, id limit $3
 ), dead_issues as (
@@ -377,9 +378,7 @@ func itemInputs(items []item) (kinds, ids []string) {
 	return kinds, ids
 }
 
-var ageFillBatch = `select kind, id from embeddings
-	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'
-	order by kind, id limit $3`
+var ageFillBatch = windowsAfter + ` order by kind, id limit $3`
 
 func (r *runner) fillAges(ctx context.Context) (done, held bool, err error) {
 	err = r.write(ctx, func(tx pgx.Tx) error {

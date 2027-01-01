@@ -681,12 +681,7 @@ func ReadCreateParent(ctx context.Context, q core.Queryer, caller core.ProjectTi
 	var project string
 	var assignee *string
 	var private bool
-	err := q.QueryRow(ctx, `
-		select i.project_key, i.assignee, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.key = $1
-	`, parent).Scan(&project, &assignee, &private)
+	err := q.QueryRow(ctx, access.IssueProjectQuery, parent).Scan(&project, &private, &assignee)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, parentNotFound(parent)
 	}

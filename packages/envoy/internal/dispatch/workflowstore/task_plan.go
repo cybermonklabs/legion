@@ -568,6 +568,9 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	return TaskReadinessChanged(ctx, tx, selected, changed)
 }
 
+const retireLaunchesSQL = `update workflow_run_launches l set retired = true from workflow_task_attempts a
+	where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`
+
 // A plan edit is not proof that a worker has stopped. An exact launch end (or
 // completed release) must precede new custody. Retire ended launches so any later
 // report from the original binding is kept as history, not a current result.
@@ -610,10 +613,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, `update workflow_run_launches l set retired = true
-		from workflow_task_attempts a
-		where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`,
-		issue, cancelled)
+	_, err = tx.Exec(ctx, retireLaunchesSQL, issue, cancelled)
 	return reopening, err
 }
 
