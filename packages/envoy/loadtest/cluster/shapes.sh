@@ -1477,11 +1477,11 @@ shape_prewarm_setting() {
 
 shape_prewarm_report() {
   local id=$1 step=/work/steps/prewarm-$1 rate=()
-  local files=("prewarm-$1.json" "prewarm-arm-$1.json" "graphs-warm-$1.json" "$(prewarm_log_file "prewarm-$1")" "$(prewarm_rate_file "prewarm-$1")")
+  local files=("prewarm-$1.json" "prewarm-arm-$1.json" "graphs-warm-$1.json" "$(prewarm_log_file "prewarm-$1")")
+  ! prewarm_rate_written "prewarm-$id" || files+=("$(prewarm_rate_file "prewarm-$id")")
   if [ "$id" = "$SHAPE_PAST_60" ]; then
     files+=("prewarm-end-$id.json")
-    # shellcheck disable=SC2016
-    ! jq -e --arg s "prewarm-$id" '.[$s] == 0' <<<"$SHAPE_PREWARM_RATES" >/dev/null || rate=(-prewarm-rate "$step/$(prewarm_rate_file "prewarm-$id")")
+    ! prewarm_rate_written "prewarm-$id" || rate=(-prewarm-rate "$step/$(prewarm_rate_file "prewarm-$id")")
   fi
   note "shape: the prewarm step $id's report (loadgen prewarm-report)"
   runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen prewarm-report -step "$step" -name "$id" -restart-at "$PREWARM_REQUESTED_AT" -accepting-at "$PREWARM_ACCEPTING_AT" -ready-at "$PREWARM_READY_AT" \
@@ -1662,7 +1662,7 @@ graph_walkable_script() {
 
 replay_graphs_warm() {
   local name=$1 out log deadline="" deadline_s why until="" started output rc=0 staged
-  local files=("$(step_file "$1" graphs-warm.json)" "$(prewarm_log_file "$1")" "$(prewarm_rate_file "$1")") bound=$SHAPE_GRAPH_NO_DEADLINE_SECONDS
+  local files=("$(step_file "$1" graphs-warm.json)" "$(prewarm_log_file "$1")") bound=$SHAPE_GRAPH_NO_DEADLINE_SECONDS
   out=/work/steps/$1/${files[0]}
   log=/work/steps/$1/${files[1]}
   local args=(-interval "$SHAPE_GRAPH_INTERVAL" -stall-log "$log" -stall-after "$SHAPE_GRAPH_STALL_AFTER")
@@ -1702,6 +1702,7 @@ replay_graphs_warm() {
   else
     REPLAY_VOID=$name
   fi
+  ! prewarm_rate_written "$name" || files+=("$(prewarm_rate_file "$name")")
   for staged in ${REPLAY_STEP_FILES[@]+"${REPLAY_STEP_FILES[@]}"}; do files+=("${staged##*/}"); done
   step_job_files "$name" "${files[@]}"
   if ((rc == 3)) && [ -z "$SHAPE_OWN_LATE" ]; then
@@ -1723,6 +1724,9 @@ step_file() {
 
 prewarm_log_file() { step_file "$1" prewarm-log.txt; }
 prewarm_rate_file() { step_file "$1" prewarm-rate.json; }
+
+# shellcheck disable=SC2016
+prewarm_rate_written() { jq -e --arg s "$1" '.[$s] == 0' <<<"$SHAPE_PREWARM_RATES" >/dev/null; }
 
 replay_prewarm_rate() {
   local name=$1 output rc=0 log rate

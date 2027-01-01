@@ -512,12 +512,22 @@ func stallSessionLine(at time.Time, sequential, probe int) string {
 		at.UTC().Format("2006-01-02T15:04:05.000Z07:00"), sequential, probe, sequential+probe)
 }
 
+func stallUncountedLine(at time.Time) string {
+	return strings.Replace(stallSessionLine(at, 0, 0), "graphs_left=1", "graphs_left=-1", 1)
+}
+
+func stallUnreadLine(at time.Time) string {
+	return strings.Replace(stallSessionLine(at, 0, 0), "read_bytes=0 read_ms=1", `read_error="read the prewarm's reads: unexpected EOF"`, 1)
+}
+
 // TestGraphWalkableGivesUpWhenThePrewarmStalls: the prewarm's last progress is the later of the
 // wait's start and its newest pass-end line that read blocks, or session line that read sequential
 // or probe bytes. With no such line, a stall log that does not exist yet, a pass or a session line
 // that read nothing or a pass from before the wait, the wait gives up "stalled" once a reading is
 // -stall-after past the wait's start, naming BIG's graph and that time; a line that read after it
-// keeps the wait until BIG's graph is walkable.
+// keeps the wait until BIG's graph is walkable. The two lines of a pass that a restart of the
+// database cut off, one with no count of the graphs left and one with no count of its reads, are
+// such lines that read nothing: they end no wait before its limit, and hide no later progress.
 func TestGraphWalkableGivesUpWhenThePrewarmStalls(t *testing.T) {
 	pgFile, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkableRows)
 	dir := t.TempDir()
@@ -528,6 +538,8 @@ func TestGraphWalkableGivesUpWhenThePrewarmStalls(t *testing.T) {
 		{"no stall log yet", ""},
 		{"a pass that read nothing", stallLogLine(now.Add(time.Hour), 0) + "\n"},
 		{"a session line that read nothing", stallSessionLine(now.Add(time.Hour), 0, 0) + "\n"},
+		{"a pass that counted no graphs", stallUncountedLine(now.Add(time.Hour)) + "\n"},
+		{"a pass that counted no reads", stallUnreadLine(now.Add(time.Hour)) + "\n"},
 		{"a pass before the wait", stallLogLine(now.Add(-time.Hour), 1024) + "\n"},
 	} {
 		stallLog := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-")+".txt")
@@ -566,6 +578,7 @@ func TestGraphWalkableGivesUpWhenThePrewarmStalls(t *testing.T) {
 	for name, line := range map[string]string{
 		"a pass that read blocks":          stallLogLine(progress, 1024),
 		"a session line that read a probe": stallSessionLine(progress, 0, 8192),
+		"a read after two that were cut":   stallUncountedLine(now) + "\n" + stallUnreadLine(now) + "\n" + stallSessionLine(progress, 8192, 0),
 	} {
 		stallLog := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".txt")
 		if err := os.WriteFile(stallLog, []byte(line+"\n"), 0o600); err != nil {
