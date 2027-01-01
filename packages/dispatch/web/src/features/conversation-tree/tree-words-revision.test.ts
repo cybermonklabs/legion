@@ -4,6 +4,7 @@ import { tick } from "../../__tests__/fake-clock";
 import { resetTreeLineStores } from "./tree-line-store";
 import type { LineKind } from "./tree-lines";
 import {
+  beginNew,
   KINDS,
   OLD,
   onIssue,
@@ -146,4 +147,36 @@ for (const kind of WORDED) {
       expect(server.sent.map((_, at) => revisionOf(server, at))).toEqual(["1", "2"]);
       expect(storedText(server)).toEqual([NEWER]);
     }, kind));
+
+  for (const read of ["the words it was made over", "other words"] as const) {
+    test(`an edit of a new ${kind}, whose revision no answer gave and no read has shown, waits for the next read; when that read shows ${read}, ${read === "other words" ? "nothing is sent and the row keeps the person's words with the note" : "the edit goes out at the revision of that read and is stored"}`, () =>
+      onIssue(async (server, tab) => {
+        const only = tab();
+        const key = beginNew(only, kind);
+        only.write(key, OLDER);
+        await tick(5);
+        only.write(key, MINE);
+        await tick(5);
+        expect(server.sent).toHaveLength(1);
+        expect(only.line(key)).toMatchObject({ failed: TREE_WORDS.notes.unsaved, text: MINE });
+        const made = [...server.rows.values()][0];
+        if (made === undefined) throw new Error("the server holds the new row");
+        if (read === "other words")
+          Object.assign(made, { revision: made.revision + 1, text: OTHER });
+        only.read();
+        await tick(5);
+        if (read === "other words") {
+          expect(server.sent).toHaveLength(1);
+          expect(storedText(server)).toEqual([OTHER]);
+          expect(only.line(key)).toMatchObject({
+            failed: TREE_WORDS.notes.textChanged,
+            text: MINE,
+          });
+        } else {
+          expect(server.sent.map((_, at) => revisionOf(server, at))).toEqual([undefined, "1"]);
+          expect(storedText(server)).toEqual([MINE]);
+          expect(only.line(key)?.failed).toBeUndefined();
+        }
+      }));
+  }
 }

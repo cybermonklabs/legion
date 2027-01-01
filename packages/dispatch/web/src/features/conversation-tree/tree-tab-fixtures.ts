@@ -248,7 +248,7 @@ export function issueServer() {
     }
     rows.set(id, row);
     landed.push({ key, negative, row: id, text });
-    const words = state.words ? { words_revision: String(row.revision) } : {};
+    const words = state.words && !isCreate ? { words_revision: String(row.revision) } : {};
     return {
       answer: isNode ? { nodes: [{ address, revision: String(row.revision) }] } : { id, ...words },
     };

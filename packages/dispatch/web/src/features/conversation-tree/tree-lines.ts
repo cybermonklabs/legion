@@ -390,6 +390,7 @@ export function withOpened(lines: readonly Line[], line: Line): readonly Line[] 
 
 export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWords): Line {
   const { after, key, negative, parent, savedNegative, savedText = "", text, typed } = line;
+  const revision = line.stored?.revision;
   return {
     after,
     guess: wordsOf(guess),
@@ -399,7 +400,7 @@ export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWor
     parent,
     savedNegative,
     savedText,
-    stored: { id, kind },
+    stored: revision === undefined ? { id, kind } : { id, kind, revision },
     text,
     typed,
   };

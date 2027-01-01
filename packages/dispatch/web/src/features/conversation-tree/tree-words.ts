@@ -31,7 +31,7 @@ export const TREE_WORDS = {
     replyStays: "A reply stays with what it answers.",
     savedElsewhere:
       "Your first words are saved as another row; what stands here and under it is not.",
-    textChanged: "Someone changed these words meanwhile; yours stay here, not saved.",
+    textChanged: "Not saved: these words changed meanwhile.",
     undoChanged: "Changed since; not undone.",
     textUnsaved: (why: string) => `${why.replace(/[\s.]+$/u, "")}; yours stay here, not saved.`,
     noAnswer: "Dispatch did not answer",
