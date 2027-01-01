@@ -206,7 +206,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 		}
 		key := fmt.Sprintf("NEW%d", w.tour.Keys.Add(1))
 		ask("a new project", post, v+"/projects", v+"/projects", map[string]any{"key": key, "name": "A project by " + writer.who})
-		pair("a broadcast to the hidden agent", post, v+"/broadcasts", v+"/broadcasts", map[string]any{"body": "To all.", "delivery": "btw", "session_ids": []string{hidden}})
+		if !first {
+			pair("a broadcast to the hidden agent", post, v+"/broadcasts", v+"/broadcasts", map[string]any{"body": "To all.", "delivery": "btw", "session_ids": []string{hidden}})
+		}
 		pair("the hidden agent interrupted", post, v+"/agents/{session_id}/interrupts", v+"/agents/"+sightUUIDSession+"/interrupts", map[string]any{"turn_id": "turn-1"})
 		conversation := own
 		if writer.agent == nil {
@@ -320,11 +322,11 @@ func (w *sightWalk) posts(writer sightCaller) {
 
 func (w *sightWalk) walkConversations() {
 	w.t.Helper()
-	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent} {
+	for _, writer := range w.some(w.member, w.outsider, w.restricted, w.agent) {
 		w.posts(writer)
 		w.answers(writer)
 	}
-	for _, writer := range []sightCaller{w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent} {
+	for _, writer := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent) {
 		w.asAgent(writer)
 	}
 }

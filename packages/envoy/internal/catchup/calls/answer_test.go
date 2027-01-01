@@ -58,7 +58,7 @@ func TestEachAnswerHasTheFieldsOfItsStatus(t *testing.T) {
 	shown := &native.SessionList{
 		SessionListBase: native.SessionListBase{LogID: "log-a.v1", ListSeq: 40, Write: firstWrite}, ListID: "list-a",
 		Topics:    at.NewestList.Topics,
-		LeavesOut: leavesOut(at, fullScope),
+		LeavesOut: leavesOut(at.Session, fullScope, at.Log.Info.Config.Subjects, at.NewestList.Topics),
 		TakenOff:  at.NewestList.TakenOff,
 	}
 	require.NotEmpty(t, shown.LeavesOut, "a topic over all of Dispatch leaves something out")

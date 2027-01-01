@@ -907,6 +907,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["testdata/ask-block-scanner.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+)
+
+# keep
+exports_files(
     [
         "testdata/block-id-corpus.json",
         "testdata/fixtures.json",

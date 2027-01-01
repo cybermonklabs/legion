@@ -500,6 +500,8 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 	t.Helper()
 	const title, seen, failed = "The title of a hidden agent's session", "session-in-seen-0001", `"the delivery failed"`
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
+	apitest.SeedExec(t, f.Rig.Database, "the visible agent is the limited member's own", `insert into agent_sessions (id, person) values ($1, $2)
+		on conflict (id) do update set person = excluded.person`, seen, apitest.SightRestricted)
 	for session, person := range map[string]string{seen: apitest.SightOutsider, f.HiddenSession: apitest.SightControl} {
 		apitest.SeedExec(t, f.Rig.Database, "tie "+session+" to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, session, person)
 	}
@@ -640,8 +642,8 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 
 // TestEventListsNameNothingOfAHiddenProject plants events of a visible issue and a visible document, each of which holds something of
 // a hidden project. An outsider gets each event without it in every list, and so does an agent whose token names only another project,
-// though its person is on the list, whether the token was issued for that person or for one project. A limited member does in the
-// lists of the issue and the document, which are open to them. What the event says of the visible project stays, and so do its
+// though its person is on the list, whether the token was issued for that person or for one project. A limited member, whose own agent the
+// visible one is, does in the lists of the issue and the document, which are open to them. What the event says of the visible project stays, and so do its
 // authors, whatever project they are of. An answer in a conversation with a visible agent repeats the message that it answers to who
 // may read that message alone; an agent whose token lacks its person's scope gets no such answer, since the visible agent acts for
 // another person. A delivery to a role that names no session does not say whose title it holds, so while a project is private nobody

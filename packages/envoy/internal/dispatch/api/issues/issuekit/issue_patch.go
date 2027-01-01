@@ -1020,7 +1020,7 @@ func (s *Server) PrepareIssueWrite(
 		}
 		ledger.IssueOpenChanged(above.keys()...)
 		if previousClaim != nil {
-			if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
+			if err := clearIssueClaim(ctx, tx, key); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}

@@ -3,9 +3,9 @@ package documentkit
 import (
 	"log/slog"
 
+	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -13,25 +13,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func blockWords(node *pmdoc.Node) string {
+func blockWords(node *pmdoc.Node) []string {
 	var words []string
 	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
-		if child.Type != "text" || child.Text == "" {
-			return true
-		}
-		for _, word := range strings.Fields(child.Text) {
-			if holdsURL(word) {
-				continue
-			}
-			words = append(words, word)
+		if child.Type == "text" && child.Text != "" {
+			words = append(words, strings.Fields(child.Text)...)
 		}
 		return true
 	})
-	return strings.Join(words, " ")
+	return words
+}
+
+func checkText(node *pmdoc.Node) string {
+	return strings.Join(blockWords(node), " ")
+}
+
+func requirementText(node *pmdoc.Node) string {
+	return strings.Join(slices.DeleteFunc(blockWords(node), holdsURL), " ")
 }
 
 func holdsURL(word string) bool {
-	if !core.HoldsLink(word) {
+	if !holdsLink(word) {
 		return false
 	}
 	const scheme = "dispatch://"
@@ -40,12 +42,16 @@ func holdsURL(word string) bool {
 	}
 	at := 0
 	for _, span := range text.DispatchSpans(word) {
-		if core.HoldsLink(word[at:span[0]]) || core.HoldsLink(word[span[0]+len(scheme):span[1]]) {
+		if holdsLink(word[at:span[0]]) || holdsLink(word[span[0]+len(scheme):span[1]]) {
 			return true
 		}
 		at = span[1]
 	}
-	return core.HoldsLink(word[at:])
+	return holdsLink(word[at:])
+}
+
+func holdsLink(word string) bool {
+	return strings.Contains(word, "://")
 }
 
 func blockContent(node *pmdoc.Node) string {
