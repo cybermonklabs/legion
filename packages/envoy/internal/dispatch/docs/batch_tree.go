@@ -34,6 +34,7 @@ func removedBlockError(blockID string, removal batchRemoval) error {
 type editBatch struct {
 	tree         *pmdoc.Node
 	beforeTree   *pmdoc.Node
+	started      pmdoc.ValidDocument
 	unchanged    []int
 	operations   int
 	written      []operationWrite
@@ -77,7 +78,7 @@ func (b editBatch) writes(candidates map[string]struct{}) []map[string]struct{} 
 }
 
 func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error) {
-	valid, err := pmdoc.ValidateDocument(b.tree, "EncodeTokenJSON")
+	valid, err := b.started.ValidateEdit(b.tree, "EncodeTokenJSON")
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, err
 	}
@@ -89,13 +90,14 @@ func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, err
 	}
+	was, now := pmdoc.DifferingBlocks(b.beforeTree, b.tree)
 	return EditOutcome{
 		Applied:        applied,
 		Changed:        !same,
 		Unchanged:      b.unchanged,
 		Token:          after,
-		AddedAskBlocks: addedAskBlocks(b.beforeTree, b.tree),
-		reworded:       rewordedAskBlocks(b.beforeTree, b.tree),
+		AddedAskBlocks: addedAskBlocks(was, now),
+		reworded:       rewordedAskBlocks(was, now),
 	}, valid, nil
 }
 
@@ -682,7 +684,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		if batch, err = settleBatchTree(batch); err != nil {
 			return nil, err
 		}
-		valid, err := pmdoc.ValidateDocument(batch.tree, "EncodeTokenJSON")
+		valid, err := batch.started.ValidateEdit(batch.tree, "EncodeTokenJSON")
 		if err != nil {
 			return nil, err
 		}
@@ -698,7 +700,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 
 func settleBatchTree(batch editBatch) (editBatch, error) {
 	batch.tree = pmdoc.WithBlockIDs(pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree)))
-	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
+	if err := validateEditedAskBlocks(pmdoc.DifferingBlocks(batch.beforeTree, batch.tree)); err != nil {
 		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
 	}
 	return batch, nil
@@ -767,7 +769,8 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	tree.footnotes = labels
 	beforeTree, distinctIDs := start.node, start.distinctIDs
 	budget := pmdoc.NewWriteBudget()
-	if _, err := tree.validated("EncodeTokenJSON"); err != nil {
+	started, err := tree.validated("EncodeTokenJSON")
+	if err != nil {
 		return editBatch{}, err
 	}
 	removed := make(map[string]batchRemoval)
@@ -871,6 +874,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	return editBatch{
 		tree:         tree.node,
 		beforeTree:   beforeTree,
+		started:      started,
 		unchanged:    unchanged,
 		operations:   len(ops),
 		written:      written,
