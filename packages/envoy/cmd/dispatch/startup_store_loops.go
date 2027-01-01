@@ -134,6 +134,7 @@ func (startup *startupState) startStoreLoops() {
 		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 	}
 	startup.startVersionPass()
+	runner.startJob(jobVersionWords, func() { search.RunVersionWords(ctx, database, wakes.versionWords) })
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 			Every: boot.HNSWFreezeInterval, LockWait: boot.HNSWFreezeLockTimeout}).Run(ctx, leases.jobs[jobHNSWFreeze])
