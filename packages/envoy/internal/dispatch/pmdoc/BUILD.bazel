@@ -134,6 +134,7 @@ go_library(
         "pointers.go",
         "position.go",
         "prepare_list.go",
+        "proven_blocks.go",
         "question_blocks.go",
         "raw_html.go",
         "read.go",
@@ -362,6 +363,8 @@ go_test(
         "pointers_test.go",
         "position_test.go",
         "proof_writer_lists_test.go",
+        "proven_blocks_hooks_test.go",
+        "proven_blocks_test.go",
         "question_blocks_test.go",
         "quoted_blank_depth_test.go",
         "quoted_blank_tab_fill_test.go",
@@ -466,6 +469,7 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":pmdoc"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
@@ -495,6 +499,7 @@ go_test(
         "@com_github_yuin_goldmark//extension/ast",
         "@com_github_yuin_goldmark//parser",
         "@com_github_yuin_goldmark//text",
+        "@com_github_yuin_goldmark//util",
     ],
 )
 
@@ -997,7 +1002,7 @@ go_control_test(
 go_srcs(
     name = "counted_go_srcs",
     testonly = True,
-    deps = [":pmdoc_test"],
+    deps = [":pmdoc_test_shard_1"],
 )
 
 # keep
@@ -1005,7 +1010,7 @@ go_srcs(
     name = "differential_go_srcs",
     testonly = True,
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
-    deps = [":pmdoc_test"],
+    deps = [":pmdoc_test_shard_1"],
 )
 
 # keep

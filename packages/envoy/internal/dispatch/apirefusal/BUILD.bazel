@@ -39,6 +39,7 @@ go_test(
         "policy_hooks_test.go",
         "policy_test.go",
     ],
+    shards = 1,  # keep
     deps = [
         ":apirefusal",
         "//packages/envoy/dispatchwire",
