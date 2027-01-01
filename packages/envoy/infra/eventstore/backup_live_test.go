@@ -96,8 +96,9 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	})
 	source.exec(t, "default", "", createDatabase)
 	members := []string{claimHost(t), claimHost(t), claimHost(t)}
+	var keeperLogs []string
 	for i, host := range members {
-		startKeeper(t, binary, i+1, host, members)
+		keeperLogs = append(keeperLogs, startKeeper(t, binary, i+1, host, members))
 	}
 	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -219,6 +220,18 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			r.query(t, eventstore.ReaderUser, passwords.Reader, "SELECT count() FROM events.legion_schema_versions FINAL"), r.name)
 	}
 	t.Logf("checking both replicas took %s", time.Since(checking))
+	ensemble := 0
+	for _, log := range keeperLogs {
+		ensemble += leadersElected(t, log)
+	}
+	t.Logf("Keeper leaders elected: %d by the source's own Keeper, %d by the ensemble of three", leadersElected(t, source.log), ensemble)
+}
+
+func leadersElected(t *testing.T, log string) int {
+	t.Helper()
+	text, err := os.ReadFile(log)
+	require.NoError(t, err)
+	return strings.Count(string(text), "[BECOME LEADER]")
 }
 
 const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
@@ -426,7 +439,7 @@ func startServer(t *testing.T, binary string, f serverFiles) *server {
 	return s
 }
 
-func startKeeper(t *testing.T, binary string, id int, host string, members []string) {
+func startKeeper(t *testing.T, binary string, id int, host string, members []string) string {
 	t.Helper()
 	dir := t.TempDir()
 	data := filepath.Join(dir, "data")
@@ -453,6 +466,7 @@ func startKeeper(t *testing.T, binary string, id int, host string, members []str
 			}
 		}
 	})
+	return log
 }
 
 func writeFiles(t *testing.T, dir string, files map[string]string) {
