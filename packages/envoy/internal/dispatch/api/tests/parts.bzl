@@ -165,7 +165,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
         "branch_discovery",
         "carried_results",
         "defined_terms",
