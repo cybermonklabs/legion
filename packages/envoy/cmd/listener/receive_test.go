@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,16 +32,27 @@ const receiveTestSubject = "notifications.github.acme.widgets.push.branch.main"
 func testReceiveTiming() receiveConfig {
 	production := productionReceiveConfig()
 	return receiveConfig{
-		settlePoll:      50 * time.Millisecond,
-		settleCap:       production.settleCap,
-		durablePoll:     50 * time.Millisecond,
-		moveRetry:       300 * time.Millisecond,
-		alarmAfter:      time.Hour,
-		alarmEvery:      time.Hour,
-		inProgressEvery: inProgressEvery,
-		inflightGrace:   300 * time.Millisecond,
-		handBackDelay:   handBackDelay,
+		settlePoll:        50 * time.Millisecond,
+		settleCap:         production.settleCap,
+		handBackSettleCap: production.handBackSettleCap,
+		durablePoll:       50 * time.Millisecond,
+		moveRetry:         300 * time.Millisecond,
+		alarmAfter:        time.Hour,
+		alarmEvery:        time.Hour,
+		inProgressEvery:   inProgressEvery,
+		inflightGrace:     300 * time.Millisecond,
+		handBackDelay:     handBackDelay,
+		lingerPoll:        50 * time.Millisecond,
+		lingerMax:         lingerMax,
+		lingerUntaken:     250 * time.Millisecond,
+		handBackRead:      handBackReadWait,
 	}
+}
+
+func handBackTiming() receiveConfig {
+	timing := testReceiveTiming()
+	timing.lingerUntaken = lingerUntaken
+	return timing
 }
 
 func testLeaseTiming() leaseConfig {
@@ -85,7 +97,7 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 	options := append([]bus.ConnectOption{bus.WithReplicas(1), bus.WithName("receive-test " + instance)}, extra...)
 	var stateConn *natsgo.Conn
 	if seed == "" {
-		stateConn = testnats.Connect(t, stateURI)
+		stateConn = testnats.Connect(t, stateURI, natsgo.Name("receive-test-lease "+instance))
 	} else {
 		environment := func(name string) (string, bool) {
 			if name == "NATS_NKEY_SEED" {
@@ -110,7 +122,7 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 		t.Fatalf("open the listener state bucket for %s: %v", instance, err)
 	}
 	logs := &cmdtest.LockedBuffer{}
-	logger := logging.NewWithWriter(machineID, logs)
+	logger := logging.NewWithWriter(machineID, logs, logging.WithLevel(slog.LevelDebug))
 	rig := &receiverRig{
 		client:   client,
 		lease:    newLease(kv, machineID, instance, leaseTiming, time.Now, logger, nil),
@@ -126,13 +138,12 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 	rig.receiver = newDurableReceiver(durableReceiverOptions{
 		client:    client,
 		consumer:  rig.consumer,
-		lease:     rig.lease,
 		undecided: newUndecidedMessages(&firstReadiness{}),
 		handle:    handle,
 		refused:   func(err error) { t.Errorf("%s refused the durable: %v", instance, err) },
 		logger:    logger,
 		timing:    timing,
-	})
+	}, rig.lease)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -267,6 +278,12 @@ func awaitReceived(t *testing.T, received <-chan receivedMessage, within time.Du
 	}
 }
 
+func awaitReceivedPastHandBacks(t *testing.T, received <-chan receivedMessage, data string, within time.Duration, what string) {
+	t.Helper()
+	for awaitReceived(t, received, within, what+", for "+data).data != data {
+	}
+}
+
 func noneReceived(t *testing.T, received <-chan receivedMessage, within time.Duration, what string) {
 	t.Helper()
 	select {
@@ -284,7 +301,7 @@ func subscribeListenerDurable(client *bus.Client, consumer string, handler natsg
 	return client.Conn.Subscribe(info.Config.DeliverSubject, handler)
 }
 
-func putLeaseRecord(t *testing.T, uri, machineID, record string) {
+func putLeaseRecord(t *testing.T, uri, machineID, record string) uint64 {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
@@ -292,7 +309,7 @@ func putLeaseRecord(t *testing.T, uri, machineID, record string) {
 	if err != nil {
 		t.Fatalf("open the listener state bucket: %v", err)
 	}
-	putMachineLease(t, kv, machineID, record)
+	return putMachineLease(t, kv, machineID, record)
 }
 
 // A pod that is subscribed to the durable's deliver subject without holding the lease (the
@@ -311,7 +328,7 @@ func TestADurableMessageReceivedWithoutTheLeaseIsDroppedAndRedeliveredToTheHolde
 	if err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
-	if err := stray.receiver.begin(t.Context(), info.Name, info.Config.DeliverSubject, 0, 0, nil); err != nil {
+	if err := stray.receiver.begin(t.Context(), info.Config.DeliverSubject, 0, 0, nil); err != nil {
 		t.Fatalf("subscribe the stray pod: %v", err)
 	}
 

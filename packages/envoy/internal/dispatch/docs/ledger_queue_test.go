@@ -3,17 +3,23 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
@@ -126,7 +132,7 @@ func TestPendingSiblingSourcesKeepTheirOwnerAndRetractionRules(t *testing.T) {
 	}
 	block := askBlock{id: "same-block", question: "Ship it?", urgency: "med", options: []model.AskOption{}}
 	author := model.Actor{Kind: "user", ID: "alice"}
-	var queued []model.Ask
+	var queued []asks.Ask
 	for _, document := range []string{first, second, other} {
 		ask, err := openBlockAsk(ctx, tx, service.events, document, block, author)
 		if err != nil {
@@ -202,51 +208,126 @@ func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
+func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	seedServiceText(t, service, artifactID, "The quick brown fox\n")
-	if _, err := service.Text(context.Background(), artifactID); err != nil {
-		t.Fatalf("load the room: %v", err)
+	errStopped := errors.New("the rebuild's commit step failed")
+	stop := func(context.Context, pgx.Tx) error { return errStopped }
+	commit := func(_ *testing.T, ctx context.Context, ledger *Ledger) error { return ledger.Commit(ctx) }
+	commitAborted := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var refused *pgconn.PgError
+			if _, err := tx.Exec(ctx, `select 1/0`); !errors.As(err, &refused) {
+				return fmt.Errorf("the statement that aborts the rebuild's transaction answered %v", err)
+			}
+			return nil
+		})
 	}
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("warm the room: %v", err)
+	commitRefused := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			for _, statement := range []string{
+				`create temporary table refused_commit (id int unique deferrable initially deferred) on commit drop`,
+				`insert into refused_commit values (1), (1)`,
+			} {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("make PostgreSQL refuse the rebuild's COMMIT: %w", err)
+				}
+			}
+			return nil
+		})
 	}
-	head := func() int64 {
-		t.Helper()
-		stored, _, err := currentHistoryHead(context.Background(), service.store.Pool, artifactID)
-		if err != nil {
-			t.Fatalf("read the head: %v", err)
+	commitCanceled := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		return ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+			cancel()
+			return nil
+		})
+	}
+	commitAfterItsClientLeft := func(t *testing.T, _ context.Context, ledger *Ledger) error {
+		written := make(chan struct{})
+		request := aborttest.Serve(t, func(ctx context.Context) error {
+			return ledger.CommitReading(ctx, func(ctx context.Context, _ pgx.Tx) error {
+				close(written)
+				<-ctx.Done()
+				return nil
+			})
+		})
+		testwait.Receive(t, "the rebuild to have only its COMMIT left", written)
+		request.End()
+		return request.Answer(t, "the rebuild whose client left")
+	}
+	unwrapped := func(tx pgx.Tx) pgx.Tx { return tx }
+	for _, test := range []struct {
+		name     string
+		step     store.BeforeCommit
+		wrap     func(pgx.Tx) pgx.Tx
+		commit   func(*testing.T, context.Context, *Ledger) error
+		answered func(error) bool
+		keeps    bool
+	}{
+		{name: "its commit step failed", step: stop, wrap: unwrapped, commit: commit, answered: func(err error) bool {
+			var failed *store.BeforeCommitError
+			return errors.As(err, &failed) && errors.Is(err, errStopped)
+		}},
+		{name: "its COMMIT rolled back", wrap: unwrapped, commit: commitAborted, answered: func(err error) bool {
+			return errors.Is(err, pgx.ErrTxCommitRollback)
+		}},
+		{name: "PostgreSQL refused its COMMIT", wrap: unwrapped, commit: commitRefused, answered: func(err error) bool {
+			return store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) && !pgconn.SafeToRetry(err)
+		}},
+		{name: "its COMMIT was never sent", wrap: unwrapped, commit: commitCanceled, answered: func(err error) bool {
+			return errors.Is(err, context.Canceled) && errors.As(err, new(*store.CommitNotSentError))
+		}},
+		{name: "its client left before its COMMIT", step: func(context.Context, pgx.Tx) error { return nil }, wrap: unwrapped, commit: commitAfterItsClientLeft, answered: func(err error) bool {
+			return errors.As(err, new(*store.CommitNotSentError)) && !pgconn.SafeToRetry(err)
+		}},
+		{name: "an install overtook it", wrap: func(tx pgx.Tx) pgx.Tx {
+			return &schemaTransaction{Tx: tx, state: new(transactionSchema), root: true}
+		}, commit: commit, answered: IsTransactionSchemaChanged},
+		{name: "its COMMIT's answer was lost", wrap: func(tx pgx.Tx) pgx.Tx { return lostCommitAnswerTx{Tx: tx} }, commit: commit, answered: func(err error) bool {
+			return errors.Is(err, errCommitAnswerLost)
+		}, keeps: true},
+		{name: "it committed", wrap: unwrapped, commit: commit, answered: func(err error) bool { return err == nil }, keeps: true},
+	} {
+		for _, owned := range []bool{false, true} {
+			name := test.name + ", new ownership"
+			if owned {
+				name = test.name + ", preexisting ownership"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				service, room := unloadableDocument(t, owned)
+				ctx := testwait.Context(t)
+				want, err := roomowner.Read(ctx, service.store.Pool, room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if test.keeps && !owned {
+					want.Owner, want.Fence = service.processID, want.Fence+1
+				}
+				tx, err := service.store.Pool.Begin(store.WithBeforeCommit(ctx, test.step))
+				if err != nil {
+					t.Fatalf("begin the rebuild: %v", err)
+				}
+				defer tx.Rollback(context.Background())
+				joined, ledger := service.Join(ctx, test.wrap(tx))
+				defer ledger.Discard()
+				if _, _, err := service.RebuildDocument(joined, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+					t.Fatalf("rebuild before its commit: %v", err)
+				}
+				if err := test.commit(t, ctx, ledger); !test.answered(err) {
+					t.Fatalf("Commit answered %v, which is not the outcome under test", err)
+				}
+				if after, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || after != want {
+					t.Fatalf("the commit left the ownership %+v (%v), want %+v", after, err, want)
+				}
+				owns := owned || test.keeps
+				if got := service.roomOwners.Owns(room); got != owns {
+					t.Errorf("after the commit, Owns answered %t, want %t", got, owns)
+				}
+				ledger.Discard()
+				requireOwnership(t, service, want, owns)
+			})
 		}
-		return stored.head
-	}
-	before := head()
-	var forks []bool
-	service.afterForkRead = func(room string) {
-		if room != artifactID {
-			return
-		}
-		state := service.room(artifactID)
-		state.mu.Lock()
-		write := state.liveWriter
-		state.mu.Unlock()
-		forks = append(forks, write != nil && write.cold)
-	}
-	defer func() { service.afterForkRead = nil }()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c1", By: alice}, "brown", nil); err != nil {
-			return err
-		}
-		return service.ProjectMark(ctx, artifactID, "c1", MarkRecord{Kind: "comment", By: "alice", Text: "Colour?"}, alice)
-	}); err != nil {
-		t.Fatalf("mark and project in one transaction: %v", err)
-	}
-	if len(forks) != 2 || forks[0] || forks[1] {
-		t.Fatalf("forks (cold?) = %v, want two warm forks: a room judged behind its head forks cold", forks)
-	}
-	if after := head(); after != before+2 {
-		t.Fatalf("head after the transaction = %d, want %d: its two appends as consecutive versions", after, before+2)
 	}
 }

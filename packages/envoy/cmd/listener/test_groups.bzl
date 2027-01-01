@@ -1,20 +1,25 @@
-"""The groups of //packages/envoy/cmd/listener's top-level race tests that its targets run apart.
+"""The groups of //packages/envoy/cmd/listener's top-level tests that its targets run apart.
 
 Each of the first four groups runs in parts that share the listener_test race
-binary. The primary target runs every other case across its own Bazel shards,
-except the cases that BUILD.bazel reserves for other targets.
+binary. listener_test runs every other case across its own shards, except
+the cases that BUILD.bazel reserves for other targets.
 
 The groups were dealt by measured run time. The parts subdivide each group by
 position, without maintaining another per-part list. The property walks take
 one part each so that their independent NATS servers can run in separate
-CI jobs.
+CI jobs. ARCHITECTURE_DOC_READERS, the cases that read docs/architecture.md, run
+apart in listener_docs_test, the one target with that document as data, so an
+edit of the document reruns only them. ORDER_TESTS, the exhaustive answer-order
+walks, each check their orders on every CPU, so each runs alone in a part of its
+own, where it neither starves nor is starved by the timed cases beside it.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test_part")
+load("//bazel/go:test_pipeline.bzl", "part_names", "parts_suite")
 
-def listener_test_parts(name, cases, parts, services = None, case_caps = None):
-    for index in range(parts):
-        label = name if index == 0 else "%s_shard_%d" % (name, index + 1)
+def listener_test_parts(name, cases, parts, services = None, case_caps = None, **kwargs):
+    parts_suite(name, parts)
+    for index, label in enumerate(part_names(name, parts)):
         go_test_part(
             name = label,
             case_caps = case_caps,
@@ -22,7 +27,121 @@ def listener_test_parts(name, cases, parts, services = None, case_caps = None):
             args = ["-test.run", anchored(cases[index::parts])],
             services = services,
             shared = True,
+            **kwargs
         )
+
+def listener_order_test_parts(name, cases):
+    parts_suite(name, len(cases))
+    for label, case in zip(part_names(name, len(cases)), cases):
+        go_test_part(
+            name = label,
+            size = "small",
+            timeout = "short",
+            tags = ["cpu:4", "resources:memory:5000"],
+            of = "listener_test",
+            args = ["-test.run", anchored([case])],
+            deadline = 60,
+            services = [],
+            shared = True,
+        )
+
+def listener_order_norace_test_parts(name, cases):
+    parts_suite(name, len(cases))
+    labels = part_names(name, len(cases))
+    go_test_part(
+        name = labels[0],
+        size = "small",
+        timeout = "short",
+        tags = ["cpu:4", "resources:memory:5000"],
+        of = "listener_test",
+        args = ["-test.run", anchored(cases[:1])],
+        deadline = 60,
+        race = "off",
+        env = {"GOGC": "400"},
+        services = [],
+        shared_inner = True,
+    )
+    for index in range(1, len(cases)):
+        go_test_part(
+            name = labels[index],
+            size = "small",
+            timeout = "short",
+            tags = ["cpu:4", "resources:memory:5000"],
+            of = labels[0],
+            args = ["-test.run", anchored([cases[index]])],
+            deadline = 60,
+            services = [],
+            shared = True,
+        )
+
+ARCHITECTURE_DOC_READERS = [
+    "TestTheBindingMoveEstimateMissesALiveUnseenRelay",
+    "TestTheRefusalCausesAreTheDocsList",
+    "TestTheRestartCountsWrongCasesAreTheDocsList",
+]
+
+ORDER_TESTS = [
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfPulledCopiesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartTwoAsTheOracleDoes",
+]
+
+RESTART_WALKS = [
+    "TestTheRestartCountInEveryShortOrderWithFixedNames",
+    "TestTheRestartCountInEveryShortOrderWithFreshNames",
+    "TestTheWalksStatesWithFixedNamesGoOnAlike",
+    "TestTheWalksStatesWithFreshNamesGoOnAlike",
+]
+
+ORDER_NORACE_TESTS = [
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfPulledCopiesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesPartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesPartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFiveAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFiveAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSixAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSevenAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartEightAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticePartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbePartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesPartTwoAsTheOracleDoes",
+]
 
 def listener_notice_previous(name):
     """Build listener_lib's program with the oversized-notice code that testdata/notice-before-projection.patch restores.
@@ -60,6 +179,27 @@ def listener_notice_previous(name):
 
 GROUPS = [
     [
+        "TestADirectLetterWhoseOriginNamesNoSessionHidesItsReplacement",
+        "TestAListenersRenderedGrantStoresAndReadsItsNotice",
+        "TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused",
+        "TestARefusedClaimOfASessionNamedLikeAHandoverHandsNothingOver",
+        "TestARefusedLookAtTheStreamKeepsTheLetterOwed",
+        "TestARefusedNoticeRetrySettlesItsCopyAndDeliversTheNext",
+        "TestAnEdgeSenderGetsTheLetterOfAPublicRoleOutsideItsToken",
+        "TestAnUnreadLaneMessageGivesUpItsWakeAtTheDeliveryLimit",
+        "TestAnUnkeptOriginLetterUsesAFreshWriterID",
+        "TestAnUnkeptLetterKeepsItsIdentityOffTheNoticeLane",
+        "TestNoticesFollowTheStreamsCurrentCapture",
+        "TestSourceCheckLeavesNoticesOwedUntilTheirLaneStoresThem",
+        "TestSourceCheckEndsAnUnkeptLetterWithoutAnAgentSubjectCopy",
+        "TestSourceCheckSettlesAnUnnameableNoticeAndForwardsTheNextCopy",
+        "TestSourceCheckGivesUpAPendingNoticeThatNoSubjectCanName",
+        "TestARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds",
+        "TestOldAndNewBuildsReadTheNoticeCursor",
+        "TestRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring",
+        "TestTwoListenersShareThePendingNoticeOfEachRole",
+        "TestTwoPendingHandoverRecordsMintDifferentNoticeIDs",
+        "TestTwoRecordsOfTheSameMessageMintDifferentNoticeIDs",
         "TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice",
         "TestABatchFailureAnswersItsOwnStatusWithWhatItWrote",
         "TestABoundDurableNeverFailsItsProbe",
@@ -86,13 +226,12 @@ GROUPS = [
         "TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf",
         "TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered",
         "TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry",
-        "TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce",
+        "TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError",
         "TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable",
         "TestADeregistrationAnswersWhileItsConsumerDeleteWaits",
         "TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim",
         "TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages",
         "TestADirectMessageSentAfterTheClaimsHourIsHandedOver",
-        "TestADirectMessagesKeysAreTheOnesDispatchWrites",
         "TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder",
         "TestADrainStopsWhenTheRoleChangesHolderUnderIt",
         "TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain",
@@ -276,7 +415,7 @@ GROUPS = [
         "TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace",
         "TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake",
         "TestASendAnswersConnectedWhenTheListenerMayNotProbe",
-        "TestASendReadsASessionWhoseConnectionClosedAsStopped",
+        "TestASendReadsASessionWhoseConnectionClosedUnderItsEntryAsUnresponsive",
         "TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed",
         "TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothing",
         "TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored",
@@ -357,7 +496,6 @@ GROUPS = [
         "TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce",
         "TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites",
         "TestAnIdentityTokenOfASilentIssuerIsAnswered503",
-        "TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal",
         "TestAnInProcessResendThatWaitsOutAReconnectNamesIt",
         "TestAnOrphanedDeferralSlotIsReclaimedAtItsExpiry",
         "TestAnOutboxCopyWhoseHourEndsIsToldToDispatch",
@@ -382,7 +520,6 @@ GROUPS = [
         "TestDeleteSessionHandler_RejectsOtherMethods",
         "TestDependencyHealthStatus",
         "TestDescribeListenerAPIAuth",
-        "TestDispatchClientSendUsesListenerWireContract",
         "TestDurableConsumerRestart",
         "TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject",
         "TestEachActReadsTheRecordInBothDirections",
@@ -479,11 +616,11 @@ GROUPS = [
         "TestRoleSetHandlerSoftClaim",
         "TestRoleSetHandler_Validation",
         "TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailure",
+        "TestRunSelfHealthMonitor_KeepsADisconnectedListenerRunning",
         "TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator",
         "TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection",
         "TestRunSelfHealthMonitor_RetriesPastTransientFailures",
         "TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError",
-        "TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection",
         "TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish",
         "TestSendHandlerAllowsAdvertisedFrameModeAndUntaggedSends",
         "TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode",
@@ -659,7 +796,7 @@ GROUPS = [
         "TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver",
         "TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce",
         "TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt",
-        "TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker",
+        "TestAFixedSessionMarkerNeverGatesTheListenersDurable",
         "TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone",
         "TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery",
         "TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate",
@@ -777,7 +914,6 @@ GROUPS = [
         "TestADropNoAnswerDecidedLeavesARunOfGiveBacksOpen",
         "TestADurableHealthReadLostWithItsConnectionIsUnhealthy",
         "TestADurableMessageOnAPrivateSubjectAStoredRowNamesReachesNoOtherSession",
-        "TestADurableRecordNamingAnotherOwnersConsumerIsRefused",
         "TestADurableSkipsAPrivateSubjectFollowedByAStoppedRow",
         "TestADurableSkipsFollowedMessagesAfterTheIntervalsWakeIsStored",
         "TestADurableTheServerRemovedTakesNoMessageStoredBeforeItsCreateAgain",
@@ -790,12 +926,15 @@ GROUPS = [
         "TestAFixedModeStartRefusedTheBucketsReadStartsAndAGrantedReadOfAConversionStops",
         "TestAFixedModeStartThatCannotReadTheMarkerWaits",
         "TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInTheFilter",
+        "TestAFollowedWakeAsksWhichProjectTheWholeMessageIsOf",
         "TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack",
+        "TestAFollowedWakeWaitsForTheListOfPrivateProjects",
+        "TestAFollowedWakeWaitsForTheRecordsOfStoppedSessions",
         "TestAForwardPastAWithdrawnFrameKeepsTheFramesEventID",
         "TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn",
         "TestAFrameTakenAtItsFirstDeliveryWritesNoRefusedFrameLine",
         "TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson",
-        "TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew",
+        "TestAFreshEmptyMailScopeDrainsMoreThan1024PrivateFrames",
         "TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics",
         "TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant",
         "TestAFreshSentinelKeyHoldingAStreamInfoAnswerIsAMalformedSentinel",
@@ -873,6 +1012,7 @@ GROUPS = [
         "TestAListenerWithNoKnownSessionStoreCarriesNeitherCount",
         "TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore",
         "TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone",
+        "TestTheListenerBesideDispatchLeavesTheFollowedWakesToTheOthers",
         "TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503",
         "TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer",
         "TestALostLateForwardCheckLetsTheKeptRoleGuardGo",
@@ -889,6 +1029,7 @@ GROUPS = [
         "TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind",
         "TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheDeadline",
         "TestAMessageOnATopicTheSessionNeverFollowedWakesNothing",
+        "TestAMessageThatCannotBeCutIsNotHeldForAWake",
         "TestAMessageTheSessionPublishedItselfWakesNothing",
         "TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemon",
         "TestAMissingBucketDoesNotHideAnotherFailureFromHealthz",
@@ -903,10 +1044,9 @@ GROUPS = [
         "TestAPIAuthCarriesTheVerifiedPrincipalOfAnIdentityTokenAndOfNoOtherCredential",
         "TestAPIAuthRefusesAReadOnlyTokenOnEveryV1Route",
         "TestAPIAuthRefusesAResultsTokenOnEveryV1Route",
+        "TestAPersonlessProjectTokenKeepsPrivateMailWithAFreshCheck",
         "TestAPlainRolePublishWithNoLiveHolderMakesNoLeaderRead",
         "TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration",
-        "TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt",
-        "TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused",
         "TestAPrivateSubjectNeverWakesAnotherSession",
         "TestAProjectedTokenOfASilentKeySetIsAnswered503",
         "TestAProofNamingAnOriginTheListenerIsReachedAtIsAdmitted",
@@ -924,7 +1064,6 @@ GROUPS = [
         "TestAPublishToALaneTheListenerOwnsIsRefused",
         "TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing",
         "TestAPublishToARoleTopicCarriesNeitherCount",
-        "TestAPublishToTheListenersKeptLaneIsRefused",
         "TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudget",
         "TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused",
         "TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing",
@@ -1060,7 +1199,7 @@ GROUPS = [
         "TestASecondProcessOfOneSessionIdTakesTheRoleOnceTheRoleClaimViewAnswersAgain",
         "TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget",
         "TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne",
-        "TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry",
+        "TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotWhereItStands",
         "TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy",
         "TestASendToASessionNeitherStoreKnowsIsTheNotFound",
         "TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon",
@@ -1093,6 +1232,8 @@ GROUPS = [
         "TestAStopOnASilentHubEndsItsHandOversAtTheStopsWait",
         "TestAStoppedFormerHolderIsNoRecipientOfItsLostLane",
         "TestAStoppedRowKeepsAnUncapturedTopicAndWakesOnceASubjectCapturesIt",
+        "TestAStoppedSessionIsWokenOnlyByAProjectItsLastCredentialNames",
+        "TestAStoppedSessionWhoseProjectsNobodyRecordedIsWokenByPublicMessagesAlone",
         "TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration",
         "TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter",
         "TestAStreamWhoseSequencesWentBackUnderARunningSweepIsWalkedFromItsFirstCopy",
@@ -1132,13 +1273,15 @@ GROUPS = [
         "TestAdminInterestsHandler_MethodNotAllowed",
         "TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat",
         "TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold",
+        "TestAgedMailWaitsWithoutAcknowledgementAndRecoversAtRegistration",
+        "TestAnAddressOnlyDurableCorrectionKeepsPendingMessages",
+        "TestAnAgedMailScopeKeepsMoreThan1024FramesUntilRegistration",
         "TestAnEdgeAnswersTheRoleReadsAnsweringFlagOnlyOfItsOwnProjects",
         "TestAnEdgeClaimsPublishesAndReadsAFreeFormRoleOfItsProject",
         "TestAnEdgeDropsTheStoredTopicsOfOtherProjects",
         "TestAnEdgeFollowsOnlyTheSessionsOwnAgentSubject",
         "TestAnEdgeGrantsNoScopeToARecordNamingNoKey",
         "TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict",
-        "TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly",
         "TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver",
         "TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled",
         "TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold",
@@ -1162,6 +1305,7 @@ GROUPS = [
         "TestAnEdgeRoleAnswerNamesNoForeignHolder",
         "TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission",
         "TestAnEdgeSendNamesItsOwnSession",
+        "TestAnEdgeSocketClosesOnTheNextCheckAfterItsLastEffectiveProjectIsRemoved",
         "TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration",
         "TestAnEdgeWritesNoLegionAgentEntry",
         "TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears",
@@ -1169,6 +1313,7 @@ GROUPS = [
         "TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff",
         "TestAnInterestReadFailingWithARawSocketErrorIsTheBusNotAnswering",
         "TestAnInterestWriteThatGivesUpIsRetryable",
+        "TestAnOldProjectCheckKeepsNoMembersWakeBack",
         "TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns",
         "TestAnOpenSocketClosesAtItsTokensExpiry",
         "TestAnOpenSocketClosesByTheBrokersAnswer",
@@ -1188,6 +1333,9 @@ GROUPS = [
         "TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames",
         "TestCausesInOneIntervalCostOneList",
         "TestCheckSelfHealth_HealthyReturnsNil",
+        "TestCipherOutageKeepsTopicsRolesAndWaitingMailUntilRegistration",
+        "TestCipherPersonlessRegistrationKeepsItsProjectAfterElevenMinutes",
+        "TestCipherRemovalStopsRegisteredSilentAndRoleOnlyMail",
         "TestConditionalClaimDoesNotReportSuccessFromStaleReplicaAfterLostWrite",
         "TestConditionalRetryAcceptsPredecessorButRefusesAThirdSession",
         "TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing",
@@ -1197,10 +1345,10 @@ GROUPS = [
         "TestDeleteSessionHandler_RefusesAMomentThatIsNotMilliseconds",
         "TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer",
         "TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer",
-        "TestDispatchClientSendFrameModeIsGuardedEndToEnd",
         "TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp",
         "TestDurableConsumerSurvivesUnsubscribe",
         "TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing",
+        "TestEachBindWithFreshSessionsWritesItsFixedDurableJudgment",
         "TestEachProductionCheckCounterCountsItsPath",
         "TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing",
         "TestEdgeForwardedAddressKeysEachCallersOwnBucket",
@@ -1213,12 +1361,11 @@ GROUPS = [
         "TestEdgeSendsOnlyToSessionsOfTheTokensProjects",
         "TestEveryAdmittedRequestCountsItsCredential",
         "TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
-        "TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
         "TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss",
-        "TestEveryReaderFindsTheCurrentName",
         "TestEveryWakeReportCrossesTheBusAsAValidEnvelope",
         "TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget",
         "TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer",
+        "TestFixedDurableCanBePreparedWhileTheOldNameIsBound",
         "TestGoogleIssuerAliasesReachTheGoogleBranch",
         "TestGoogleIssuerOnAProjectedOnlyListener",
         "TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject",
@@ -1227,6 +1374,7 @@ GROUPS = [
         "TestHandOffToLegionLeavesTheseAsTheyWere",
         "TestHardRoleClaimWritesWhenReplicaLags",
         "TestHealthzConsumerLag",
+        "TestHealthzFollowsTheSessionsSelectionWithNoSessionCall",
         "TestHealthzNamesAStalledMarkerReadAsTheStallsCause",
         "TestHealthzNamesOnlyTheBucketsAReadFindsMissing",
         "TestHealthzReadyzAnswersAFrozenBus503AtItsBudget",
@@ -1244,6 +1392,7 @@ GROUPS = [
         "TestInterestSubscribeLeavesOutEveryPrivateStreamSubject",
         "TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether",
         "TestIsLegionHandoffSubjectNamesTheHandOffSubjectAlone",
+        "TestLegacyMailWaitsUntilARoleClaimSuppliesACheck",
         "TestLegionAgentRoutesAnswerAnAbsence",
         "TestLegionAgentRoutesRefuseWhatTheRegistryDoesNotTake",
         "TestLegionAgentRoutesRoundTripAnEntry",
@@ -1255,6 +1404,8 @@ GROUPS = [
         "TestListenerDeliveryHandler_FanoutRefusesUnreadableOrAmbiguousDeliveryMode",
         "TestListenerDeliveryHandler_NoHolderWakesAnAgent",
         "TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedelivery",
+        "TestListenerDurableBindsWhileFreshSessionSelectionRefuses",
+        "TestListenerDurableKeepsItsFixedNameWithFreshSessions",
         "TestListenerFollowsTheInterestRegistryAcrossNATSRestarts",
         "TestListenerProxyPortKeepsInheritedIPv6WildcardMode",
         "TestListenerProxyPortPreservesCloseWrite",
@@ -1269,6 +1420,10 @@ GROUPS = [
         "TestListsRefuseAfterTheBoundWhileNATSIsDown",
         "TestListsRefuseAfterTheBoundWithAStaleCopy",
         "TestListsRefuseUntilTheirCopiesCompleteAFirstRead",
+        "TestMailHoldsCallersWithoutATokenAndKeepsWildcards",
+        "TestMailProjectConfirmationAgeDoesNotHideARegisteredSession",
+        "TestMailRegistrationAndLandedRoleClaimsWriteOnlyTheSuppliedProjectTime",
+        "TestMailUsesTheProjectCheckForNineMinutes",
         "TestMessageCallerRecordRouteSelection",
         "TestMessageCallerRecordsBeforeBodyDecode",
         "TestMessageHandlersRejectBlankMessage",
@@ -1276,7 +1431,6 @@ GROUPS = [
         "TestNoBrokerTokenWritesTheLegionAgentRegistry",
         "TestNoCallCleanupPreservesTheConsumerGrantAnswer",
         "TestNoConsumerCleanupRemainsIdempotent",
-        "TestNoConsumerNameIsCreatedTwice",
         "TestNoKeptRoleCopyOrPublishAnswerCarriesAKeepKey",
         "TestNoPrivateStreamSubjectRaisesAFollowedWake",
         "TestOneClaimHandsOverAKeptLaneLongerThanOneWalkOfIt",
@@ -1316,8 +1470,6 @@ GROUPS = [
         "TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments",
         "TestRoleSetHandlerSoftClaimPredecessorInstance",
         "TestRoleSetHandler_SetsRole",
-        "TestRunSelfHealthMonitor_CountsADisconnectedProbeAfterARebuild",
-        "TestRunSelfHealthMonitor_DisconnectedFailuresDoNotAccumulateAcrossRecoveries",
         "TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault",
         "TestRunSelfHealthMonitor_KeepsRunningThroughFaultsEachRebuildRepairs",
         "TestRunSelfHealthMonitor_RebuildsTerminalWatcher",
@@ -1336,6 +1488,7 @@ GROUPS = [
         "TestSenderLimitSenders",
         "TestSenderLimitSettings",
         "TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored",
+        "TestServiceSessionReaderFindsTheFreshConsumer",
         "TestSessionConsumerABrandNewSessionReceivesAMessageStoredForItBeforeItRegistered",
         "TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing",
         "TestSessionConsumerAwaySessionReceivesEachMessageOnceOnReturn",
@@ -1391,7 +1544,6 @@ GROUPS = [
         "TestTheCILaneStartWaitsOutAStreamWithNoLeader",
         "TestTheConsumerReadComparesTheSessionsCurrentFloor",
         "TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies",
-        "TestTheDurableCreatorNamesAsTheFamilyTable",
         "TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery",
         "TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo",
         "TestTheFilteredRoutesAnswerNothingOfAProjectTheTokenDoesNotSee",
@@ -1400,14 +1552,14 @@ GROUPS = [
         "TestTheGrantGuardAnswersARelaunchedProcessAsItsOwnSessionsStandingClaim",
         "TestTheHandoverGateRefusesWhatNoRegistrationAttests",
         "TestTheHandoverHoldsForEachRoleAndForTheMessagesAPersonSent",
-        "TestTheHoldersPreparationLogsTheSentinelsRefusalOncePerChange",
+        "TestTheHoldersCorrectionKeepsAPauseOnTheFixedDurable",
         "TestTheInterestGaugesCountLiveAndStoppedRowsApart",
         "TestTheInterestListAnswersTheRowsThatFollowASubject",
         "TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget",
         "TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests",
-        "TestTheKeptDeliveryRetentionsHourIsTheKeepWindow",
         "TestTheKeptLaneSweepHandsACopyToAHolderWhileTheSessionsCopyIsBehind",
         "TestTheLastDeliveryAfterAnUnansweredRecordReadOffersTheHandoff",
+        "TestTheLastDeliveryWithNoListWakesNoUnjudgedSessionAndSaysSo",
         "TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux",
         "TestTheListenerBesideDispatchSendsNoRequestForClickHousesDurable",
         "TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem",
@@ -1482,6 +1634,8 @@ GROUPS = [
         "TestUnwiredRepositoryWarningReadsEachRepositoryOncePerAge",
         "TestValidateListenerAPIAuth",
         "TestWakeReportsEndWithTheListenerAndAreCappedInFlight",
+        "TestAWakePastTheFirstTriesAtOnceIsStoredOnceNATSAnswers",
         "TestWhatADuplicateReadsOfTheKeptLane",
+        "TestAnUnchangedPrivateListIsListedAgainAfterALostUpdate",
     ],
 ]

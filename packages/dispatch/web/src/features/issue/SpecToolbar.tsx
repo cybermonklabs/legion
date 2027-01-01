@@ -1,7 +1,7 @@
-import { Button } from "@legion/design/ui";
+import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import { armHeldClick } from "../../components/held-press";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { successText } from "../../theme/classes";
 import { dangerText, inputClasses } from "../../theme/shell-classes";
@@ -46,9 +46,13 @@ export function SpecToolbar({
       `Version ${item.number}${item.named && item.summary !== null ? ` — ${item.summary}` : ""}`,
     ])
   );
+  // The panel's pt-2 sets the controls 8 px below the tab row; mb-2 takes the place of the panel's
+  // 24 px between children, so the spec's first line stands below them as it did in the tab row.
   return (
-    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
-      {}
+    <div
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 mb-2 ${XL_CLEARANCE_FOR_28}`}
+      data-spec-toolbar=""
+    >
       <MultiSelect
         afterOptions={afterOptions}
         emptyMessage="No version matches that."
@@ -81,7 +85,7 @@ export function SpecToolbar({
           toolbar.requestNamedVersion();
         }}
         pending={toolbar.isNamingVersion}
-        refused={nameRefusal}
+        {...refusedFor(nameRefusal)}
         variant="ghost"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name"}

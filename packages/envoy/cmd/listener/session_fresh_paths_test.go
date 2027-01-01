@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -66,7 +64,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	}
 	pullCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	pull, err := delivery.consumers.Pull(pullCtx, sessionID, first)
+	pull, err := delivery.consumers.Pull(pullCtx, sessionID, first, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +75,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if err := msg.Ack(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pull.Release(pullCtx); err != nil {
+	if _, err := pull.Release(pullCtx, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the server to apply the first message's ack before the relay restarts", func() bool {
@@ -94,8 +92,19 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 		start, err = delivery.consumers.RestartAtFloor(ctx, sessionID, []string{subject})
 		return err == nil && !start.Created && start.StartSeq == seqs[1]
 	})
-	relays := &sessionRelays{delivery: delivery, logger: logging.NewWithWriter("test", io.Discard)}
+	if before, _ := freshSessionRecord(t, admin, sessionID); before.LastFloor != nil {
+		t.Fatalf("UNKNOWN: the record already holds last floor %+v, so a stale write would not show; this step needs none", before.LastFloor)
+	}
+	stale := &sessionRelays{delivery: delivery, logger: logging.NewWithWriter("test", io.Discard)}
+	stale.recordLastFloor(ctx, sessionID, start)
+	if after, _ := freshSessionRecord(t, admin, sessionID); after.LastFloor != nil {
+		t.Fatalf("a relay set with no receive term wrote last floor %+v; want none written", after.LastFloor)
+	}
+	relays := &sessionRelays{delivery: delivery, logger: logging.NewWithWriter("test", io.Discard), term: endlessTerm()}
 	relays.recordLastFloor(ctx, sessionID, start)
+	if after, _ := freshSessionRecord(t, admin, sessionID); after.LastFloor == nil || after.LastFloor.Name != start.Name {
+		t.Fatalf("the relay set serving a term recorded last floor %+v; want one read from %s", after.LastFloor, start.Name)
+	}
 	if err := js.DeleteConsumer(ctx, bus.Stream, start.Name); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +112,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if again == first {
 		t.Fatalf("the registration after the loss kept %s, which the server no longer holds", first)
 	}
-	pull, err = delivery.consumers.Pull(pullCtx, sessionID, again)
+	pull, err = delivery.consumers.Pull(pullCtx, sessionID, again, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,12 +148,15 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		t.Fatalf("start the session relays: %v", err)
 	}
 	relays.clock = newRelayBounds()
+	relays.eventsMu.Lock()
+	relays.term = endlessTerm()
+	relays.eventsMu.Unlock()
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	ctx := testwait.Context(t)
 	first := rig.store(t, subject)
 	current, _ := freshSessionRecord(t, admin, sessionID)
-	pull, err := rig.consumers.Pull(ctx, sessionID, current.Current)
+	pull, err := rig.consumers.Pull(ctx, sessionID, current.Current, nil)
 	if err != nil {
 		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
 	}
@@ -155,7 +167,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	if err := msg.Ack(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pull.Release(ctx); err != nil {
+	if _, err := pull.Release(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "the server to apply the first message's ack before the relay runs", func() (string, bool) {
@@ -278,7 +290,7 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(testwait.Context(t), sessionID, record, revision); err != nil {
 		t.Fatal(err)
 	}
-	relays := &sessionRelays{}
+	relays := &sessionRelays{term: endlessTerm()}
 	relays.owned.Store(true)
 	sweep := &sessionConsumerSweep{delivery: delivery, sessions: liveSessions{}, relays: relays, logger: logging.NewWithWriter("test", io.Discard)}
 	sweep.pass(ctx)
@@ -353,7 +365,7 @@ func TestTheFreshSweepKeepsReplayAndItsCauseUntilACompleteScan(t *testing.T) {
 			if _, kept, err := delivery.consumers.KeepListed(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, listed[sessionID]); err != nil || !kept {
 				t.Fatalf("KeepListed of the partial list's usable current = %t, %v; want it kept", kept, err)
 			}
-			relays := &sessionRelays{}
+			relays := &sessionRelays{term: endlessTerm()}
 			relays.owned.Store(true)
 			sweep := newSessionConsumerSweep(nil, delivery, liveSessions{}, nil, relays, logging.NewWithWriter("test", io.Discard))
 			sweep.pass(ctx)
@@ -402,7 +414,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 				t.Fatal(err)
 			}
 			delivery, _ := freshDelivery(t, uri)
-			relays := &sessionRelays{}
+			relays := &sessionRelays{term: endlessTerm()}
 			relays.owned.Store(true)
 			var grant *edgeGrant
 			if edge {
@@ -413,7 +425,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 				if sweep != nil {
 					t.Fatal("an edge listener got a sweep; want none, since it runs no pass")
 				}
-				delivery.retryFailedDeletes(ctx, nil)
+				delivery.retryFailedDeletes(ctx, nil, nil)
 			} else {
 				sweep.pass(ctx)
 			}
@@ -471,7 +483,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			}
 			return state.ReplayFrom
 		}
-		relays := &sessionRelays{}
+		relays := &sessionRelays{term: endlessTerm()}
 		relays.owned.Store(true)
 		sweep := newSessionConsumerSweep(nil, delivery, liveSessions{}, nil, relays, logging.NewWithWriter("test", io.Discard))
 		sweep.pass(ctx)
@@ -496,86 +508,38 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 	})
 }
 
-// The server's performed delete is evidence even when the selection record's later clear
-// fails. A retry must not count the same owed messages twice. By contrast, a delete whose
-// answer was lost proves no performed deletion, even when this test knows the server applied it.
-func TestAConsumerDeleteCountsPerformedExpiryEvenWhenSelectionClearFails(t *testing.T) {
+func TestAFreshRegistrationThatAdoptedAConsumerDidNotMakeIt(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name       string
-		clearFails bool
-		want       float64
-	}{
-		{"the selection record refuses its clear", true, 2},
-		{"control: the delete answer was lost", false, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			uri, admin := selectionHub(t)
-			client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithConsumerNames(consumernames.ModeFresh))...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(client.Close)
-			rig := newSessionConsumerRigOn(t, client, uri)
-			met := metrics.New()
-			delivery := rig.deps.consumers
-			delivery.outcomes = newDeliveryOutcomes(met)
-			freezeRegistrationBudgets(rig.deps)
-			const sessionID = "ses_delete_clear_error"
-			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-			current, _ := freshSessionRecord(t, admin, sessionID)
-			for range 2 {
-				publish(t, client, newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), "owed"))
-			}
-			testwait.Eventually(t, "the fresh consumer to owe both messages", func() bool {
-				info, err := delivery.consumers.Info(testwait.Context(t), sessionID)
-				return err == nil && info.NumPending == 2
-			})
-			if err := rig.harness.sessions.Delete(testwait.Context(t), sessionID); err != nil {
-				t.Fatal(err)
-			}
-			js, err := admin.JetStream()
-			if err != nil {
-				t.Fatal(err)
-			}
-			selection, err := js.StreamInfo("KV_"+consumernames.SessionBucket, natsgo.Context(testwait.Context(t)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			original := selection.Config
-			faultReached := false
-			delivery.consumers.SetDeleteAnswerFault(func(name string) error {
-				if name != current.Current {
-					return errors.New("the delete named another consumer")
-				}
-				faultReached = true
-				if !row.clearFails {
-					return errors.New("the delete answer was lost")
-				}
-				selection.Config.MaxMsgSize = 1
-				_, err := js.UpdateStream(&selection.Config, natsgo.Context(testwait.Context(t)))
-				return err
-			})
-			t.Cleanup(func() { delivery.consumers.SetDeleteAnswerFault(nil) })
-			if gone := delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil); gone {
-				t.Fatal("a delete with an error was reported successful")
-			}
-			if !faultReached || len(consumersOf(t, admin, sessionID)) != 0 || !strings.Contains(rig.harness.logs.String(), "session consumer delete failed") {
-				t.Fatalf("the delete fault was reached %t, remaining consumers %v, logs:\n%s",
-					faultReached, consumersOf(t, admin, sessionID), rig.harness.logs.String())
-			}
-			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): row.want, expirySeries(expirySessionGone): row.want})
-			delivery.consumers.SetDeleteAnswerFault(nil)
-			if row.clearFails {
-				if _, err := js.UpdateStream(&original, natsgo.Context(testwait.Context(t))); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if !delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil) {
-				t.Fatal("the retry did not clear the selection of the absent consumer")
-			}
-			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): row.want, expirySeries(expirySessionGone): row.want})
-		})
+	uri, admin := selectionHub(t)
+	_, register := freshDelivery(t, uri)
+	const own, adopts, candidate = "ses_fresh_made", "ses_fresh_adopts", bus.SessionConsumerNamePrefix + "~MADEBYANOTHERLISTENER"
+	if refusal, outcome := register(own); refusal != nil || !outcome.made {
+		t.Fatalf("the registration of %s = %+v, made %t; want the consumer that it created counted as made here", own, refusal, outcome.made)
+	}
+
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable:        candidate,
+		DeliverPolicy:  natsgo.DeliverByStartSequencePolicy,
+		OptStartSeq:    1,
+		AckPolicy:      natsgo.AckExplicitPolicy,
+		FilterSubjects: []string{contracts.LegacyAgentSubject(adopts)},
+		Metadata:       map[string]string{consumernames.LogicalMetadataKey: adopts, bus.SessionIDMetadataKey: adopts},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
+	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(testwait.Context(t), adopts, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+		t.Fatal(err)
+	}
+	refusal, outcome := register(adopts)
+	if names := consumersOf(t, admin, adopts); refusal != nil || !slices.Equal(names, []string{candidate}) {
+		t.Fatalf("the plant did not take: the registration of %s = %+v and left its consumers %q, want %s adopted", adopts, refusal, names, candidate)
+	}
+	if outcome.made {
+		t.Fatalf("the registration that adopted %s counts it as made here: another listener's late update can still change its filter", candidate)
 	}
 }

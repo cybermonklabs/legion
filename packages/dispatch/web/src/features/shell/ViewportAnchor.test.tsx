@@ -19,8 +19,10 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { CONTROL } from "../../components/control-names";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { ControlRow } from "../../components/list/ControlRow";
-import { whatScrolls } from "../doc/readers-place";
-import { type AnchorRow, claimBox, ViewportAnchor } from "./ViewportAnchor";
+import { placeInView, whatScrolls } from "../doc/readers-place";
+import { ViewportAnchor } from "./ViewportAnchor";
+import type { AnchorRow } from "./viewport-anchor-place";
+import { claimBox } from "./viewport-watch";
 
 const ROW_HEIGHT = 50;
 const LIST_TOP = 100;
@@ -270,6 +272,40 @@ test("a scrolled reader keeps the row at the viewport centre in place when rows 
     view.unmount();
   }
 });
+
+function ShowsControl({ of }: { of: string | undefined }): null {
+  useLayoutEffect(() => {
+    if (of !== undefined) placeInView(controlOf(of), { block: "nearest" });
+  }, [of]);
+  return null;
+}
+
+for (const ownsScrollAnchoring of [undefined, "document"] as const) {
+  test(`what a commit puts in view inside the focused row stays there, ${ownsScrollAnchoring === undefined ? "in a list that owns no box" : "in a list that owns the page's scroll"}`, () => {
+    const sizes = installResizeObserver();
+    const draw = (shown: string | undefined) => (
+      <List ownsScrollAnchoring={ownsScrollAnchoring} rows={ids(12)}>
+        <ShowsControl of={shown} />
+      </List>
+    );
+    const view = render(draw(undefined));
+    try {
+      controlOf("r6").focus({ preventScroll: true });
+      const before = viewportTop("r6") ?? 0;
+      expect(chosen()).toEqual({ id: "r6", via: "focus" });
+      view.rerender(draw("r6"));
+      const shown = window.scrollY;
+      expect(shown).not.toBe(0);
+      expect(viewportTop("r6")).toBe(before - shown);
+      sizes.resize();
+      fireEvent.scroll(document);
+      expect(window.scrollY).toBe(shown);
+    } finally {
+      view.unmount();
+      sizes.restore();
+    }
+  });
+}
 
 test("a reader at the top sees new rows arrive without the view following the centre row", () => {
   const view = render(<List rows={ids(12)} />);
@@ -2282,6 +2318,7 @@ function NarrowedByControlRow(): ReactNode {
     <>
       <ControlRow
         chips={narrowed ? [{ label: "Type: question", remove: () => setNarrowed(false) }] : []}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
         trigger={{
           children: () => null,
           count: narrowed ? 1 : 0,

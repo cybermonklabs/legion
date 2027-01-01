@@ -10,8 +10,10 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const unsavedTurns = 100
@@ -21,12 +23,23 @@ var errTooManyTurns = errors.New("the program started more turns than the journa
 func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 }
 
 func (r *runner) heard(signal Signal) {
-	if signal == (Signal{}) {
+	if !signal.says() {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.deaf {
+		return
+	}
+	if signal.ofJobs() {
+		if signal.Died {
+			r.came()
+			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
+			r.notify()
+		}
+		for _, job := range signal.Ended {
+			r.add(job)
+		}
 		return
 	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {
@@ -58,7 +71,16 @@ func (r *runner) heard(signal Signal) {
 }
 
 func (r *runner) enter() {
-	r.work = &turn{kind: journal.KindProgram, done: make(chan struct{})}
+	// saveStart counts each turn of the program's own as input when the journal has its start. A turn that the
+	// program begins behind one of its own, whose end the journal does not have yet, counts now: its start waits
+	// for that end.
+	if t := r.turn; t != nil && t.kind == journal.KindProgram {
+		r.came()
+	}
+	if r.session == nil && !r.interrupted() {
+		r.calls = nil
+	}
+	r.work, r.moved = &turn{kind: journal.KindProgram, done: make(chan struct{})}, time.Now()
 	r.queue = append(r.queue, r.work)
 	if len(r.queue) > unsavedTurns {
 		r.deaf = true
@@ -79,6 +101,9 @@ func (r *runner) leave() {
 	t.over = true
 	if !t.resulted {
 		t.result = &journal.Ending{Reason: launcherwire.EndReasonCompleted}
+		if t.cancelled() {
+			t.result.Reason = launcherwire.EndReasonInterrupted
+		}
 	}
 	t.ending = t.result
 }
@@ -96,10 +121,7 @@ func (r *runner) took(id string) {
 		r.work = t
 	}
 	t.took = append(t.took, id)
-	if t.message != "" && !t.looking {
-		t.looking = true
-		r.watchers.Go(func() { r.watchPrompt(t) })
-	}
+	r.watchForPrompt(t)
 }
 
 func (r *runner) prompted() *turn {
@@ -115,7 +137,7 @@ func (r *runner) resulted() {
 	if t == r.prompted() {
 		r.calls = nil
 	}
-	if r.session != nil || !r.owes() {
+	if r.session != nil || !r.interrupted() {
 		r.calls = slices.DeleteFunc(r.calls, func(known call) bool { return !known.owed })
 	}
 	r.countEarly(t)
@@ -144,7 +166,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
-	t.ending = r.ending(t, response, failure)
+	t.ending, t.reason = r.ending(t, response, failure), response.StopReason
 	if !t.resulted && t.ending.Reason != launcherwire.EndReasonInterrupted {
 		r.calls = nil
 	}
@@ -155,6 +177,15 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
+	r.running = running(r.program.Background())
+	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
+		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
+	}
+	answered := ending.Reason == launcherwire.EndReasonCompleted && t.replied
+	if t.cancelled() && !answered && (ending.Reason != launcherwire.EndReasonInterrupted || t.kind == journal.KindProgram) {
+		ending.Reason = launcherwire.EndReasonInterrupted
+		return &ending
+	}
 	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped {
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
@@ -163,6 +194,8 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	}
 	return &ending
 }
+
+func (t *turn) cancelled() bool { return t.overdue != nil && !t.stopped }
 
 func (r *runner) interrupt() {
 	r.reading.Lock()
@@ -263,6 +296,11 @@ func (r *runner) saveNext() (more bool, err error) {
 	}
 	t := r.turn
 	over := t != nil && t.ending != nil
+	if over && !t.told {
+		t.told = true
+		r.hub.TurnEnded(t.id, t.messageID(), t.stopReason())
+		r.worksNoMore(t.stopReason())
+	}
 	r.mu.Unlock()
 	if !over {
 		return false, nil
@@ -272,12 +310,19 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	begun, err := r.journal.BeginTurn(t.kind, t.message)
+	_, client := r.messages[t.message]
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client)
 	if err := r.failure(err); err != nil {
 		return err
 	}
-	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
+	t.id, t.conversation, t.started, t.kind = begun.ID, begun.Conversation, begun.Started, begun.Kind
 	r.turn = t
+	r.steps++
+	if t.kind == journal.KindProgram {
+		r.came()
+	}
+	r.hub.TurnStarted(t.id, t.messageID())
+	r.works(shimwire.TypeAgentStart)
 	r.announce()
 	return nil
 }
@@ -289,13 +334,20 @@ func (r *runner) saveEnd(t *turn) error {
 		return err
 	}
 	ending := *t.ending
-	if ending.Reason == launcherwire.EndReasonFailed {
-		ending.NextTry = r.nextTry(ending.Error)
+	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
+		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
+	question, waiting, err := r.judge(t, &ending)
+	if err != nil {
+		return err
+	}
+	r.saveRunning()
+	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
 	}
+	r.readItems(ending)
 	for _, later := range r.queue {
 		if later.counted {
 			later.keys = slices.Concat(later.keys, t.keys)
@@ -303,15 +355,48 @@ func (r *runner) saveEnd(t *turn) error {
 			later.keys = slices.Compact(later.keys)
 		}
 	}
+	if t.answered() {
+		for _, it := range t.notes {
+			r.release(it)
+		}
+	}
 	r.ended = append(r.ended, end)
-	r.turn = nil
+	r.turn, r.waiting = nil, waiting
+	if ending.Silent != nil && r.left.Attempt == "" {
+		r.anew = false // The question about some task that waits was this one.
+	}
+	r.steps++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
+	}
+	if t.kind == journal.KindWork {
+		r.reopened = false
+	}
+	if t.overdue != nil {
+		r.cancelled = r.running
+	}
+	if end.Overdue != nil {
+		r.calls = slices.DeleteFunc(r.calls, func(known call) bool { return !known.owed || !r.interrupted() })
+	}
+	if r.session != nil {
+		r.addCancelled()
 	}
 	if t.message != "" && !t.shown {
 		r.unshown[t.message] = t
 	}
+	if owed && r.journal.Message(t.message).State == journal.MessageStarted {
+		r.hub.MessageState(t.message, legionacp.MessageSaved)
+	}
 	close(t.done)
+	if !t.sent {
+		r.forgetMessage(t, t.message, true)
+	}
+	if question != nil || ending.Question == "" {
+		r.items = slices.DeleteFunc(r.items, r.asksLater)
+	}
+	if question != nil && !r.closing {
+		r.askQuestion(question)
+	}
 	r.announce()
 	r.poke()
 	return nil

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -249,50 +248,37 @@ func TestResultRetractionIsTakenOnAClosedIssueAndForAnAfterMergeCheck(t *testing
 
 func TestTwoRetractionsOfOneResultSentAtOnceAnswerOneRetractionAndOneConflict(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	locks := &heldResultStatements{
+		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}),
+	}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: locks})
+	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RETR", "Raced", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	result := apitest.RecordResultAsSession(t, handler, issue.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 
-	ctx := context.Background()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the holder transaction: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(result.CheckIssueKey)); err != nil {
-		t.Fatalf("hold the check issue's owner lock: %v", err)
-	}
-
-	answers := make(chan *httptest.ResponseRecorder, 2)
+	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), heldCheckReadKey{}, true)))
+	})
+	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answers <- apitest.RetractAsSession(t, handler, result.ID, "ses-recorder", "The suite was stale.")
+		answered <- apitest.RetractAsSession(t, marked, result.ID, "ses-recorder", "The suite was stale.")
 	}()
-	go func() { answers <- apitest.RetractAsPerson(t, handler, result.ID, "The commit was wrong.") }()
-	storetest.WaitForLockWaiters(t, holder, 2)
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the check issue's owner lock: %v", err)
+	awaitResultStep(t, "try the check issue's owner lock", locks.held, answered)
+	const standing = "The commit was wrong."
+	if first := apitest.RetractAsPerson(t, otherProcess, result.ID, standing); first.Code != http.StatusCreated {
+		t.Fatalf("retract the result while the other retraction is before its lock: status=%d body=%s, want 201", first.Code, first.Body.String())
 	}
+	locks.release <- struct{}{}
 
-	codes := map[string]int{}
-	for range 2 {
-		answer := testwait.Receive(t, "a retraction to answer once the lock was released", answers)
-		switch code, _ := testserver.RefusalOf(t, answer); {
-		case answer.Code == http.StatusCreated:
-			codes["201"]++
-		case answer.Code == http.StatusConflict && code == "RESULT_RETRACTED":
-			codes["409 RESULT_RETRACTED"]++
-		default:
-			t.Fatalf("a raced retraction: status=%d body=%s, want 201 or 409 RESULT_RETRACTED: the route read "+
-				"whether a retraction stands before it held the check issue's owner lock (store.LockOwner)",
-				answer.Code, answer.Body.String())
-		}
+	second := testwait.Receive(t, "the held retraction to answer", answered)
+	if code, _ := testserver.RefusalOf(t, second); second.Code != http.StatusConflict || code != "RESULT_RETRACTED" {
+		t.Fatalf("a raced retraction: status=%d body=%s, want 409 RESULT_RETRACTED: the route read "+
+			"whether a retraction stands before it held the check issue's owner lock (store.LockOwner)",
+			second.Code, second.Body.String())
 	}
-	if codes["201"] != 1 || codes["409 RESULT_RETRACTED"] != 1 {
-		t.Fatalf("the raced retractions answered %v, want one 201 and one 409 RESULT_RETRACTED", codes)
-	}
-	if _, stands := apitest.StoredRetraction(t, database, result.ID); !stands {
-		t.Fatalf("result %s carries no retraction row", result.ID)
+	if stored, stands := apitest.StoredRetraction(t, database, result.ID); !stands || stored.Reason != standing {
+		t.Fatalf("the retraction that stands = %+v (%t), want the one that committed first", stored, stands)
 	}
 	if events := apitest.RetractionEventsOn(t, database, result.CheckIssueKey); events != 1 {
 		t.Fatalf("the check's issue holds %d result.retracted events, want one", events)

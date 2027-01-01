@@ -32,11 +32,29 @@ func (e *EditRefused) Unwrap() error { return e.Err }
 // RewordInRun is Reword for a run of a model, which returns when the ask took the words. It fails
 // with an EditRefused, with what Judge returns, or with what kept it from writing.
 func (a *Asks) RewordInRun(ctx context.Context, run RunEdit, who model.Actor) (Reworded, time.Time, error) {
+	type taken struct {
+		words Reworded
+		at    time.Time
+	}
+	made, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (taken, error) {
+		words, at, err := a.rewordInRun(ctx, run, who)
+		return taken{words: words, at: at}, err
+	})
+	return made.words, made.at, err
+}
+
+func (a *Asks) rewordInRun(ctx context.Context, run RunEdit, who model.Actor) (Reworded, time.Time, error) {
 	var reworded Reworded
 	var event *model.Event
 	var at time.Time
-	if err := a.withDocuments(ctx, nil, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		lock, current, err := a.holdAsk(joined, tx, ledger, run.Run.AskID, ToRewordInRun)
+	var lock store.OwnerLock
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) error {
+		if err := a.holding(run.Run.AskID, ToRewordInRun, &lock)(ctx, tx); err != nil {
+			return &EditRefused{err}
+		}
+		return nil
+	}, nil, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+		current, err := a.heldAsk(joined, ledger, lock, run.Run.AskID)
 		if err != nil {
 			return &EditRefused{err}
 		}
@@ -57,9 +75,12 @@ func (a *Asks) RewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 				return &EditRefused{err}
 			}
 			edit.QuestionMarkdown, edit.Deletes = true, &deletes
+			edit.rewriteStarted, err = run.Run.StartedAt(joined, tx)
+			if err != nil {
+				return err
+			}
 		}
-		reworded.Previous = model.NewAskEditPrevious(current.Ask)
-		if reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who); err != nil {
+		if reworded, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who); err != nil {
 			return &EditRefused{err}
 		}
 		if at, err = ledger.Now(joined); err != nil {
@@ -69,9 +90,10 @@ func (a *Asks) RewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 			run.Record(b, at)
 			return nil
 		})
-	}); err != nil {
+	})
+	if err != nil {
 		return Reworded{}, time.Time{}, err
 	}
-	reworded.Events = stored([]*model.Event{event})
+	reworded.Events, reworded.CommittedAt = stored([]*model.Event{event}), committed
 	return reworded, at, nil
 }

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Project and issue key shapes generate into an import-free Go leaf under internal/contracts,
+  shared by webhook attribution and Dispatch text without importing contracts normalization.
+  TypeScript block references derive the issue-number shape from the same contract source,
+  preserving accepted keys and each reader's matching boundaries.
+  Generated status comments use one project-extraction shape in Go and search SQL, retaining
+  concealment for zero and leading-zero suffixes without treating them as canonical issue keys.
+time: 2026-12-26T07:30:00Z

@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check": {
+      "type": "string"
+    },
+    "merge_commit": {
+      "type": "string"
+    },
+    "pull_request": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "result_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "check",
+    "repository",
+    "merge_commit"
+  ],
+  "type": "object"
+}

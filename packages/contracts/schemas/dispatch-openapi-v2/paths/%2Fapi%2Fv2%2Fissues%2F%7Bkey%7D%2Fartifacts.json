@@ -1,12 +1,19 @@
 {
   "get": {
-    "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever include= asks, and a value other than true or false is 400 INVALID_QUERY. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. A retired document's row carries retired: true, and any other row has no such member. A retired document is left out unless slug= names its exact slug. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the standing documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or standing documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask; and delete_count, how many times the document was deleted, which a write of its content sends back. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. A document outside the document schema has no text and no blocks: a read that asks for them is 409 DOC_SCHEMA with the delete_count of the first such document. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever include= asks, and a value other than true or false is 400 INVALID_QUERY. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist. At a cut the route lists the documents, files and images that the issue held then, and slug= those at that slug or of that file name then. Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks, a newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: 500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured. A read that asks for neither text nor blocks reads no version's text, and answers 200. A document deleted at the cut is listed only with include_deleted=true, with its deleted_at, and one deleted after the cut, or restored by then, is listed as it stood; a document whose delete kept no row of it, as the delete of a document that nobody wrote in does, is not listed. At a cut include=text is 400 AS_OF_NOT_SERVED: GET /api/v2/artifacts/{id} answers one document's text then. An issue made after the cut is 404 ISSUE_NOT_FOUND. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/approval/documents, /items/*/approval/content_sha256, /items/*/approval/content_sha256_source, /items/*/blocks/*/token, /items/*/blocks/*/embedding, /items/*/blocks/*/id, /items/*/blocks/*/table/rows/*/id, /items/*/blocks/*/table/rows/*/cells/*/id, /items/*/blocks/*/references. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
     "operationId": "getApiV2IssuesByKeyArtifacts",
     "parameters": [
       {
         "name": "key",
         "in": "path",
         "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as_of",
+        "in": "query",
         "schema": {
           "type": "string"
         }
@@ -71,17 +78,35 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "content": {
-          "application/json": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -91,19 +116,63 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OutsideSchemaTextProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -119,7 +188,7 @@
     },
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
-      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "AS_OF_NOT_SERVED": 400,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -131,9 +200,13 @@
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "FILE_MISSING": 500,
+      "FILE_STORE_UNCONFIGURED": 503,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
       "INVALID_LIMIT": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_OFFSET": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
@@ -144,15 +217,18 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   },
   "post": {
-    "description": "Upload an issue document or file. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is taken for now and counted (envoy_dispatch_document_replacements_unguarded_total on /metrics). A repair of a document outside the Proof schema has no token to name and is counted apart (envoy_dispatch_document_repairs_total). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. An issue's plan and Verification document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. A new artifact whose name gives the slug of the issue's decisions document is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one that does not exist, both decided before the body is stored to disk or parsed; the body is still read and discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead.",
+    "description": "Upload an issue document or file. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is 428 PRECONDITION_REQUIRED and writes nothing. A repair of a document outside the Proof schema has no token to name and is counted (envoy_dispatch_document_repairs_total on /metrics). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. An issue's plan and Verification document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. A new artifact whose name gives the slug of the issue's decisions document is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name over 2692 bytes or a new key over 512 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. A rebuild whose owner cannot confirm that no room is live is 409 DOCUMENT_LIVE. The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one that does not exist, both decided before the body is stored to disk or parsed; the body is still read and discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. An issue that does not exist when the upload reads it after the body, before the upload takes the issue's owner lock, is answered 404 NOT_FOUND.",
     "operationId": "postApiV2IssuesByKeyArtifacts",
     "parameters": [
       {
@@ -239,7 +315,7 @@
                 "type": "string"
               },
               "upload_source": {
-                "description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
+                "description": "Only an upload to an agent's conversation uses this field, for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
                 "type": "string"
               }
             },
@@ -254,36 +330,68 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "content": {
-          "application/json": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
       },
       "201": {
         "description": "Created",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -292,15 +400,50 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/EditPreconditionErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/EditPreconditionErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -312,26 +455,35 @@
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWERED_ASK_KEPT": 409,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_DELETED": 410,
       "ARTIFACT_INPUT": 400,
       "ARTIFACT_KIND_MISMATCH": 400,
       "ARTIFACT_ROLE_NAME": 400,
+      "BLOCK_INDEX_OWED": 409,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DECISIONS_ARE_NODES": 409,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DELETE_COUNT_NOT_READ": 400,
       "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_DELETED_SINCE_READ": 409,
+      "DOCUMENT_LIVE": 409,
+      "DOCUMENT_RETIRED": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
       "EARLIER_PAGE_REFUSED": 409,
+      "EDIT_QUEUE_FULL": 429,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "FILE_STORE_UNAVAILABLE": 502,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
@@ -354,23 +506,31 @@
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
+      "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PRECONDITION_FAILED": 409,
+      "PRECONDITION_REQUIRED": 428,
       "PROJECT_SCOPE": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
+      "RUN_REPORT_CONFLICT": 409,
+      "RUN_REPORT_FORBIDDEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

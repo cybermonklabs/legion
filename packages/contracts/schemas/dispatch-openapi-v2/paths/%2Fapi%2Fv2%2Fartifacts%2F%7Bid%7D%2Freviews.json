@@ -41,17 +41,35 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "content": {
-          "application/json": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -61,19 +79,37 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -82,15 +118,24 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -128,10 +173,13 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   },
@@ -198,36 +246,68 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "content": {
-          "application/json": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
       },
       "201": {
         "description": "Created",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/ArtifactReview"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -236,18 +316,53 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/SpecFormErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/SpecFormErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -274,11 +389,18 @@
       "CAP_EXCEEDED": 400,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "EDIT_QUEUE_FULL": 429,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
       "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_REVIEW": 400,
       "INVALID_UTF8": 400,
@@ -290,6 +412,7 @@
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
       "NOT_DOCUMENT": 400,
+      "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
       "NO_VERSION": 409,
       "NUL_CHARACTER": 400,
@@ -301,6 +424,7 @@
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REASON_REQUIRED": 400,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -308,9 +432,12 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "SPEC_FORM": 409,
+      "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

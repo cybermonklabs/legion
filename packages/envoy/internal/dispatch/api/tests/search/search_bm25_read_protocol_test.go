@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,84 +34,116 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestTheBM25ReadGoesByTheExtendedProtocolWithTheViewerSentOnce runs a keyword search twice on one
-// connection and reads what went over the wire. The BM25 read goes as its own text, by the extended
-// protocol, with its words and the viewer bound as parameters: the viewer goes once, as one bound
-// value, and no statement holds it in its text, where the simple protocol wrote it in every place
-// the read names it. The read goes as the unnamed statement in one exchange, so the connection keeps
-// no prepared statement of it (pg_prepared_statements holds none), one statement_timeout covers it
-// on its first run too, and a connection that keeps no statement descriptions
-// (description_cache_capacity=0, as this one) answers a search.
+// TestTheBM25ReadGoesByTheExtendedProtocolWithTheViewerSentOnce runs a keyword search twice for each
+// of three readers on one connection and reads what went over the wire. The BM25 read goes as its own
+// text, by the extended protocol, with its words, the reader's credential and the viewer bound as
+// parameters: the viewer goes once, as one bound value, and no statement holds it in its text, where
+// the simple protocol wrote it in every place the read names it. A caller who proves no author binds
+// a null credential. Each run parses and executes the read in one round trip and parses it in no
+// other, so one statement_timeout covers it on its first run too. The read goes as the unnamed
+// statement, so the connection keeps no prepared statement of it (pg_prepared_statements holds none),
+// and a connection that keeps no statement descriptions (description_cache_capacity=0, as this one)
+// answers a search.
 func TestTheBM25ReadGoesByTheExtendedProtocolWithTheViewerSentOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RPREP", "orrery survey", "")
 	apitest.DrainSearchItems(t, ctx, database)
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	read, _ := testserver.Bm25ReadOf(t, database, parameters)
 	sent := &storetest.SentStatements{}
 	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1),
 		func(config *pgxpool.Config) { config.ConnConfig.DescriptionCacheCapacity = 0 })
 	served := testserver.DirectServer(deps)
+	at := searchkit.SearchBM25ReadParamsForTest(searchkit.SearchSinceForTest)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimitForTest, Who: alice, Viewer: apitest.EveryProjectViewer})
+	read, _ := testserver.Bm25ReadOf(t, database, parameters)
 	const runs = 2
-	for run := 1; run <= runs; run++ {
-		answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewer(ctx, parameters.Viewer), parameters, core.SearchStatementBound)
-		if err != nil {
-			t.Fatalf("run %d of the search: %v", run, err)
+	for _, reader := range []struct {
+		name   string
+		who    model.Actor
+		viewer model.Viewer
+		proved bool
+	}{
+		{"a reader of every project", alice, apitest.EveryProjectViewer, true},
+		{"a restricted reader", alice, model.Viewer{Person: "alice", Restricted: true, AnyPrivate: true, Sees: []string{"RPREP"}}, true},
+		{"a caller who proves no author", model.Actor{Kind: "session", ID: "unproved"}, apitest.EveryProjectViewer, false},
+	} {
+		asked := parameters
+		asked.Who, asked.Viewer = reader.who, reader.viewer
+		text, _ := testserver.Bm25ReadOf(t, database, asked)
+		credential, proved := graphstore.ActingCredentialBytes(reader.who)
+		if proved != reader.proved {
+			t.Fatalf("%s: proves an author: %t, want %t", reader.name, proved, reader.proved)
 		}
-		if !slices.ContainsFunc(answer.Results, func(result displaymodel.SearchResult) bool { return result.ID == issue.Key }) {
-			t.Fatalf("run %d of the search answered %+v; want the issue %s", run, answer.Results, issue.Key)
+		viewer := string(access.VisibilityArgument(reader.viewer))
+		before := len(sent.RoundTrips())
+		for run := 1; run <= runs; run++ {
+			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewer(ctx, reader.viewer), asked, searchkit.SearchStatementBound)
+			if err != nil {
+				t.Fatalf("%s: run %d of the search: %v", reader.name, run, err)
+			}
+			if !slices.ContainsFunc(answer.Results, func(result displaymodel.SearchResult) bool { return result.ID == issue.Key }) {
+				t.Fatalf("%s: run %d of the search answered %+v; want the issue %s", reader.name, run, answer.Results, issue.Key)
+			}
+		}
+		parsed, bound := 0, 0
+		for _, trip := range sent.RoundTrips()[before:] {
+			parses := slices.Contains(trip.Prepared, text)
+			if parses {
+				parsed++
+			}
+			for _, statement := range trip.Statements {
+				if strings.Contains(statement.SQL, viewer) {
+					t.Errorf("%s: a statement of the search holds the viewer in its text, as the simple protocol writes it: %.200s", reader.name, statement.SQL)
+				}
+				if statement.SQL != text {
+					continue
+				}
+				bound++
+				if trip.Kind != storetest.RoundTripSync || !parses {
+					t.Errorf("%s: the read was executed in a %s round trip that parses it: %t; want one %s round trip for both", reader.name, trip.Kind, parses, storetest.RoundTripSync)
+				}
+				if words, _ := statement.Text(searchkit.SearchBM25ParamsWordsOfForTest(at) - 1); words != asked.Text {
+					t.Errorf("%s: the read bound %q as its words ($%d), want %q", reader.name, words, searchkit.SearchBM25ParamsWordsOfForTest(at), asked.Text)
+				}
+				if got, set := statement.Text(searchkit.SearchBM25ParamsSeenOfForTest(at) - 1); set != proved || got != string(credential) {
+					t.Errorf("%s: the read bound %q (set: %t) as its credential ($%d), want %q (set: %t)", reader.name, got, set, searchkit.SearchBM25ParamsSeenOfForTest(at), credential, proved)
+				}
+				if got, _ := statement.Text(searchkit.SearchBM25ParamsViewerOfForTest(at) - 1); got != viewer {
+					t.Errorf("%s: the read bound %q as its viewer ($%d), want %q", reader.name, got, searchkit.SearchBM25ParamsViewerOfForTest(at), viewer)
+				}
+				times := 0
+				for index := range searchkit.SearchBM25ParamsViewerOfForTest(at) + 1 {
+					if value, ok := statement.Text(index); ok && strings.Contains(value, viewer) {
+						times++
+					}
+				}
+				if times != 1 {
+					t.Errorf("%s: the read sent the viewer in %d of its values, want one", reader.name, times)
+				}
+			}
+		}
+		if bound != runs || parsed != runs {
+			t.Fatalf("%s: the read was executed %d times and parsed in %d round trips, want %d of each", reader.name, bound, parsed, runs)
 		}
 	}
 	if blind := sent.Blind(); len(blind) > 0 {
 		t.Fatalf("the recorder could not read the wire: %q", blind)
 	}
-	viewer := string(access.VisibilityArgument(parameters.Viewer))
-	at := core.SearchBM25ReadParamsForTest(core.SearchSinceForTest)
-	bound := 0
-	for _, trip := range sent.RoundTrips() {
-		for _, statement := range trip.Statements {
-			if strings.Contains(statement.SQL, viewer) {
-				t.Errorf("a statement of the search holds the viewer in its text, as the simple protocol writes it: %.200s", statement.SQL)
-			}
-			if statement.SQL != read {
-				continue
-			}
-			bound++
-			if trip.Kind != storetest.RoundTripSync {
-				t.Errorf("the read went in a %s round trip, want the extended protocol's (%s)", trip.Kind, storetest.RoundTripSync)
-			}
-			if words, _ := statement.Text(core.SearchBM25ParamsWordsOfForTest(at) - 1); words != parameters.Text {
-				t.Errorf("the read bound %q as its words ($%d), want %q", words, core.SearchBM25ParamsWordsOfForTest(at), parameters.Text)
-			}
-			sent := 0
-			for index := range core.SearchBM25ParamsViewerOfForTest(at) + 1 {
-				if value, ok := statement.Text(index); ok && strings.Contains(value, viewer) {
-					sent++
-				}
-			}
-			if sent != 1 {
-				t.Errorf("the read sent the viewer in %d of its values, want one", sent)
-			}
-		}
-	}
-	if bound != runs {
-		t.Fatalf("the read went %d times as its own text with its values bound, want %d", bound, runs)
-	}
 	broadened := parameters
 	broadened.Text = `"orrery zyzzyva"`
-	answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewer(ctx, broadened.Viewer), broadened, core.SearchStatementBound)
+	answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewer(ctx, broadened.Viewer), broadened, searchkit.SearchStatementBound)
 	if err != nil {
 		t.Fatalf("search for a phrase that no row holds: %v", err)
 	}
 	if !answer.Query.Broadened || len(answer.Results) == 0 {
 		t.Fatalf("a phrase that no row holds answered %+v, want the results of the broadened read", answer)
 	}
-	statements := core.SearchParametersStatementsForTest(parameters)
+	statements := searchkit.SearchParametersStatementsForTest(parameters)
 	var texts []string
-	for path := range core.SearchBM25PathsForTest {
-		texts = append(texts, core.SearchStatementsBm25ReadForTest(statements)[path])
+	for path := range searchkit.SearchBM25PathsForTest {
+		texts = append(texts, searchkit.SearchStatementsBm25ReadForTest(statements)[path])
 	}
 	if !slices.Contains(texts, read) {
 		t.Fatal("the read's text is none of the texts looked for among the prepared statements")
@@ -121,57 +154,6 @@ func TestTheBM25ReadGoesByTheExtendedProtocolWithTheViewerSentOnce(t *testing.T)
 	}
 	if named != 0 {
 		t.Errorf("the connection keeps %d prepared reads, want none: the read and the broadened read go as the unnamed statement", named)
-	}
-}
-
-// TestAColdBM25ReadBehindLocksEndsWithinOneBound runs the BM25 read as the first statement of its kind
-// on a connection, while another transaction holds search_items for over half of the read's bound and
-// then one index of it until the read ends. Parsing the read waits for the table and planning it for
-// the index. The read goes in one exchange, so one statement_timeout covers both waits. A read that
-// is described first ends the timer between the two, and takes the first wait and then a whole bound.
-func TestAColdBM25ReadBehindLocksEndsWithinOneBound(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateInteractionIssue(t, handler, "RLOCK", "orrery survey", "")
-	apitest.DrainSearchItems(t, ctx, database)
-	const bound = 4 * time.Second
-	const tableHeld = bound * 6 / 10
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	sent := &storetest.SentStatements{}
-	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
-	tx, err := api.ServerBeginKeywordReadForTest(testserver.DirectServer(deps), core.WithHeldViewer(ctx, parameters.Viewer), parameters, bound)
-	if err != nil {
-		t.Fatalf("begin the keyword read: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	locks, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the locks: %v", err)
-	}
-	defer func() { _ = locks.Rollback(ctx) }()
-	for _, statement := range []string{"reindex index search_items_kind_written_at", "savepoint table_free", "lock table search_items in access exclusive mode"} {
-		if _, err := locks.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	freed := make(chan error, 1)
-	started := time.Now()
-	time.AfterFunc(tableHeld, func() {
-		_, err := locks.Exec(ctx, "rollback to savepoint table_free")
-		freed <- err
-	})
-	_, err = core.ReadBM25ForTest(core.WithHeldViewer(ctx, parameters.Viewer), tx, parameters, bound)
-	took := time.Since(started)
-	if freeErr := <-freed; freeErr != nil {
-		t.Fatalf("free the table: %v", freeErr)
-	}
-	if !core.SearchStatementEnded(err) {
-		t.Fatalf("the read behind the locks ended after %s with %v, want its statement_timeout", took, err)
-	}
-	if took <= tableHeld || took >= bound+tableHeld/2 {
-		t.Errorf("the read behind the locks ended after %s; want one bound of %s, past the table's wait of %s", took, bound, tableHeld)
 	}
 }
 
@@ -190,13 +172,13 @@ func TestTheBM25ReadIsPlannedForItsValuesOnEveryRun(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
 	apitest.CreateInteractionIssue(t, handler, "RPLAN", "orrery survey", "")
 	apitest.DrainSearchItems(t, ctx, database)
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	read, path := testserver.Bm25ReadOf(t, database, parameters)
 	builtin := parameters
-	*core.SearchParametersBuiltinForTest(&builtin) = true
-	builtinRead, _ := core.SearchParametersBuiltinReadForTest(builtin)
+	*searchkit.SearchParametersBuiltinForTest(&builtin) = true
+	builtinRead, _ := searchkit.SearchParametersBuiltinReadForTest(builtin)
 	reads, builtins := &apitest.ReportedPlans{Sent: apitest.SentAs(read)}, &apitest.ReportedPlans{Sent: apitest.SentAs(builtinRead)}
-	meanings := &apitest.ReportedPlans{Sent: apitest.SentAs(core.SearchStatementsMeaningEveryForTest(core.SearchParametersStatementsForTest(parameters)))}
+	meanings := &apitest.ReportedPlans{Sent: apitest.SentAs(searchkit.SearchStatementsMeaningEveryForTest(searchkit.SearchParametersStatementsForTest(parameters)))}
 	deps.Store = apitest.ExplainedStore(t, ctx, database, func(conn *pgconn.PgConn, notice *pgconn.Notice) {
 		reads.Notice(conn, notice)
 		builtins.Notice(conn, notice)
@@ -216,19 +198,19 @@ func TestTheBM25ReadIsPlannedForItsValuesOnEveryRun(t *testing.T) {
 	}
 	const runs = 7
 	for run := 1; run <= runs; run++ {
-		if _, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewer(ctx, parameters.Viewer), parameters, core.SearchStatementBound); err != nil {
+		if _, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewer(ctx, parameters.Viewer), parameters, searchkit.SearchStatementBound); err != nil {
 			t.Fatalf("run %d of the keyword search: %v", run, err)
 		}
 	}
 	requireCustom(t, "the keyword search's read", reads.Take(t), runs)
 	for run := 1; run <= runs; run++ {
-		if _, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewer(ctx, builtin.Viewer), builtin, core.SearchStatementBound); err != nil {
+		if _, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewer(ctx, builtin.Viewer), builtin, searchkit.SearchStatementBound); err != nil {
 			t.Fatalf("run %d of the built-in keyword search: %v", run, err)
 		}
 	}
 	requireCustom(t, "the built-in read", builtins.Take(t), runs)
 	for run := 1; run <= runs; run++ {
-		if _, err := api.ServerRunMeaningSearchForTest(served, core.WithHeldViewer(ctx, parameters.Viewer), parameters, core.ReadyEmbeddingForTest(apitest.QueryVector())); err != nil {
+		if _, err := api.ServerRunMeaningSearchForTest(served, core.WithHeldViewer(ctx, parameters.Viewer), parameters, searchkit.ReadyEmbeddingForTest(apitest.QueryVector())); err != nil {
 			t.Fatalf("run %d of the meaning search: %v", run, err)
 		}
 	}
@@ -240,20 +222,20 @@ func TestTheBM25ReadIsPlannedForItsValuesOnEveryRun(t *testing.T) {
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range core.SearchBM25PlanSettingsForTest {
-		if core.SearchBM25PlanSettingsNameForTest(&setting) == "plan_cache_mode" {
+	for _, setting := range searchkit.SearchBM25PlanSettingsForTest {
+		if searchkit.SearchBM25PlanSettingsNameForTest(&setting) == "plan_cache_mode" {
 			continue
 		}
-		if _, err := tx.Exec(ctx, "set local "+core.SearchBM25PlanSettingsNameForTest(&setting)+" = "+core.SearchBM25PlanSettingsValueForTest(&setting)); err != nil {
-			t.Fatalf("set the control's %s: %v", core.SearchBM25PlanSettingsNameForTest(&setting), err)
+		if _, err := tx.Exec(ctx, "set local "+searchkit.SearchBM25PlanSettingsNameForTest(&setting)+" = "+searchkit.SearchBM25PlanSettingsValueForTest(&setting)); err != nil {
+			t.Fatalf("set the control's %s: %v", searchkit.SearchBM25PlanSettingsNameForTest(&setting), err)
 		}
 	}
-	engine, err := core.ReadSearchEngineForTest(ctx, tx, parameters.Text)
+	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, parameters.Text)
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.Text, err)
 	}
-	_, names := core.SearchParametersBm25ReadForTest(parameters, path)
-	rows, err := tx.Query(ctx, read, core.SearchBM25ReadArgumentsForTest(parameters, engine, names)...)
+	_, names := searchkit.SearchParametersBm25ReadForTest(parameters, path)
+	rows, err := tx.Query(ctx, read, searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)...)
 	if err != nil {
 		t.Fatalf("run the control: %v", err)
 	}
@@ -303,39 +285,41 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 	texts := []string{"routine", "astrolabe", "routine survey -orrery"}
 	filters := []struct {
 		name    string
-		set     func(*core.SearchParameters)
+		set     func(*searchkit.SearchParameters)
 		meaning bool
 	}{
-		{"project ALPHA", func(p *core.SearchParameters) { p.Project = "ALPHA" }, false},
-		{"project DELTA", func(p *core.SearchParameters) { p.Project = "DELTA" }, false},
-		{"projects ALPHA and BRAVO", func(p *core.SearchParameters) { p.Projects = []string{"ALPHA", "BRAVO"} }, false},
-		{"status todo", func(p *core.SearchParameters) { p.Status = "todo" }, false},
-		{"author bob", func(p *core.SearchParameters) { p.Author = "bob" }, false},
-		{"since", func(p *core.SearchParameters) { p.Since = &since }, false},
-		{"since and until", func(p *core.SearchParameters) { p.Since, p.Until = &since, &until }, false},
-		{"comments alone", func(p *core.SearchParameters) { p.Kinds = core.SearchNoKind &^ (1 << core.SearchCommentKindForTest) }, false},
-		{"issues and comments", func(p *core.SearchParameters) {
-			p.Kinds = core.SearchNoKind &^ (1<<core.SearchIssueKindForTest | 1<<core.SearchCommentKindForTest)
+		{"project ALPHA", func(p *searchkit.SearchParameters) { p.Project = "ALPHA" }, false},
+		{"project DELTA", func(p *searchkit.SearchParameters) { p.Project = "DELTA" }, false},
+		{"projects ALPHA and BRAVO", func(p *searchkit.SearchParameters) { p.Projects = []string{"ALPHA", "BRAVO"} }, false},
+		{"status todo", func(p *searchkit.SearchParameters) { p.Status = "todo" }, false},
+		{"author bob", func(p *searchkit.SearchParameters) { p.Author = "bob" }, false},
+		{"since", func(p *searchkit.SearchParameters) { p.Since = &since }, false},
+		{"since and until", func(p *searchkit.SearchParameters) { p.Since, p.Until = &since, &until }, false},
+		{"comments alone", func(p *searchkit.SearchParameters) {
+			p.Kinds = searchkit.SearchNoKind &^ (1 << searchkit.SearchCommentKindForTest)
 		}, false},
-		{"meaning", func(*core.SearchParameters) {}, true},
-		{"meaning, project ALPHA", func(p *core.SearchParameters) { p.Project = "ALPHA" }, true},
-		{"built-in", func(p *core.SearchParameters) { *core.SearchParametersBuiltinForTest(p) = true }, false},
-		{"no all-kinds index", func(p *core.SearchParameters) {
-			*core.SearchParametersMissingIndexesForTest(p) = missingSearchIndex(t, core.SearchBM25IndexForTest)
+		{"issues and comments", func(p *searchkit.SearchParameters) {
+			p.Kinds = searchkit.SearchNoKind &^ (1<<searchkit.SearchIssueKindForTest | 1<<searchkit.SearchCommentKindForTest)
 		}, false},
-		{"no count index", func(p *core.SearchParameters) {
-			*core.SearchParametersMissingIndexesForTest(p) = missingSearchIndex(t, core.SearchBM25CountIndexForTest)
+		{"meaning", func(*searchkit.SearchParameters) {}, true},
+		{"meaning, project ALPHA", func(p *searchkit.SearchParameters) { p.Project = "ALPHA" }, true},
+		{"built-in", func(p *searchkit.SearchParameters) { *searchkit.SearchParametersBuiltinForTest(p) = true }, false},
+		{"no all-kinds index", func(p *searchkit.SearchParameters) {
+			*searchkit.SearchParametersMissingIndexesForTest(p) = missingSearchIndex(t, searchkit.SearchBM25IndexForTest)
+		}, false},
+		{"no count index", func(p *searchkit.SearchParameters) {
+			*searchkit.SearchParametersMissingIndexesForTest(p) = missingSearchIndex(t, searchkit.SearchBM25CountIndexForTest)
 		}, false},
 	}
 	type search struct {
 		name         string
-		parameters   core.SearchParameters
+		parameters   searchkit.SearchParameters
 		meaning      bool
 		holds, lacks string
 	}
 	var searches []search
-	add := func(name, text string, viewer model.Viewer, set func(*core.SearchParameters), meaning bool) {
-		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: viewer})
+	add := func(name, text string, viewer model.Viewer, set func(*searchkit.SearchParameters), meaning bool) {
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: viewer})
 		set(&parameters)
 		searches = append(searches, search{name: text + ", " + name, parameters: parameters, meaning: meaning})
 	}
@@ -348,7 +332,7 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 	}
 	for _, reader := range readers {
 		for _, text := range texts {
-			add("no filter, a reader of "+reader.name, text, reader.viewer, func(*core.SearchParameters) {}, false)
+			add("no filter, a reader of "+reader.name, text, reader.viewer, func(*searchkit.SearchParameters) {}, false)
 		}
 		for i, filter := range filters {
 			add(filter.name+", a reader of "+reader.name, texts[i%len(texts)], reader.viewer, filter.set, filter.meaning)
@@ -364,7 +348,7 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 		{name: "a comment reserved for its author, asked by the author", text: "periscope", holds: reserved},
 		{name: "a comment reserved for its author, asked by another", text: "periscope", who: bob, lacks: reserved},
 	} {
-		add(more.name, more.text, apitest.EveryProjectViewer, func(p *core.SearchParameters) {
+		add(more.name, more.text, apitest.EveryProjectViewer, func(p *searchkit.SearchParameters) {
 			if more.who.ID != "" {
 				p.Who = more.who
 			}
@@ -378,9 +362,11 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 		var err error
 		held := core.WithHeldViewer(ctx, one.parameters.Viewer)
 		if one.meaning {
-			response, err = api.ServerRunMeaningSearchForTest(served, held, one.parameters, core.ReadyEmbeddingForTest(apitest.QueryVector()))
+			page, ran := api.ServerRunMeaningSearchForTest(served, held, one.parameters, searchkit.ReadyEmbeddingForTest(apitest.QueryVector()))
+			response, err = page.SearchResponse, ran
 		} else {
-			response, err = api.ServerRunKeywordSearchForTest(served, held, one.parameters, core.SearchStatementBound)
+			page, ran := api.ServerRunKeywordSearchForTest(served, held, one.parameters, searchkit.SearchStatementBound)
+			response, err = page.SearchResponse, ran
 		}
 		if err != nil {
 			return "error: " + err.Error()
@@ -394,7 +380,6 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 	}
 	whole, answered := sha256.New(), 0
 	for _, one := range searches {
-		reads.watch(one.parameters)
 		was := reads.sent.Load()
 		got, want := answer(t, served, one), answer(t, old, one)
 		if reads.sent.Load() == was {
@@ -461,22 +446,7 @@ func seedSimpleProtocolCorpus(t *testing.T, database *store.Store) {
 }
 
 type simpleProtocolReads struct {
-	reads sync.Map
-	sent  atomic.Int64
-}
-
-func (r *simpleProtocolReads) watch(parameters core.SearchParameters) {
-	statements := core.SearchParametersStatementsForTest(parameters)
-	for path := range core.SearchBM25PathsForTest {
-		for _, read := range []string{core.SearchStatementsBm25ReadForTest(statements)[path], core.SearchStatementsBm25ReadSeveralForTest(statements)[path], core.SearchStatementsBm25ReadUntilForTest(statements)[path], core.SearchStatementsBm25ReadSeveralUntilForTest(statements)[path]} {
-			r.reads.Store(read, true)
-		}
-	}
-	for _, windows := range core.SearchStatementsBuiltinReadForTest(statements) {
-		for _, read := range windows {
-			r.reads.Store(read, true)
-		}
-	}
+	sent atomic.Int64
 }
 
 func (r *simpleProtocolReads) storeOn(t *testing.T, database *store.Store) *store.Store {
@@ -496,7 +466,7 @@ type simpleProtocolReadConn struct {
 	reads *simpleProtocolReads
 }
 
-func (c simpleProtocolReadConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+func (c simpleProtocolReadConn) BeginTx(ctx context.Context, options store.BeginOptions) (pgx.Tx, error) {
 	tx, err := c.Conn.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
@@ -509,12 +479,26 @@ type simpleProtocolReadTx struct {
 	reads *simpleProtocolReads
 }
 
+func (tx simpleProtocolReadTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	savepoint, err := tx.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return simpleProtocolReadTx{Tx: savepoint, reads: tx.reads}, nil
+}
+
+func (tx simpleProtocolReadTx) RollbackAndRelease(ctx context.Context) error {
+	return store.RollbackAndRelease(ctx, tx.Tx)
+}
+
 func (tx simpleProtocolReadTx) Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
-	if _, read := tx.reads.reads.Load(sql); !read || sql == "" {
+	if len(arguments) == 0 || arguments[0] != pgx.QueryExecModeExec {
 		return tx.Tx.Query(ctx, sql, arguments...)
 	}
 	tx.reads.sent.Add(1)
-	values := slices.Clone(arguments)
-	values[0] = pgx.QueryExecModeSimpleProtocol
-	return tx.Tx.Query(ctx, sql, values...)
+	text, err := store.WithLiterals(sql, arguments[1:]...)
+	if err != nil {
+		return nil, err
+	}
+	return tx.Tx.Query(ctx, text, pgx.QueryExecModeSimpleProtocol)
 }

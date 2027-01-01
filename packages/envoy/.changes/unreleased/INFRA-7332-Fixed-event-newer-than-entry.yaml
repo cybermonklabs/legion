@@ -1,0 +1,11 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  A session no longer loses an event because another listener took its registration. A session can
+  register a new project through one listener while another one relays it. The second one used to end
+  each event of that project until its own copy of the session's registration named the project. It now
+  ends an event that the session may not have only once that copy holds everything that was stored
+  there before the event, and gives the event back until then, about a second. The rule holds on an edge
+  listener, on a relay socket that was opened with an older token, and on an ordinary listener for the
+  events of private projects.

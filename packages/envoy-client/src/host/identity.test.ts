@@ -3,9 +3,13 @@ import {
   decideDelivery,
   digestOfWords,
   type HandledIdentity,
+  HandledIdentitySchema,
   heldAs,
+  MAY_BE_A_REPEAT,
+  mayRepeat,
   type PersonIdentity,
   repeats,
+  sayingRepeat,
 } from "./identity";
 import { projectRecords } from "./records";
 import {
@@ -22,6 +26,21 @@ import { REPEAT_CASES } from "./repeat-cases";
 
 const repeatsForGood = (held: HandledIdentity, next: HandledIdentity): boolean =>
   repeats(heldAs(held, T0), next, T0 + 73 * HOUR);
+
+test("an identity takes no field under a wrong name, and a record keeps the fields of a later build", () => {
+  // @ts-expect-error Code that builds an identity gives only the fields that it names.
+  const mail: HandledIdentity = { sessionId: "recipient-a", source: "agent", words: "plain" };
+  // @ts-expect-error Code that builds a person's identity gives only the fields that it names.
+  const person: PersonIdentity = { ...PERSON.person, editedAt: "2026-12-27T12:01:00Z" };
+  expect(HandledIdentitySchema.parse({ ...mail, person })).toEqual({ ...mail, person });
+});
+
+test("a text says once that it may be a repeat, also one that an earlier release saved with its own line", () => {
+  const saved =
+    "Ship it.\nThis may be a repeat: the session ended before it could tell whether you had this message.";
+  expect(sayingRepeat(saved)).toBe(saved);
+  expect(sayingRepeat(sayingRepeat("Ship it."))).toBe(`Ship it.\n${MAY_BE_A_REPEAT}`);
+});
 
 describe("source-bound handled identities", () => {
   test("keeps source sender words and unrelated content-grouping events distinct", () => {
@@ -193,6 +212,19 @@ describe("a second copy of a message on record", () => {
     person: { ...PERSON.person, attempt: number },
   });
 
+  const editedAt = "2026-12-30T01:00:00Z";
+  test.each([
+    { what: "the same attempt", change: {}, expected: true },
+    { what: "an earlier attempt", change: { attempt: 1 }, expected: true },
+    { what: "a Retry in another mode", change: { attempt: 3, mode: "aside" }, expected: true },
+    { what: "another message", change: { attempt: 3, id: "another" }, expected: false },
+    { what: "corrected words", change: { attempt: 3, edited_at: editedAt }, expected: false },
+  ] as const)("$what may repeat an attempt: $expected", ({ change, expected }) => {
+    const { dedupeKey: _key, ...held } = attempt(2);
+    const person = { ...PERSON.person, attempt: 2, ...change };
+    expect(mayRepeat(held, { ...held, eventId: "another-event", person })).toBe(expected);
+  });
+
   test("counts the 72 hours from the last time the agent saw an attempt of it", () => {
     const view = found(
       projectRecords(BINDING, [
@@ -287,5 +319,17 @@ describe("a second copy of a message on record", () => {
     );
     expect(decideDelivery(both, silent, undefined, T0).kind).toBe("handled");
     expect(decideDelivery(both, quiet, undefined, T0).kind).toBe("handled");
+  });
+
+  test("a copy that another session had hides no copy that this session would show", () => {
+    const post = { sessionId: BINDING.sessionId, source: "dispatch", eventId: "event-post" };
+    const passed = { kind: "passed-over", shown: false, reason: "another session had it" } as const;
+    const after = (heldElsewhere: true | undefined) =>
+      found(projectRecords(BINDING, [completion(post, { ...passed, heldElsewhere })]));
+    expect(decideDelivery(after(undefined), post, undefined, T0).kind).toBe("handled");
+    expect(decideDelivery(after(true), post, undefined, T0).kind).toBe("unseen");
+    expect(decideDelivery(after(true), { ...post, silent: true }, undefined, T0).kind).toBe(
+      "handled"
+    );
   });
 });

@@ -49,14 +49,6 @@ func MissingMessageRefusal(ctx context.Context, q Queryer, id string, missing er
 	return missing, nil
 }
 
-func (s *Server) RefuseMissingMessage(w http.ResponseWriter, r *http.Request, q Queryer, missing error) {
-	refusal, err := MissingMessageRefusal(r.Context(), q, r.PathValue("id"), missing)
-	if err == nil {
-		err = refusal
-	}
-	s.WriteMissingMessage(w, r, err)
-}
-
 func (s *Server) WriteMissingMessage(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, ErrLaterPost) {
 		w.Header().Set("Connection", "close")
@@ -82,11 +74,7 @@ func namesLaterPost(ctx context.Context, q Queryer, requested string) (bool, err
 func (s *Server) OwnerlessRefusalAfterBody(r *http.Request, requested string) error {
 	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), KeyedBookkeeping)
 	defer cancel()
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	return s.OwnerlessRefusal(ctx, q, requested)
+	return s.OwnerlessRefusal(ctx, s.Database(), requested)
 }
 
 type CommentBodyCheckKey struct{}

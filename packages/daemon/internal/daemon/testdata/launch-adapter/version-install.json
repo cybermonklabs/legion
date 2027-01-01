@@ -2,7 +2,7 @@
   "header": {
     "shape": "a Spawn that installs a pair by exact version: the agent's argv is wrapped in the start script",
     "capture": "cd packages/daemon && LEGION_TEST_LAUNCH_ADAPTER_FRAMES=$PWD/internal/daemon/testdata/launch-adapter LEGION_TEST_LAUNCH_ADAPTER_HEAD=<commit> go test -count=1 -v ./internal/runtime/sandbox/ -run '^TestCaptureLaunchAdapterFrames$'",
-    "head": "252b3a4d8596726fbf221e9bd2f77493eb93e1e4",
+    "head": "65dea42f5899c4896054c8c5c7ec6372e7818fd5",
     "redacted": "The value of each environment variable whose name holds TOKEN, SECRET, PASSWORD, CREDENTIAL or KEY, and the argument after each flag whose name holds one of them, is <redacted> where it is no absolute path; a path to a credential's file is kept. The credentials the start command's files carry are no part of a frame. The runtime is the package's test runtime (goldenOptions), so every value is a fixture's."
   },
   "argv": [
@@ -88,7 +88,8 @@
     "GOCACHE=/legion/go/build",
     "GOMODCACHE=/legion/go/mod",
     "BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache",
-    "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-208,legion.role=tester",
+    "CODEGRAPH_BUILD_LOCK=/legion/scratch/state/.codegraph/build.lock",
+    "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-208,legion.role=tester,legion.repository=sjawhar%2Flegion-smoke",
     "JJ_EMAIL=1+legion-implement[bot]@users.noreply.github.com",
     "JJ_USER=legion-implement[bot]",
     "ENVOY_TOKEN_FILE=/var/run/legion/private/g1/ENVOY_TOKEN",

@@ -12,17 +12,19 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func DependencyEventAfter(t *testing.T, tour *RouteTour, issue, kind string, after int64) int64 {
@@ -39,15 +41,16 @@ func DependencyEventAfter(t *testing.T, tour *RouteTour, issue, kind string, aft
 	return ids[0]
 }
 
-func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *bus.Client {
+func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect to the test notification stream: %v", err)
 	}
-	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
+	wake := hubtest.Wakes(t, tour.Database, events.EventsChannel)[0]
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
@@ -55,8 +58,9 @@ func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *bus.Client {
 			Publisher:          client,
 			Broker:             api.ServerDepsForTest(tour.Served).Events,
 			Listen:             tour.Database.Pool.Listener,
+			Events:             wake,
 			RunRankOrders:      api.ServerRunRankOrdersFuncForTest(tour.Served),
-			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys,
+			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
 		}).Run(ctx)
 	}()
 	testcleanup.Add(t, func() {
@@ -70,7 +74,7 @@ func AssertTaskDependencyReceipts(t *testing.T, tour *RouteTour, js natsgo.JetSt
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("publication of Dispatch event %d", id), func() (bool, bool) {
 		var published bool
-		if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from events where id = $1", id).Scan(&published); err != nil {
+		if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from event_delivery where id = $1", id).Scan(&published); err != nil {
 			t.Fatalf("read publication of event %d: %v", id, err)
 		}
 		return published, published
@@ -81,7 +85,7 @@ func AssertTaskDependencyReceipts(t *testing.T, tour *RouteTour, js natsgo.JetSt
 		topic := contracts.DispatchIssueSubject(project, key, kind)
 		wants[topic] = key
 	}
-	stream, err := js.StreamInfo(bus.Stream)
+	stream, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
@@ -91,7 +95,7 @@ func AssertTaskDependencyReceipts(t *testing.T, tour *RouteTour, js natsgo.JetSt
 	eventID := fmt.Sprintf("dispatch-%d", id)
 	seen := make(map[string]int)
 	for seq := stream.State.FirstSeq; seq <= stream.State.LastSeq; seq++ {
-		message, err := js.GetMsg(bus.Stream, seq)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatalf("read notification stream message %d: %v", seq, err)
 		}

@@ -33,8 +33,12 @@ func init() {
 			if len(keys) > 0 {
 				carried := pullRequestFieldsState().Issues["LEGION-208"]
 				issue := issues[keys[0]]
+				wait := *carried.CloseWait
+				if issue.CloseWait != nil {
+					wait.InFlight = issue.CloseWait.InFlight
+				}
 				issue.PullRequest, issue.PullRequests = carried.PullRequest, carried.PullRequests
-				issue.MergeWait, issue.CloseWait, issue.SubmittedReviews = carried.MergeWait, carried.CloseWait, carried.SubmittedReviews
+				issue.MergeWait, issue.CloseWait, issue.SubmittedReviews = carried.MergeWait, &wait, carried.SubmittedReviews
 				issues[keys[0]] = issue
 			}
 			state.Issues = issues

@@ -29,7 +29,7 @@ import (
 // AskListV2Query asks for asks across the projects that the caller reads.
 type AskListV2Query struct {
 	routing.PageQuery
-	State         string                      `query:"state" enum:"open,answered,resolved,all"`
+	State         string                      `query:"state" closedset:"ask_state_or_all"`
 	Project       []string                    `query:"project"`
 	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
 	AuthorSession string                      `query:"author_session"`
@@ -58,7 +58,7 @@ type AskReadV2Query struct {
 // IssueAsksV2Query asks for the asks on an issue or a document.
 type IssueAsksV2Query struct {
 	routing.PageQuery
-	State   string   `query:"state" enum:"all,open,answered,resolved" default:"all"`
+	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
 }
 
@@ -225,15 +225,11 @@ func (h *Routes) source(ctx context.Context, caller Caller, named string) (askin
 	return source, err
 }
 
-// GetV2 reads an ask on /api/v2.
-func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Query) {
+// GetV2 reads an ask on /api/v2. The answer names the document the ask is on only where namesDocument
+// is set.
+func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Query, namesDocument bool) {
 	caller, ok := h.caller(w, r)
 	if !ok {
-		return
-	}
-	id := r.PathValue("id")
-	if _, err := uuid.Parse(id); err != nil {
-		h.Kit.Refuse(w, r, NoAsk(id))
 		return
 	}
 	if slices.Contains(query.Include, marked) {
@@ -245,13 +241,13 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	found, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), asks.One(id), include.showing())
-	if errors.Is(err, asks.ErrNone) {
-		err = NoAsk(id)
-	}
+	found, err := h.one(r.Context(), include.reader(caller.Actor), r.PathValue("id"), include.showing())
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
+	}
+	if !namesDocument {
+		found.Asks[0].Document = nil
 	}
 	rows, err := finishedV2(r.Context(), found, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
 	if err == nil {
@@ -262,6 +258,17 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 		return
 	}
 	h.Kit.Answer(w, http.StatusOK, rows[0])
+}
+
+func (h *Routes) one(ctx context.Context, reader asks.Reader, id string, showing asking.Showing) (asking.Shown, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return asking.Shown{}, NoAsk(id)
+	}
+	found, err := h.Asks.Show(ctx, nil, reader, asks.One(id), showing)
+	if errors.Is(err, asks.ErrNone) {
+		err = NoAsk(id)
+	}
+	return found, err
 }
 
 // ListOfOwnerV2 lists the asks on an issue or a document on /api/v2.
@@ -276,7 +283,6 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 			h.Kit.Refuse(w, r, err)
 			return
 		}
-		held = nil
 	}
 	include, ok := h.including(w, r, query.Include)
 	if !ok {
@@ -298,13 +304,15 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(rows, listed.Total, query.PageQuery))
 }
 
-// RowsV2 reads the asks of a list as /api/v2 shows them, without their threads.
-func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, error) {
+// RowsV2 reads the asks of a list as /api/v2 shows them, without their threads, and names those that
+// the list leaves out since a stored value of each cannot be read.
+func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, []*asks.UndecodableError, error) {
 	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, list, asking.Showing{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
+	rows, err := finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
+	return rows, listed.Undecoded, err
 }
 
 func finishedV2(ctx context.Context, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {
@@ -332,7 +340,7 @@ func rowsV2(shown []asks.Shown, marked bool) []displaymodel.AskV2 {
 	rows := make([]displaymodel.AskV2, len(shown))
 	for index, read := range shown {
 		row := &rows[index]
-		row.Ask, row.LastReply, row.ScopeArtifactID = read.Ask, read.LastReply, textOf(read.ScopeDocument)
+		row.Ask, row.LastReply, row.ScopeArtifactID = read.Wire(), read.LastReply, textOf(read.ScopeDocument)
 		if issue := read.Issue; issue != nil {
 			row.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
 			row.Priority = issue.Priority

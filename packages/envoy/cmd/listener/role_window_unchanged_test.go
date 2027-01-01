@@ -40,7 +40,7 @@ func newWindowRig(t *testing.T) *windowRig {
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	relays.pauseFirst, relays.pauseMax, relays.receiptWait = relayPauseFirst, relayPauseMax, relayReceiptWait
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	consumers.deps.confirmed = newConfirmedRecord(t)
 	lane, _, err := bus.ConnectRoleLane([]string{url}, "test-machine", consumers.harness.coreHandler)
 	if err != nil {

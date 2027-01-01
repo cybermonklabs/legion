@@ -119,15 +119,19 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 	omp := testbin.OMP(t)
 	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
+	dispatch := packedPlugin(t, "pi-dispatch")
+	loaded := []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=12\n", "LEGION_ENVOY_INTERFACE=12\n"}
 	for _, testCase := range []struct {
 		name      string
 		installed []string
 		answer    []string
 		refusal   string
+		remedy    string
 	}{
 		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=12\n"},
-			"pi-legion manifest at @MANIFEST could not be read"},
-		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=12\n", "LEGION_ENVOY_INTERFACE=12\n"}, ""},
+			"pi-legion manifest at @MANIFEST could not be read", "Install the @sjawhar/pi-legion release"},
+		{"missing Dispatch", []string{envoy, legion}, loaded, "finds no skill dispatch-writing-specs", "install all three"},
+		{"all three", []string{envoy, legion, dispatch}, loaded, "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := testbin.OMPDirForChild(t)
@@ -170,11 +174,11 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 			err := gate.verify(context.Background())
 			switch {
 			case testCase.refusal == "" && err != nil:
-				t.Fatalf("the gate = %v, want a pass on both packed plugins", err)
+				t.Fatalf("the gate = %v, want a pass on all three packed plugins", err)
 			case testCase.refusal != "":
 				want := strings.ReplaceAll(testCase.refusal, "@MANIFEST", manifestAt(filepath.Join(home, ".omp", "profiles", "legion")))
-				if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "Install the @sjawhar/pi-legion release") {
-					t.Fatalf("the gate = %v, want the refusal saying %q and naming the @sjawhar/pi-legion release", err, want)
+				if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), testCase.remedy) {
+					t.Fatalf("the gate = %v, want the refusal saying %q and %q", err, want, testCase.remedy)
 				}
 			}
 		})

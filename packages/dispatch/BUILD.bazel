@@ -1,6 +1,6 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@dispatch_build_pins//:pins.bzl", "PINS")
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
@@ -8,7 +8,7 @@ load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWS
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
-load(":e2e/import-closure.bzl", "e2e_import_closure")
+load(":e2e/import-closure.bzl", "e2e_closure_index", "e2e_group_closure", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
@@ -25,6 +25,19 @@ _LANE_LABELS = [
     "//scripts:third-party-notices.ts",
 ]
 
+_PREVIEW_TIMING = "e2e/preview-first-word-timing.ts"
+
+_PREVIEW_TIMING_TEST = "e2e/preview-first-word-timing.test.ts"
+
+# The contribution index (web/scripts/contributions/render.ts): uncommitted modules, which a checkout
+# holds after `bun install`. No glob takes them; each target that reads one takes it from the
+# build's own action (:review_generated below).
+_GENERATED = ["**/*.generated.ts"]
+
+_REVIEW_GENERATED = ":review_generated"
+
+_CONTRIBUTIONS_PRELOAD = "web/scripts/contributions/preload.ts"
+
 _LOCAL_LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -36,10 +49,32 @@ _LOCAL_LANE_DATA = glob(
         "e2e/test-results/**",
         "legacy-web-dist.tgz",
         "web/dist/**",
+    ] + [_PREVIEW_TIMING] + _GENERATED,
+)
+
+_LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS + [_REVIEW_GENERATED]
+
+bun_output(
+    name = "contributions_generated",
+    srcs = glob(
+        [
+            "web/scripts/contributions/**/*.ts",
+            "web/src/**/*.review.ts",
+        ],
+        exclude = ["**/*.test.ts"] + _GENERATED,
+    ) + ["web/src/route-data.ts"],
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/contributions/render.ts",
     ],
 )
 
-_LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS
+genrule(
+    name = "review_generated",
+    srcs = [":contributions_generated"],
+    outs = ["e2e/review.generated.ts"],
+    cmd = "cp $(execpath :contributions_generated)/packages/dispatch/e2e/review.generated.ts $@",
+)
 
 _WEB_TEST_PATTERNS = [
     "web/**/*.test.ts",
@@ -60,10 +95,20 @@ _INBOX_SEND_TESTS = [
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
+_TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.tsx"
+
+_TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
-    srcs = glob(["web/src/**"]),
-    visibility = ["//scripts:__pkg__"],
+    srcs = glob(
+        ["web/src/**"],
+        exclude = _GENERATED,
+    ),
+    visibility = [
+        "//packages/envoy/internal/textcheck:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(
@@ -71,7 +116,7 @@ filegroup(
     testonly = True,
     srcs = glob(
         ["web/**"],
-        exclude = _WEB_TEST_PATTERNS + ["web/dist/**"],
+        exclude = _WEB_TEST_PATTERNS + ["web/dist/**"] + _GENERATED,
     ) + [
         "//packages/cipher-client:srcs",
         "//packages/claude-envoy:reads_dispatch",
@@ -82,6 +127,7 @@ filegroup(
         "//packages/envoy/going:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//packages/envoy/internal/dispatch/refs:reads_dispatch",
         "//packages/envoy/internal/dispatch/text:reads_dispatch",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
@@ -115,12 +161,92 @@ web_test_shards(
     srcs = [":web_unit_closure_srcs"],
     files = glob(
         _WEB_TEST_PATTERNS,
-        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
+        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
+            _SIGN_OUT_TEST,
+            _TREE_ROW_EDITS_TEST,
+            _TREE_ROW_EDITS_2_TEST,
+        ],
     ),
     small = [
         "web/src/components/list",
+        "web/src/components/list-pane",
+        "web/src/features/conversation-tree",
+        "web/src/features/conversation-tree/views",
         "web/src/features/issue-threads",
         "web/src/features/push",
+        "web/src/features/refs/model-access-change",
+        "web/src/features/refs/model-covered-press-closed",
+        "web/src/features/refs/model-covered-press-page-out",
+        "web/src/features/refs/model-details-20",
+        "web/src/features/refs/model-details-21",
+        "web/src/features/refs/model-details-40",
+        "web/src/features/refs/model-details-45-count-failed",
+        "web/src/features/refs/model-details-45-counted-30",
+        "web/src/features/refs/model-details-45-counted-46-counting-45",
+        "web/src/features/refs/model-details-45-counted-46-counting-46",
+        "web/src/features/refs/model-details-53",
+        "web/src/features/refs/model-details-65",
+        "web/src/features/refs/model-failed-next-refresh-fails",
+        "web/src/features/refs/model-failed-read",
+        "web/src/features/refs/model-failed-read-closed-again",
+        "web/src/features/refs/model-failed-read-reach-next-page",
+        "web/src/features/refs/model-failed-read-reach-open-next-page",
+        "web/src/features/refs/model-failed-read-reach-refresh",
+        "web/src/features/refs/model-failed-read-target",
+        "web/src/features/refs/model-failed-read-target-retry",
+        "web/src/features/refs/model-failed-refill-unmounted",
+        "web/src/features/refs/model-header-20",
+        "web/src/features/refs/model-header-21",
+        "web/src/features/refs/model-header-40",
+        "web/src/features/refs/model-header-45-count-failed",
+        "web/src/features/refs/model-header-45-counted-30",
+        "web/src/features/refs/model-header-45-counted-46-counting-45",
+        "web/src/features/refs/model-header-45-counted-46-counting-46",
+        "web/src/features/refs/model-header-53",
+        "web/src/features/refs/model-header-65",
+        "web/src/features/refs/model-page-of-held-rows",
+        "web/src/features/refs/model-press-reopened",
+        "web/src/features/refs/model-read-again",
+        "web/src/features/refs/model-read-again-after-the-end-half-1",
+        "web/src/features/refs/model-read-again-after-the-end-half-2",
+        "web/src/features/refs/model-read-again-after-the-end-no-count",
+        "web/src/features/refs/model-read-again-during-the-walk",
+        "web/src/features/refs/model-read-again-edit",
+        "web/src/features/refs/model-read-again-end-mounted",
+        "web/src/features/refs/model-read-again-end-mounted-count-above",
+        "web/src/features/refs/model-read-again-end-mounted-refresh-failed",
+        "web/src/features/refs/model-read-again-end-refresh-fails",
+        "web/src/features/refs/model-read-again-end-refresh-fails-reopened-half-1",
+        "web/src/features/refs/model-read-again-end-refresh-fails-reopened-half-2",
+        "web/src/features/refs/model-read-again-joins-open-refresh-fails",
+        "web/src/features/refs/model-read-again-joins-refresh",
+        "web/src/features/refs/model-read-again-joins-refresh-retry",
+        "web/src/features/refs/model-read-again-joins-refresh-two-counts-half-1",
+        "web/src/features/refs/model-read-again-joins-refresh-two-counts-half-2",
+        "web/src/features/refs/model-read-again-newer-count",
+        "web/src/features/refs/model-read-again-press-gone",
+        "web/src/features/refs/model-read-again-refresh-first",
+        "web/src/features/refs/model-read-again-retry",
+        "web/src/features/refs/model-read-again-retry-joins-open",
+        "web/src/features/refs/model-read-again-two-counts-half-1",
+        "web/src/features/refs/model-read-again-two-counts-half-2",
+        "web/src/features/refs/model-refill",
+        "web/src/features/refs/model-refresh",
+        "web/src/features/refs/model-refresh-closed-open-fails",
+        "web/src/features/refs/model-refresh-closed-remount",
+        "web/src/features/refs/model-refresh-evicted",
+        "web/src/features/refs/model-refresh-failed-press",
+        "web/src/features/refs/model-refresh-failed-press-remount",
+        "web/src/features/refs/model-refresh-failed-row-missed",
+        "web/src/features/refs/model-refresh-failed-row-missed-at-count",
+        "web/src/features/refs/model-refresh-open-edit-closed",
+        "web/src/features/refs/model-refresh-open-fails-closed",
+        "web/src/features/refs/model-refresh-open-window-waits",
+        "web/src/features/refs/model-refresh-retry",
+        "web/src/features/refs/model-refresh-second-refresh",
+        "web/src/features/refs/model-sign-out",
+        "web/src/features/refs/model-walk",
+        "web/src/features/refs/model-walk-owner",
     ],
 )
 
@@ -130,6 +256,30 @@ test_suite(
         ":bun_test_web_inbox",
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
+        ":bun_test_web_tree_row_edits",
+        ":bun_test_web_tree_row_edits_2",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_row_edits",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_ROW_EDITS_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_row_edits_2",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_ROW_EDITS_2_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
     ],
 )
 
@@ -160,6 +310,30 @@ tool_harness_test(
     ],
 )
 
+e2e_import_closure(
+    name = "preview_timing_stream_inputs",
+    testonly = True,
+    srcs = [":web_unit_closure_srcs"],
+    specs = ["web/src/api/event-stream.ts"],
+    stack = "none",
+    workspaces = {"@legion/contracts": "packages/contracts"},
+)
+
+bun_test(
+    name = "preview_first_word_timing_test",
+    size = "small",
+    srcs = [_PREVIEW_TIMING_TEST],
+    bun_args = [_PREVIEW_TIMING_TEST],
+    data = [
+        _CONTRIBUTIONS_PRELOAD,
+        _PREVIEW_TIMING,
+        ":pi_legion_rig_inputs",
+        "//packages/contracts:srcs",
+    ],
+    overlay = ":preview_timing_stream_inputs",
+    script = "test:harness",
+)
+
 bun_test(
     name = "preview_copy_test",
     size = "small",
@@ -176,8 +350,23 @@ bun_test(
     srcs = ["e2e/tools/check-slow-rows.test.ts"],
     bun_args = ["e2e/tools/check-slow-rows.test.ts"],
     data = [
+        _CONTRIBUTIONS_PRELOAD,
         "e2e/tools/check-slow-rows.ts",
         "web/src/__tests__/strip-comments.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "bundle_budget_test",
+    size = "small",
+    srcs = ["scripts/bundle-budget.test.ts"],
+    bun_args = ["scripts/bundle-budget.test.ts"],
+    data = [
+        _CONTRIBUTIONS_PRELOAD,
+        "web/scripts/bundle-budget.ts",
+        "web/scripts/route-chunks.ts",
+        "web/src/route-data.ts",
     ],
     script = "test:harness",
 )
@@ -223,6 +412,47 @@ bun_test(
 )
 
 bun_test(
+    name = "stub_replay_test",
+    size = "small",
+    srcs = ["e2e/stub/replay.test.ts"],
+    bun_args = ["e2e/stub/replay.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+_FAKE_TESTS = [
+    "e2e/fake/contract.test.ts",
+    "e2e/fake/dev-proxy.test.ts",
+    "e2e/fake/endpoint.test.ts",
+    "e2e/fake/hidden.test.ts",
+    "e2e/fake/issues.test.ts",
+    "e2e/fake/launch.test.ts",
+    "e2e/fake/required-headers.test.ts",
+    "e2e/fake/server.test.ts",
+]
+
+bun_test(
+    name = "fake_test",
+    size = "small",
+    srcs = _FAKE_TESTS,
+    bun_args = _FAKE_TESTS,
+    data = _LANE_DATA + ["//packages/contracts:reads_dispatch_harness"],
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "api_path_test",
+    size = "small",
+    srcs = ["e2e/api-path.test.ts"],
+    bun_args = ["e2e/api-path.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "stub_known_misses_test",
     size = "small",
     srcs = ["e2e/stub/known-misses.test.ts"],
@@ -245,11 +475,32 @@ bun_test(
 )
 
 bun_test(
+    name = "fake_broker_pane_sessions_test",
+    size = "small",
+    srcs = ["e2e/fake-broker-pane-sessions.test.ts"],
+    bun_args = ["e2e/fake-broker-pane-sessions.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "outside_agent_probe_test",
+    size = "small",
+    srcs = ["e2e/outside-agent-probe.test.ts"],
+    bun_args = ["e2e/outside-agent-probe.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
     bun_args = ["e2e/release-smoke.test.ts"],
     data = [
+        _CONTRIBUTIONS_PRELOAD,
         "e2e/acceptance/release-smoke.sh",
         "e2e/acceptance/with-harness.sh",
         "//:.github/scripts/repo-paths.sh",
@@ -269,10 +520,36 @@ bun_test(
         "e2e/cross-build-driver.ts",
         "e2e/harness-reaper.ts",
         "e2e/reaper.ts",
+        "e2e/teardown-errors.ts",
     ],
     bun_args = ["e2e/cross-build-driver.test.ts"],
+    data = [_CONTRIBUTIONS_PRELOAD],
     script = "test:harness",
     tools = ["node"],
+)
+
+bun_test(
+    name = "browser_imports_test",
+    size = "small",
+    srcs = [
+        "e2e/browser-imports.test.ts",
+        "e2e/browser-imports.ts",
+        "e2e/web-unit-reads.ts",
+    ],
+    bun_args = ["e2e/browser-imports.test.ts"],
+    data = [_CONTRIBUTIONS_PRELOAD],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "two_builds_answers_test",
+    size = "small",
+    srcs = [
+        "e2e/two-builds-answers.test.ts",
+        "e2e/two-builds-answers.ts",
+    ],
+    bun_args = ["e2e/two-builds-answers.test.ts"],
+    script = None,
 )
 
 bun_test(
@@ -281,6 +558,59 @@ bun_test(
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
     bun_args = ["e2e/heavy-bodies-digests.test.ts"],
     data = _LANE_DATA + ["//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch"],
+    script = "test:harness",
+)
+
+_BROWSER_COST_TESTS = [
+    "e2e/__tests__/check-slow-rows.test.ts",
+    "e2e/__tests__/lane-cost.test.ts",
+]
+
+bun_test(
+    name = "browser_cost_tools_test",
+    size = "small",
+    srcs = _BROWSER_COST_TESTS,
+    bun_args = _BROWSER_COST_TESTS,
+    data = [
+        _CONTRIBUTIONS_PRELOAD,
+        "e2e/configurations.ts",
+        "e2e/playwright-argv.ts",
+        "e2e/tools/bep.ts",
+        "e2e/tools/check-slow-rows.ts",
+        "e2e/tools/lane-cost.ts",
+        "e2e/tools/population-index.ts",
+        "e2e/tools/row-identity.ts",
+        "web/src/__tests__/strip-comments.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = "test:harness",
+)
+
+# The block states' own tests, a database's included: the target supplies the database and psql,
+# and the test fails, not skips, where either is missing under Bazel.
+bun_test(
+    name = "block_state_test",
+    size = "small",
+    srcs = ["e2e/__tests__/block-state.test.ts"],
+    bun_args = ["e2e/__tests__/block-state.test.ts"],
+    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    overlay = API_GENERATED,
+    script = "test:harness",
+    services = ["postgres_bun"],
+    tools = ["postgresql"],
+)
+
+# The tree's "stood still" reading over painted frames and its one-step form: too few frames, a
+# frame without the row, a jump of 1 px or more and a step of another size or frame each fail it.
+bun_test(
+    name = "tree_still_test",
+    size = "small",
+    srcs = ["e2e/__tests__/tree-still.test.ts"],
+    bun_args = ["e2e/__tests__/tree-still.test.ts"],
+    data = [
+        _CONTRIBUTIONS_PRELOAD,
+        "e2e/tree-still.ts",
+    ],
     script = "test:harness",
 )
 
@@ -313,6 +643,24 @@ tool_harness_test(
     tools = ["jq"],
 )
 
+tool_harness_test(
+    name = "acceptance_sign_in_files_test",
+    size = "small",
+    src = "e2e/acceptance/sign-in-files.test.sh",
+    data = glob(
+        ["e2e/acceptance/*.sh"],
+        exclude = ["e2e/acceptance/*.test.sh"],
+    ) + glob([
+        "e2e/acceptance/*.jq",
+        "e2e/fixtures/file-kinds/**",
+    ]) + [
+        "e2e/fixtures/acme-1098-premortem.json",
+        "//bazel/sh:sign-in-watch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["jq"],
+)
+
 bun_test(
     name = "lane_cost_request_test",
     size = "small",
@@ -320,6 +668,45 @@ bun_test(
     bun_args = ["e2e/tools/lane-cost-request.test.ts"],
     data = _LANE_DATA,
     script = "test:harness",
+)
+
+bun_test(
+    name = "main_bundle_test",
+    size = "small",
+    srcs = ["e2e/main-bundle.test.ts"],
+    bun_args = ["e2e/main-bundle.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+    tools = ["tar"],
+)
+
+_PREVIEW_LINKS_SEED_TESTS = [
+    "e2e/preview-links-seed.test.ts",
+    "e2e/preview-links-seed/plan.test.ts",
+    "e2e/preview-links-seed/production.test.ts",
+    "e2e/preview-links-seed/tuples.test.ts",
+    "e2e/preview-links-seed/writes-record.test.ts",
+    "e2e/preview-links-seed/writes.test.ts",
+]
+
+bun_test(
+    name = "preview_links_seed_test",
+    size = "small",
+    srcs = _PREVIEW_LINKS_SEED_TESTS,
+    bun_args = _PREVIEW_LINKS_SEED_TESTS,
+    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/refs:reads_dispatch"],
+    script = "test:harness",
+    tools = ["tar"],
+)
+
+bun_test(
+    name = "referenced_by_reading_test",
+    size = "small",
+    srcs = ["e2e/referenced-by-reading.test.ts"],
+    bun_args = ["e2e/referenced-by-reading.test.ts"],
+    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/refs:reads_dispatch"],
+    script = "test:harness",
+    tools = ["tar"],
 )
 
 bun_test(
@@ -356,6 +743,8 @@ bun_test(
     bun_args = ["e2e/harness-restart.test.ts"],
     data = _LANE_DATA + ["//scripts/e2e/lib:reads_dispatch"],
     script = "test:harness",
+    # A real PostgreSQL for the case whose reaper stops a server a failed stop left running.
+    tools = ["postgresql_server"],
 )
 
 bun_test(
@@ -381,11 +770,12 @@ _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
 ]) + [
+    _PREVIEW_TIMING,
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
 ]
 
-_TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/")]
+_TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/") and path != _REVIEW_GENERATED]
 
 filegroup(
     name = "typecheck_web_files",
@@ -480,6 +870,155 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_script_test(
+    name = "lint",
+    size = "small",
+    data = glob(
+        [
+            "e2e/**",
+            "scripts/**",
+        ],
+        exclude = [
+            "e2e/__recordings__/**",
+            "e2e/playwright-report/**",
+            "e2e/test-results/**",
+            "e2e/tools/browser-cover/plant/**",
+            "e2e/tools/replay/**",
+        ] + _GENERATED,
+    ) + [
+        ":design_lint_sources",
+        "//:biome_config",
+    ],
+    script = "lint:gate",
+    tags = ["cpu:4"],
+    tools = ["node"],
+)
+
+# The import rules of web/src and the proof editor (.dependency-cruiser.json), held to the two
+# known lists at the root, which only shrink against the change base (web/scripts/check-modules.ts).
+bun_script_test(
+    name = "check_modules",
+    size = "small",
+    timeout = "short",
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/check-modules.ts",
+    ],
+    data = [
+        "tsconfig.base.json",
+        "tsconfig.json",
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+        "web/tsconfig.app.json",
+        "web/tsconfig.scripts.json",
+        "web/tsconfig.test.json",
+        ":design_lint_sources",
+        "//:.dependency-cruiser.json",
+        "//:.dependency-cruiser-known-feature-cycles.json",
+        "//:.dependency-cruiser-known-violations.json",
+        "//packages/proof-editor:design_lint_sources",
+        "@design_lint_base//:base",
+        "@dispatch_modules_base//:base",
+    ],
+    directory = "",
+    env = {
+        "CHANGE_BASE_STATE": "$(rlocationpath @dispatch_modules_base//:base)",
+        "TREE_BASE_STATE": "$(rlocationpath @design_lint_base//:base)",
+    },
+    tools = ["node"],
+)
+
+bun_test(
+    name = "check_modules_test",
+    size = "small",
+    srcs = ["scripts/check-modules.test.ts"],
+    bun_args = ["scripts/check-modules.test.ts"],
+    data = [
+        _CONTRIBUTIONS_PRELOAD,
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "contributions_test",
+    size = "small",
+    srcs = ["scripts/contributions.test.ts"],
+    bun_args = ["scripts/contributions.test.ts"],
+    data = glob(
+        ["web/scripts/contributions/**/*.ts"],
+        exclude = ["**/*.test.ts"] + _GENERATED,
+    ) + ["web/src/route-data.ts"],
+    script = "test:harness",
+)
+
+# The structure census (web/scripts/census/census.ts): every group file of
+# web/scripts/census/groups/ over the tracked files of this package and the proof editor.
+bun_script_test(
+    name = "census_structure",
+    size = "small",
+    timeout = "short",
+    data = [
+        ":all_files",
+        "//packages/proof-editor:all_files",
+    ],
+    git_index = "ids",
+    script = "census:structure",
+)
+
+bun_test(
+    name = "census_structure_test",
+    size = "small",
+    srcs = ["scripts/census.test.ts"],
+    bun_args = ["scripts/census.test.ts"],
+    data = [
+        "web/scripts/census/census.ts",
+        "web/scripts/census/git.ts",
+        "web/scripts/census/groups/shims.ts",
+        "web/scripts/tree-files.ts",
+        _CONTRIBUTIONS_PRELOAD,
+    ],
+    script = "test:harness",
+)
+
+# Each lint baseline held to its count at the change base (web/scripts/ratchets/ratchets.ts): the
+# readers of web/scripts/ratchets/readers/ over this tree and over the base's files, which
+# @dispatch_ratchets_base holds as files.tar.
+bun_script_test(
+    name = "ratchets",
+    size = "small",
+    timeout = "short",
+    data = [
+        ":all_files",
+        "//:.dependency-cruiser-known-feature-cycles.json",
+        "//:.dependency-cruiser-known-violations.json",
+        "//lint/biome-limits:all_files",
+        "//packages/proof-editor:all_files",
+        "//tools/moves/registry:entries",
+        "@dispatch_ratchets_base//:base",
+    ],
+    env = {"RATCHETS_BASE_STATE": "$(rlocationpath @dispatch_ratchets_base//:base)"},
+    git_index = "ids",
+    script = "ratchets",
+)
+
+bun_test(
+    name = "ratchets_test",
+    size = "small",
+    srcs = ["scripts/ratchets.test.ts"],
+    bun_args = ["scripts/ratchets.test.ts"],
+    data = [
+        "web/scripts/census/git.ts",
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+        "web/scripts/moves.ts",
+        "web/scripts/tree-files.ts",
+        _CONTRIBUTIONS_PRELOAD,
+    ] + glob(["web/scripts/ratchets/**"]),
+    script = "test:harness",
+)
+
 _ROUTE_BUDGET_DATA = [
     "web/route-budgets.json",
     "web/scripts/bundle-budget.ts",
@@ -488,16 +1027,20 @@ _ROUTE_BUDGET_DATA = [
     "web/scripts/today-chunks.ts",
 ]
 
-_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
-    "web/**/*.test.ts",
-    "web/**/*.test.tsx",
-]) + [
+_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + [
     "e2e/tsconfig.json",
 ]
 
-_BUILD_DATA = _LOCAL_BUILD_DATA + _LANE_LABELS + [
+_BUILD_LABELS = [
+    "//packages/contracts:srcs",
+    "//packages/design:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/proof-editor:LICENSE",
+    "//packages/proof-editor:srcs",
+    "//scripts:third-party-notices.ts",
 ]
+
+_BUILD_DATA = _LOCAL_BUILD_DATA + _BUILD_LABELS
 
 bun_script_test(
     name = "build",
@@ -514,13 +1057,7 @@ _PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith(
     "package.json",
     "tsconfig.base.json",
     "tsconfig.json",
-    "//packages/contracts:srcs",
-    "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    "//packages/proof-editor:LICENSE",
-    "//packages/proof-editor:srcs",
-    "//scripts:third-party-notices.ts",
-]
+] + _BUILD_LABELS
 
 bun_build(
     name = "route_budget_web_dist",
@@ -583,9 +1120,12 @@ filegroup(
     srcs = [
         "e2e/agents.ts",
         "e2e/api.ts",
+        "e2e/archive-clock.ts",
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
-        "e2e/delivery-seed.ts",
+        "e2e/conversation-option.ts",
+        "e2e/cross-build-channel.ts",
+        "e2e/disk-stall.ts",
         "e2e/expect-timeout.ts",
         "e2e/fake-broker.ts",
         "e2e/fake-broker-account-token",
@@ -605,11 +1145,15 @@ filegroup(
         "e2e/fake-model.ts",
         "e2e/fake-model-helpers.ts",
         "e2e/filters.ts",
+        "e2e/hand-written-rows.ts",
         "e2e/harness-broker.ts",
+        "e2e/harness-bus.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
         "e2e/harness-listeners.ts",
+        "e2e/harness-pool.ts",
         "e2e/harness-ports.ts",
+        "e2e/harness-postgres.ts",
         "e2e/harness-processes.ts",
         "e2e/harness-real-broker.ts",
         "e2e/harness-reaper.ts",
@@ -634,7 +1178,9 @@ filegroup(
         "e2e/seed.ts",
         "e2e/session-ids.ts",
         "e2e/settled.ts",
+        "e2e/signal-ignores.ts",
         "e2e/subject-matches.ts",
+        "e2e/teardown-errors.ts",
         "e2e/testdata/github-provider/graphql/private-not-visible-to-token.live.json",
         "e2e/testdata/github-provider/graphql/public-text-at-branch.live.json",
         "e2e/tools/dispatch-browser-built-inputs.sh",
@@ -644,7 +1190,7 @@ filegroup(
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
-    ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
+    ] + E2E_READS["e2e/hand-written-rows.ts"] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
 )
 
@@ -661,7 +1207,7 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "**/*.test.tsx",
-        ],
+        ] + _GENERATED,
     ),
     visibility = ["//docs/site:__pkg__"],
 )
@@ -678,6 +1224,7 @@ _E2E_UNREAD = [
     "e2e/tools/reference/**",
     "e2e/tools/replay/**",
     "e2e/verified-github-*-shard-weights.json",
+    _PREVIEW_TIMING,
     "legacy-web-dist.tgz",
 ]
 
@@ -704,7 +1251,7 @@ filegroup(
     name = "e2e_shared_inputs",
     srcs = glob(
         ["**"],
-        exclude = _E2E_UNREAD + [
+        exclude = _E2E_UNREAD + _WEB_TEST_PATTERNS + [
             ".tsbuild/**",
             "blob-report/**",
             "e2e/**/*.e2e.ts",
@@ -713,8 +1260,8 @@ filegroup(
             "e2e/playwright-report/**",
             "e2e/test-results/**",
             "web/dist/**",
-        ],
-    ) + _LANE_LABELS,
+        ] + _GENERATED,
+    ) + _LANE_LABELS + [_REVIEW_GENERATED],
 )
 
 filegroup(
@@ -748,9 +1295,13 @@ filegroup(
             "e2e/test-results/**",
             "e2e/tools/browser-cover/**",
             "e2e/tools/replay/**",
+            _PREVIEW_TIMING,
             "web/dist/**",
-        ],
-    ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
+        ] + _GENERATED,
+    ) + [
+        _REVIEW_GENERATED,
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    ],
 )
 
 filegroup(
@@ -817,6 +1368,7 @@ filegroup(
         "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
@@ -829,11 +1381,14 @@ _BUILT_OPTIONS = [
     "$(rlocationpath :web_dist)",
     "--binaries",
     "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+    "--chromium-netlink",
+    "$(rlocationpath :cross-build-chromium-netlink.so)",
 ]
 
 _BUILT = _BUILT_OPTIONS + ["--"]
 
 _BUILT_DATA = [
+    ":cross-build-chromium-netlink.so",
     ":web_dist",
     "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
     "//packages/envoy:dispatch_e2e_binaries",
@@ -875,9 +1430,17 @@ _REAL_BROWSER_SPECS = [
     if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
+_REAL_BROWSER_GROUPS = BROWSER_REAL_GROUPS + [
+    {
+        "seconds": 30,
+        "size": "small",
+        "specs": ["e2e/block-state.e2e.ts"],
+    },
+]
+
 _REAL_GROUP_OF = {
     spec: index
-    for index, group in enumerate(BROWSER_REAL_GROUPS)
+    for index, group in enumerate(_REAL_BROWSER_GROUPS)
     for spec in group["specs"]
 }
 
@@ -895,6 +1458,7 @@ _BROWSER_GROUPS = [
         "mode": "real",
         "number": 1001 + index,
         "seconds": group["seconds"],
+        "size": group.get("size", "medium"),
         "specs": [
             spec
             for spec in _REAL_BROWSER_SPECS
@@ -905,7 +1469,7 @@ _BROWSER_GROUPS = [
         ],
         "split": None,
     }
-    for index, group in enumerate(BROWSER_REAL_GROUPS)
+    for index, group in enumerate(_REAL_BROWSER_GROUPS)
 ] + [
     {
         "id": "stub_%d" % (3001 + index),
@@ -944,6 +1508,23 @@ _BROWSER_GROUPS = [
 
 _BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]
 
+_CLOSURE_OF = {
+    group["id"]: "e2e_split_%s_closure" % group["specs"][0].removeprefix("e2e/").removesuffix(".e2e.ts").replace("-", "_").replace(".", "_").replace("/", "_") if group["split"] else "e2e_%s_closure" % group["id"]
+    for group in _BROWSER_GROUPS_RUN
+}
+
+_CLOSURE_SPECS = {_CLOSURE_OF[group["id"]]: group["specs"] for group in _BROWSER_GROUPS_RUN}
+
+[
+    fail("%s: one closure name for the specs %s and %s" % (
+        _CLOSURE_OF[group["id"]],
+        group["specs"],
+        _CLOSURE_SPECS[_CLOSURE_OF[group["id"]]],
+    ))
+    for group in _BROWSER_GROUPS_RUN
+    if group["specs"] != _CLOSURE_SPECS[_CLOSURE_OF[group["id"]]]
+]
+
 _E2E_READ_INPUTS = {
     module: [
         path
@@ -957,18 +1538,6 @@ _E2E_READERS = {
     path: " ".join([module for module, paths in _E2E_READ_INPUTS.items() if path in paths])
     for path in {read: None for reads in _E2E_READ_INPUTS.values() for read in reads}
 }
-
-[
-    e2e_import_closure(
-        name = "e2e_%s_closure" % group["id"],
-        testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = group["specs"],
-        stack = group["mode"],
-    )
-    for group in _BROWSER_GROUPS_RUN
-]
 
 _NIGHTLY_LEGS = 6
 
@@ -1009,6 +1578,7 @@ _REAL_SERVER_DATA = [
     "e2e/migrate-database.sh",
     "e2e/run-server.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
     "//scripts/e2e/lib:held-port.py",
 ]
 
@@ -1020,7 +1590,11 @@ _REAL_BROWSER_DATA = _REAL_SERVER_DATA + [
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
-_BROWSER_BUILT_RUNFILES = {
+_CHROMIUM_NETLINK_RUNFILE = {
+    "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+}
+
+_BROWSER_BUILT_RUNFILES = _CHROMIUM_NETLINK_RUNFILE | {
     "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
@@ -1040,6 +1614,7 @@ bun_test(
     srcs = ["e2e/hookless-reset.test.ts"],
     bun_args = ["e2e/hookless-reset.test.ts"],
     data = _LANE_DATA + [
+        ":cross-build-chromium-netlink.so",
         ":layout_postgres_template",
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
@@ -1094,21 +1669,26 @@ bun_test(
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
         ) + (
-            (_BUILT_DATA + _REAL_BROWSER_DATA + [":layout_postgres_template"]) if group["mode"] == "real" else [":web_dist"]
+            (_BUILT_DATA + _REAL_BROWSER_DATA + [":layout_postgres_template"]) if group["mode"] == "real" else [
+                ":cross-build-chromium-netlink.so",
+                ":web_dist",
+            ]
         ) + (
             ["e2e/shard-weights.json"] if group["split"] else []
         ) + (
             ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
         ),
-        env = _UTF8_LOCALE | {
+        env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
             "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
-        } | ((_BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE) if group["mode"] == "real" else {}),
+        } | ((_BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE) if group["mode"] == "real" else {}) | (
+            {"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"} if "e2e/task-comment-drawing.e2e.ts" in group["specs"] else {}
+        ),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
         ],
-        overlay = ":e2e_%s_closure" % group["id"],
+        overlay = ":" + _CLOSURE_OF[group["id"]],
         tags = [
             "browser",
             "cpu:%d" % group.get("workers", _FULL_SHARD_WORKERS),
@@ -1162,18 +1742,6 @@ _STUB_ENGINE_CPUS = {
     "stub-webkit-iphone": 3,
 }
 
-[
-    e2e_import_closure(
-        name = project.replace("-", "_") + "_closure",
-        testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = specs,
-        stack = "stub",
-    )
-    for project, specs in _STUB_ENGINE_SPECS.items()
-]
-
 filegroup(
     name = "e2e_stub_command",
     testonly = True,
@@ -1198,6 +1766,7 @@ filegroup(
             project,
         ] + specs,
         data = [
+            ":cross-build-chromium-netlink.so",
             ":e2e_stub_command",
             ":web_dist",
         ] + specs + glob([
@@ -1208,7 +1777,7 @@ filegroup(
             for spec in specs
         ]),
         directory = "packages/dispatch",
-        env = _UTF8_LOCALE | {
+        env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
         },
         overlay = ":" + project.replace("-", "_") + "_closure",
@@ -1239,19 +1808,13 @@ bun_script_test(
     name = "e2e_chromium_alone",
     timeout = "long",
     before = _HOST_BROWSER_BEFORE,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
+    command = _BUILT + [
         "e2e/sealed-browser-run.sh",
         "chromium-alone",
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
-    env = _UTF8_LOCALE,
+    env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
     overlay = API_GENERATED,
     tags = [
         "cpu:4",
@@ -1265,13 +1828,7 @@ bun_script_test(
     name = "e2e_chromium_bus",
     size = "small",
     before = _SEALED_BROWSER_BEFORE,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
+    command = _BUILT + [
         "e2e/sealed-browser-run.sh",
         "chromium-bus",
     ],
@@ -1294,13 +1851,7 @@ bun_script_test(
     name = "e2e_firefox_alone",
     timeout = "moderate",
     before = _SEALED_BROWSER_BEFORE,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
+    command = _BUILT + [
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
@@ -1329,19 +1880,13 @@ bun_script_test(
     name = "e2e_webkit_alone",
     timeout = "moderate",
     before = _HOST_BROWSER_BEFORE,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
+    command = _BUILT + [
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
     data = _SEALED_BROWSER_DATA + [_ENGINE_ALONE_SPEC],
     directory = "packages/dispatch",
-    env = _UTF8_LOCALE,
+    env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
     overlay = API_GENERATED,
     tags = [
         "browser",
@@ -1360,13 +1905,7 @@ bun_script_test(
     name = "e2e_multiprocess_witness",
     timeout = "eternal",
     before = _HOST_BROWSER_BEFORE,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
+    command = _BUILT + [
         "e2e/multiprocess-witness-run.sh",
     ],
     data = _BUILT_DATA + [
@@ -1374,7 +1913,7 @@ bun_script_test(
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
-    env = _UTF8_LOCALE | _WITNESS_SERVER_ENV,
+    env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | _WITNESS_SERVER_ENV,
     overlay = API_GENERATED,
     tags = [
         "cpu:2",
@@ -1383,26 +1922,13 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-e2e_import_closure(
-    name = "e2e_embedder_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = _E2E_READERS,
-    specs = ["e2e/search-tiers.e2e.ts"],
-    stack = "real",
-)
+_EMBEDDER_SPECS = ["e2e/search-tiers.e2e.ts"]
 
 bun_script_test(
     name = "e2e_embedder",
     size = "small",
     before = _WORKSPACE_COPIED,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
+    command = _BUILT + [
         "e2e/sealed-browser-run.sh",
         "embedder",
     ],
@@ -1444,17 +1970,10 @@ _RELEASE_BROWSER_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
 }
 
-e2e_import_closure(
-    name = "e2e_release_web_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
-    specs = [
-        "e2e/tools/retention-pair.ts",
-        "e2e/two-builds.multiprocess.e2e.ts",
-    ],
-    stack = "real",
-)
+_RELEASE_WEB_SPECS = [
+    "e2e/tools/retention-pair.ts",
+    "e2e/two-builds.multiprocess.e2e.ts",
+]
 
 _MULTIPROCESS_DASHBOARD_SHARDS = 28
 
@@ -1473,33 +1992,51 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ],
 )
 
-bun_script_test(
-    name = "e2e_going_agent",
-    size = "small",
-    before = _SEALED_BROWSER_BEFORE,
-    command = _BUILT + ["e2e/going-card-ci.sh"],
-    data = _BUILT_DATA + [
-        "e2e/going-agent-answer.e2e.ts",
-        "e2e/going-answer.e2e.ts",
-        "e2e/going-card-ci.sh",
-        ":e2e_harness_data",
-        ":layout_postgres_template",
-    ],
-    directory = "packages/dispatch",
-    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["tar"],
-)
+[
+    bun_script_test(
+        name = name,
+        size = "small",
+        before = _SEALED_BROWSER_BEFORE,
+        command = _BUILT + [
+            "e2e/going-card-ci.sh",
+            models,
+        ],
+        data = _BUILT_DATA + specs + [
+            "e2e/going-card-ci.sh",
+            ":e2e_harness_data",
+            ":layout_postgres_template",
+        ],
+        directory = "packages/dispatch",
+        env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+        env_inherit = [
+            "DISPATCH_E2E_PG_CONNECTIONS",
+            "DISPATCH_E2E_PG_IMAGE",
+            "HOME",
+        ],
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for name, models, specs in [
+        (
+            "e2e_going_agent",
+            "fake",
+            [
+                "e2e/going-agent-answer.e2e.ts",
+                "e2e/going-answer.e2e.ts",
+            ],
+        ),
+        (
+            "e2e_going_no_model",
+            "none",
+            ["e2e/going-answer.e2e.ts"],
+        ),
+    ]
+]
 
 _RELEASE_WEB_WALKS = {
     "1_assets": "the visits that load every asset render with their page from Dispatch A",
@@ -1529,11 +2066,7 @@ _MULTIPROCESS_PHASES = [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + [
-            "e2e/multiprocess-shard-weights.json",
-            ":layout_postgres_template",
-        ],
-        ["tar"],
+        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
     )
     for shard in range(
         1,
@@ -1543,11 +2076,7 @@ _MULTIPROCESS_PHASES = [
     (
         "define_recovery_" + case,
         ["define-recovery-" + case.replace("_", "-")],
-        [
-            "e2e/define-lost-answer.multiprocess.e2e.ts",
-            ":layout_postgres_template",
-        ],
-        ["tar"],
+        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
     )
     for case in [
         "committed_answer",
@@ -1558,19 +2087,19 @@ _MULTIPROCESS_PHASES = [
         "define_repeated_recovery",
         ["define-repeated-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
-        [],
     ),
     (
         "disk_stall",
         ["disk-stall"],
-        ["e2e/read-marker-disk-stall.multiprocess.e2e.ts"],
-        ["cc"],
+        [
+            "e2e/read-marker-disk-stall.multiprocess.e2e.ts",
+            ":fsync-stall.so",
+        ],
     ),
     (
         "sign_in",
         ["sign-in"],
         ["e2e/signin.multiprocess.e2e.ts"],
-        [],
     ),
 ] + [
     (
@@ -1581,7 +2110,6 @@ _MULTIPROCESS_PHASES = [
             shell.quote(pattern),
         ],
         [_MULTIPROCESS_RELEASE],
-        [],
     )
     for shard, filter_flag, pattern in _RELEASE_WEB_PHASES
 ]
@@ -1597,19 +2125,22 @@ _MULTIPROCESS_PHASES = [
             "//packages/contracts:dist",
         ] if phase.startswith("two_builds_") else _MULTIPROCESS_DATA + [
             ":cross-build-chromium-netlink.so",
+            ":layout_postgres_template",
         ]) + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
-        env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
+        env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else _PG_TEMPLATE_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
+        }) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY": "$(rlocationpath :fsync-stall.so)",
+        } if ":fsync-stall.so" in inputs else {}),
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + tools,
+        tools = _HOST_BROWSER_TOOLS + ([] if phase.startswith("two_builds_") else ["tar"]),
     )
-    for phase, args, inputs, tools in _MULTIPROCESS_PHASES
+    for phase, args, inputs in _MULTIPROCESS_PHASES
 ]
 
 test_suite(
@@ -1622,7 +2153,7 @@ test_suite(
 
 test_suite(
     name = "e2e_multiprocess",
-    tests = [":e2e_multiprocess_" + phase for phase, _, _, _ in _MULTIPROCESS_PHASES],
+    tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES],
 )
 
 _VERIFIED_GITHUB_LANES = {
@@ -1643,18 +2174,6 @@ _VERIFIED_GITHUB_LANES = {
         ],
     },
 }
-
-[
-    e2e_import_closure(
-        name = "e2e_verified_github_%s_closure" % lane,
-        testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = run["specs"],
-        stack = "real",
-    )
-    for lane, run in _VERIFIED_GITHUB_LANES.items()
-]
 
 _VERIFIED_GITHUB_SHARDS = [
     (lane, shard, run)
@@ -1712,54 +2231,65 @@ test_suite(
     ],
 )
 
-genrule(
-    name = "cross_build_previous_pg_key",
-    testonly = True,
-    outs = ["cross-build-previous-pg.key"],
-    cmd = " ".join([
-        "bash $(location e2e/build-cross-build-postgres.sh)",
-        '"$(location //bazel/postgres:bin_postgres)"',
-        "key",
-        shell.quote(PINS["PREVIOUS_RELEASE_COMMIT"]),
-        '"$(location //scripts/e2e/lib:held-port.py)"',
-        '> "$@"',
-    ]),
-    tools = [
-        "e2e/build-cross-build-postgres.sh",
-        "//bazel/postgres",
-        "//bazel/postgres:bin_postgres",
-        "//scripts/e2e/lib:held-port.py",
-    ],
-)
+_CROSS_BUILD_RELEASE_PINS = {
+    "earlier_page": "EARLIER_PAGE_COMMIT",
+    "previous": "PREVIOUS_RELEASE_COMMIT",
+}
 
-genrule(
-    name = "cross_build_previous_pg_template",
-    testonly = True,
-    srcs = [
-        ":cross_build_previous_pg_key",
-        _MULTIPROCESS_RELEASE,
-    ],
-    outs = [
-        "cross-build-previous-pg.sha256",
-        "cross-build-previous-pg.tar.gz",
-    ],
-    cmd = " ".join([
-        "bash $(location e2e/build-cross-build-postgres.sh)",
-        '"$(location //bazel/postgres:bin_postgres)"',
-        "build",
-        '"$(location %s)"' % _MULTIPROCESS_RELEASE,
-        '"$(location :cross_build_previous_pg_key)"',
-        '"$(location //scripts/e2e/lib:held-port.py)"',
-        '"$(location :cross-build-previous-pg.tar.gz)"',
-        '"$(location :cross-build-previous-pg.sha256)"',
-    ]),
-    tools = [
-        "e2e/build-cross-build-postgres.sh",
-        "//bazel/postgres",
-        "//bazel/postgres:bin_postgres",
-        "//scripts/e2e/lib:held-port.py",
-    ],
-)
+[
+    genrule(
+        name = "cross_build_%s_pg_key" % build,
+        testonly = True,
+        outs = ["cross-build-%s-pg.key" % build],
+        cmd = " ".join([
+            "bash $(location e2e/build-cross-build-postgres.sh)",
+            '"$(location //bazel/postgres:bin_postgres)"',
+            "key",
+            shell.quote(PINS[pin]),
+            '"$(location //scripts/e2e/lib:held-port.py)"',
+            '> "$@"',
+        ]),
+        tools = [
+            "e2e/build-cross-build-postgres.sh",
+            "//bazel/postgres",
+            "//bazel/postgres:bin_postgres",
+            "//scripts/e2e/lib:held-port.py",
+        ],
+    )
+    for build, pin in _CROSS_BUILD_RELEASE_PINS.items()
+]
+
+[
+    genrule(
+        name = "cross_build_%s_pg_template" % build,
+        testonly = True,
+        srcs = [
+            ":cross_build_%s_pg_key" % build,
+            "//packages/envoy/scripts:dispatch_%s_release" % build,
+        ],
+        outs = [
+            "cross-build-%s-pg.sha256" % build,
+            "cross-build-%s-pg.tar.gz" % build,
+        ],
+        cmd = " ".join([
+            "bash $(location e2e/build-cross-build-postgres.sh)",
+            '"$(location //bazel/postgres:bin_postgres)"',
+            "build",
+            '"$(location //packages/envoy/scripts:dispatch_%s_release)"' % build,
+            '"$(location :cross_build_%s_pg_key)"' % build,
+            '"$(location //scripts/e2e/lib:held-port.py)"',
+            '"$(location :cross-build-%s-pg.tar.gz)"' % build,
+            '"$(location :cross-build-%s-pg.sha256)"' % build,
+        ]),
+        tools = [
+            "e2e/build-cross-build-postgres.sh",
+            "//bazel/postgres",
+            "//bazel/postgres:bin_postgres",
+            "//scripts/e2e/lib:held-port.py",
+        ],
+    )
+    for build in _CROSS_BUILD_RELEASE_PINS
+]
 
 cc_binary(
     name = "cross-build-chromium-netlink.so",
@@ -1768,24 +2298,81 @@ cc_binary(
     linkshared = True,
 )
 
-e2e_import_closure(
-    name = "e2e_cross_build_closure",
+cc_binary(
+    name = "fsync-stall.so",
+    testonly = True,
+    srcs = ["e2e/fsync-stall.c"],
+    linkshared = True,
+)
+
+_CROSS_BUILD_SPECS = ["e2e/cross-build.multiprocess.e2e.ts"]
+
+_E2E_CLOSURE_GROUPS = [
+    (
+        closure,
+        group["mode"],
+        group["specs"],
+    )
+    for closure, group in {_CLOSURE_OF[group["id"]]: group for group in _BROWSER_GROUPS_RUN}.items()
+] + [
+    (
+        project.replace("-", "_") + "_closure",
+        "stub",
+        specs,
+    )
+    for project, specs in _STUB_ENGINE_SPECS.items()
+] + [
+    ("e2e_release_web_closure", "real", _RELEASE_WEB_SPECS),
+] + [
+    (
+        "e2e_verified_github_%s_closure" % lane,
+        "real",
+        run["specs"],
+    )
+    for lane, run in _VERIFIED_GITHUB_LANES.items()
+] + [
+    ("e2e_cross_build_closure", "real", _CROSS_BUILD_SPECS),
+] + [
+    ("e2e_embedder_closure", "real", _EMBEDDER_SPECS),
+    ("e2e_layout_closure", "real", E2E_LAYOUT_SPECS),
+]
+
+e2e_closure_index(
+    name = "e2e_closure_index",
     testonly = True,
     srcs = [":e2e_closure_srcs"],
-    reads = {
-        path: modules
-        for path, modules in _E2E_READERS.items()
-        if path != "e2e/shard-weights.json"
-    },
-    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
-    stack = "real",
+    reads = _E2E_READERS,
 )
+
+[
+    e2e_group_closure(
+        name = name,
+        testonly = True,
+        index = ":e2e_closure_index",
+        specs = specs,
+        stack = stack,
+    )
+    for name, stack, specs in _E2E_CLOSURE_GROUPS
+]
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: unknown event type\\b"
 
 _CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names"
 
-_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability:"
+# The cases that need a page of a release before the document-delete capability (INFRA-9179 R7).
+_CROSS_BUILD_EARLIER_FLAGS = "(?:returning tab|deleted on return|count 0):"
+
+_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!%s)" % _CROSS_BUILD_EARLIER_FLAGS
+
+_CROSS_BUILD_RETURNING_TAB = "safe delete: flag and capability: returning tab:"
+
+_CROSS_BUILD_DELETED_ON_RETURN = "safe delete: flag and capability: deleted on return:"
+
+_CROSS_BUILD_COUNT_ZERO = "safe delete: flag and capability: count 0:"
+
+_CROSS_BUILD_EARLIER_INPUT = "safe delete: earlier page keeps its rows: a page of"
+
+_CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
 
 _CROSS_BUILD_TRANSPORT = "works against the server"
 
@@ -1801,10 +2388,30 @@ _CROSS_BUILD_MOVED = [
     for suffix, pattern in [
         ("_compatibility", _CROSS_BUILD_COMPATIBILITY),
         ("_safe_delete", _CROSS_BUILD_SAFE_DELETE),
+        ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
+        ("_deleted_on_return", _CROSS_BUILD_DELETED_ON_RETURN),
+        ("_count_zero", _CROSS_BUILD_COUNT_ZERO),
+        ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT),
+        ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT),
         ("_transport", _CROSS_BUILD_TRANSPORT),
         ("_store", _CROSS_BUILD_STORE),
         ("_reload", _CROSS_BUILD_RELOAD),
     ]
+]
+
+_CROSS_BUILD_EARLIER_PAGE = [
+    "_count_zero",
+    "_deleted_on_return",
+    "_earlier_input",
+    "_returning_tab",
+    "_stale_reconnect",
+]
+
+# Each of these targets runs one case that stops Dispatch B and never starts it again, so the case is
+# the last one on its stack (DISPATCH_E2E_TERMINAL_CASE, e2e/cross-build-driver.ts).
+_CROSS_BUILD_TERMINAL = [
+    "_deleted_on_return",
+    "_returning_tab",
 ]
 
 _CROSS_BUILD_PHASES = [
@@ -1812,8 +2419,17 @@ _CROSS_BUILD_PHASES = [
         "",
         "--grep-invert",
         "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
+        "previous",
     ),
-] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
+] + [
+    (
+        suffix,
+        "--grep",
+        pattern,
+        "earlier_page" if suffix in _CROSS_BUILD_EARLIER_PAGE else "previous",
+    )
+    for suffix, pattern in _CROSS_BUILD_MOVED
+]
 
 # If this test fails because it is brittle, delete it.
 [
@@ -1827,20 +2443,25 @@ _CROSS_BUILD_PHASES = [
         ],
         data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
-            ":cross-build-previous-pg.sha256",
-            ":cross-build-previous-pg.tar.gz",
-            ":cross_build_previous_pg_key",
+            ":cross-build-%s-pg.sha256" % build,
+            ":cross-build-%s-pg.tar.gz" % build,
+            ":cross_build_%s_pg_key" % build,
             ":e2e_group_inputs",
-            _MULTIPROCESS_RELEASE,
+            "//packages/envoy/scripts:dispatch_%s_release" % build,
             "//packages/contracts:dist",
         ],
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-previous-pg.sha256)",
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
-            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        },
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-%s-pg.sha256)" % build,
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_%s_pg_key)" % build,
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-%s-pg.tar.gz)" % build,
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath //packages/envoy/scripts:dispatch_%s_release)" % build,
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS[_CROSS_BUILD_RELEASE_PINS[build]],
+        } | ({
+            "DISPATCH_E2E_REQUIRE_ALL_CASES": "1",
+        } if suffix in _CROSS_BUILD_EARLIER_PAGE or suffix == "_safe_delete" else {}) | ({
+            "DISPATCH_E2E_TERMINAL_CASE": "1",
+        } if suffix in _CROSS_BUILD_TERMINAL else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
@@ -1849,7 +2470,7 @@ _CROSS_BUILD_PHASES = [
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
-    for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
+    for suffix, filter_flag, pattern, build in _CROSS_BUILD_PHASES
 ]
 
 bun_script_test(
@@ -1873,7 +2494,7 @@ bun_script_test(
                 flag,
                 pattern,
             )
-            for suffix, flag, pattern in _CROSS_BUILD_PHASES
+            for suffix, flag, pattern, _ in _CROSS_BUILD_PHASES
         ]),
         "DISPATCH_E2E_DASHBOARD_SHARDS": str(_MULTIPROCESS_DASHBOARD_SHARDS),
     },
@@ -1889,12 +2510,7 @@ bun_script_test(
     name = "e2e_github_bodies",
     size = "medium",
     before = _HOST_BROWSER_BEFORE,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+    command = _BUILT_OPTIONS + [
         "--verified-github-binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
         "--",
@@ -1934,13 +2550,7 @@ bun_script_test(
     name = "e2e_visual",
     size = "medium",
     before = _HOST_BROWSER_BEFORE,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
+    command = _BUILT + [
         "e2e/visual-sandbox.sh",
         "$(rlocationpath :e2e_visual_runtime)",
     ],
@@ -1972,6 +2582,7 @@ genrule(
     srcs = [
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
+        "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
     ],
     outs = ["layout-postgres.tar"],
     cmd = " ".join([
@@ -1979,6 +2590,7 @@ genrule(
         '"$(location //bazel/postgres:bin_postgres)"',
         '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
         '"$(location :web_dist)"',
+        '"$(location //packages/envoy/internal/dispatch/store/kepttriggers:drop.sql)"',
         '"$@"',
     ]),
     tools = [
@@ -1986,15 +2598,6 @@ genrule(
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
     ],
-)
-
-e2e_import_closure(
-    name = "e2e_layout_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = _E2E_READERS,
-    specs = E2E_LAYOUT_SPECS,
-    stack = "real",
 )
 
 _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
@@ -2012,7 +2615,7 @@ _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     "//packages/test-fixtures:srcs",
 ]
 
-_LAYOUT_SHARDS = 24
+_LAYOUT_SHARDS = 30
 
 [
     bun_script_test(
@@ -2026,7 +2629,7 @@ _LAYOUT_SHARDS = 24
         data = _LAYOUT_DATA,
         deadline = 59,
         directory = "packages/dispatch",
-        env = _UTF8_LOCALE | _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+        env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
         overlay = ":e2e_layout_closure",
         tags = [
             "browser",
@@ -2057,7 +2660,7 @@ e2e_population(
     name = "e2e_population",
     discovery = ["e2e_cross_build_roster"],
     on_demand = {
-        "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
+        "e2e/doc-links.e2e.ts": "it is one side of the c-doc-links comparison of two builds, which scripts/e2e/dispatch-doc-links.sh runs with DOC_LINKS_MODE, DOC_LINKS_OUT and, in head mode, DOC_LINKS_BASE; chromium lists its row only where DOC_LINKS_MODE is set (e2e/README.md, The c-doc-links driver)",
     },
     specs = glob(["e2e/**/*.e2e.ts"]),
 )
@@ -2086,11 +2689,13 @@ filegroup(
             "e2e/**/*.e2e.ts",
             "e2e/playwright-report/**",
             "e2e/test-results/**",
-        ],
+            _PREVIEW_TIMING,
+        ] + _GENERATED,
     ) + [
         "package.json",
         "scripts/dispatch-log-line.ts",
         "tsconfig.json",
+        _REVIEW_GENERATED,
         "//packages/envoy-client:srcs",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
@@ -2104,6 +2709,7 @@ e2e_import_closure(
     srcs = [
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
+        "e2e/conversation-option.ts",
         "e2e/fake-broker-account-token",
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-launcher.ts",
@@ -2111,6 +2717,7 @@ e2e_import_closure(
         "e2e/fake-broker-token.ts",
         "e2e/fake-github-helpers.ts",
         "e2e/fake-listener-account-token",
+        "e2e/hand-written-rows.ts",
         "e2e/harness-broker.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
@@ -2129,7 +2736,14 @@ e2e_import_closure(
         "tsconfig.json",
         "web/src/api/paths.ts",
     ],
-    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
+    reads = {
+        path: module
+        for module in [
+            "e2e/hand-written-rows.ts",
+            "e2e/verified-identity.ts",
+        ]
+        for path in E2E_READS[module]
+    },
     specs = [
         "e2e/api.ts",
         "e2e/fake-broker.ts",
@@ -2160,7 +2774,19 @@ harness_test(
     tags = ["block-network"],
 )
 
-all_files()
+all_files(exclude = _GENERATED)
+
+filegroup(
+    name = "controller_scenario_inputs",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            _PREVIEW_TIMING,
+            _PREVIEW_TIMING_TEST,
+        ] + _GENERATED,
+    ),
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
 
 filegroup(
     name = "dispatch_listening_lines",
@@ -2211,7 +2837,10 @@ filegroup(
         "e2e/package.json",
         "e2e/pg-url.ts",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(
@@ -2245,7 +2874,7 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "**/*.test.tsx",
-        ],
+        ] + _GENERATED,
     ) + ["//packages/design:contrast_inputs"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )

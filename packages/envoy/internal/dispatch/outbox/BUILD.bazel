@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # gazelle:build_tags natslive
 
@@ -8,9 +9,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # keep
 ALONE = [
     "TestABatchCutOffInFlightKeepsItsOrder",
-    "TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond",
-    "TestACommitOfManyEventsThatEachCopyASessionReachesTheBusWithinASecond",
-    "TestACommitOfManyEventsThatEachWakeAParentReachesTheBusWithinASecond",
+    "TestACommitOfManyEventsTakesAFewRoundTrips",
     "TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal",
     "TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites",
     "TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce",
@@ -18,6 +17,7 @@ ALONE = [
     "TestAnOutboxThatLosesNATSReleasesThePublisher",
     "TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther",
     "TestOnlyOneOutboxPublishesAtATime",
+    "TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle",
     "TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop",
     "TestTheOutboxDoesNotScanWhileIdle",
 ]
@@ -28,15 +28,225 @@ ALONE = [
 # with those files, so an edit there runs this test again, not outbox_test.
 EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 
+# keep
+PUBLISH_ORDER_MODEL = ["TestTheOutboxKeepsTheModelsPublishOrder"]
+
+# The module, seed, traces and steps of each run that TestTheOutboxKeepsTheModelsPublishOrder names. Each run is a
+# cached build action, since the Quint starts take most of a small test's time on a busy machine.
+# keep
+PUBLISH_ORDER_RUNS = [
+    ("publish_order_replay", "0x7177", 30, 50),
+    ("publish_order_session_replay", "0x7178", 10, 50),
+    ("publish_order_fault_replay", "0x7179", 3, 50),
+    ("publish_order_stop_replay", "0x717a", 3, 50),
+    ("publish_order_deadline_replay", "0x717e", 3, 50),
+]
+
+# The same of each run that TestTheOutboxKeepsTheModelsDeliveryPaths names.
+# keep
+PUBLISH_ORDER_DELIVERY_RUNS = [
+    ("publish_order_delivery_owners_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_forward_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_kept_handover_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_refusal_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_http_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_record_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_controller_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_wake_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_mailbox_replay", "0x717b", 1, 26),
+]
+
+# keep
+PUBLISH_ORDER_DELIVERY_MODEL = [
+    "TestTheDeliveryReplayRejectsStoragePastARefusedSend",
+    "TestTheOutboxKeepsTheModelsDeliveryPaths",
+]
+
+# These intervals measure server-wide WAL, so each part has a serial PostgreSQL service.
+# keep
+DELIVERY_COST = [
+    "TestDeliveryWriteCostAcrossStorageModesAtCurrentHistory",
+    "TestDeliveryWriteCostAcrossStorageModesAtTenTimesHistory",
+]
+
+# The tests of one subject each, in a small part with a PostgreSQL server of its own. The two shards of outbox_test take
+# most of their deadline, so a new subject gets a part here.
+# keep
+SMALL_PARTS = {
+    "outbox_backlog_test": [
+        "TestABacklogDeadlineDuringRoleResolutionKeepsTheConnection",
+        "TestABacklogLoopStoppedInARoleReadJoinsItAndLeavesNoSample",
+        "TestABacklogReadAsksForSixteenHoldersAtOnce",
+        "TestACountKeepsOneClaimAcrossFullPages",
+        "TestAMentionCopyStillNeedsTheOtherHoldersSession",
+        "TestARoleReadThatDecidesNothingHidesNothing",
+        "TestAStuckHolderEndsTheBacklogReadAtItsDeadline",
+        "TestAnExpiredBacklogReadReturnsItsHealthyConnection",
+        "TestAnIncompleteBacklogReadServesNoSample",
+        "TestRoundTripsAreTimedByDestinationKind",
+        "TestSimpleSessionCopiesReadSixteenClaimsAtOnce",
+        "TestTheBacklogCountsACopyWaitingOnARefusedRoleMention",
+        "TestTheBacklogCountsADirectMessageAsItsDeliveryAlone",
+        "TestTheBacklogCountsAMentionedRoleHolderOnce",
+        "TestTheBacklogCountsAMentionedSessionOnce",
+        "TestTheBacklogCountsEventsPastTheWindow",
+        "TestTheBacklogCountsRoleClaimsTheBusRefuses",
+        "TestTheBacklogCountsUnreadableEventsAndExpiredCopies",
+        "TestTheBacklogIsTheSameBeforeAndAfterTheFirstRecord",
+        "TestTheBacklogKeepsOneClaimAcrossPagesAndFullResolution",
+        "TestTheBacklogLeavesOutACopyWhosePersonMayNotSeeTheProject",
+        "TestTheBacklogOnMetricsRisesAndDrains",
+        "TestTheBacklogReadsASessionOnlyWhenTheClaimNamesItsAuthor",
+        "TestTheBacklogReadsNoStaleRecord",
+        "TestTheBacklogServesAnAgeToItsFraction",
+    ],
+    "outbox_delivery_state_test": [
+        "TestDeliveryStateAppendSchedulesItsEventOnce",
+        "TestDeliveryStateBridgePreservesOldWriterAndRollback",
+        "TestDeliveryStateCompatibilityNoOpKeepsEventAndQueueVersions",
+        "TestDeliveryStateControllerWakeInBothPhases",
+        "TestDeliveryStateControllerWakeLocksIDsBeforeUpdating",
+        "TestDeliveryStateFailedSettlementRollsBackGraphAndQueue",
+        "TestDeliveryStateFallbackReadsMixedRowsInBothPlanModes",
+        "TestDeliveryStateInsertKeepsPreexistingPublishedStateAuthoritative",
+        "TestDeliveryStateInsertScheduleMigrationPassesAnOpenEventWriter",
+        "TestDeliveryStateInsertScheduleWorksWithEveryTriggerPair",
+        "TestDeliveryStateInsertShortcutKeepsPayloadUpdatesScheduled",
+        "TestDeliveryStateLeavesCommittedEventsUnchanged",
+        "TestDeliveryStateLostTakeKeepsSingleAcksAndRefusals",
+        "TestDeliveryStateModeChangeDuringMirrorRollsBackAndRetries",
+        "TestDeliveryStateNestedReleasedRecordSchedulesMissingState",
+        "TestDeliveryStateOldAndNewPublishersSerializeWithoutLosingAcks",
+        "TestDeliveryStateOnlyAdditionalOutcomes",
+        "TestDeliveryStateOverlappingRecordsLockIDsInOrder",
+        "TestDeliveryStatePendingAndCompleteOnInsert",
+        "TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply",
+        "TestDeliveryStateRejectsLegacyChangesAfterStateOnlyActivation",
+        "TestDeliveryStateRetryTimerUsesStateOnlySchedule",
+        "TestDeliveryStateRollbackLocksBeforeComparingInWriterOrder",
+        "TestDeliveryStateRollbackMetadataKeepsNewerCompletion",
+        "TestDeliveryStateRollbackRefusesStateOnlyAndUnreconciledValues",
+        "TestDeliveryStateSeedSchedulesEveryMissingStateShape",
+        "TestDeliveryStateSettlesALegacyRowWithoutState",
+        "TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot",
+        "TestDeliveryStateUnchangedOutcomeWritesNoRow",
+        "TestDeliveryStateUnfinishedRolloutExecutesLegacyClaimArm",
+        "TestTheMentionQueryReadsItsOwnersOwedEventsHoweverManyOtherOwnersOwe",
+    ],
+    "outbox_owed_test": [
+        "TestACopyBesideAMentionKeptForItsSessionsRoleIsOwedOnlyAtListener",
+        "TestACountThatFailsAtItsLastReadServesNothing",
+        "TestAnEventPublishedInItsStateRowAloneIsNotOwed",
+        "TestAnEventWithoutAStateRowIsOwedByItsOwnColumns",
+        "TestCountEnvelopePreservesPublisherValidationAndRouting",
+        "TestCountPagesKeepTheOldestAgeAndLeaveOutPendingEvents",
+        "TestCountPagesReadOneSnapshotAndCountPendingRowsOnce",
+        "TestCountProjectionKeepsPublisherOwnerAndRecordRows",
+        "TestCountProjectionPreservesEveryNonStringBody",
+        "TestCountProjectionReadsEachStoredBodyOnce",
+        "TestCountValidationFallsBackToTheOriginalPayloadInItsSnapshot",
+        "TestOldestOwedNamesWhatIsStillOwed",
+        "TestOnlyTheCountReadProjectsStoredBodies",
+        "TestPlanMemoizationAnswersAFailedReadWithItsErrorAlone",
+        "TestPlanMemoizationReadsEachSourceOnce",
+        "TestTheCountOwesAnEventToItsOwnerWhateverItsPayloadHolds",
+        "TestTheOwedCursorsAvoidPublishedHistoryScans",
+        "TestTheOwedReadsLookUpTheirOwnEventsAsHistoryGrows",
+    ],
+    "outbox_owner_groups_test": [
+        "TestAHoldLostAtAGroupsRecordFencesTheBatchAndGivesNoLaneBackEarly",
+        "TestAHoldLostAtTheRecordOfFastBatchesLeavesEachEventToGoAloneUnderItsID",
+        "TestAHoldLostBetweenTheRecordsOfSingleOwnersKeepsThoseBeforeItAndLeavesTheOthers",
+        "TestAHundredIssuesWhoseAnswersAreAllInAreRecordedByOneStatement",
+        "TestARecordRefusedAtTheBatchsEndLeavesOnlyItsOwnerUnrecorded",
+        "TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs",
+        "TestARecordThatRunsOutOfTimeIsNotTriedOwnerByOwner",
+        "TestARefusedOwnersSessionCopiesAloneAreKeptAsLate",
+        "TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup",
+        "TestAnEventThatItsRecordLeavesOpenIsNeitherCountedNorKeepsItsOwnersLane",
+        "TestAnOwnerNotReachedInTimeStaysUnrecorded",
+        "TestAnOwnerThatFinishesAloneIsRecordedAtOnceAndThoseThatFinishDuringItsRecordTogether",
+        "TestAnOwnerTheBatchsEndDecidesHoldsBackNoOtherOwnerOfItsGroup",
+        "TestAnOwnerWithARelayLaunchedAheadHoldsBackNoOtherOwner",
+        "TestAnOwnerWithAReleasedEventKeepsItsLaneAndTheOthersOfItsGroupGiveTheirsBack",
+        "TestAnOwnersHeldEventIsSettledBehindItsFailedOneInAGroup",
+        "TestEachOwnerOfAGroupKeepsItsMentionBeforeItsNextMessage",
+        "TestOnlyARefusalOfItsDataHasARecordTriedOwnerByOwner",
+    ],
+    "outbox_recipients_test": [
+        "TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients",
+        "TestAFollowersCopySaysSoUnlessTheRouteOrTheClaimSendsIt",
+        "TestAFollowersCopySaysSoWhereTheSpecCreditsTheSessionToo",
+        "TestALateRecordLeavesAnEventSettledSinceItsReadOpen",
+        "TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut",
+        "TestAMarkedEventWhosePayloadDoesNotDecodeGoesToItsRecordedRecipients",
+        "TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOne",
+        "TestAMarkedFeedGoesByItsRowAndAnUnmarkedOneByTheLookupEachToTheControllerOnce",
+        "TestAMentionAnsweredBeforeItsReceiptIsPublishedIsDeliveredOnce",
+        "TestASecondReceiptOfAMentionAttemptStatesNoSecondDelivery",
+        "TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFails",
+        "TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName",
+        "TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached",
+        "TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit",
+        "TestLegacyRecipientEvidenceFollowsItsOwnDestination",
+        "TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut",
+        "TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished",
+        "TestTheLookupPathAddsTheRowOfACopyRecordedOnAnySubjectOfItsSession",
+        "TestTheLookupPathNamesASessionItLeavesOutOnce",
+        "TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastIt",
+        "TestTheLookupPathWritesARowForEachSessionTheEventReached",
+        "TestTheOutboxRunsNoRecipientLookupForAMarkedEvent",
+        "TestTheRecordsOfTwoHoldersWithOppositeResultsAreBothWritten",
+    ],
+    "outbox_send_faults_test": [
+        "TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent",
+        "TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack",
+        "TestAResendAfterTheDuplicateWindowCarriesTheSameEventIDAndSequence",
+        "TestARowOfABatchsAnswerNeedsTheHold",
+        "TestASessionsCopyWhoseSendWasLostIsStoredOnceInOrder",
+        "TestASingleRoleAcknowledgementAdmitsNoBatchedSessionRecipient",
+        "TestAnEventPastTheDeadLetterThresholdIsStillPublished",
+        "TestStateOnlyABatchAnsweredAfterATakeOverMarksNothing",
+        "TestStateOnlyABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing",
+        "TestStateOnlyABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails",
+        "TestStateOnlyABatchWhoseRecordWriteFailsIsLeftAsItWasRead",
+        "TestStateOnlyAnEventWhoseRecordFailedGoesAloneAtTheNextScan",
+        "TestStateOnlyAnEventWhoseSinglePublishWentUnansweredGoesAlone",
+        "TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates",
+    ],
+}
+
+# keep
+ROLE_ONCE = ["TestARoleMessageArrivesOnce"]
+
+# keep
+ROLE_ORDERS = {
+    "outbox_role_orders_messages_test": "TestNoOrderLosesOrRepeatsARolesMessage",
+    "outbox_role_orders_beside_follower_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
+    "outbox_role_orders_beside_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
+    "outbox_role_orders_beside_route_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
+    "outbox_role_orders_beside_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_before_follower_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower",
+    "outbox_role_orders_before_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+    "outbox_role_orders_before_route_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
+    "outbox_role_orders_before_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_ended_follower_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
+    "outbox_role_orders_ended_follower_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+    "outbox_role_orders_ended_route_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
+    "outbox_role_orders_ended_route_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer",
+}
+
 go_library(
     name = "outbox",
     srcs = [
+        "backlog.go",
         "batch.go",
         "batch_read.go",
         "controller_wake.go",
         "delivered_graph.go",
         "dispatch_form.go",
         "doc.go",
+        "envelope_metadata.go",
         "intents.go",
         "intents_adoption.go",
         "intents_claims.go",
@@ -44,24 +254,33 @@ go_library(
         "intents_relay.go",
         "lane_batch.go",
         "lanes.go",
+        "late_copies.go",
         "lease.go",
         "lease_expiry_pass.go",
         "lookups.go",
+        "nohooks.go",
+        "notice_origins.go",
         "oldest_unsent.go",
+        "owed.go",
+        "owed_plans.go",
         "plan_chains.go",
         "prior_sends.go",
         "publisher.go",
         "recipients.go",
+        "replaced_sessions.go",
         "role.go",
         "role_expiry.go",
         "role_expiry_notices.go",
         "role_service.go",
+        "role_tries.go",
         "role_undelivered_comment.go",
         "role_undelivered_notes.go",
         "send_answer.go",
         "send_time.go",
+        "session_copies.go",
         "stand_in.go",
         "stop_pass.go",
+        "testhooks.go",
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
@@ -73,13 +292,15 @@ go_library(
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
-        "//packages/envoy/internal/dispatch/outbox/threadreach",
+        "//packages/envoy/internal/dispatch/recipients",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/store",
@@ -93,6 +314,7 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
+        "//packages/envoy/roleresolution",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -110,8 +332,15 @@ go_test(
         "ask_answer_cases_test.go",
         "ask_opened_test.go",
         "attempt_test.go",
+        "background_pass_test.go",
+        "backlog_claims_test.go",
+        "backlog_load_test.go",
+        "backlog_repair_test.go",
+        "backlog_test.go",
         "claim_test.go",
+        "controller_feed_claim_test.go",
         "controller_feed_test.go",
+        "controller_feed_writes_test.go",
         "controller_wake_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
@@ -119,6 +348,7 @@ go_test(
         "delivery_intents_day_bound_test.go",
         "delivery_intents_edited_answer_test.go",
         "delivery_intents_expiry_boundary_test.go",
+        "delivery_intents_fill_deadlock_test.go",
         "delivery_intents_kill_test.go",
         "delivery_intents_mention_rule_test.go",
         "delivery_intents_no_nats_test.go",
@@ -134,35 +364,71 @@ go_test(
         "delivery_intents_side_by_side_test.go",
         "delivery_intents_unpublished_order_test.go",
         "delivery_point_facts_test.go",
+        "delivery_state_faults_test.go",
+        "delivery_state_idle_test.go",
+        "delivery_state_review_test.go",
+        "delivery_state_snapshot_test.go",
+        "delivery_state_test.go",
+        "delivery_write_adapter_test.go",
+        "delivery_write_cost_test.go",
         "dispatch_form_test.go",
         "dispatch_subjects_test.go",
         "edit_failed_mention_test.go",
         "event_ids_restore_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
+        "fault_resend_test.go",
+        "issue_subject_hooks_test.go",
         "issue_subject_test.go",
         "kept_role_mention_order_test.go",
+        "lane_batch_replicated_test.go",
         "lane_batch_state_test.go",
         "lane_copies_test.go",
         "lane_window_fixture_test.go",
+        "lane_window_hooks_test.go",
         "lane_window_live_test.go",
         "lane_window_test.go",
+        "late_copies_test.go",
         "late_mention_delivery_test.go",
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
         "lease_test.go",
+        "limited_member_test.go",
+        "listener_kept_copies_test.go",
+        "live_delivery_lane_batch_test.go",
+        "live_delivery_later_send_test.go",
+        "live_delivery_owed_intent_test.go",
+        "live_delivery_recorded_test.go",
+        "live_delivery_test.go",
         "lookups_test.go",
+        "marked_event_test.go",
         "mention_copy_order_test.go",
         "mention_order_model_search_test.go",
         "mention_order_model_sql_test.go",
         "mention_order_model_test.go",
+        "mention_query_plan_test.go",
         "no_intent_comment_test.go",
+        "notice_origins_test.go",
         "oldest_unsent_test.go",
         "order_test.go",
+        "origin_room_test.go",
+        "outbox_hooks_test.go",
+        "outbox_nohooks_test.go",
+        "owed_fixture_test.go",
+        "owed_invariants_test.go",
         "owed_keys_test.go",
+        "owed_projection_test.go",
+        "owed_state_test.go",
+        "owed_test.go",
+        "owner_group_record_test.go",
         "owner_lane_test.go",
+        "payload_decode_hooks_test.go",
         "payload_decode_test.go",
+        "prior_sends_hooks_test.go",
         "prior_sends_test.go",
+        "protected_projects_test.go",
+        "publish_order_delivery_model_test.go",
+        "publish_order_model_test.go",
         "publisher_claimant_credits_test.go",
         "publisher_claimant_test.go",
         "publisher_comment_recipients_test.go",
@@ -170,9 +436,12 @@ go_test(
         "publisher_document_authors_test.go",
         "publisher_expects_reply_test.go",
         "publisher_mentions_test.go",
+        "publisher_node_changed_test.go",
         "publisher_test.go",
         "publisher_thread_follows_test.go",
         "r17_unrelated_session_test.go",
+        "recipients_catch_up_test.go",
+        "recipients_forms_test.go",
         "record_batch_lock_order_test.go",
         "refused_test.go",
         "release1_copies_test.go",
@@ -180,7 +449,9 @@ go_test(
         "release1_race_test.go",
         "release1_seed_test.go",
         "release1_senders_test.go",
+        "replaced_sessions_test.go",
         "role_address_bound_test.go",
+        "role_ends_owner_lock_hooks_test.go",
         "role_expiry_bounds_test.go",
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
@@ -191,19 +462,33 @@ go_test(
         "role_keep_next_test.go",
         "role_keep_test.go",
         "role_kept_again_test.go",
+        "role_limit_test.go",
+        "role_once_dispatch_test.go",
+        "role_once_programs_test.go",
+        "role_once_test.go",
+        "role_orders_test.go",
+        "role_orders_world_test.go",
         "role_retry_copy_test.go",
+        "role_schema_transaction_test.go",
         "role_send_lines_test.go",
         "role_service_ends_test.go",
+        "role_service_stops_test.go",
         "role_test.go",
         "role_undelivered_comment_test.go",
         "role_undelivered_notes_test.go",
         "role_window_unchanged_test.go",
         "route_change_test.go",
+        "routed_copy_hooks_test.go",
+        "routed_copy_test.go",
         "scan_nats_lost_record_error_test.go",
         "send_time_test.go",
         "session_answers_test.go",
+        "session_copies_test.go",
+        "session_form_test.go",
         "silent_probe_test.go",
         "stalled_holder_latency_test.go",
+        "static_recipients_inventory_test.go",
+        "step_recorded_hooks_test.go",
         "step_recorded_test.go",
         "stopped_pass_test.go",
         "store_claims_test.go",
@@ -212,18 +497,25 @@ go_test(
         "targeted_message_role_test.go",
         "thread_audience_test.go",
         "throughput_test.go",
+        "unmark_test.go",
+        "unsubscribe_request_hooks_test.go",
         "unsubscribe_request_test.go",
         "window_test.go",
         "write_recipients_test.go",
     ],
-    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
-    # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs.
+    # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + EXPECTS_REPLY),
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE + ROLE_ORDERS.values() + [
+            test
+            for tests in SMALL_PARTS.values()
+            for test in tests
+        ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
+        "//packages/envoy/cmd/listener:dispatch_kept_copies",  # keep
+        "//packages/envoy/cmd/listener:testdata/dispatch-outbox-frames.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         # step_recorded_test.go captures these under -update and holds them otherwise.
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
@@ -237,21 +529,26 @@ go_test(
     # The two shards can run in different CI legs. Time-sensitive cases still run serially in
     # outbox_alone_test, and outbox_expects_reply_test reuses the shards' compiled binary.
     shards = 2,  # keep
-    # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
-        "//packages/envoy/envoybus/envoybustest",  # keep
+        "//packages/envoy/envoybus",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
-        "//packages/envoy/internal/bus",  # keep
-        "//packages/envoy/internal/bus/bustest",  # keep
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
@@ -264,7 +561,11 @@ go_test(
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/platform/writequeue",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/recipients",
+        "//packages/envoy/internal/dispatch/recipients/recipientstest",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/sessionanswers",
@@ -272,27 +573,38 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
+        "//packages/envoy/internal/dispatch/subjectnames",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/listenertest",  # keep
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/roles",  # keep
-        "//packages/envoy/internal/session",  # keep
-        "//packages/envoy/internal/store",  # keep
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/rolestore/rolestoretest",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/modelreplay",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/poolguard",
-        "//packages/envoy/relaywire",  # keep
-        "//packages/envoy/roleresolution",  # keep
-        "//packages/envoy/roleresolution/roleresolutiontest",  # keep
-        "//packages/envoy/sessiontiming",  # keep
+        "//packages/envoy/relaywire",
+        "//packages/envoy/roleresolution",
+        "//packages/envoy/roleresolution/roleresolutiontest",
+        "//packages/envoy/sessiontiming",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -324,10 +636,57 @@ go_test_part(
     ],
 )
 
+# keep
+go_test_part(
+    name = "outbox_delivery_cost_current_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestDeliveryWriteCostAcrossStorageModesAtCurrentHistory"]),
+        "-test.parallel=1",
+    ],
+    deadline = 60,
+    tags = ["exclusive-if-local"],
+)
+
+# keep
+go_test_part(
+    name = "outbox_delivery_cost_ten_times_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestDeliveryWriteCostAcrossStorageModesAtTenTimesHistory"]),
+        "-test.parallel=1",
+    ],
+    deadline = 60,
+    tags = ["exclusive-if-local"],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "outbox_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["cpu:3"],
+    )
+    for name, tests in SMALL_PARTS.items()
+]
+
 # The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only
 # this test reads: the API modules of packages/contracts/src. The test opens no database, so the
-# part starts no Postgres: with DISPATCH_TEST_DATABASE_URL unset, TestMain's storetest.Main makes
-# nothing before the tests.
+# part starts no Postgres.
 # keep
 go_test_part(
     name = "outbox_expects_reply_test",
@@ -354,3 +713,284 @@ go_tagged_test(
     tags = [],
     tools = ["nats_servers"],
 )
+
+# keep
+[
+    genrule(
+        name = "%s_%s" % (group, module),
+        testonly = True,
+        srcs = models + ["//packages/envoy/modelreplay:model-traces.sh"],
+        outs = ["model-traces/%s.tar" % module],
+        cmd = " ".join([
+            "bash $(location //packages/envoy/modelreplay:model-traces.sh)",
+            "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
+            "$(location //bazel/tools:quint)",
+            "$(location //bazel/tools:quint_row)",
+            "$(location //bazel/tools:quint_evaluator)",
+            "$(location //bazel/tools:quint_evaluator_row)",
+            "$(location //bazel/tools:jq)",
+            "60",
+        ] + ["$(location %s)" % model for model in models] + [
+            "--",
+            "$@",
+            "$(location %s)" % models[0],
+            module,
+            seed,
+            str(traces),
+            str(traces),
+            str(steps),
+        ]),
+        tags = [
+            "block-network",
+        ],
+        tools = [
+            "//bazel/tools:jq",
+            "//bazel/tools:quint",
+            "//bazel/tools:quint_evaluator",
+            "//bazel/tools:quint_evaluator_row",
+            "//bazel/tools:quint_row",
+            "//packages/envoy/modelreplay/quintrun/quinttrace",
+        ],
+    )
+    for group, models, runs in [
+        (
+            "publish_order_traces",
+            ["publishorder/publish_order.qnt"],
+            PUBLISH_ORDER_RUNS,
+        ),
+        (
+            "publish_order_delivery_traces",
+            [
+                "publishorder/publish_order_delivery_replay.qnt",
+                "publishorder/publish_order_delivery.qnt",
+            ],
+            PUBLISH_ORDER_DELIVERY_RUNS,
+        ),
+    ]
+    for module, seed, traces, steps in runs
+]
+
+# keep
+filegroup(
+    name = "publish_order_traces",
+    testonly = True,
+    srcs = [":publish_order_traces_" + run[0] for run in PUBLISH_ORDER_RUNS],
+)
+
+# keep
+filegroup(
+    name = "publish_order_delivery_traces",
+    testonly = True,
+    srcs = [":publish_order_delivery_traces_" + run[0] for run in PUBLISH_ORDER_DELIVERY_RUNS],
+)
+
+# keep
+go_test_part(
+    name = "outbox_publish_order_model_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(PUBLISH_ORDER_MODEL),
+        "-test.parallel=4",
+        "-test.v",
+    ],
+    data = [
+        ":publish_order_model",
+        ":publish_order_traces",
+        "//:bazel_pins",
+    ],
+    deadline = 60,
+    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :publish_order_traces)"},
+    tags = ["cpu:4"],
+    tools = ["quint"],
+)
+
+# keep
+go_test_part(
+    name = "outbox_publish_order_delivery_model_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(PUBLISH_ORDER_DELIVERY_MODEL),
+        "-test.v",
+    ],
+    data = [
+        ":publish_order_delivery_traces",
+        ":publish_order_model",
+        "//:bazel_pins",
+    ],
+    deadline = 60,
+    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :publish_order_delivery_traces)"},
+    tools = ["quint"],
+)
+
+# keep
+filegroup(
+    name = "publish_order_model",
+    testonly = True,
+    srcs = glob([
+        "*.go",
+        "publishorder/**",
+    ]),
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+        "//tests/models:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)
+
+# keep
+[
+    with_tools_test(
+        name = name,
+        size = "small",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            model,
+        ],
+        data = [
+            "//tests/models:publish_order_model_reads",
+            "//tools/models/cmd/models",
+        ],
+        deadline = 60,
+        env = {"MODELS_JOB_LIMIT": "8"},
+        tags = [
+            "block-network",
+            "cpu:8",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for name, model in [
+        ("formal_model_publish_order", "publish-order/quint"),
+        ("formal_model_publish_order_small", "publish-order-small"),
+        ("formal_model_publish_order_release", "publish-order-release"),
+        ("formal_model_publish_order_handover", "publish-order-handover"),
+        ("formal_model_publish_order_lookup", "publish-order-lookup"),
+        ("formal_model_publish_order_delivery", "publish-order-delivery/quint"),
+        ("formal_model_publish_order_role_service", "publish-order-role-service"),
+    ]
+]
+
+# keep
+[
+    with_tools_test(
+        name = name,
+        size = "small",
+        args = [
+            "--",
+            "quint",
+            "typecheck",
+            "packages/envoy/internal/dispatch/outbox/publishorder/" + source,
+        ],
+        data = [
+            ":publish_order_model",
+            "//:bazel_pins",
+        ],
+        deadline = 60,
+        tags = ["block-network"],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["quint"],
+    )
+    for name, source in [
+        ("formal_model_publish_order_typecheck", "publish_order.qnt"),
+        ("formal_model_publish_order_lookup_typecheck", "publish_order_lookup_test.qnt"),
+        ("formal_model_publish_order_delivery_typecheck", "publish_order_delivery.qnt"),
+        ("formal_model_publish_order_delivery_scripted_typecheck", "publish_order_delivery_test.qnt"),
+        ("formal_model_publish_order_delivery_replay_typecheck", "publish_order_delivery_replay.qnt"),
+        ("formal_model_publish_order_role_service_typecheck", "publish_order_role_service.qnt"),
+        ("formal_model_publish_order_role_service_scripted_typecheck", "publish_order_role_service_test.qnt"),
+    ]
+]
+
+# keep
+filegroup(
+    name = "publish_order_ci_checks",
+    testonly = True,
+    srcs = [
+        ":formal_model_publish_order",
+        ":formal_model_publish_order_delivery",
+        ":formal_model_publish_order_delivery_replay_typecheck",
+        ":formal_model_publish_order_delivery_scripted_typecheck",
+        ":formal_model_publish_order_delivery_typecheck",
+        ":formal_model_publish_order_handover",
+        ":formal_model_publish_order_lookup",
+        ":formal_model_publish_order_lookup_typecheck",
+        ":formal_model_publish_order_release",
+        ":formal_model_publish_order_role_service",
+        ":formal_model_publish_order_role_service_scripted_typecheck",
+        ":formal_model_publish_order_role_service_typecheck",
+        ":formal_model_publish_order_small",
+        ":formal_model_publish_order_typecheck",
+        ":outbox_publish_order_delivery_model_test",
+        ":outbox_publish_order_model_test",
+    ],
+    visibility = ["//tests/models:__pkg__"],
+)
+
+# keep
+go_test_part(
+    name = "outbox_role_once_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(ROLE_ONCE),
+    ],
+    data = [
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/role-service",
+    ],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath %s)" % label,
+            }],
+            "command": command,
+        }
+        for command, label in {
+            "broker": "//packages/envoy/cmd/cipherd",
+            "envoy-listener": "//packages/envoy/cmd/listener",
+            "envoy-role-service": "//packages/envoy/cmd/role-service",
+        }.items()
+    ])},
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "outbox_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = ["cpu:4"],
+    )
+    for name, test in ROLE_ORDERS.items()
+]

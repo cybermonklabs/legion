@@ -10,6 +10,9 @@ metadata:
 Agree on the design in Dispatch.
 Brainstorming covers the design.
 
+A **conversation spec** is the spec of an issue with no parent where a person has written in its conversation tree and no document holds a `:::requirement` or `:::check` block.
+For one, follow `skill://dispatch-writing-specs/references/conversation-tree.md`.
+
 **Done when:** The spec states the agreed outcomes and limits, and `verification.md` names the evidence and failures for them.
 
 ## The conversation
@@ -42,16 +45,13 @@ Part | Content
 - **Write checks that can show a real failure.**
   Use a `:::check` block with `serves`, `surface`, `run` and `when`.
   Use `browser`, `cli` or `api` for `surface`.
-  When `run` names tests, name specific tests or files.
+  When `run` runs tests, name the specific tests in the plan.
   One model run is no check.
 
 - **A check that runs code is a test that ran red.**
   Write it with `skill://test-driven-development`: the test fails before the code exists, that run is its control, and the block needs no `negative_control`.
 
 - Dispatch requires a `negative_control` on a `ci_check` block and on a recorded pass. It says what the reading shows.
-
-- When an issue has several pull requests, set `branches="<owner>/<repo>:<branch>"` on every `before_merge` check in one version.
-  Within its repository scope, a check without `branches` applies to each pull request whose branch no check names, and if any check names a branch, the merge bot requires a pass at each of those pull requests' heads.
 
 - **Keep `ci_check` job-specific.**
   Put one pull-request job name in `ci_check`, not `ci-ok`. Omit `run`.
@@ -76,13 +76,8 @@ Part | Content
   Without the person's approval, remove the proposal alone. Keep each requirement that the person approved.
   An engineering choice that keeps the approved outcomes and adds no outcome or stronger guarantee needs no label. Put it in `Design` or the plan.
 
-- **Price what costs time.**
-  A requirement or check that names a wait of hours or days, a soak, a recurring job or alert, a production re-read of what a `before_merge` check proved, or a dependency on another change merging first states in its own text what it costs and what is lost without it.
-  Delete it where nothing is lost.
-
 - **Give each delivery a finish line.**
   Do not add recurring duties to a delivery in progress.
-  After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.
   A new issue is only for work a person must see or decide separately.
   Resolve circular release conditions with a recorded decision.
   If a release condition follows from a person's decision, get that person's decision before changing it.
@@ -106,7 +101,7 @@ Part | Content
 - Give a choice its own entry in `## Decisions` only if choosing differently would change what the reader does.
 
 - Put the choice first, then the reason and the options weighed.
-  Use a `:::decision` block if `decision` appears in the server's block types (`dispatch api --path /api/v1/schema/blocks`).
+  Use a `:::decision` block if `decision` appears in the server's block types (`dispatch api --path /api/v2/block-schema`).
 
 - **Keep the answered `:::ask` block where it was asked in the spec.**
 
@@ -139,7 +134,7 @@ Rewrite the affected parts in the outline and move their ask blocks with `doc-ed
   Send it once every ask block in the documents has an answer or waiver and you have checked each claim.
   An unrun check never delays the request.
 
-- **Renew approval for changed requirements or checks.** Stronger and weaker checks both need approval.
+- **Renew approval for changed requirement wording.** A person approves again only when the requirement wording changes. Test names go in the plan.
   A new version number alone does not warrant renewed approval.
 
 - **After approval.** Read `skill://dispatch-writing-specs/references/approved-specs.md` before deciding where or whether to record a change to the spec or `verification.md`.

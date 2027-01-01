@@ -20,11 +20,14 @@ import (
 // InBlocksUnchecked reads the asks that blocks of a document ask, each under its block: those of
 // the blocks named, or of all where blocks is nil.
 func InBlocksUnchecked(ctx context.Context, q store.Queryer, artifactID string, blocks []string) (map[string]Ask, error) {
-	source := asof.AsksOfDocuments(ctx, `asks`, `d.id = $1`, `(select d.issue_key from public.artifacts d where d.id = $1)`)
+	ofItsOwner := ""
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		ofItsOwner = ` and (a.issue_key = (select d.issue_key from artifacts d where d.id = $1) or a.artifact_id = $1)`
+	}
 	found, err := q.Query(ctx, `
 		select `+Columns+`
-		from `+source+`
-		where a.block_artifact_id = $1 and a.block_id is not null and ($2::text[] is null or a.block_id = any($2))
+		from asks a
+		where a.block_artifact_id = $1 and a.block_id is not null and ($2::text[] is null or a.block_id = any($2))`+ofItsOwner+`
 	`, artifactID, blocks)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks of document %s: %w", artifactID, err)
@@ -43,8 +46,7 @@ func InBlocksUnchecked(ctx context.Context, q store.Queryer, artifactID string, 
 // OpenRequestUnchecked reads the open approval request that names one of the documents, or nil: the newest
 // of several.
 func OpenRequestUnchecked(ctx context.Context, q store.Queryer, artifactIDs ...string) (*Ask, error) {
-	ask, err := Scan(q.QueryRow(ctx, `select `+Columns+` from asks a where `+openRequestOf+`
-		order by a.created_at desc, a.id desc limit 1`, artifactIDs))
+	ask, err := Scan(q.QueryRow(ctx, `select `+Columns+` from asks a where `+openRequestOf+newestRequest, artifactIDs))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -79,11 +81,11 @@ func NodeAnswersUnchecked(ctx context.Context, q store.Queryer, ids []string) (m
 }
 
 // EndedUnchecked reads the asks of a closed issue whose documents show how they ended: those that
-// blocks ask and those with the ids withdrawn, in the order of their ids.
-func (r *Reads) EndedUnchecked(ctx context.Context, issueKey string, withdrawn []string) ([]Ask, error) {
+// blocks ask, in the order of their ids.
+func (r *Reads) EndedUnchecked(ctx context.Context, issueKey string) ([]Ask, error) {
 	found, err := r.db.Query(ctx, `select `+placedColumns+` `+placedFrom+`
-		where a.issue_key = $1 and (a.id = any($2::uuid[]) or (a.state in ('resolved', 'answered') and a.block_id is not null))
-		order by a.id`, issueKey, withdrawn)
+		where a.issue_key = $1 and a.state in ('resolved', 'answered') and a.block_id is not null
+		order by a.id`, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the issue's asks: %w", err)
 	}
@@ -136,6 +138,3 @@ var endingsStatement = sync.OnceValue(func() string {
 		from asks a where a.id = any($1::uuid[])
 		  and ` + access.ItemOwnerClause(`a.issue_key`, `coalesce(a.artifact_id, a.block_artifact_id)`, `$3`)
 })
-
-// NodeAnswerColumnIn is rows.NodeAnswerColumnIn.
-func NodeAnswerColumnIn(table, ask string) string { return rows.NodeAnswerColumnIn(table, ask) }

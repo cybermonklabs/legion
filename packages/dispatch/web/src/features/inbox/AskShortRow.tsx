@@ -1,19 +1,28 @@
+import type { InboxRow } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { InboxRow } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { AskHandOn } from "../ask-body/AskHandOn";
-import { declineRefusal } from "../ask-body/DeclineControl";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { declineFailure } from "../ask-body/DeclineControl";
 import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
+import { keptOfVersions } from "../doc/form-refusals";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { keptNote } from "../writes/useKeyedWrite";
+import {
+  APPROVAL_SCOPE,
+  approvalFailure,
+  approvalSubject,
+  keptApprovalNote,
+} from "./ApprovalRequestReview";
 import { InboxOwnerLink } from "./AskOwnerLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
-import { answerFailure, clarificationFailure } from "./answer-failure";
+import { answerFailure, clarificationFailure, keptAnswerNote } from "./answer-failure";
 import { useHeldRefusalOf, useInboxWrites } from "./ask-writes";
+import { clarificationSubject } from "./clarification-write";
 import { MarkCheckbox } from "./MarkCheckbox";
 import {
   AskAnswerWritesContext,
@@ -29,9 +38,13 @@ import {
   shortRowMark,
   shortRowMarks,
 } from "./ThreadShortRow";
-import { AskHandOnWritesContext } from "./useAskHandOn";
-import { AskSnoozeContext, useAskSnooze } from "./useAskSnooze";
+import { UnreadDot } from "./ThreadTitle";
+import { answerSubject, formRefusalVersionsOf } from "./useAskAnswerForm";
+import { AskHandOnWritesContext, handOnSubject } from "./useAskHandOn";
+import { AskSnoozeContext, snoozeSubject, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
+
+const { stopped } = ASK_FORM_WORDS;
 
 export function AskShortRow({
   age,
@@ -46,6 +59,7 @@ export function AskShortRow({
   row,
   section,
   selected,
+  unread = false,
   viewer,
   withinIssue,
 }: Omit<InboxRowProps, "marked" | "onMark"> &
@@ -53,6 +67,7 @@ export function AskShortRow({
   ShortRowProps & {
     age: string | undefined;
     ask: InboxRow;
+    unread?: boolean;
     viewer: string;
     withinIssue?: string;
   }): ReactNode {
@@ -70,10 +85,21 @@ export function AskShortRow({
   const declineOut = useDeclineOut(ask.id);
   const clarifications = useInboxWrites(AskClarificationWritesContext);
   const clarification = clarifications.of(ask.id);
-  const snoozeRefused = useHeldRefusalOf(snoozes.retries, ask.id);
-  const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
-  const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
-  const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
+  const snoozeRefused = useHeldRefusalOf(snoozes, snoozeSubject(ask.id));
+  const handOnRefused = useHeldRefusalOf(handOns, handOnSubject(ask.id));
+  const versions = formRefusalVersionsOf(ask);
+  const answerRefused = keptOfVersions(
+    useHeldRefusalOf(answers, answerSubject(ask.id), approvalSubject(ask.id)),
+    versions
+  );
+  const answerFailed =
+    answer.error === null
+      ? undefined
+      : keptOfVersions({ about: answer.about, alert: false, refusal: answer.error }, versions);
+  const clarificationRefused = useHeldRefusalOf(clarifications, clarificationSubject(ask.id));
+  const keptNoteOf =
+    answerRefused?.subject === approvalSubject(ask.id) ? keptApprovalNote : keptAnswerNote;
+  const failureOf = answer.scope === APPROVAL_SCOPE ? approvalFailure : answerFailure;
   const question = (
     <MarkdownPreview
       taskComments={WHOLE_TEXT}
@@ -111,20 +137,30 @@ export function AskShortRow({
       {selected ? null : (
         <>
           <RowWriteNote
-            held={answerRefused}
+            held={answerRefused && { alert: answerRefused.alert, note: keptNoteOf(answerRefused) }}
             out={answer.isPending ? "Answering…" : undefined}
             refusal={
-              answer.error === null
-                ? undefined
-                : answerFailure({ error: answer.error, method: answer.method }).message
+              answerFailed &&
+              failureOf({ error: answerFailed.refusal, method: answer.method }).message
             }
           />
           <RowWriteNote
             out={decline.isPending || declineOut !== undefined ? "Declining…" : undefined}
-            refusal={declineHeld === undefined ? undefined : declineRefusal(declineHeld.refusal)}
+            refusal={
+              declineHeld === undefined ? undefined : declineFailure(declineHeld.refusal).message
+            }
           />
           <RowWriteNote
-            held={clarificationRefused}
+            held={
+              clarificationRefused && {
+                alert: clarificationRefused.alert,
+                note: keptNote(
+                  clarificationRefused,
+                  stopped.clarification,
+                  stopped.clarification_done
+                ),
+              }
+            }
             out={clarification.isPending ? "Asking back…" : undefined}
             refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
           />
@@ -158,7 +194,7 @@ export function AskShortRow({
                     marked={marked}
                     name={name}
                     onMark={onMark}
-                    pressSquare
+                    pressLabel
                   />
                 )}
               </>
@@ -175,14 +211,19 @@ export function AskShortRow({
           case "text":
             return phone ? question : null;
           case "title":
-            return phone ? (
-              <AgentName
-                actor={ask.author}
-                className="min-w-0 grow truncate text-sm font-semibold"
-                kind="static"
-              />
-            ) : (
-              <span className="min-w-0 grow truncate text-sm">{question}</span>
+            return (
+              <>
+                {phone ? (
+                  <AgentName
+                    actor={ask.author}
+                    className="min-w-0 grow truncate text-sm font-semibold"
+                    kind="static"
+                  />
+                ) : (
+                  <span className="min-w-0 grow truncate text-sm">{question}</span>
+                )}
+                {unread ? <UnreadDot /> : null}
+              </>
             );
           default:
             return shortRowMark(row, part);

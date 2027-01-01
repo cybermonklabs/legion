@@ -1,15 +1,20 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -31,6 +36,7 @@ const wordIndexCappedCount = `select count(*) from (select 1 from search_items s
 
 var productionSearchIndexes = []string{
 	`CREATE INDEX search_items_kind_written_at ON public.search_items USING btree (kind, written_at DESC, id)`,
+	`CREATE INDEX search_items_author ON public.search_items USING btree (((author ->> 'id'::text)))`,
 	`CREATE INDEX search_items_name_bm25_issue ON public.search_items USING bm25 (name) WITH (text_config=english) WHERE ((kind = 'issue'::text) AND (name <> ''::text))`,
 	`CREATE INDEX search_items_name_bm25_document ON public.search_items USING bm25 (name) WITH (text_config=english) WHERE ((kind = 'document'::text) AND (name <> ''::text))`,
 	`CREATE INDEX search_items_name_bm25 ON public.search_items USING bm25 (((name || ''::text))) WITH (text_config=english) WHERE (name <> ''::text)`,
@@ -161,9 +167,12 @@ func TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName(t *testing.T) {
 			t.Fatalf("the build over production's indexes: %v", err)
 		}
 		requireWordIndexReady(t, store, reader, "after the build over production's indexes")
-		want := []SearchIndexBuildResult{{Name: wordIndex, Outcome: SearchIndexBuilt}}
+		want := []SearchIndexBuildResult{{Name: SearchAuthorIndex, Outcome: SearchIndexBuilt}, {Name: wordIndex, Outcome: SearchIndexBuilt}}
+		for _, index := range searchFilteredPassIndexes {
+			want = append(want, SearchIndexBuildResult{Name: index.Name, Outcome: SearchIndexBuilt})
+		}
 		if !slices.Equal(built, want) {
-			t.Fatalf("the build over production's indexes returned %+v; want the word index alone built under its new definition: %+v", built, want)
+			t.Fatalf("the build over production's indexes returned %+v; want the author's and the word index built under their new definitions, then the filtered pass's indexes, which production's indexes do not include: %+v", built, want)
 		}
 	})
 
@@ -231,4 +240,223 @@ func TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName(t *testing.T) {
 		requireWordIndexOutcome(t, built, SearchIndexBuilt, "the build that finds the temporary index not valid")
 		requireWordIndexReady(t, store, reader, "after rebuilding the invalid temporary index")
 	})
+}
+
+func freeTheJobsKey(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	var freed bool
+	if err := conn.QueryRow(context.Background(), "select pg_advisory_unlock($1)", OwedIndexLockKey).Scan(&freed); err != nil || !freed {
+		t.Fatalf("free the owed index build's key: %t, %v; want it freed", freed, err)
+	}
+}
+
+// While another session holds the owed index build's key, a pass over an index of an earlier
+// definition drops and builds nothing: the earlier index serves under its name, and the leftover
+// that an earlier swap's drop left stands. The control is a pass that drops the leftover before it
+// reads the key, which leaves no search_items_search_old.
+func TestAChangedDefinitionWaitsForTheOwedBuildBeforeItsFirstDropOrBuild(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	withTheEarlierWordIndex(t, store)
+	if _, err := store.Pool.Exec(ctx, "create index "+searchIndexOld(wordIndex)+" on search_items (written_at)"); err != nil {
+		t.Fatalf("leave an index under the swap's old name: %v", err)
+	}
+	reader := readWordIndex(t, store)
+	earlier, _, _ := indexValidity(t, store, wordIndex)
+	leftover, _, _ := indexValidity(t, store, searchIndexOld(wordIndex))
+	job := connectWithTheJobsKey(t, store, "swap-test-job")
+	built, err := store.BuildSearchIndexes(ctx)
+	if !errors.Is(err, ErrIndexBuildDeferred) || len(built) != 0 {
+		t.Fatalf("the build beside the owed build's key returned %+v, %v; want nothing built and ErrIndexBuildDeferred", built, err)
+	}
+	if serving, _, _ := indexValidity(t, store, wordIndex); serving != earlier {
+		t.Fatalf("after the deferred build %s is index %d; want the earlier one, %d", wordIndex, serving, earlier)
+	}
+	if left, valid, _ := indexValidity(t, store, searchIndexOld(wordIndex)); left != leftover || !valid {
+		t.Fatalf("after the deferred build %s is index %d, valid %t; want the leftover untouched, %d", searchIndexOld(wordIndex), left, valid, leftover)
+	}
+	if _, _, found := indexValidity(t, store, searchIndexNext(wordIndex)); found {
+		t.Fatalf("%s stands after the deferred build; want no build started", searchIndexNext(wordIndex))
+	}
+	if err := reader.read(ctx); err != nil {
+		t.Fatalf("after the deferred build: %v", err)
+	}
+	freeTheJobsKey(t, job)
+	built, err = store.BuildSearchIndexes(ctx)
+	if err != nil {
+		t.Fatalf("the build once the key was free: %v", err)
+	}
+	requireWordIndexOutcome(t, built, SearchIndexBuilt, "the build once the key was free")
+	requireWordIndexReady(t, store, reader, "after the build once the key was free")
+}
+
+// A pass that finds the new index built and not swapped swaps the names before it reads another
+// build's key, so two indexes of one column stand beside each other no longer than they must; it
+// then leaves the drop of the replaced index to a later pass. The control is a pass that reads the
+// key first, which swaps nothing.
+func TestABuiltReplacementIsSwappedInBeforeTheDropDefers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	withTheEarlierWordIndex(t, store)
+	if _, err := store.Pool.Exec(ctx, searchIndexStatement(searchIndexNext(wordIndex), searchIndexNamed(t, wordIndex).Definition)); err != nil {
+		t.Fatalf("build the replacement and leave it unswapped: %v", err)
+	}
+	earlier, _, _ := indexValidity(t, store, wordIndex)
+	replacement, _, _ := indexValidity(t, store, searchIndexNext(wordIndex))
+	reader := readWordIndex(t, store)
+	store.searchIndexHooks.afterStatement = reader.pause
+	job := connectWithTheJobsKey(t, store, "swap-test-job")
+	built, err := store.BuildSearchIndexes(ctx)
+	if !errors.Is(err, ErrIndexBuildDeferred) {
+		t.Fatalf("the pass beside the owed build's key returned %+v, %v; want ErrIndexBuildDeferred for the drop", built, err)
+	}
+	requireWordIndexOutcome(t, built, SearchIndexSwapFinished, "the pass beside the owed build's key")
+	if serving, valid, _ := indexValidity(t, store, wordIndex); serving != replacement || !valid {
+		t.Fatalf("%s is index %d, valid %t; want the replacement, %d", wordIndex, serving, valid, replacement)
+	}
+	if left, _, _ := indexValidity(t, store, searchIndexOld(wordIndex)); left != earlier {
+		t.Fatalf("%s is index %d; want the replaced index, %d, left for a later pass", searchIndexOld(wordIndex), left, earlier)
+	}
+	requireSearchIndexesReady(t, store, false, "with the replaced index not dropped")
+	freeTheJobsKey(t, job)
+	if built, err := store.BuildSearchIndexes(ctx); err != nil || len(built) != 0 {
+		t.Fatalf("the pass once the key was free returned %+v, %v; want the drop alone and no result", built, err)
+	}
+	requireWordIndexReady(t, store, reader, "after the pass that dropped the replaced index")
+}
+
+// Once the new index is built, another session that takes the owed index build's key stops neither
+// the swap nor the drop of the replaced index: the pass that built it finishes both. The control is
+// a pass that reads the key again before the swap, which leaves both indexes of the column.
+func TestAKeyTakenAfterTheReplacementIsBuiltStopsNeitherTheSwapNorTheDrop(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	withTheEarlierWordIndex(t, store)
+	reader := readWordIndex(t, store)
+	replacement := searchIndexStatement(searchIndexNext(wordIndex), searchIndexNamed(t, wordIndex).Definition)
+	var taken int
+	store.searchIndexHooks.afterStatement = func(ctx context.Context, statement string) error {
+		if statement == replacement {
+			connectWithTheJobsKey(t, store, "swap-test-job")
+			taken++
+		}
+		return reader.read(ctx)
+	}
+	built, err := store.BuildSearchIndexes(ctx)
+	if err != nil || taken != 1 {
+		t.Fatalf("the build returned %+v, %v with the owed build's key taken %d times after %s; want it to finish and the key taken once", built, err, taken, replacement)
+	}
+	requireWordIndexOutcome(t, built, SearchIndexBuilt, "the build whose key was taken after its statement")
+	requireWordIndexReady(t, store, reader, "after the build whose key was taken after its statement")
+	for _, name := range []string{searchIndexNext(wordIndex), searchIndexOld(wordIndex)} {
+		if _, _, found := indexValidity(t, store, name); found {
+			t.Errorf("%s stands after the build; want the swap and the drop finished in one pass", name)
+		}
+	}
+}
+
+const mostItemsAuthor, mostItemsOf, mostItemsAll = "busy@example.test", 600, 1000
+
+func writeAuthorRows(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.Pool.Exec(context.Background(), `alter table search_items set (autovacuum_enabled = false)`); err != nil {
+		t.Fatalf("keep an automatic ANALYZE from the rows: %v", err)
+	}
+	if _, err := store.Pool.Exec(context.Background(), `insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search, author)
+		select 'comment', 'author-' || i, 'SWAP', now(), 'comment', 'author-' || i, 'a zymurgy ledger', to_tsvector('english', 'a zymurgy ledger'),
+			jsonb_build_object('id', case when i <= $1::int then $2::text else 'author-' || i end)
+		from generate_series(1, $3::int) i`, mostItemsOf, mostItemsAuthor, mostItemsAll); err != nil {
+		t.Fatalf("write rows of authors: %v", err)
+	}
+}
+
+func authorStatistics(ctx context.Context, store *Store, index string) (rows int, err error) {
+	err = store.Pool.QueryRow(ctx, `select count(*) from pg_stats where schemaname = 'public' and tablename = $1`, index).Scan(&rows)
+	return rows, err
+}
+
+func expectedAuthorRows(t *testing.T, store *Store) int {
+	t.Helper()
+	var raw []byte
+	if err := store.Pool.QueryRow(context.Background(), `explain (format json) select from search_items where author->>'id' = '`+mostItemsAuthor+`'`).Scan(&raw); err != nil {
+		t.Fatalf("explain the items of one author: %v", err)
+	}
+	var plans []struct {
+		Plan struct {
+			Rows int `json:"Plan Rows"`
+		}
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("the plan of one author's items is %s, %v", raw, err)
+	}
+	return plans[0].Plan.Rows
+}
+
+func TestAnIndexOnAnExpressionHasStatisticsBeforeItTakesItsName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	withProductionSearchIndexes(t, store)
+	writeAuthorRows(t, store)
+	next := searchIndexNext(SearchAuthorIndex)
+	built, swap := searchIndexStatement(next, searchIndexNamed(t, SearchAuthorIndex).Definition), searchIndexSwapStatements(SearchAuthorIndex)[0]
+	with := map[string]int{}
+	store.searchIndexHooks.afterStatement = func(ctx context.Context, statement string) error {
+		if statement != built && statement != swap {
+			return nil
+		}
+		rows, err := authorStatistics(ctx, store, next)
+		with[statement] = rows
+		return err
+	}
+	if _, err := store.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("the build over production's indexes: %v", err)
+	}
+	if want := map[string]int{built: 0, swap: 1}; !maps.Equal(with, want) {
+		t.Fatalf("%s had statistics of %v expressions after each statement; want %v: none once it is built, and its one by the swap", next, with, want)
+	}
+	if rows, err := authorStatistics(ctx, store, SearchAuthorIndex); err != nil || rows != 1 {
+		t.Fatalf("after the swap %s has statistics of %d expressions, %v; want 1", SearchAuthorIndex, rows, err)
+	}
+	requireSearchIndexesReady(t, store, true, "after the swap")
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestAPassGivesAnIndexLeftWithoutStatisticsItsStatistics(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	writeAuthorRows(t, store)
+	index := searchIndexNamed(t, SearchAuthorIndex)
+	for _, statement := range []string{
+		"analyze search_items",
+		searchIndexStatement(searchIndexNext(index.Name), index.Definition),
+		"drop index " + index.Name,
+		"alter index " + searchIndexNext(index.Name) + " rename to " + index.Name,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if rows, err := authorStatistics(ctx, store, index.Name); err != nil || rows != 0 {
+		t.Fatalf("the swapped index has statistics of %d expressions, %v; want none", rows, err)
+	}
+	if rows := expectedAuthorRows(t, store); rows >= mostItemsOf/2 {
+		t.Fatalf("without statistics the planner expects %d items of the author, who has %d of %d; want a guess far below", rows, mostItemsOf, mostItemsAll)
+	}
+	requireSearchIndexesReady(t, store, false, "with an index on an expression without statistics")
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	for pass := range 2 {
+		if built, err := store.BuildSearchIndexes(ctx); err != nil || len(built) != 0 {
+			t.Fatalf("pass %d returned %+v, %v; want no build and no swap", pass+1, built, err)
+		}
+		oneLine(t, records, searchIndexesAnalyzedLine)
+		requireSearchIndexesReady(t, store, true, "after the pass")
+	}
+	if rows := expectedAuthorRows(t, store); rows < mostItemsOf*9/10 || rows > mostItemsOf*11/10 {
+		t.Fatalf("with statistics the planner expects %d items of the author, want about %d", rows, mostItemsOf)
+	}
 }

@@ -13,13 +13,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // A task plan the plan holder's current architect selects through its own proven session, not
@@ -34,7 +36,7 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 	testserver.SetDefaultRepository(t, source.Handler, project, "acme/source")
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source's plan task",
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source's plan task",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.PlanCustody == nil {
 		t.Fatalf("missing the source's plan task: %+v", workflow)
@@ -49,7 +51,7 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 	architect := holder.Worker(t, "session-architect")
 	planID := uuid.NewString()
 	selection := map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{
-		{"id": "work", "role": "implementer"}, {"id": "check", "role": "tester"},
+		{"id": "work", "role": "implementer"}, apitest.GraphTester("check", "work"),
 	}}
 
 	before := apitest.EventHead(t, source.Database)
@@ -81,7 +83,7 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 // after. It reads the stream only once every event after after that is about issue - one the issue
 // owns, or a record no issue owns that names it - is published: only such an event can wake the
 // issue itself.
-func ownIssueWakesAfter(t *testing.T, tour *testserver.RouteTour, client *bus.Client, project, issue string, after int64) []int64 {
+func ownIssueWakesAfter(t *testing.T, tour *testserver.RouteTour, client *envoybustest.Client, project, issue string, after int64) []int64 {
 	t.Helper()
 	var committed []int64
 	if err := tour.Database.Pool.QueryRow(t.Context(), `
@@ -93,14 +95,14 @@ func ownIssueWakesAfter(t *testing.T, tour *testserver.RouteTour, client *bus.Cl
 	testwait.Until(t, fmt.Sprintf("publication of the %d events after %d", len(committed), after), func() (int, bool) {
 		var unpublished int
 		if err := tour.Database.Pool.QueryRow(t.Context(), `
-			select count(*) from events where id = any($1::bigint[]) and published_at is null
+			select count(*) from event_delivery where id = any($1::bigint[]) and published_at is null
 		`, committed).Scan(&unpublished); err != nil {
 			t.Fatalf("read publication of the events after %d: %v", after, err)
 		}
 		return unpublished, unpublished == 0
 	})
 	js := client.JS()
-	stream, err := js.StreamInfo(bus.Stream)
+	stream, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
@@ -110,7 +112,7 @@ func ownIssueWakesAfter(t *testing.T, tour *testserver.RouteTour, client *bus.Cl
 	subject := contracts.DispatchIssueSubject(project, issue, report.TaskDependencyChangedEvent)
 	var woke []int64
 	for seq := stream.State.FirstSeq; seq <= stream.State.LastSeq; seq++ {
-		message, err := js.GetMsg(bus.Stream, seq)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatalf("read notification stream message %d: %v", seq, err)
 		}

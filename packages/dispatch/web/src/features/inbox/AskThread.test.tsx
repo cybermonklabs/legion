@@ -1,38 +1,72 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  CommentDelivery,
+  CreateCommentInput,
+  IssueAskRow,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
+  fireEvent,
+  type RenderResult,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
-import { pressHeld } from "../../__tests__/held-press";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { onFakeClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld, pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import {
   answerStoppedRolePicker,
   KEPT_ROLE_ROW,
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type {
-  Ask,
-  AskRead,
-  Comment,
-  CreateCommentInput,
-  IssueAskRow,
-  MyReplyRow,
-} from "../../api/types";
+import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
+import {
+  deliveryEvent,
+  GATE_REFUSAL,
+  MARLIN,
+  MARLIN_MENTION,
+  MARLIN_TARGET,
+  mentionAttempt,
+  refusedMention,
+} from "../conversation/mention-attempt-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
+import { askCommentRequest } from "./ask-comment";
 import { threadOwner } from "./list-row";
 import { setReplyDraft } from "./reply-drafts";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -293,6 +327,84 @@ test("a thread whose refetch fails after a reply's edit and delete reads the rep
   }
 });
 
+for (const framed of [false, true]) {
+  test(`a reply to a question in ${framed ? "the framed card" : "a plain thread"} says under itself that its mention failed, and Retry sends it once more`, async () => {
+    const user = userEvent.setup();
+    const mentioning = (deliveries: CommentDelivery[]): AskRead => ({
+      ...read,
+      replies: [{ ...reply, body: `Is this settled? ${MARLIN_MENTION}`, deliveries }],
+    });
+    let served = mentioning([mentionAttempt(reply.id, { state: "pending" })]);
+    answerRequests(
+      http.get("/api/v1/agents/known", () =>
+        Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
+      )
+    );
+    const getAsk = spyOn(api, "getAsk").mockImplementation(async () => served);
+    const taken = mentionAttempt(reply.id, { attempt: 2 });
+    const failed = refusedMention(reply.id);
+    const retry = spyOn(api, "createCommentDelivery").mockImplementation(async () => {
+      served = mentioning([failed, taken]);
+      return taken;
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+    const feed = correctionFeed(client);
+    function Page(): ReactNode {
+      useEventFeed();
+      const thread = useQuery(askThreadQuery(answeredAsk.id));
+      return (
+        <AskThread
+          ask={answeredAsk}
+          framed={framed}
+          order="oldest"
+          showComposer={false}
+          thread={thread}
+        />
+      );
+    }
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Page />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const row = () => {
+      const found = view.container.querySelector<HTMLElement>("[data-reply]");
+      if (found === null) throw new Error("the thread drew no reply");
+      return found;
+    };
+    const failures = () => within(row()).queryByRole("list", { name: "Mention deliveries" });
+
+    try {
+      await waitFor(() => expect(row().textContent).toContain("Is this settled?"));
+      expect(failures()).toBeNull();
+      feed.start();
+
+      served = mentioning([failed]);
+      setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
+      feed.receive(deliveryEvent(failed, answeredAsk.id));
+      await waitFor(() =>
+        expect(failures()?.textContent).toContain(`${MARLIN.title} · failed · ${GATE_REFUSAL}`)
+      );
+
+      await user.click(within(row()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(failures()).toBeNull());
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(retry).toHaveBeenCalledWith(reply.id, MARLIN_TARGET, "steer", keyedAttempt);
+    } finally {
+      view.unmount();
+      feed.restore();
+      client.clear();
+      retry.mockRestore();
+      getAsk.mockRestore();
+    }
+  });
+}
+
 test("a resolved ask's thread takes a reply on that ask, whichever way it was resolved", async () => {
   const user = userEvent.setup();
   for (const kind of ["resolved", "retracted", "declined", "withdrawn"]) {
@@ -439,6 +551,91 @@ test("a reply goes as written and its landing empties the box, and whitespace al
     await waitFor(() => expect(box().value).toBe(""));
   } finally {
     view.unmount();
+    writesOf(client).clear();
+  }
+});
+
+test.each([
+  { code: "FORBIDDEN", offered: 1, said: "Dispatch answers FORBIDDEN", status: 403 },
+  { code: "ISSUE_CLOSED", offered: 1, said: "Dispatch answers ISSUE_CLOSED", status: 409 },
+  { code: "CAP_EXCEEDED", offered: 0, said: "Dispatch answers CAP_EXCEEDED", status: 413 },
+])(
+  "a reply that Dispatch refuses with $code offers $offered Retry, beside the box and in Pending changes",
+  async ({ code, offered, said, status }) => {
+    answerIssueComments().mockImplementation(() =>
+      Promise.reject(new ApiError(status, { code, error: `Dispatch answers ${code}` }))
+    );
+    const client = signedInClient();
+    const view = render(replyPage(client));
+    try {
+      await pressReply(view, "Shipped on Friday.");
+      expect(await screen.findByRole("alert")).toHaveTextContent(said);
+      expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(offered);
+    } finally {
+      view.unmount();
+      writesOf(client).clear();
+    }
+  }
+);
+
+test("Reply stays held for a picture that still uploads after the reader left the question and came back", async () => {
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const posted = answerIssueComments().mockImplementation(async (_issueKey, input) => ({
+    ...reply,
+    body: input.body ?? "",
+  }));
+  const client = signedInClient();
+  const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+  const page = () => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AskThread
+          ask={answeredAsk}
+          order="oldest"
+          thread={thread}
+          uploadOwner={{ issue: "CORE-1" }}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const words = "The picture shows the staging number.";
+  const first = render(page());
+  let again: RenderResult | undefined;
+  try {
+    const user = userEvent.setup();
+    const box = first.getByRole("textbox", { name: "Reply" });
+    await user.click(box);
+    await user.paste(words);
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await first.findByText("Uploading file…");
+    first.unmount();
+
+    again = render(page());
+    await user.click(again.getByRole("button", { name: "Reply" }));
+    await afterFrameAndTasks();
+    expect(posted).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = `${words} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
+    const back = again;
+    await waitFor(() =>
+      expect(back.getByRole("textbox", { name: "Reply" })).toHaveValue(withPicture)
+    );
+    await user.click(back.getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: "ask-1", body: withPicture });
+  } finally {
+    again?.unmount();
+    land();
+    uploadArtifact.mockRestore();
     writesOf(client).clear();
   }
 });
@@ -697,3 +894,72 @@ test("a thread row read again with its issue unchanged draws none of the thread'
     drawnReplies.mockRestore();
   }
 });
+
+test.each([...KEPT_ORDERS])(
+  "a reply kept over a reload says in its thread what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Reply on “Which way round?”",
+      request: askCommentRequest(answeredAsk, "Shipped on Friday."),
+      subject: `reply:${answeredAsk.id}`,
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const view = render(replyPage(client));
+    try {
+      const note = await screen.findByText(S3_REPLY);
+      const line = note.closest("section, article, form") ?? view.container;
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed your reply: it may have been posted.",
+          place: () => line as HTMLElement,
+          sent,
+          steps,
+        })
+      );
+    } finally {
+      view.unmount();
+      writes.clear();
+    }
+  }
+);
+
+for (const second of SECOND_PRESSES) {
+  test(`Ctrl+Enter pressed twice ${second} in the Reply box sends one reply, and a refusal gives its words back once`, async () => {
+    const user = userEvent.setup();
+    const body = "Still worth a look.";
+    const answer = Promise.withResolvers<Comment>();
+    const sent: CreateCommentInput[] = [];
+    answerIssueComments().mockImplementation((_issueKey, input) => {
+      sent.push(input);
+      return answer.promise;
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <AskThread ask={answeredAsk} order="oldest" thread={thread} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const box = view.getByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.paste(body);
+      await pressSendTwice(user, box, second, () => sent.length);
+      expect(sent).toHaveLength(1);
+      await act(async () => {
+        answer.reject(new ApiError(422, { code: "COMMENT_INVALID", error: "refused" }));
+        await answer.promise.catch(() => {});
+      });
+      await waitFor(() => expect(view.getByRole("textbox", { name: "Reply" })).toHaveValue(body));
+      expect(sent).toHaveLength(1);
+    } finally {
+      view.unmount();
+    }
+  });
+}

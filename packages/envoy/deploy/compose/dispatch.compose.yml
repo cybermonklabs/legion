@@ -17,6 +17,7 @@ services:
           unset ENVOY_ACCOUNT_TOKEN_FILE
         fi
         [ -n "$${NATS_SERVICE_TOKEN_FILE}" ] || unset NATS_SERVICE_TOKEN_FILE
+        [ -n "$${DISPATCH_NATIVE_NATS_URLS}" ] || unset DISPATCH_NATIVE_NATS_URLS
         exec /usr/local/bin/envoy-dispatch "$$@"
       - envoy-dispatch
     restart: unless-stopped
@@ -37,6 +38,8 @@ services:
       DISPATCH_AGENT_TOKEN: ${DISPATCH_AGENT_TOKEN:?set DISPATCH_AGENT_TOKEN}
       DISPATCH_SERVER_URL: ${DISPATCH_SERVER_URL:?set DISPATCH_SERVER_URL (the browser origin)}
       NATS_URLS: ${NATS_URLS:?set NATS_URLS}
+      DISPATCH_NATIVE_NATS_URLS: ${DISPATCH_NATIVE_NATS_URLS:-}
+      ENVOY_MACHINE_ID: ${DISPATCH_MACHINE_ID:-}
       ENVOY_ALLOW_REMOTE_NATS: "1"
       NATS_SERVICE_TOKEN_FILE: ${DISPATCH_NATS_TOKEN_DIR:+/run/dispatch-nats/token}
       DISPATCH_SIGNIN_ISSUER: ${DISPATCH_SIGNIN_ISSUER:-}

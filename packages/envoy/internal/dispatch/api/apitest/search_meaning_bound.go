@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -46,8 +47,8 @@ func RequireSearchTimedOut(t *testing.T, answer *httptest.ResponseRecorder, boun
 		t.Fatalf("search under a statement the server ends: status=%d body=%s, want 503 SEARCH_TIMEOUT",
 			answer.Code, answer.Body.String())
 	}
-	refusal := DecodeBody[ApiErrorBody](t, answer)
-	if want := "the search did not finish within its " + bound.String() + " bound, so its result is unknown: this is not an empty result"; refusal.Code != "SEARCH_TIMEOUT" || !strings.Contains(refusal.Error, want) {
+	refusal := DecodeBody[RefusalAnswer](t, answer)
+	if want := "the search did not finish within its " + bound.String() + " bound, so its result is unknown: this is not an empty result"; refusal.Code != apicode.SearchTimeout.V1Name() || !strings.Contains(refusal.Error, want) {
 		t.Fatalf("search under a statement the server ends answered %s, want the code SEARCH_TIMEOUT and an error "+
 			"naming the %s bound in force and saying its result is unknown (%q)", answer.Body.String(), bound, want)
 	}
@@ -151,7 +152,6 @@ type statementTraceKey struct{}
 type statementTraceHold struct {
 	arrived, gate chan struct{}
 	arrive, open  sync.Once
-	first         uint32
 }
 
 func NewStatementTraceHold(t *testing.T) *statementTraceHold {
@@ -162,16 +162,8 @@ func NewStatementTraceHold(t *testing.T) *statementTraceHold {
 
 func (h *statementTraceHold) Reached() <-chan struct{} { return h.arrived }
 
-func (h *statementTraceHold) FirstBackend() uint32 {
-	<-h.arrived
-	return h.first
-}
-
-func (h *statementTraceHold) Wait(pid uint32) {
-	h.arrive.Do(func() {
-		h.first = pid
-		close(h.arrived)
-	})
+func (h *statementTraceHold) Wait() {
+	h.arrive.Do(func() { close(h.arrived) })
 	<-h.gate
 }
 
@@ -196,7 +188,7 @@ func (s *StatementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	}
 	s.Mu.Unlock()
 	if hold != nil {
-		hold.Wait(started.Pid)
+		hold.Wait()
 	}
 	if bounded {
 		_, _ = conn.Exec(ctx, store.StatementTimeoutSetting(bound))
@@ -217,12 +209,39 @@ func (s *StatementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 		s.Mu.Unlock()
 	}
 	if hold != nil {
-		hold.Wait(started.Pid)
+		hold.Wait()
 	}
 	s.Mu.Lock()
 	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: started.Pid, Sql: started.Sql, Err: data.Err})
 	s.Mu.Unlock()
 }
+
+func (s *StatementTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	pid := conn.PgConn().PID()
+	for _, queued := range data.Batch.QueuedQueries {
+		s.Mu.Lock()
+		hold := s.starts[queued.SQL]
+		s.Mu.Unlock()
+		if hold != nil {
+			hold.Wait()
+		}
+	}
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	for _, queued := range data.Batch.QueuedQueries {
+		s.Events = append(s.Events, StatementTraceEvent{Pid: pid, Sql: queued.SQL})
+	}
+	return ctx
+}
+
+func (s *StatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	pid := conn.PgConn().PID()
+	s.Mu.Lock()
+	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: pid, Sql: data.SQL, Err: data.Err})
+	s.Mu.Unlock()
+}
+
+func (s *StatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (s *StatementTrace) HoldStart(t *testing.T, sql string) *statementTraceHold {
 	t.Helper()
@@ -263,4 +282,4 @@ func (s *StatementTrace) Recorded() []StatementTraceEvent {
 	return slices.Clone(s.Events)
 }
 
-const HedgeQuery = "navigation"
+const MeaningQuery = "navigation"

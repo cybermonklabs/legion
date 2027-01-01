@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
@@ -27,7 +29,7 @@ func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
 	if page := apitest.GetMyReplies(t, handler, "alice", ""); page.Total != 0 || len(page.Rows) != 0 {
 		t.Fatalf("before any reply: %#v, want an empty page", page)
 	}
-	reply := apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	reply := apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Friday works.\nDetails below.", "reply_to": root.ID,
 	})
 
@@ -61,7 +63,7 @@ func TestMyRepliesCutsNoReferenceInHalf(t *testing.T) {
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": lead + "CORE-1234 decides it.\nOr wait.",
 	}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": lead + "[the spec](dispatch://" + issue.Key + "/spec) agrees.", "reply_to": root.ID,
 	})
 
@@ -86,21 +88,21 @@ func TestMyRepliesKeepsWhatTheInboxDoesNotShow(t *testing.T) {
 
 	open := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Which way?")
 	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Why ask?", "ask_id": open.ID}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Because.", "ask_id": open.ID})
+	apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": "Because.", "ask_id": open.ID})
 
 	onClosed := apitest.CreateAnswerListAsk(t, handler, closing.Key, "Still need this?")
 	apitest.CreateThreadComment(t, handler, closing.Key, map[string]any{"body": "Maybe.", "ask_id": onClosed.ID}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+closing.Key+"/comments", map[string]any{"body": "Noted.", "ask_id": onClosed.ID})
+	apitest.SessionComment(t, handler, "/api/v2/issues/"+closing.Key+"/comments", map[string]any{"body": "Noted.", "ask_id": onClosed.ID})
 
 	decided := apitest.CreateAnswerListAsk(t, handler, answered.Key, "Ship?")
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+decided.ID+"/answer", map[string]any{"text": "Yes."}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("answer: status=%d body=%s", response.Code, response.Body.String())
 	}
-	after := apitest.SessionComment(t, handler, "/api/v1/issues/"+answered.Key+"/comments", map[string]any{"body": "Shipped, thanks.", "ask_id": decided.ID})
+	after := apitest.SessionComment(t, handler, "/api/v2/issues/"+answered.Key+"/comments", map[string]any{"body": "Shipped, thanks.", "ask_id": decided.ID})
 
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Resolve me"}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Done.", "reply_to": root.ID})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.ID+"/resolve", nil, "alice"); response.Code != http.StatusOK {
+	apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": "Done.", "reply_to": root.ID})
+	if response := apitest.PutCommentState(t, handler, root.ID, "resolved", "alice"); response.Code != http.StatusOK {
 		t.Fatalf("resolve: status=%d body=%s", response.Code, response.Body.String())
 	}
 
@@ -184,7 +186,7 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	anchored := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Which fox?", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
 	}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "The quick one.", "reply_to": anchored.ID})
+	apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": "The quick one.", "reply_to": anchored.ID})
 
 	onDocument := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Is step one current?"}, "alice")
 	if onDocument.Code != http.StatusCreated {
@@ -194,7 +196,7 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	apitest.SessionComment(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Yes.", "reply_to": documentRoot.ID})
 
 	message := apitest.CreateIssueMessage(t, handler, other.Key, map[string]any{"body": "Status?"}, "alice")
-	answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+other.Key+"/messages", map[string]any{
+	answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+other.Key+"/messages", map[string]any{
 		"body": "Green.", "in_reply_to": message.ID, "actor": apitest.SessionActor(),
 	})
 	if answer.Code != http.StatusCreated {
@@ -258,7 +260,7 @@ func TestMyRepliesCountsASessionUnderThePersonsOwnToken(t *testing.T) {
 	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
 
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Can you check?"}, "alice")
-	reply := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	reply := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Checked.", "reply_to": root.ID, "actor": map[string]any{"kind": "session", "id": "alices-session"},
 	}, token)
 	if reply.Code != http.StatusCreated {
@@ -275,7 +277,7 @@ func TestMyRepliesCountsASessionUnderThePersonsOwnToken(t *testing.T) {
 	`, issue.Key).Scan(&cased); err != nil {
 		t.Fatalf("insert a cased comment: %v", err)
 	}
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Seen.", "reply_to": cased})
+	apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": "Seen.", "reply_to": cased})
 	apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "ALICE", ""), cased)
 }
 
@@ -284,7 +286,7 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mark", "A spec")
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Ready?"}, "alice")
-	first := apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Yes.", "reply_to": root.ID})
+	first := apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": "Yes.", "reply_to": root.ID})
 
 	if response := apitest.MarkThreadRead(t, handler, "alice", root.ID, first.CreatedAt); response.Code != http.StatusNoContent {
 		t.Fatalf("mark: status=%d body=%s", response.Code, response.Body.String())
@@ -305,6 +307,9 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	if login != "alice" || thread != root.ID || project != "TEST" || notify {
 		t.Fatalf("event = %s %s %s notify=%v, want alice's mark on %s owned by TEST, not notifying", login, thread, project, notify, root.ID)
 	}
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"user_thread_state.updated-writer.json", map[string]any{
+		"login": "alice", "thread_id": root.ID,
+	})
 	if response := apitest.MarkThreadRead(t, handler, "alice", root.ID, first.CreatedAt); response.Code != http.StatusNoContent {
 		t.Fatalf("repeat mark: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -312,7 +317,7 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 		t.Fatalf("a repeat mark appended an event: %d, want 1", got)
 	}
 
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "One more thing.", "reply_to": root.ID})
+	apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": "One more thing.", "reply_to": root.ID})
 	apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", ""), root.ID)
 
 	if closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
@@ -368,7 +373,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			marked, replied := apitest.Race(t, round,
 				func() *httptest.ResponseRecorder { return apitest.MarkThreadRead(t, handler, "alice", root.ID, mark) },
 				func() *httptest.ResponseRecorder {
-					return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+					return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 						"body": "Reply", "reply_to": root.ID, "actor": apitest.SessionActor(),
 					})
 				})
@@ -402,7 +407,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			marked, replied := apitest.Race(t, round,
 				func() *httptest.ResponseRecorder { return apitest.MarkThreadRead(t, handler, "alice", root.ID, mark) },
 				func() *httptest.ResponseRecorder {
-					return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply?follow_up=true", map[string]any{
+					return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies?follow_up=true", map[string]any{
 						"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": body,
 					})
 				})
@@ -441,7 +446,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 		`, anchored.ID); err != nil {
 			t.Fatalf("round %d: stale the anchor: %v", round, err)
 		}
-		apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Reply", "ask_id": askID})
+		apitest.SessionComment(t, handler, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": "Reply", "ask_id": askID})
 		selected := []string{"REST", "gRPC"}[round%2]
 		mark := testserver.DatabaseNow(t, database.Pool)
 		marked, answered := apitest.Race(t, round,
@@ -469,7 +474,7 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Participants", "A spec")
-	comments := "/api/v1/issues/" + issue.Key + "/comments"
+	comments := "/api/v2/issues/" + issue.Key + "/comments"
 
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Who reviews this?"}, "alice")
 	apitest.RequireThreadLogins(t, database, "comment.created", root.ID, "alice")
@@ -482,7 +487,7 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Status?"}, "alice")
 	apitest.RequireThreadLogins(t, database, "message.created", message.ID, "alice")
-	answered := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+	answered := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 		"body": "Green.", "in_reply_to": message.ID, "actor": apitest.SessionActor(),
 	})
 	if answered.Code != http.StatusCreated {
@@ -495,6 +500,8 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 
 	ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Ship on Friday?")
 	apitest.RequireThreadLogins(t, database, "ask.opened", ask.ID)
+	storetest.LetThreadRowsLackAPart(t, database)
+	storetest.PlantSnoozeAlone(t, database, "carol", "ask", ask.ID)
 	clarifying := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Why Friday?", "ask_id": ask.ID}, "alice")
 	apitest.RequireThreadLogins(t, database, "comment.created", clarifying.ID, "alice")
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{"text": "Yes."}, "bob"); response.Code != http.StatusOK {

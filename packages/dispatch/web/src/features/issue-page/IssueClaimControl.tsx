@@ -1,14 +1,13 @@
+import type { IssueDetails } from "@legion/contracts";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
-
 import { apiErrorMessage } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageQuietText } from "../../theme/shell-classes";
-import { endedWithoutVerdict } from "../writes/keyed-write";
-import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
+import { useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { openEndingBound } from "../writes/write-store";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { PageButton } from "./PageButton";
@@ -36,6 +35,15 @@ export function IssueClaimControl({
   useRefusalOfSubject(releaseClaim, () => onHeld);
   const said = useSaidFailure(releaseClaim);
   const failure = onHeld ? said : null;
+  const words =
+    failure === null
+      ? undefined
+      : writeFailure(
+          failure,
+          "the release of this claim",
+          "made",
+          releaseFailedLine(apiErrorMessage(failure.error, ""))
+        );
   const releaseControl = useRef<HTMLButtonElement>(null);
   const none = useRef<HTMLSpanElement>(null);
   const pressed = useRef(false);
@@ -52,21 +60,23 @@ export function IssueClaimControl({
   }).current;
   useLayoutEffect(() => {
     if (held !== null && held !== pressedOn) released.current = false;
-  }, [held, pressedOn]);
+  }, [held, pressedOn, released]);
   const retry = useRetryHandOff(() => (onHeld ? releaseControl.current : null));
   const claimLeft = useFocusHandOff(() => none.current, released);
-  const release = () => {
+  const release = (ending?: unknown) => {
     if (releaseClaim.isPending) return;
     setPressedOn(held);
     press.guard(() => {
       released.current = true;
-      releaseClaim.mutate(issue.key, {
-        onError: (refusal) => {
+      const callbacks = {
+        onError: (refusal: Error) => {
           if (endedWithoutVerdict(refusal)) openUntil.current = openEndingBound();
           else released.current = false;
         },
         onSettled: () => press.release(),
-      });
+      };
+      if (ending instanceof Error) releaseClaim.retryOf(issue.key, ending, callbacks);
+      else releaseClaim.mutate(issue.key, callbacks);
     });
   };
   if (issue.claim === null) {
@@ -90,14 +100,11 @@ export function IssueClaimControl({
       >
         {releaseClaim.isPending ? ANSWER_LINES.saving_release : CONTROL_LABELS.release_claim}
       </PageButton>
-      {failure === null ? null : (
+      {failure === null || words === undefined ? null : (
         <DetailsErrorLine
           failure={failure.count}
-          message={
-            stoppedNote(failure, "the release of this claim", "made") ??
-            releaseFailedLine(apiErrorMessage(failure.error, ""))
-          }
-          onRetry={release}
+          message={words.message}
+          onRetry={words.retryable ? () => release(failure.error) : undefined}
           refused={releaseClaim.isPending ? ANSWER_LINES.saving_release : undefined}
           {...retry}
         />

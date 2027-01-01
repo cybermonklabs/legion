@@ -1469,7 +1469,11 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none"
+            "updateState": "none",
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:17:21Z"
+            }
           },
           "pass": 0
         }
@@ -1515,7 +1519,11 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none"
+            "updateState": "none",
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:17:21Z"
+            }
           }
         }
       },
@@ -1523,7 +1531,7 @@
         "index": 5,
         "admittedAt": "2126-09-22T07:52:18Z",
         "state": "working",
-        "since": "2126-09-22T09:17:40Z"
+        "since": "2126-09-22T09:17:21Z"
       },
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
@@ -1756,7 +1764,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 6,
+  "claimsToRefresh": 1,
   "paused": {
     "id": 1,
     "since": "2126-09-22T09:18:00Z",
@@ -1765,56 +1773,7 @@
       "session": "ses_controller"
     },
     "reason": "the model provider is refusing every turn",
-    "waitsOn": [
-      {
-        "claim": "legion-legion-legion-207-implementer",
-        "issue": "LEGION-207",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-208-architect",
-        "issue": "LEGION-208",
-        "role": "architect",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-208-implementer",
-        "issue": "LEGION-208",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-218-implementer",
-        "issue": "LEGION-218",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-218-reviewer",
-        "issue": "LEGION-218",
-        "role": "reviewer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-219-implementer",
-        "issue": "LEGION-219",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-219-reviewer",
-        "issue": "LEGION-219",
-        "role": "reviewer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-220-implementer",
-        "issue": "LEGION-220",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      }
-    ],
+    "waitsOn": [],
     "held": [
       {
         "id": 4,
@@ -2159,7 +2118,6 @@
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
     "plan_guidance": "/etc/legion/plan-guidance.md",
-    "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
     "worker_stop_timeout_seconds": 30,
@@ -2230,14 +2188,14 @@
       }
     },
     "linger_hours": 1.5,
-    "production_check_hours": 240,
+    "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
     "goal_check_interval_minutes": 60,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
     "controller_session_max_age_hours": 72,
-    "consumer_names": "fresh",
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -2345,14 +2303,14 @@
       {
         "id": 1,
         "consumer": "legion-go-LEGION-dispatch",
-        "subject": "notifications.dispatch.issue.LEGION-213.issue.updated",
+        "subject": "notifications.dispatch.issue.LEGION-209.issue.updated",
         "streamSeq": 6044801,
         "storedAt": "2126-09-22T06:30:00Z",
         "eventId": "dispatch-6044801",
         "deliveries": 21,
         "gaveUpAt": "2126-09-22T07:31:04Z",
         "reason": "bound",
-        "lastError": "apply the issue event: read LEGION-213 from Dispatch: context deadline exceeded"
+        "lastError": "apply the issue event: read LEGION-209 from Dispatch: context deadline exceeded"
       }
     ]
   }

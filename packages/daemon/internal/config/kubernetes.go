@@ -135,13 +135,14 @@ type SandboxConfig struct {
 }
 
 type MicroVMConfig struct {
-	ComputeClass  string
-	RuntimeClass  string
-	DefaultMemory int
-	StorageClass  string
-	KeepVolume    bool
-	BlockWork     *BlockWorkConfig
-	Metadata      *MetadataConfig
+	ComputeClass    string
+	RuntimeClass    string
+	DefaultMemory   int
+	StorageClass    string
+	KeepVolume      bool
+	KeepVolumeLimit *int
+	BlockWork       *BlockWorkConfig
+	Metadata        *MetadataConfig
 }
 
 type BlockWorkConfig struct {
@@ -178,6 +179,10 @@ func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	}
 	return slices.Contains(v.Issues, issue) ||
 		slices.ContainsFunc(v.Repositories, func(named string) bool { return strings.EqualFold(named, repo) })
+}
+
+func (c SandboxConfig) selectsVirtual() bool {
+	return c.Virtual != nil && len(c.Virtual.Issues)+len(c.Virtual.Repositories) > 0
 }
 
 func (c SandboxConfig) runsInMicroVM(issue string) bool {
@@ -482,10 +487,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		return nil, errors.New("unknown key runtime.kubernetes.role_profiles: an issue pod's reservation is runtime.kubernetes.resources.issue, its cpu and memory limits with optional lower cpu_request and memory_request, and a field absent there takes the daemon's default")
 	}
 	if fields["gateway"] != nil {
-		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes/operator-configuration.md, Operator configuration)")
+		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod")
 	}
 	if namesKey(value, "skills_repository") {
-		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key")
+		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup; delete the key")
 	}
 	block := &Kubernetes{IssueVolume: defaultIssueVolume}
 	if block.Namespace, err = requiredString(fields["namespace"], kubernetesKey+".namespace", ""); err != nil {
@@ -572,6 +577,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	}
 	if err := checkWriterAudienceAgainstRoleTokens(block); err != nil {
 		return nil, err
+	}
+	if block.SessionStore.Kind == ompsessions.StoreRDSIAM {
+		return nil, fmt.Errorf("%s: Agent Sandbox refuses %s, which requires the Agent Substrate runtime with a peer-admitted session proxy",
+			sessionStoreKey, block.SessionStore.Kind)
 	}
 	return block, nil
 }
@@ -697,6 +706,7 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 	if tokenShaped(account) {
 		named = ""
 	}
+	s3Bucket, isS3 := strings.CutPrefix(bucket, "s3://")
 	switch {
 	case bucket == "" && account == "":
 		return "", "", nil
@@ -704,7 +714,9 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 		return "", "", fmt.Errorf("%s.bucket needs %s.service_account: the cache pods alone write the bucket, and they run as a ServiceAccount no other pod runs as to hold its grant alone", key, key)
 	case bucket == "":
 		return "", "", fmt.Errorf("%s.service_account needs %s.bucket: the cache pods run as a ServiceAccount of their own only to write the bucket", key, key)
-	case !workspace.ValidBucketName(bucket):
+	case isS3 && !workspace.ValidS3BucketName(s3Bucket):
+		return "", "", fmt.Errorf("%s must be an Amazon S3 bucket in the form s3://<bucket>", wordNamed(key+".bucket", bucket))
+	case !isS3 && !workspace.ValidBucketName(bucket):
 		return "", "", fmt.Errorf("%s must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots", wordNamed(key+".bucket", bucket))
 	case podAccount != "" && account == podAccount:
 		return "", "", fmt.Errorf("%s.service_account%s must differ from %s.service_account, the account the issue pods run as: the bucket's grant to it would reach every issue pod", key, named, podKey)
@@ -1055,6 +1067,9 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 			return nil, fmt.Errorf("%s.keep_volume must be true or false", microVMKey)
 		}
 	}
+	if block.KeepVolumeLimit, err = readKeepVolumeLimit(fields["keep_volume_limit"], block.KeepVolume); err != nil {
+		return nil, err
+	}
 	if work := fields["block_work"]; work != nil {
 		const key = microVMKey + ".block_work"
 		if work.Kind != yaml.MappingNode {
@@ -1094,6 +1109,21 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 		return nil, err
 	}
 	return block, nil
+}
+
+func readKeepVolumeLimit(value *yaml.Node, keep bool) (*int, error) {
+	const key = microVMKey + ".keep_volume_limit"
+	limit, err := readInt(value, key)
+	if err != nil || limit == nil {
+		return nil, err
+	}
+	if *limit < 0 {
+		return nil, fmt.Errorf("%s must be a non-negative integer", key)
+	}
+	if !keep {
+		return nil, fmt.Errorf("%s limits kept volumes and needs %s.keep_volume: true", key, microVMKey)
+	}
+	return limit, nil
 }
 
 func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
@@ -1938,18 +1968,18 @@ func readSessionStore(store, dsnSecret, database *yaml.Node) (ompsessions.Store,
 		kind = ompsessions.StoreKind(*name)
 	}
 	switch kind {
-	case ompsessions.StorePostgres, ompsessions.StoreCloudSQLIAM:
+	case ompsessions.StorePostgres, ompsessions.StoreCloudSQLIAM, ompsessions.StoreRDSIAM:
 	case ompsessions.StoreVolume:
 		return ompsessions.Store{}, errors.New(sessionStoreKey + " must name a store that keeps sessions in a database, and is required (INFRA-80):" +
 			" an issue pod's disk is the pod's own ephemeral volume, deleted with the pod, so a session kept as a file on it ('pvc', also what an omitted session_store means) dies with it," +
 			" and the next launch finds no session to resume, so the claim starts a fresh agent without that conversation (internal/supervise's startFresh)")
 	default:
-		return ompsessions.Store{}, errors.New(sessionStoreKey + " must be 'postgres' or 'cloudsql-iam'")
+		return ompsessions.Store{}, fmt.Errorf("%s must name a supported database store: 'postgres' or 'cloudsql-iam'", wordNamed(sessionStoreKey, string(kind)))
 	}
 	if dsnSecret != nil && kind != ompsessions.StorePostgres {
 		return ompsessions.Store{}, inertSessionKey(sessionDSNKey, kind)
 	}
-	if database != nil && kind != ompsessions.StoreCloudSQLIAM {
+	if database != nil && kind == ompsessions.StorePostgres {
 		return ompsessions.Store{}, inertSessionKey(sessionDatabaseKey, kind)
 	}
 	settled := ompsessions.Store{Kind: kind}
@@ -1964,6 +1994,10 @@ func readSessionStore(store, dsnSecret, database *yaml.Node) (ompsessions.Store,
 		}
 	case ompsessions.StoreCloudSQLIAM:
 		if settled.Database, err = readSessionDatabase(database); err != nil {
+			return ompsessions.Store{}, err
+		}
+	case ompsessions.StoreRDSIAM:
+		if settled.Database, err = readRDSSessionDatabase(database); err != nil {
 			return ompsessions.Store{}, err
 		}
 	}
@@ -1982,7 +2016,7 @@ func readSessionDatabase(value *yaml.Node) (ompsessions.Database, error) {
 	if value.Kind != yaml.MappingNode {
 		return ompsessions.Database{}, errors.New(sessionDatabaseKey + " must be a mapping")
 	}
-	fields, err := describedMembers(value, sessionDatabaseKey, sessionDatabaseKey)
+	fields, err := sessionDatabaseMembers(value, false)
 	if err != nil {
 		return ompsessions.Database{}, err
 	}
@@ -2037,6 +2071,63 @@ func readSessionDatabase(value *yaml.Node) (ompsessions.Database, error) {
 		return ompsessions.Database{}, fmt.Errorf("%s.user must be %q: Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com", sessionDatabaseKey, login)
 	}
 	return database, nil
+}
+
+func readRDSSessionDatabase(value *yaml.Node) (ompsessions.Database, error) {
+	if value == nil {
+		return ompsessions.Database{}, errors.New(sessionDatabaseKey +
+			" is required with runtime.kubernetes.session_store rds-iam")
+	}
+	if value.Kind != yaml.MappingNode {
+		return ompsessions.Database{}, errors.New(sessionDatabaseKey + " must be a mapping")
+	}
+	fields, err := sessionDatabaseMembers(value, true)
+	if err != nil {
+		return ompsessions.Database{}, err
+	}
+	var database ompsessions.Database
+	for _, field := range []struct {
+		name string
+		dest *string
+	}{
+		{"host", &database.Host},
+		{"region", &database.Region},
+		{"name", &database.Name},
+		{"user", &database.User},
+		{"ca_file", &database.CAFile},
+	} {
+		if *field.dest, err = requiredString(fields[field.name], sessionDatabaseKey+"."+field.name, ""); err != nil {
+			return ompsessions.Database{}, err
+		}
+	}
+	port, err := readInt(fields["port"], sessionDatabaseKey+".port")
+	if err != nil {
+		return ompsessions.Database{}, err
+	}
+	if port != nil && *port > 0 && *port <= 65535 {
+		database.Port = uint16(*port)
+	}
+	if err := database.ValidateRDS(); err != nil {
+		return ompsessions.Database{}, fmt.Errorf("%s.%w", sessionDatabaseKey, err)
+	}
+	return database, nil
+}
+
+func sessionDatabaseMembers(value *yaml.Node, rds bool) (map[string]*yaml.Node, error) {
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		key := value.Content[i]
+		switch key.Value {
+		case "host", "port", "region", "ca_file":
+			if !rds {
+				return nil, unknownKeyError{sessionDatabaseKey, key}
+			}
+		case "instance", "impersonate_service_account", "writer_audience":
+			if rds {
+				return nil, unknownKeyError{sessionDatabaseKey, key}
+			}
+		}
+	}
+	return describedMembers(value, sessionDatabaseKey, sessionDatabaseKey)
 }
 
 func readQuantity(value *yaml.Node, key string) (string, error) {
@@ -2285,6 +2376,9 @@ func checkPodReachable(cfg Config) error {
 	}
 	for _, raw := range cfg.NatsURLs {
 		addresses = append(addresses, struct{ key, value string }{"nats_urls", raw})
+	}
+	for _, raw := range cfg.NativeNatsURLs {
+		addresses = append(addresses, struct{ key, value string }{"native_nats_urls", raw})
 	}
 	for _, address := range addresses {
 		parsed, err := url.Parse(address.value)

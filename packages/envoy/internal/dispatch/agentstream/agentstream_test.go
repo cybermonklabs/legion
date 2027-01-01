@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -86,12 +88,22 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	}
 
 	before := responder.replies.Load()
-	oldCtx, oldCancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer oldCancel()
-	if answer, err := dispatch.RequestWithContext(oldCtx, contracts.AgentStreamControlSubject(sessionID), []byte(`{"v":1,"type":"replay"}`)); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the request on nats.go's own inbox answered %v, %v; want its deadline, the session's answer refused", answer, err)
+	inbox := dispatch.NewRespInbox()
+	answers, err := dispatch.SubscribeSync(inbox)
+	if err != nil {
+		t.Fatalf("subscribe nats.go's own request inbox: %v", err)
+	}
+	requireUnanswered := func() {
+		t.Helper()
+		if pending, _, err := answers.Pending(); err != nil || pending != 0 {
+			t.Fatalf("the request on nats.go's own request inbox holds %d answers, %v; want none, the session's answer refused", pending, err)
+		}
+	}
+	if err := dispatch.PublishRequest(contracts.AgentStreamControlSubject(sessionID), inbox, []byte(`{"v":1,"type":"replay"}`)); err != nil {
+		t.Fatalf("send the request on nats.go's own request inbox: %v", err)
 	}
 	refusals := testwait.Until(t, "the server to refuse the session's one answer on nats.go's request inbox (the refusals last read)", func() ([]string, bool) {
+		requireUnanswered()
 		refusals := responder.refusals()
 		if len(refusals) > 1 {
 			t.Fatalf("the server refused the session %v, want exactly its one answer on nats.go's request inbox", refusals)
@@ -101,6 +113,10 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	if refusal := refusals[0]; !strings.Contains(refusal, `Permissions Violation for Publish to "`+natsgo.InboxPrefix) {
 		t.Fatalf("the server refused %q, want the answer on nats.go's request inbox", refusal)
 	}
+	if err := dispatch.Flush(); err != nil {
+		t.Fatalf("read what the server had sent Dispatch by the refusal: %v", err)
+	}
+	requireUnanswered()
 	if responder.replies.Load() != before+1 {
 		t.Fatalf("the session heard %d requests after Replay, want the one", responder.replies.Load()-before)
 	}
@@ -275,6 +291,40 @@ func TestAnImagePieceIsAHistoryPageTheRelayPasses(t *testing.T) {
 	}
 }
 
+type dialerFunc func(network, address string) (net.Conn, error)
+
+func (dial dialerFunc) Dial(network, address string) (net.Conn, error) { return dial(network, address) }
+
+func TestANATSSourceIsMadeWhileItsConnectionDials(t *testing.T) {
+	t.Parallel()
+	var tries atomic.Int32
+	dialing, release := make(chan struct{}), make(chan struct{})
+	noAnswer := dialerFunc(func(string, string) (net.Conn, error) {
+		if try := tries.Add(1); try >= 3 {
+			if try == 3 {
+				close(dialing)
+			}
+			<-release
+		}
+		return nil, errors.New("no answer")
+	})
+	conn, err := natsgo.Connect("nats://127.0.0.1:1,nats://127.0.0.1:2", natsgo.RetryOnFailedConnect(true), natsgo.SetCustomDialer(noAnswer))
+	if err != nil {
+		t.Fatalf("connect with every first try failed: %v", err)
+	}
+	t.Cleanup(func() {
+		close(release)
+		conn.Close()
+	})
+	testwait.Receive(t, "the connection to dial in the background", dialing)
+	made := make(chan struct{})
+	go func() {
+		defer close(made)
+		agentstream.NewNATS(conn)
+	}()
+	testwait.Receive(t, "the source to be made while that dial has no answer", made)
+}
+
 func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
@@ -284,7 +334,7 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 	source := agentstream.NewNATS(conn)
-	lost := source.Disconnected()
+	lost := source.Disconnected("")
 	select {
 	case <-lost:
 		t.Fatal("the loss signal closed while the connection was up")
@@ -293,7 +343,7 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 
 	proxy.Cut()
 	testwait.Receive(t, "the loss signal to close once the connection was cut", lost)
-	fresh := source.Disconnected()
+	fresh := source.Disconnected("")
 	select {
 	case <-fresh:
 		t.Fatal("the loss signal handed out after the loss is closed, want a fresh one the loss leaves open")
@@ -301,11 +351,11 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	}
 
 	direct := testnats.Connect(t, url)
-	closing := agentstream.NewNATS(direct).Disconnected()
+	closing := agentstream.NewNATS(direct).Disconnected("")
 	direct.Close()
 	testwait.Receive(t, "the loss signal to close once the connection closed while it was up", closing)
 	select {
-	case <-agentstream.NewNATS(direct).Disconnected():
+	case <-agentstream.NewNATS(direct).Disconnected(""):
 	default:
 		t.Fatal("the loss signal of a source over a closed connection is open, want it closed: the connection has no life left")
 	}

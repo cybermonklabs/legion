@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -229,10 +230,15 @@ func (h *harness) endBound() {
 
 func (h *harness) startListener(options ...cirecordtest.Option) {
 	h.t.Helper()
+	h.startListenerWithPublisher(h.bus, options...)
+}
+
+func (h *harness) startListenerWithPublisher(publisher cirecordtest.Publisher, options ...cirecordtest.Option) {
+	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
 	options = append([]cirecordtest.Option{cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour),
 		cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cirecordtest.WithVerify(h.verify),
-		cirecordtest.WithSummaryObserver(h.summary), cirecordtest.WithMergeWindowApp(h.mergeWindowApp), cirecordtest.WithVerdictApp(h.verdict)}, options...)
+		observedBy(h.t, h.summary), cirecordtest.WithMergeWindowApp(h.mergeWindowApp), cirecordtest.WithVerdictApp(h.verdict)}, options...)
 	listener := cirecordtest.OpenStore(h.t, envoybustest.Fixture(h.bus.Conn), options...)
 	ci, err := envoybustest.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), cievidence.BucketName)
 	if err != nil {
@@ -245,7 +251,7 @@ func (h *harness) startListener(options ...cirecordtest.Option) {
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
 	h.loopLogs = &syncBuffer{}
-	ended := cirecordtest.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
+	ended := cirecordtest.StartSummaryLoop(loop, listener, publisher, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.stopLoop = func() {
 		endLoop()
@@ -412,9 +418,7 @@ func (h *harness) pass() {
 
 func (h *harness) clearLimits() {
 	h.t.Helper()
-	if _, err := h.pool.Exec(h.ctx, `delete from github_rate_limits`); err != nil {
-		h.t.Fatalf("clear the rate limits: %v", err)
-	}
+	ratelimittest.ClearLimits(h.t, &store.Store{Pool: h.pool})
 }
 
 func (h *harness) subscribe() *nats.Subscription {
@@ -549,6 +553,7 @@ func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cirecord.Sta
 
 func (h *harness) completedRecord() cirecord.State {
 	return cirecord.State{
+		RunsWhole: true,
 		Checks: map[string]cirecord.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: 1, URL: "https://github.com/" + gitHubRepository + "/runs/1", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
@@ -561,6 +566,7 @@ const runningRunID = 3000
 
 func (h *harness) runningRecord() cirecord.State {
 	return cirecord.State{
+		RunsWhole: true,
 		Checks: map[string]cirecord.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: runningRunID, URL: fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, runningRunID), Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
@@ -571,7 +577,8 @@ func (h *harness) runningRecord() cirecord.State {
 
 func (h *harness) approvalRecord() cirecord.State {
 	return cirecord.State{
-		Checks: map[string]cirecord.Check{},
+		RunsWhole: true,
+		Checks:    map[string]cirecord.Check{},
 		Suites: map[string]cirecord.Suite{
 			"900": {ID: "900", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-05T02:55:00Z", NoPullRequest: true},
 		},

@@ -9,32 +9,29 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// A session that a broker-issued token proved is its person's: Dispatch ties the two in
-// session_owners as it verifies the token (recordSessionToken). A personal token proves no session
-// of its own, so it names one in the request body, and that name is the person's word alone. These
-// tests hold that word to the person rule: a personal token of another person that names the
-// session is refused, a token of the session's own person, used from any of that person's
-// machines, is taken, and a session no broker token proved stays any caller's to name, as it was.
 
 type sessionPersonRig struct {
 	rig      *testserver.BrokerTokenRig
@@ -44,16 +41,14 @@ type sessionPersonRig struct {
 	artifact string
 }
 
-// newSessionPersonRig serves an issue that alice's own session, proved by her broker token,
-// claims; that request ties brokerTestSession to alice.
 func newSessionPersonRig(t *testing.T) sessionPersonRig {
 	t.Helper()
 	return newSessionPersonRigOn(t, testserver.TestServerOptions{})
 }
 
-func newSessionPersonRigOn(t *testing.T, serving testserver.TestServerOptions) sessionPersonRig {
+func newSessionPersonRigOn(t *testing.T, serving testserver.TestServerOptions, options ...func(*ciphertoken.Options)) sessionPersonRig {
 	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, serving)
+	rig := testserver.NewBrokerTokenRigOn(t, serving, options...)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "alices-session-broker-token"
 	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
@@ -66,8 +61,6 @@ func newSessionPersonRigOn(t *testing.T, serving testserver.TestServerOptions) s
 	return sessionPersonRig{rig: rig, caller: caller, token: token, key: issue.Key, artifact: issue.PrimaryArtifactID}
 }
 
-// tokens mints bob's personal token and alice's from another of her machines, each holding
-// scopes.
 func (p sessionPersonRig) tokens(t *testing.T, scopes []string) (bob, alice apitest.AgentTokenResponse) {
 	t.Helper()
 	bob = apitest.MintPersonalToken(t, p.rig.Handler, apitest.SessionPersonOther, "bobs token", scopes)
@@ -75,19 +68,16 @@ func (p sessionPersonRig) tokens(t *testing.T, scopes []string) (bob, alice apit
 	return bob, alice
 }
 
-// commentAs comments on the rig's issue with a personal token whose body's actor names session.
 func (p sessionPersonRig) commentAs(t *testing.T, token, session string) *httptest.ResponseRecorder {
 	t.Helper()
 	return apitest.AgentRequest(t, p.rig.Handler, http.MethodPost, "/api/v1/issues/"+p.key+"/comments",
 		map[string]any{"body": "Written as the session.", "actor": apitest.NamedSession(session)}, token)
 }
 
-// proves presents who's broker token for brokerTestSession to whoami, which ties the session to
-// the token's person.
 func (p sessionPersonRig) proves(t *testing.T, who string, caller *testserver.BrokerCaller, token string) {
 	t.Helper()
 	apitest.WantStatus(t, who+"'s broker token proves the session",
-		p.rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)), http.StatusOK)
+		p.rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)), http.StatusOK)
 }
 
 func (p sessionPersonRig) claimHolder(t *testing.T) string {
@@ -162,9 +152,6 @@ func TestAPersonsTokenActsForNoSessionOfAnotherPerson(t *testing.T) {
 		model.ScopePerson, model.ScopeApprove)
 }
 
-// TestAPersonsTokenWritesNoAskAsASessionOfAnotherPerson: each write of an ask names, in its body's
-// actor, the session that acted. bob's token may not name alice's session there, in /api/v1 or
-// /api/v2, and the refused write leaves every ask as it was. alice's own token may.
 func TestAPersonsTokenWritesNoAskAsASessionOfAnotherPerson(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)
@@ -256,8 +243,9 @@ func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *te
 		{"a follow of an ask in /api/v2", http.MethodPut, "/api/v2/asks/" + asked + "/followers/" + apitest.BrokerTestSession, http.StatusOK},
 		{"an unfollow of an ask in /api/v2", http.MethodDelete, "/api/v2/asks/" + asked + "/followers/" + apitest.BrokerTestSession, http.StatusNoContent},
 		{"a follow of a comment thread", http.MethodPut, "/api/v1/comments/" + comment + "/followers/" + apitest.BrokerTestSession, http.StatusNoContent},
-		{"a request to remove an issue subscription", http.MethodDelete, "/api/v1/issues/" + p.key + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
-		{"a request to remove a document subscription", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
+		{"a follow of a comment thread in /api/v2", http.MethodPut, "/api/v2/comments/" + comment + "/followers/" + apitest.BrokerTestSession, http.StatusOK},
+		{"a request to remove an issue subscription", http.MethodDelete, "/api/v2/issues/" + p.key + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
+		{"a request to remove a document subscription", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
 	} {
 		before, calls := testserver.ReadAskFollowers(t, handler, asked), unsubscribed()
 		apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token, "+change.what+" of alice's session",
@@ -288,28 +276,93 @@ func TestAPersonalTokenListsNoUnsubscribeRequestsOfAnotherPersonsSession(t *test
 		apitest.AgentRequest(t, p.rig.Handler, http.MethodGet, path, nil, alice.Token), http.StatusOK)
 }
 
-// TestTheNewestTieOfASessionDecidesItsPerson: the broker gives a session's name to another person
-// once the name's last holder has let it go, so a session can be tied to two persons in turn. The
-// person whose broker token proved it last is the one it acts for: after bob's broker token proves
-// alice's former session, bob's personal token names it and alice's is refused, and after alice's
-// broker token proves it again the two are the other way round.
-func TestTheNewestTieOfASessionDecidesItsPerson(t *testing.T) {
-	t.Parallel()
-	p := newSessionPersonRig(t)
-	bob, alice := p.tokens(t, []string{})
+func (p sessionPersonRig) brokerSays(token string, caller *testserver.BrokerCaller, person, session string, heldByAnother bool) {
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Person, answer.Session, answer.SessionHeldByAnother = person, session, heldByAnother
+	p.rig.Broker.Says(token, answer)
+}
 
+// TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson: a token keeps the person that it, or
+// the grant it was made from, was given, also after the broker gives its session's name to another
+// person. A request with such a token leaves the session with the person who holds the name: where
+// the answer Dispatch kept for it is older than the handover, where the token was made after it,
+// from a grant of before, and where the session went back and forth. Alice and bob each get it with
+// the first request after the broker gave them the name, also where the answer kept for her token is
+// older than that.
+func TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson(t *testing.T) {
+	t.Parallel()
+	started := time.Now()
+	p := newSessionPersonRigOn(t, testserver.TestServerOptions{}, func(options *ciphertoken.Options) {
+		options.Now = func() time.Time { return started }
+	})
+	bob, alice := p.tokens(t, []string{})
 	bobsCaller := testserver.NewBrokerCaller(t)
-	const bobsBrokerToken = "bobs-broker-token-for-the-session-alice-let-go"
-	bobsAnswer := apitest.PersonScopedTokenAnswer(bobsCaller.Jkt)
-	bobsAnswer.Person = apitest.SessionPersonOther
-	p.rig.Broker.Says(bobsBrokerToken, bobsAnswer)
-	p.proves(t, "bob", bobsCaller, bobsBrokerToken)
-	apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session bob's broker token proved last", p.commentAs(t, alice.Token, apitest.BrokerTestSession))
-	apitest.WantStatus(t, "bob's token names the session his broker token proved last", p.commentAs(t, bob.Token, apitest.BrokerTestSession), http.StatusCreated)
+	const bobs, fromGrant = "bobs-token-after-the-handover", "alices-token-from-a-grant-of-before-it"
+	brokerSays := func(alices, bobsHeldByAnother bool) {
+		for _, token := range []string{p.token, fromGrant} {
+			p.brokerSays(token, p.caller, apitest.BrokerTestPerson, apitest.BrokerTestSession, alices)
+		}
+		p.brokerSays(bobs, bobsCaller, apitest.SessionPersonOther, apitest.BrokerTestSession, bobsHeldByAnother)
+	}
+	isBobs := func(after string) {
+		t.Helper()
+		apitest.WantStatus(t, "after "+after+" bob's token names the session", p.commentAs(t, bob.Token, apitest.BrokerTestSession), http.StatusCreated)
+		apitest.RequireSessionOfAnotherPersonRefused(t, "after "+after+" alice's token names the session", p.commentAs(t, alice.Token, apitest.BrokerTestSession))
+	}
+	isAlices := func(after string) {
+		t.Helper()
+		apitest.WantStatus(t, "after "+after+" alice's token names the session", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
+		apitest.RequireSessionOfAnotherPersonRefused(t, "after "+after+" bob's token names the session", p.commentAs(t, bob.Token, apitest.BrokerTestSession))
+	}
 
 	p.proves(t, "alice", p.caller, p.token)
-	apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token names the session alice's broker token proved again", p.commentAs(t, bob.Token, apitest.BrokerTestSession))
-	apitest.WantStatus(t, "alice's token names the session her broker token proved again", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
+	brokerSays(true, false)
+	p.proves(t, "bob", bobsCaller, bobs)
+	isBobs("the handover")
+	asked := p.rig.Broker.Count()
+	p.proves(t, "alice", p.caller, p.token)
+	isBobs("a request with alice's token of before the handover, whose kept answer is older than it")
+	if asked = p.rig.Broker.Count() - asked; asked != 1 {
+		t.Errorf("the broker was asked %d times about alice's earlier token, want once", asked)
+	}
+	p.proves(t, "alice", p.caller, fromGrant)
+	isBobs("a request with alice's token from a grant of before the handover")
+
+	brokerSays(false, true)
+	p.proves(t, "alice", p.caller, fromGrant)
+	isAlices("the handover back, whose kept answer is older than it")
+	p.proves(t, "bob", bobsCaller, bobs)
+	isAlices("a request with bob's token of before the handover back")
+}
+
+// TestATokenIsRefusedWhereTheBrokerDoesNotSayWhoHoldsItsSession: Dispatch asks the broker who holds
+// a session's name before it gives the session to another person. With no answer it refuses the
+// request and records nobody.
+func TestATokenIsRefusedWhereTheBrokerDoesNotSayWhoHoldsItsSession(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	bob, _ := p.tokens(t, []string{})
+	bobsCaller := testserver.NewBrokerCaller(t)
+	const bobs, alices = "bobs-token-of-the-session", "alices-token-of-the-session"
+	const session = "a-session-that-went-to-bob"
+	p.brokerSays(bobs, bobsCaller, apitest.SessionPersonOther, session, false)
+	p.brokerSays(alices, p.caller, apitest.BrokerTestPerson, session, false)
+	p.proves(t, "alice", p.caller, alices)
+	p.proves(t, "bob", bobsCaller, bobs)
+	ties := func() int64 {
+		t.Helper()
+		return apitest.CountRows(t, p.rig.Database, `select count(*) from session_owners where session_id = $1`, session)
+	}
+	before := ties()
+	p.rig.Broker.Answers(alices, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+	refused := p.rig.Serve(p.caller.Presenting(t, http.MethodGet, "/api/v1/whoami", alices, nil))
+	if refused.Code != http.StatusServiceUnavailable {
+		t.Errorf("alice's request with no answer from the broker = %d %s, want 503", refused.Code, refused.Body)
+	}
+	if after := ties(); after != before {
+		t.Errorf("the refused request changed the session's ties from %d to %d", before, after)
+	}
+	apitest.WantStatus(t, "bob's token names the session that is still his", p.commentAs(t, bob.Token, session), http.StatusCreated)
 }
 
 // TestATieAnotherProcessWroteMakesThisOneTieAgain: Dispatch runs more than one process, and each
@@ -329,14 +382,12 @@ func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 		_, held := core.SessionRecordsItemsForTest(records)[apitest.BrokerTestSession]
 		return held
 	}
-	// The tie the rig's claim wrote was announced too, which forgets it here; a proof after that
-	// announcement writes nothing and is remembered.
 	testwait.Eventually(t, "this process remembers the session alice's broker token proved", func() bool {
 		p.proves(t, "alice", p.caller, p.token)
 		return remembered()
 	})
 
-	if err := access.TieSession(t.Context(), p.rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther); err != nil {
+	if _, err := access.TieSession(t.Context(), p.rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther, access.ProofHeld); err != nil {
 		t.Fatalf("another process ties the session to bob: %v", err)
 	}
 	apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session another process tied to bob last", p.commentAs(t, alice.Token, apitest.BrokerTestSession))
@@ -364,30 +415,31 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 		return held
 	}
 	proof := ciphertoken.Caller{Session: apitest.BrokerTestSession, Person: apitest.BrokerTestPerson}
+	presented := p.caller.Presenting(t, http.MethodGet, "/api/v1/whoami", p.token, nil)
 	records.Forget()
-	// A change of a project's access holds the person's lock, which a tie takes shared.
 	holder, err := p.rig.Database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin the lock holder's transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, accessrule.SessionOwnerLock, apitest.BrokerTestPerson); err != nil {
+	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, store.SessionOwnerLock, apitest.BrokerTestPerson); err != nil {
 		t.Fatalf("hold alice's lock: %v", err)
 	}
 	tied := make(chan error, 1)
 	go func() {
-		tied <- core.ServerRecordSessionTokenForTest(p.rig.Served.Server, context.WithoutCancel(t.Context()), proof)
+		tied <- core.ServerRecordSessionTokenForTest(p.rig.Served.Server, presented.WithContext(context.WithoutCancel(t.Context())), proof)
 	}()
 	testwait.Eventually(t, "the proof waits on alice's lock", func() bool {
-		var waiting bool
-		if err := p.rig.Database.Pool.QueryRow(t.Context(), `
-			select exists (select 1 from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
-				and query like '%dispatch-session-tie%')
-		`).Scan(&waiting); err != nil {
+		select {
+		case err := <-tied:
+			t.Fatalf("the proof answered %v before it queued behind alice's lock", err)
+		default:
+		}
+		waiting, err := storetest.LockWaiters(t.Context(), holder)
+		if err != nil {
 			t.Fatalf("read whether the proof waits: %v", err)
 		}
-		return waiting
+		return waiting > 0
 	})
 	records.Forget()
 	if err := holder.Rollback(t.Context()); err != nil {
@@ -399,11 +451,30 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	if remembered() {
 		t.Fatal("this process remembers the tie a proof wrote across a forget; want the next proof to tie the session again")
 	}
-	if err := core.ServerRecordSessionTokenForTest(p.rig.Served.Server, t.Context(), proof); err != nil {
+	if err := core.ServerRecordSessionTokenForTest(p.rig.Served.Server, presented, proof); err != nil {
 		t.Fatalf("the next proof ties the session: %v", err)
 	}
 	if !remembered() {
 		t.Fatal("this process does not remember the tie of a proof no forget crossed")
+	}
+}
+
+// TestATokensTieIsTheServersOwnWork: a request's token is proved before its reader is known, so a server whose store serves
+// requests writes the tie as its own work.
+func TestATokensTieIsTheServersOwnWork(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	const token = "alices-session-broker-token"
+	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
+	deps := rig.Deps
+	deps.Store = storetest.Request(t, rig.Database)
+	proof := ciphertoken.Caller{Session: apitest.BrokerTestSession, Person: apitest.BrokerTestPerson}
+	if err := core.ServerRecordSessionTokenForTest(testserver.DirectServer(deps).Server, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil), proof); err != nil {
+		t.Fatalf("tie the session on a request store: %v", err)
+	}
+	if ties := apitest.CountRows(t, rig.Database, `select count(*) from session_owners where session_id = $1`, apitest.BrokerTestSession); ties != 1 {
+		t.Errorf("the token left %d ties of its session, want one", ties)
 	}
 }
 
@@ -425,8 +496,6 @@ func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 		values ($1, $2, $3::jsonb, 'A message on the issue.')
 	`, issueMessage, p.key, apitest.IdPrefixAuthor)
 	bob, alice := p.tokens(t, []string{})
-	// A token with the person scope reads any direct conversation, by a whole id or a short one,
-	// so the session= it sends names no reader and is not judged (readableThreadAs).
 	bobPerson := apitest.MintPersonalToken(t, p.rig.Handler, apitest.SessionPersonOther, "bobs person token", []string{model.ScopePerson})
 	for _, version := range []string{"v1", "v2"} {
 		read := "/api/" + version + "/messages/e0000002?session=" + apitest.BrokerTestSession
@@ -499,6 +568,10 @@ func TestATokenReadsNoDirectConversationAsAnotherPersonsSession(t *testing.T) {
 			apitest.AgentRequest(t, handler, http.MethodGet, read, nil, bob.Token))
 		apitest.WantStatus(t, "alice's token reads, in "+version+", as her own session",
 			apitest.AgentRequest(t, handler, http.MethodGet, read, nil, alice.Token), http.StatusOK)
+		for _, project := range []string{"OWN", "NOSUCH"} {
+			apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token reads, in "+version+", as the daemon of "+project, apitest.AgentRequest(t, handler, http.MethodGet,
+				"/api/"+version+"/messages/"+message+"?session="+core.LegionDaemonSessionPrefixForTest+project, nil, bob.Token))
+		}
 	}
 }
 
@@ -518,7 +591,6 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 	message := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, sent).ID
-	// The answers list a direct message once the session's listener took its delivery.
 	testserver.AwaitIntentsSettled(t, p.rig.Database, message)
 	apitest.SeedExec(t, p.rig.Database, "the listener took the direct message", `update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`, message, apitest.BrokerTestSession)
 	answers := "/api/v1/agents/" + apitest.BrokerTestSession + "/answers"
@@ -538,6 +610,100 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 	}
 	apitest.WantStatus(t, "bob's token reads the answers of a session no broker token proved",
 		apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+apitest.SessionPersonUnprovedID+"/answers", nil, bob.Token), http.StatusOK)
+}
+
+func TestEveryLegionDaemonsSessionIsRefusedAlikeToAPersonalToken(t *testing.T) {
+	t.Parallel()
+	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	const reader, quiet, missing = apitest.UnlistedPerson, "QUIET", "NOSUCH"
+	apitest.RequireTaken(t, "create "+quiet, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": quiet, "name": quiet}), http.StatusCreated)
+	daemon := func(project string) string { return core.LegionDaemonSessionPrefixForTest + project }
+	for project, person := range map[string]string{apitest.PrivateTestProject: apitest.ListedPerson, apitest.BrokerTestProject: reader} {
+		proved := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project)
+		proved.Person = person
+		rig.Broker.Says(daemon(project), proved)
+		for _, own := range []string{"/api/v1/agents/" + daemon(project) + "/answers", "/api/v2/agents/" + daemon(project) + "/unsubscribe-requests"} {
+			apitest.WantStatus(t, project+"'s daemon reads "+own, rig.Send(t, daemon(project), http.MethodGet, own, nil), http.StatusOK)
+		}
+	}
+	apitest.WantStatus(t, "the public project's daemon comments as itself", rig.Send(t, daemon(apitest.BrokerTestProject), http.MethodPost,
+		"/api/v1/issues/"+rig.Public.Issue+"/comments", map[string]any{"body": "A word.", "actor": apitest.NamedSession(daemon(apitest.BrokerTestProject))}), http.StatusCreated)
+
+	plain := apitest.MintPersonalToken(t, rig.Handler, reader, "no scope", []string{}).Token
+	person := apitest.MintPersonalToken(t, rig.Handler, reader, "person", []string{model.ScopePerson, model.ScopeApprove}).Token
+	asked := testserver.OpenAskAs(t, rig.Handler, rig.Public.Issue, "session-asking", "Which option?")
+	comment := apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, apitest.WantStatus(t, "a comment", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Public.Issue+"/comments",
+		map[string]any{"body": "A thread."}, reader), http.StatusCreated)).ID
+
+	for _, door := range []struct {
+		what, token, method, path string
+		body                      map[string]any
+		names                     bool
+	}{
+		{"a comment as it", plain, http.MethodPost, "/api/v1/issues/" + rig.Public.Issue + "/comments", map[string]any{"body": "A word."}, true},
+		{"a claim as it", plain, http.MethodPost, "/api/v1/issues/" + rig.Public.Issue + "/claim", map[string]any{}, true},
+		{"an answer with session=", person, http.MethodPost, "/api/v1/asks/" + asked + "/answer?session={session}", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, false},
+		{"an answer that it acts on", person, http.MethodPost, "/api/v1/asks/" + asked + "/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, true},
+		{"its follow of an ask", person, http.MethodPut, "/api/v1/asks/" + asked + "/followers/{session}", nil, false},
+		{"its follow of an ask in /api/v2", person, http.MethodPut, "/api/v2/asks/" + asked + "/followers/{session}", nil, false},
+		{"its follow of a comment thread", person, http.MethodPut, "/api/v2/comments/" + comment + "/followers/{session}", nil, false},
+		{"its subscription to an issue", person, http.MethodDelete, "/api/v2/issues/" + rig.Public.Issue + "/subscribers/{session}", nil, false},
+		{"its subscription to a document", person, http.MethodDelete, "/api/v2/artifacts/" + rig.Public.Document + "/subscribers/{session}", nil, false},
+		{"its answers", plain, http.MethodGet, "/api/v1/agents/{session}/answers", nil, false},
+		{"its answers in /api/v2", plain, http.MethodGet, "/api/v2/agents/{session}/answers", nil, false},
+		{"its unsubscribe requests", plain, http.MethodGet, "/api/v2/agents/{session}/unsubscribe-requests", nil, false},
+		{"its report of an unsubscribe request", plain, http.MethodPut, "/api/v2/agents/{session}/unsubscribe-requests/dispatch-1/report", map[string]any{}, true},
+	} {
+		t.Run(door.what, func(t *testing.T) {
+			refusals := map[string][]string{}
+			for _, project := range []string{apitest.PrivateTestProject, apitest.BrokerTestProject, quiet, missing} {
+				if door.names {
+					door.body["actor"] = apitest.NamedSession(daemon(project))
+				}
+				answer := apitest.AgentRequest(t, rig.Handler, door.method, strings.ReplaceAll(door.path, "{session}", daemon(project)), door.body, door.token)
+				said := fmt.Sprintf("%d %s", answer.Code, answer.Body)
+				refusals[said] = append(refusals[said], project)
+				if answer.Code != http.StatusForbidden || !strings.Contains(said, "ACTOR_SESSION_MISMATCH") || strings.Contains(said, daemon(project)) {
+					t.Errorf("the daemon of %s: %.300s, want a 403 ACTOR_SESSION_MISMATCH that doesn't name it", project, said)
+				}
+			}
+			if len(refusals) != 1 {
+				t.Errorf("the daemons get %d answers, want one: %v", len(refusals), refusals)
+			}
+		})
+	}
+	moving := regexp.MustCompile(`"(since|from|cursor)":"[^"]*"`)
+	for _, path := range []string{"/api/v1/agents/{session}/answers", "/api/v2/agents/{session}/answers"} {
+		list := func(project string) string {
+			answer := apitest.WantStatus(t, "a token that holds person reads the answers of "+project+"'s daemon",
+				apitest.AgentRequest(t, rig.Handler, http.MethodGet, strings.ReplaceAll(path, "{session}", daemon(project)), nil, person), http.StatusOK)
+			return moving.ReplaceAllLiteralString(answer.Body.String(), "")
+		}
+		hidden, unknown, seen := list(apitest.PrivateTestProject), list(missing), list(apitest.BrokerTestProject)
+		if hidden != unknown || !strings.Contains(hidden, `"items":[]`) {
+			t.Errorf("%s with a token that holds person: a hidden daemon's answers are %s, and those of one that nobody has %s, want one empty list", path, hidden, unknown)
+		}
+		if hidden == seen || !strings.Contains(seen, daemon(apitest.BrokerTestProject)) {
+			t.Errorf("%s with a token that holds person: the answers of a daemon whose project it sees are %s, want its own list", path, seen)
+		}
+	}
+	const session = "another session of the reader"
+	proved := apitest.LiveNamedToken(rig.Caller.Jkt)
+	proved.Person, proved.Session, proved.Projects = reader, apitest.SessionPersonOtherSession, []string{apitest.BrokerTestProject}
+	rig.Broker.Says(session, proved)
+	for _, project := range []string{apitest.PrivateTestProject, apitest.BrokerTestProject, quiet, missing} {
+		apitest.RequireSessionOfAnotherPersonRefused(t, session+" reads the answers of "+project+"'s daemon",
+			rig.Send(t, session, http.MethodGet, "/api/v1/agents/"+daemon(project)+"/answers", nil))
+	}
+	for _, project := range []string{apitest.PrivateTestProject, apitest.BrokerTestProject, quiet, missing} {
+		apitest.WantAccess(t, "the check-ins of "+project+"'s daemon, whose id is none that Envoy routes",
+			apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents/"+daemon(project)+"/check-ins", nil, plain), http.StatusBadRequest, apicode.InvalidSessionID)
+	}
+	apitest.WantStatus(t, "the shared token, which names no person, reads the answers of a daemon",
+		apitest.SessionRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents/"+daemon(apitest.BrokerTestProject)+"/answers", nil), http.StatusOK)
 }
 
 func TestSessionAnswersValidatesItsQueryWithoutAStore(t *testing.T) {
@@ -564,9 +730,21 @@ func TestSessionAnswersValidatesItsQueryWithoutAStore(t *testing.T) {
 // and neither does a broker token of bob's own session that names a project rather than holding
 // the person scope. alice's own token, from another of her machines, reads them, and so does each
 // credential holding the person scope, which reads every direct conversation: bob's token holding
-// it, and the person-scoped broker tokens of alice's session and of bob's.
+// it, and the person-scoped broker tokens of alice's session and of bob's. A later build that keeps
+// a direct message as a comment writes the same conversation to the same log as comment events, and
+// each reader is held to the same rule on them.
 func TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession(t *testing.T) {
 	t.Parallel()
+	for _, kept := range sessionPersonDirectThreads {
+		t.Run(kept.name, func(t *testing.T) {
+			t.Parallel()
+			testTheEventFeedsOfADirectConversation(t, kept)
+		})
+	}
+}
+
+func testTheEventFeedsOfADirectConversation(t *testing.T, kept sessionPersonKeptThread) {
+	t.Helper()
 	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Relay: true})
 	bob, alice := p.tokens(t, []string{})
 	bobPerson := apitest.MintPersonalToken(t, p.rig.Handler, apitest.SessionPersonOther, "bobs person token", []string{model.ScopePerson})
@@ -577,7 +755,7 @@ func TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession(t *testing.T) 
 		{name: "the person-scoped broker token of alice's session", sees: true, request: brokerRequests(p.caller, p.token)},
 		{name: "the person-scoped broker token of bob's session", sees: true, request: p.bobsSession(t, true)},
 		{name: "bob's person-scope token", sees: true, request: personalTokenRequests(bobPerson.Token)},
-	}, p.writeDirectThread)
+	}, func(t *testing.T) sessionPersonDirectThread { return kept.write(p, t) })
 }
 
 // TestABrokerTokenReadsTheDirectEventsItsOwnSessionTookPartIn: a broker-issued token is held to the
@@ -585,21 +763,30 @@ func TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession(t *testing.T) 
 // another person's session that its own session took part in. bob's session, proved by his broker
 // token, took a delivery of alice's message, as a session that replaced hers would: his broker
 // token then reads that message's events, and still none of her reply, which never reached his
-// session. His personal token reads neither.
+// session. His personal token reads neither. The same holds for the comment events of a later build
+// and the delivery of a comment.
 func TestABrokerTokenReadsTheDirectEventsItsOwnSessionTookPartIn(t *testing.T) {
 	t.Parallel()
+	for _, kept := range sessionPersonDirectThreads {
+		t.Run(kept.name, func(t *testing.T) {
+			t.Parallel()
+			testTheDirectEventsOfASessionThatTookPart(t, kept)
+		})
+	}
+}
+
+func testTheDirectEventsOfASessionThatTookPart(t *testing.T, kept sessionPersonKeptThread) {
+	t.Helper()
 	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Relay: true})
 	bob, _ := p.tokens(t, []string{})
 	bobsSession := sessionPersonFeedReader{name: "the project broker token of bob's session", request: p.bobsSession(t, false)}
 	bobsToken := sessionPersonFeedReader{name: "bob's token", request: personalTokenRequests(bob.Token)}
-	written := p.writeDirectThread(t)
-	testserver.AwaitIntentsSettled(t, p.rig.Database, written.message, written.replyID)
+	written := kept.write(p, t)
 	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		read, events := written.readLog(t, p, bobsSession, route, 0)
 		written.check(t, bobsSession.name+" on "+route+", before his session took part", false, read, events)
 	}
-	apitest.SeedExec(t, p.rig.Database, "bob's session took the delivery of alice's message",
-		`update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`, written.message, apitest.SessionPersonOtherSession)
+	apitest.SeedExec(t, p.rig.Database, "bob's session took the delivery of alice's message", kept.delivery, written.message, apitest.SessionPersonOtherSession)
 	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		read, events := written.readLog(t, p, bobsSession, route, 0)
 		if !strings.Contains(read, written.note) || strings.Contains(read, written.reply) {
@@ -614,9 +801,6 @@ func TestABrokerTokenReadsTheDirectEventsItsOwnSessionTookPartIn(t *testing.T) {
 	}
 }
 
-// bobsSession has the broker answer a token of bob's own session, apitest.SessionPersonOtherSession, proves
-// it, which ties the session to bob, and answers the token's requests. A person-scoped token holds
-// the person scope (brokerPersonScopes); any other names the rig's project and holds no scope.
 func (p sessionPersonRig) bobsSession(t *testing.T, personScoped bool) func(t *testing.T, method, path string) *http.Request {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
@@ -632,8 +816,6 @@ func (p sessionPersonRig) bobsSession(t *testing.T, personScoped bool) func(t *t
 	return brokerRequests(caller, token)
 }
 
-// brokerRequests builds a reader's requests under the broker-issued token token, which caller
-// presents.
 func brokerRequests(caller *testserver.BrokerCaller, token string) func(t *testing.T, method, path string) *http.Request {
 	return func(t *testing.T, method, path string) *http.Request {
 		t.Helper()
@@ -641,9 +823,6 @@ func brokerRequests(caller *testserver.BrokerCaller, token string) func(t *testi
 	}
 }
 
-// checkEventFeeds subscribes each reader to the events view of /ws/live, has write write alice's
-// direct conversation, and holds what each reader then reads of it on the socket, in GET
-// /api/v1/events/log and in GET /api/v2/events to what it sees.
 func (p sessionPersonRig) checkEventFeeds(t *testing.T, readers []sessionPersonFeedReader, write func(*testing.T) sessionPersonDirectThread) {
 	t.Helper()
 	server := httptest.NewServer(p.rig.Handler)
@@ -683,15 +862,12 @@ func (p sessionPersonRig) checkEventFeeds(t *testing.T, readers []sessionPersonF
 	}
 }
 
-// sessionPersonFeedReader is one caller of checkEventFeeds: request builds a request under its
-// credential, and sees is whether it reads the words of alice's direct conversation.
 type sessionPersonFeedReader struct {
 	name    string
 	sees    bool
 	request func(t *testing.T, method, path string) *http.Request
 }
 
-// personalTokenRequests builds a reader's requests under the personal token token.
 func personalTokenRequests(token string) func(t *testing.T, method, path string) *http.Request {
 	return func(t *testing.T, method, path string) *http.Request {
 		t.Helper()
@@ -707,11 +883,55 @@ type sessionPersonFeedEvent struct {
 	Payload  json.RawMessage `json:"payload"`
 }
 
-// sessionPersonDirectThread is a direct conversation alice wrote to her session, a message and
-// her reply under it, and the issue she opened after it, whose issue.created marks where a read of
-// a feed has read past the conversation.
 type sessionPersonDirectThread struct {
 	note, reply, message, replyID, marker string
+}
+
+type sessionPersonKeptThread struct {
+	name     string
+	write    func(sessionPersonRig, *testing.T) sessionPersonDirectThread
+	delivery string
+}
+
+var sessionPersonDirectThreads = []sessionPersonKeptThread{
+	{
+		name:     "kept as messages",
+		write:    sessionPersonRig.writeDirectThread,
+		delivery: `update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`,
+	},
+	{
+		name:  "kept as comments by a later build",
+		write: sessionPersonRig.writeDirectComments,
+		delivery: `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, 'session:' || $2::text, 1, 'btw', $2::text, 'sent')`,
+	},
+}
+
+func (p sessionPersonRig) writeDirectComments(t *testing.T) sessionPersonDirectThread {
+	t.Helper()
+	written := sessionPersonDirectThread{
+		note:    "A note for the agent of alice alone, in the event feeds.",
+		reply:   "A reply in the thread of alice, in the event feeds.",
+		message: "e0000005-0000-4000-8000-000000000001",
+		replyID: "e0000005-0000-4000-8000-000000000002",
+	}
+	for _, post := range []struct {
+		id, body string
+		replyTo  *string
+	}{{written.message, written.note, nil}, {written.replyID, written.reply, &written.message}} {
+		apitest.SeedExec(t, p.rig.Database, "a later build's direct post", `
+			with written as (
+				insert into comments (id, issue_key, author, body, reply_to)
+				values ($1, $2, $3::jsonb, 'A comment.', $4) returning id, author, created_at
+			)
+			insert into events (seq, type, actor, payload, notify)
+			select 0, 'comment.created', author, jsonb_build_object('id', id, 'issue_key', null, 'artifact_id', null,
+				'direct_session_id', $5::text, 'author', author, 'body', $6::text, 'reply_to', $4, 'created_at', created_at), true
+			from written
+		`, post.id, p.key, apitest.IdPrefixAuthor, post.replyTo, apitest.BrokerTestSession, post.body)
+	}
+	written.marker = p.openMarker(t)
+	return written
 }
 
 func (p sessionPersonRig) writeDirectThread(t *testing.T) sessionPersonDirectThread {
@@ -734,25 +954,36 @@ func (p sessionPersonRig) writeDirectThread(t *testing.T) sessionPersonDirectThr
 	}
 	written.message = send(written.note, nil)
 	written.replyID = send(written.reply, &written.message)
+	testserver.AwaitIntentsSettled(t, p.rig.Database, written.message, written.replyID)
+	written.marker = p.openMarker(t)
+	return written
+}
+
+func (p sessionPersonRig) openMarker(t *testing.T) string {
+	t.Helper()
 	opened := apitest.WantStatus(t, "alice opens the marker issue", apitest.DispatchRequest(t, p.rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]string{"project": "OWN", "title": "After the direct conversation", "spec": "A spec"}, apitest.BrokerTestPerson), http.StatusCreated)
-	written.marker = apitest.DecodeBody[struct {
+	return apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, opened).Key
-	return written
 }
 
 func (w sessionPersonDirectThread) isMarker(event sessionPersonFeedEvent) bool {
 	return event.Type == "issue.created" && event.IssueKey != nil && *event.IssueKey == w.marker
 }
 
-// sessionPersonConversationEvents counts the events of a direct conversation with brokerTestSession: a
-// message event on no issue whose payload names the session as its target or its thread's.
 func sessionPersonConversationEvents(t *testing.T, events []sessionPersonFeedEvent) int {
 	t.Helper()
 	count := 0
 	for _, event := range events {
-		if !strings.HasPrefix(event.Type, "message.") || event.IssueKey != nil {
+		if event.IssueKey != nil {
+			continue
+		}
+		if strings.HasPrefix(event.Type, "comment.") {
+			count++
+			continue
+		}
+		if !strings.HasPrefix(event.Type, "message.") {
 			continue
 		}
 		var named struct {
@@ -769,8 +1000,6 @@ func sessionPersonConversationEvents(t *testing.T, events []sessionPersonFeedEve
 	return count
 }
 
-// check holds one reader's read of a feed, read as text and as events, to what it sees: both
-// messages' words and the conversation's created and answered events, or no word and no event.
 func (w sessionPersonDirectThread) check(t *testing.T, what string, sees bool, read string, events []sessionPersonFeedEvent) {
 	t.Helper()
 	for _, words := range []string{w.note, w.reply} {
@@ -780,14 +1009,12 @@ func (w sessionPersonDirectThread) check(t *testing.T, what string, sees bool, r
 	}
 	switch count := sessionPersonConversationEvents(t, events); {
 	case sees && count < 2:
-		t.Errorf("%s reads %d events of the conversation, want its message.created and message.answered: %s", what, count, read)
+		t.Errorf("%s reads %d events of the conversation, want one for each post: %s", what, count, read)
 	case !sees && count != 0:
 		t.Errorf("%s reads %d events of the conversation, want none: %s", what, count, read)
 	}
 }
 
-// readLog reads route, the event log in /api/v1 or /api/v2, after after as reader, until the
-// read reaches the marker, and answers the read's text and its events.
 func (w sessionPersonDirectThread) readLog(t *testing.T, p sessionPersonRig, reader sessionPersonFeedReader, route string, after int64) (string, []sessionPersonFeedEvent) {
 	t.Helper()
 	type logRead struct {

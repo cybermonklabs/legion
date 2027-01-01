@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -44,23 +44,26 @@ type specs struct {
 	secrets                 map[string]string
 	modelKeyCommand         string
 	prompts                 *prompts.Composer
+	commandPrompts          *prompts.Composer
 	gitBase                 string
 	models                  []string
 	planRole                planRoleReader
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
 	designSteps             []record.DesignStep
-	productionCheck         claim.Role
 	commitIssueTrailerRepos []ghrepo.Repository
 	same                    func(a, b string) bool
 	identity                func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	log                     *slog.Logger
 	repository              func(ctx context.Context, issue string) (launchRepository, error)
+	currentRepository       func(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository
 	appOwners               func(appauth.AppRole) []string
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
+	agentRole               func(claim.Role) bool
+	agentRun                func(claim.Token, uint64) bool
 	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
@@ -78,6 +81,13 @@ func (s specs) ownersOf(app appauth.AppRole) []string {
 		return nil
 	}
 	return s.appOwners(app)
+}
+
+func (s specs) currentRepositoryOf(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository {
+	if s.currentRepository == nil {
+		return ghrepo.Repository{}
+	}
+	return s.currentRepository(ctx, repo)
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
@@ -121,6 +131,9 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
+	if s.runsAgentProgram(c, spec.Backend) {
+		spec.AgentProgram = shimwire.AgentProgramClaudeCode
+	}
 	return spec, nil
 }
 
@@ -139,6 +152,23 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 	return role, nil
 }
 
+func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
+	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.Role) && backend == runtime.BackendClaude
+	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
+	return supervise.TaskByCommand(c, configured, ordered)
+}
+
+func (s specs) roleComposer(c supervise.Claim, backend runtime.Backend) (*prompts.Composer, error) {
+	composer := s.prompts
+	if s.runsAgentProgram(c, backend) {
+		composer = s.commandPrompts
+	}
+	if composer == nil {
+		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
+	}
+	return composer, nil
+}
+
 func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, error) {
 	info, err := runtime.LookupBackend(backend)
 	if err != nil {
@@ -147,10 +177,11 @@ func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, 
 	if info.PromptPart == "" {
 		return "", nil
 	}
-	if s.prompts == nil {
-		return "", errors.New("the daemon prompt bundle was not constructed at boot")
+	composer, err := s.roleComposer(c, backend)
+	if err != nil {
+		return "", err
 	}
-	return s.prompts.Part(info.PromptPart), nil
+	return composer.Part(info.PromptPart), nil
 }
 
 func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, error) {
@@ -182,7 +213,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
-		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+		spec.Repository, spec.DefaultBranch, corrected, spec.CurrentRepository = read.Repo, read.DefaultBranch, read.Corrected, read.Current
 	}
 	if exact {
 		if task.Placement.Repository != "" {
@@ -190,7 +221,14 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			if err != nil {
 				return runtime.SpawnSpec{}, err
 			}
-			spec.Repository = repo
+			spec.Repository, spec.CurrentRepository = repo, s.currentRepositoryOf(ctx, repo)
+		}
+		if task.usesTaskWorktree() {
+			worktree := task.taskWorktree(c.Issue)
+			spec.TaskWorktree = &worktree
+		}
+		if task.Placement.Workspace == "pod" && task.PodUID == "" {
+			return runtime.SpawnSpec{}, fmt.Errorf("task workspace pod is unavailable: this runtime gives no task of %s a pod of its own, so the task would share the issue's working copy", c.Issue)
 		}
 		spec.TaskScope = task.Outside
 		spec.TaskPodUID = task.PodUID
@@ -294,7 +332,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			}
 		}
 	}
-	architect, err := s.ownerOf(ctx, c)
+	retro := exact && task.generatedRetro(c.Role)
+	architect, err := s.ownerOf(ctx, c, retro)
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
@@ -302,16 +341,13 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if s.runtimeName != "kubernetes" {
 		reach = RepositoriesClause(s.ownersOf(resolved.app))
 	}
-	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, reach, corrected)
+	addressing := addressingFragment(s.project, c, architect, retro, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
 		addressing += " " + ModelsFragment(s.models)
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + DesignGateFragment(s.designSteps)
-	}
-	if c.Role == claim.RoleArchitect {
-		addressing += " " + ProductionCheckFragment(s.productionCheck)
 	}
 	spec.Prompt = runtime.PromptParts{
 		RolePromptPaths:            promptPaths,
@@ -369,8 +405,10 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 		if executable == "" {
 			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
 		}
-		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
-			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+		if spec.TaskWorktree == nil || spec.ReviewsRecordedCommits() {
+			if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
+				return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+			}
 		}
 	}
 	env := map[string]string{
@@ -447,8 +485,8 @@ func (s specs) otherAppIdentity(ctx context.Context, app appauth.AppRole, role c
 	return s.identity(ctx, app, role, repository)
 }
 
-func (s specs) ownerOf(ctx context.Context, c supervise.Claim) (claim.Token, error) {
-	if s.owner == nil || claim.IsTreeRoot(c.Issue, c.Tree) {
+func (s specs) ownerOf(ctx context.Context, c supervise.Claim, rootArchitect bool) (claim.Token, error) {
+	if rootArchitect || s.owner == nil || claim.IsTreeRoot(c.Issue, c.Tree) {
 		return claim.NewToken(s.project, c.Tree, claim.RoleArchitect)
 	}
 	return s.owner(ctx, s.project, c)
@@ -553,23 +591,28 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 }
 
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
-	if s.prompts == nil {
-		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
+	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
+	if err != nil {
+		return nil, err
 	}
 	switch resolved.source {
 	case stepplan.SourceLegion:
 		if mode == prompts.Replace {
-			parts, err := s.prompts.ComposeReplaced(c.Role)
+			parts, err := composer.ComposeReplaced(c.Role)
 			return parts.RolePromptPaths, err
 		}
-		parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+		parts, err := composer.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 		return parts.RolePromptPaths, err
 	case stepplan.SourcePlan:
 		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
 		if err != nil {
 			return nil, err
 		}
-		return s.prompts.ComposeStep(resolved.def.Type, file).RolePromptPaths, nil
+		parts, err := composer.ComposeStep(resolved.def.Type, file)
+		if err != nil {
+			return nil, fmt.Errorf("the role prompt of %s: %w", c.Token, err)
+		}
+		return parts.RolePromptPaths, nil
 	}
 	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
 }
@@ -579,13 +622,15 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 	if err != nil {
 		return "", fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	return addressingFragment(project, c, architect, repo, defaultBranch, RepositoriesClause(owners), nil), nil
+	return addressingFragment(project, c, architect, false, repo, defaultBranch, RepositoriesClause(owners), nil), nil
 }
 
-func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string, reach string,
-	corrected *RepositoryCorrection) string {
+func addressingFragment(project string, c supervise.Claim, architect claim.Token, rootArchitect bool,
+	repo ghrepo.Repository, defaultBranch string, reach string, corrected *RepositoryCorrection) string {
 	owner := "the architect that owns your issue is"
-	if c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) {
+	if rootArchitect {
+		owner = "the root architect of your tree is"
+	} else if c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) {
 		owner = "the architect above you is"
 	}
 	fragment := fmt.Sprintf("Legion addressing: your role topic is `%s%s`; %s `%s%s`; "+
@@ -599,9 +644,6 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		fragment += fmt.Sprintf(" The pod's launcher, which is older than this release, could not look the session %q this claim recorded up by its id, "+
 			"and Oh My Pi did not resume it by that id, so this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
 			"and only what you pushed and committed reaches you. ", c.Abandoned.Session) + readFirst
-	case supervise.SessionLossClaudeNoFile:
-		fragment += fmt.Sprintf(" This Claude Code claim recorded the session %q with no transcript file, so the launch could not resume it and this is a new session: "+
-			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
 	case supervise.SessionLossProfileChanged:
 		fragment += fmt.Sprintf(" Legion's role instructions changed since this Claude Code claim's last launch, and a resumed Claude Code session keeps the system prompt "+
 			"of its earlier launch, so the launch left the session %q behind and this is a new session on your role's current instructions: "+
@@ -677,6 +719,7 @@ type launchRepository struct {
 	Repo          ghrepo.Repository
 	DefaultBranch string
 	Corrected     *RepositoryCorrection
+	Current       ghrepo.Repository
 }
 
 func RepositoriesClause(owners []string) string {
@@ -707,10 +750,6 @@ func DesignGateFragment(steps []record.DesignStep) string {
 		line += " A root that registers its Verification document as `criteria` is held on that step too."
 	}
 	return line
-}
-
-func ProductionCheckFragment(check claim.Role) string {
-	return "Production check: " + config.Project{ProductionCheck: check}.ProductionCheckWord() + "."
 }
 
 func (s specs) ownersRepositoryRoles(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) []stepplan.PlanRole {

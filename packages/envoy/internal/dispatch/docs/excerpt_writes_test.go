@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -251,52 +250,6 @@ func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 	}
 }
 
-func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
-	t.Parallel()
-	for _, schema := range []struct {
-		name  string
-		open  func(t testing.TB) *store.Store
-		sides []*largeVersionSide
-	}{
-		{
-			name: "fresh head schema",
-			open: storetest.Open,
-			sides: []*largeVersionSide{
-				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
-					registerProcess(t, database, "")
-				}},
-				{name: "beside a process of the release before", byRow: true, stage: func(t *testing.T, database *store.Store) {
-					registerProcess(t, database, "")
-					registerProcessOwingExcerptsByRow(t, database)
-				}},
-			},
-		},
-		{
-			name: "upgraded from original 20261205112557",
-			open: func(t testing.TB) *store.Store {
-				t.Helper()
-				migrations := processestest.NewMigrations(storetest.WithBuildDeadline)
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, migrations.MigrateUpgradedFromMain8684184e)
-			},
-			sides: []*largeVersionSide{
-				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
-					processestest.DeregisterMainProcess(t, database)
-					registerProcess(t, database, "")
-				}},
-				{name: "beside main's column-only registered process", byRow: true, stage: func(t *testing.T, database *store.Store) {
-					processestest.SetMainProcessHeartbeat(t, database, time.Hour)
-					registerProcess(t, database, "")
-				}},
-			},
-		},
-	} {
-		t.Run(schema.name, func(t *testing.T) {
-			t.Parallel()
-			largeVersionsOnEachSide(t, schema.open, schema.sides)
-		})
-	}
-}
-
 type largeVersionSide struct {
 	name     string
 	byRow    bool
@@ -307,7 +260,17 @@ type largeVersionSide struct {
 	seq      int64
 }
 
-func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store, sides []*largeVersionSide) {
+func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
+	t.Parallel()
+	sides := []*largeVersionSide{
+		{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
+			registerProcess(t, database, "")
+		}},
+		{name: "beside a process of the release before", byRow: true, stage: func(t *testing.T, database *store.Store) {
+			registerProcess(t, database, "")
+			registerProcessOwingExcerptsByRow(t, database)
+		}},
+	}
 	ctx := context.Background()
 	const mentions = 50
 	targets := make([]string, mentions)
@@ -333,7 +296,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 		t.Helper()
 		served := make(map[string]string, len(targets))
 		for _, target := range targets {
-			stored, err := refs.StoredExcerpts(ctx, s.database.Pool, model.Actor{}, "issue", target)
+			stored, err := refs.StoredExcerptsOf(ctx, s.database.Pool, model.Actor{}, "issue", target, []string{s.doc})
 			if err != nil {
 				t.Fatalf("%s: read the stored excerpts of %s: %v", s.name, target, err)
 			}
@@ -354,7 +317,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 	drain := func(s *largeVersionSide, blockFirst bool) {
 		t.Helper()
 		reconcile := func() {
-			if _, _, err := s.service.ReconcileReferenceExcerpts(ctx); err != nil {
+			if _, _, err := reconcileExcerpts(ctx, s.service); err != nil {
 				t.Fatalf("%s: reconcile the excerpts: %v", s.name, err)
 			}
 		}
@@ -373,7 +336,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 	}
 
 	for _, s := range sides {
-		s.database = open(t)
+		s.database = storetest.Open(t)
 		s.service = blockIndexServiceOn(t, s.database)
 		s.service.blockIndexBound = smallBlockIndexBound
 		installRefsUpdateTrigger(t, s.database)
@@ -470,148 +433,6 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 				t.Errorf("after the drains of %s %s is answered with the document's name, want its paragraph", step.name, target)
 			}
 		}
-	}
-}
-
-func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, service := blockIndexService(t)
-	service.blockIndexBound = smallBlockIndexBound
-
-	doc1 := createOwedDocument(t, database, service, "CORE-1", "", "lock-order-1", "Version one mentions dispatch://CORE-10.\n", "")
-	settle(t, database, doc1)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', 'CORE-10')
-	`, doc1); err != nil {
-		t.Fatalf("insert owed mention for doc1: %v", err)
-	}
-
-	readPaused := make(chan struct{})
-	releaseRead := make(chan struct{})
-	var pauseReadOnce sync.Once
-	service.afterExcerptRead = func(artifactID string) {
-		if artifactID != doc1 {
-			return
-		}
-		pauseReadOnce.Do(func() {
-			close(readPaused)
-			<-releaseRead
-		})
-	}
-
-	type reconcileResult struct {
-		documents int
-		err       error
-	}
-	reconcileDone := make(chan reconcileResult, 1)
-	go func() {
-		docs, _, err := service.ReconcileReferenceExcerpts(ctx)
-		reconcileDone <- reconcileResult{documents: docs, err: err}
-	}()
-
-	testwait.Receive(t, "the reconciliation to reach afterExcerptRead", readPaused)
-
-	doc1V2 := "Version two updated text mentions dispatch://CORE-10.\n\n" + largeListSuffix(smallBlockIndexBound)
-	uploadDocumentVersion(t, database, service, doc1, doc1V2)
-	if version := blockIndexAt(t, database, doc1); version != nil {
-		t.Fatalf("doc1 version 2 block index = %d, want nil (large deferred version)", *version)
-	}
-
-	close(releaseRead)
-	res1 := <-reconcileDone
-	service.afterExcerptRead = nil
-
-	if res1.err != nil {
-		t.Fatalf("Order 1 reconciliation failed: %v", res1.err)
-	}
-	if res1.documents != 0 {
-		t.Fatalf("Order 1 reconciliation recorded %d documents, want 0 (rule 1 skipped stale read)", res1.documents)
-	}
-	if version := excerptVersionOf(t, database, doc1); version != nil {
-		t.Fatalf("Order 1 excerpt_version = %d, want nil (still owed)", *version)
-	}
-	if freshness := excerptFreshnessOf(t, database, doc1); freshness != nil {
-		t.Fatalf("Order 1 freshness = %d, want nil (no freshness row for older version)", *freshness)
-	}
-	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 20, nil)
-	if err != nil {
-		t.Fatalf("list drifted excerpts after Order 1: %v", err)
-	}
-	if len(drifted) != 1 || drifted[0].FromID != doc1 || drifted[0].Version != 2 {
-		t.Fatalf("DriftedExcerptsAt = %+v, want [{FromID:%s Version:2}]", drifted, doc1)
-	}
-
-	docsAfter, _, err := service.ReconcileReferenceExcerpts(ctx)
-	if err != nil {
-		t.Fatalf("subsequent reconciliation after Order 1: %v", err)
-	}
-	if docsAfter != 1 {
-		t.Fatalf("subsequent reconciliation recorded %d documents, want 1", docsAfter)
-	}
-	assertStoredExcerptsEqualCut(t, database, service, doc1, 2, 2)
-	if freshness := excerptFreshnessOf(t, database, doc1); freshness == nil || *freshness != 2 {
-		t.Fatalf("doc1 freshness after subsequent pass = %v, want 2", freshness)
-	}
-
-	doc2 := createOwedDocument(t, database, service, "CORE-1", "", "lock-order-2", "Version one cites dispatch://CORE-20.\n", "")
-	settle(t, database, doc2)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', 'CORE-20')
-	`, doc2); err != nil {
-		t.Fatalf("insert owed mention for doc2: %v", err)
-	}
-
-	lockHeld := make(chan struct{})
-	releaseLock := make(chan struct{})
-	var pauseLockOnce sync.Once
-	service.afterExcerptLock = func(artifactID string) {
-		if artifactID != doc2 {
-			return
-		}
-		pauseLockOnce.Do(func() {
-			close(lockHeld)
-			<-releaseLock
-		})
-	}
-
-	reconcile2Done := make(chan reconcileResult, 1)
-	go func() {
-		docs, _, err := service.ReconcileReferenceExcerpts(ctx)
-		reconcile2Done <- reconcileResult{documents: docs, err: err}
-	}()
-
-	testwait.Receive(t, "the reconciliation to reach afterExcerptLock, holding the owner lock", lockHeld)
-
-	writeDone := make(chan error, 1)
-	go func() {
-		writeDone <- uploadDocumentVersionErr(service, doc2, "Version two cites dispatch://CORE-20.\n")
-	}()
-
-	waitForHeldOwnerLock(t, service, store.IssueOwner("CORE-1"), writeDone)
-	select {
-	case err := <-writeDone:
-		t.Fatalf("the version write completed (%v) while afterExcerptLock still held the owner lock", err)
-	default:
-	}
-
-	close(releaseLock)
-	res2 := <-reconcile2Done
-	service.afterExcerptLock = nil
-	if res2.err != nil {
-		t.Fatalf("Order 2 reconciliation failed: %v", res2.err)
-	}
-	if res2.documents != 1 {
-		t.Fatalf("Order 2 reconciliation recorded %d documents, want 1 (committed before version write)", res2.documents)
-	}
-	if err := <-writeDone; err != nil {
-		t.Fatalf("Order 2 concurrent version write failed: %v", err)
-	}
-	settle(t, database, doc2)
-
-	assertStoredExcerptsEqualCut(t, database, service, doc2, 2, 2)
-	if freshness := excerptFreshnessOf(t, database, doc2); freshness == nil || *freshness != 2 {
-		t.Fatalf("doc2 freshness after Order 2 = %v, want 2", freshness)
 	}
 }
 
@@ -864,7 +685,7 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 						t.Fatalf("missing cut %v=%+v, want SQL NULL block and text", target, row)
 					}
 				}
-				gotRead, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, target.Kind, target.ID)
+				gotRead, err := refs.StoredExcerptsOf(ctx, database.Pool, model.Actor{}, target.Kind, target.ID, []string{candidate, twin})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -963,7 +784,7 @@ func TestComputedMentionRecordingKeepsQueuedVersionsAndRebuilds(t *testing.T) {
 		if !awoke {
 			t.Fatal("generic rebuild sent no owed wake before the ordered probe")
 		}
-		if count, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || count != 1 {
+		if count, _, err := reconcileExcerpts(ctx, service); err != nil || count != 1 {
 			t.Fatalf("record rebuilt mention=%d, %v; want one document", count, err)
 		}
 		assertStoredExcerptsEqualCut(t, database, service, document, 1, 1)

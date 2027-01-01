@@ -292,6 +292,251 @@ func TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest(t *testing.T) 
 	}
 }
 
+type settlementPublisherFunc func(contracts.Envelope) error
+
+func (publish settlementPublisherFunc) Publish(event contracts.Envelope) error {
+	return publish(event)
+}
+
+func newSettlementAckTimeoutHarness(t *testing.T, stored bool, configure ...func(*harness)) (*harness, contracts.CIVerifyRequest, contracts.Envelope, <-chan contracts.Envelope) {
+	t.Helper()
+	h := newHarnessBeforeTheListener(t, verdictAppID)
+	h.verify = true
+	for _, apply := range configure {
+		apply(h)
+	}
+	first := make(chan contracts.Envelope, 1)
+	retried := make(chan contracts.Envelope, 1)
+	timedOut := false
+	h.startListenerWithPublisher(settlementPublisherFunc(func(event contracts.Envelope) error {
+		if timedOut {
+			select {
+			case retried <- event:
+			default:
+			}
+			return h.bus.Publish(event)
+		}
+		timedOut = true
+		if stored {
+			if err := h.bus.Publish(event); err != nil {
+				t.Errorf("store the first settlement: %v", err)
+				return err
+			}
+		}
+		first <- event
+		return errors.Join(envoybustest.ErrUnacknowledged, context.DeadlineExceeded)
+	}))
+	h.listHead()
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d1")
+	request := h.waitForRequest(0)
+	h.verifyPass()
+	event := drivenUntil(h, "the first publish whose acknowledgement times out", func() (contracts.Envelope, bool) {
+		select {
+		case event := <-first:
+			return event, true
+		default:
+			return contracts.Envelope{}, false
+		}
+	})
+	if runs, suites := len(h.github.sincePath(0, checkRunsPath)), len(h.github.sincePath(0, checkSuitesPath)); runs != 1 || suites != 1 {
+		t.Fatalf("initial verification made %d check-run and %d check-suite GETs, want one of each", runs, suites)
+	}
+	if state, _, ok := h.record(); !ok || state.SettledEmitted {
+		t.Fatalf("settlement marked before the acknowledgement: found %t, state %+v", ok, state)
+	}
+	return h, request, event, retried
+}
+
+func (h *harness) awaitSettlementRetry(request contracts.CIVerifyRequest) bool {
+	h.t.Helper()
+	reasked := drivenUntil(h, "the retry to settle or request another GitHub read", func() (bool, bool) {
+		for _, pending := range h.requests() {
+			if pending.Head.SHA == headSHA && pending.Revision > request.Revision {
+				return true, true
+			}
+		}
+		state, _, ok := h.record()
+		return false, ok && state.SettledEmitted
+	})
+	h.verifyPass()
+	return reasked
+}
+
+func TestSettlementAckTimeoutDoesNotRereadGitHub(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name    string
+		stored  bool
+		restart bool
+	}{
+		{name: "stored", stored: true},
+		{name: "not_stored"},
+		{name: "stored_before_takeover", stored: true, restart: true},
+		{name: "not_stored_before_takeover", restart: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			h, request, event, attempts := newSettlementAckTimeoutHarness(t, scenario.stored)
+			before := len(h.github.received())
+			if got, err := h.bus.LastStoredSequence(h.natsGiveUp, checksSubject); err != nil || (got != 0) != scenario.stored {
+				t.Fatalf("the first publish left stream sequence %d (%v), want stored=%t", got, err, scenario.stored)
+			}
+			if scenario.restart {
+				h.stopLoop()
+				h.ciClock.Advance(5 * time.Minute)
+				confirmed := make(chan contracts.Envelope, 1)
+				h.startListenerWithPublisher(settlementPublisherFunc(func(retry contracts.Envelope) error {
+					if err := h.bus.Publish(retry); err != nil {
+						return err
+					}
+					select {
+					case confirmed <- retry:
+					default:
+					}
+					return nil
+				}))
+				attempts = confirmed
+			}
+			reasked := h.awaitSettlementRetry(request)
+			if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 0 || suites != 0 {
+				t.Fatalf("publish retry made %d check-run and %d check-suite GETs, want zero of each", runs, suites)
+			}
+			if requests := h.github.received()[before:]; len(requests) != 0 {
+				t.Fatalf("publish retry sent unexpected GitHub requests: %+v", requests)
+			}
+			if reasked {
+				t.Fatal("publish retry queued another GitHub verification")
+			}
+			if state, _, ok := h.record(); !ok || !state.SettledEmitted || state.Generation != request.Episode {
+				t.Fatalf("unchanged head settled=%t found=%t at generation %d, want it settled at generation %d",
+					state.SettledEmitted, ok, state.Generation, request.Episode)
+			}
+			retry := testwait.Receive(t, "the retried settlement", attempts)
+			if got, want := envoybustest.StoredMsgID(retry), envoybustest.StoredMsgID(event); got != want {
+				t.Fatalf("retry sent JetStream message ID %q, want %q", got, want)
+			}
+			if retry.DedupeKey != event.DedupeKey {
+				t.Fatalf("retry sent dedupe key %q, want %q", retry.DedupeKey, event.DedupeKey)
+			}
+			info, err := h.bus.JS().StreamInfo(envoybustest.StreamConfig().Name, &nats.StreamInfoRequest{SubjectsFilter: checksSubject})
+			if err != nil {
+				t.Fatalf("read the stream's settlement count: %v", err)
+			}
+			if got := info.State.Subjects[checksSubject]; got != 1 {
+				t.Fatalf("stream stored %d settlements, want exactly one", got)
+			}
+			message, err := h.bus.LastStoredMessage(h.natsGiveUp, checksSubject)
+			if err != nil {
+				t.Fatalf("read the stored settlement: %v", err)
+			}
+			var published contracts.Envelope
+			if err := json.Unmarshal(message.Data, &published); err != nil {
+				t.Fatalf("decode the stored settlement: %v", err)
+			}
+			if published.EventID != event.EventID || message.MsgID != envoybustest.StoredMsgID(event) || published.Payload != event.Payload {
+				t.Fatalf("retry stored event %s with message ID %q, want original event %s with message ID %q and identical payload",
+					published.EventID, message.MsgID, event.EventID, envoybustest.StoredMsgID(event))
+			}
+		})
+	}
+}
+
+func TestSettlementAckTimeoutRetriesTheOriginalPayloadAfterAMergeWindowRun(t *testing.T) {
+	t.Parallel()
+	h, request, first, attempts := newSettlementAckTimeoutHarness(t, false, func(h *harness) {
+		h.mergeWindowApp = strconv.Itoa(otherApp)
+	})
+	settlements := h.subscribe()
+	h.post("check_run", webhookBody("check_run",
+		checkRun(2, "merge-window", "completed", "success", otherApp, "2026-11-22T00:06:00Z")), "d2")
+
+	h.awaitSettlementRetry(request)
+	retry := testwait.Receive(t, "the retry after the merge-window run", attempts)
+	if retry.Payload != first.Payload {
+		t.Fatalf("retry changed the original payload:\nfirst: %s\nretry: %s", first.Payload, retry.Payload)
+	}
+	h.settlement(settlements, "the original publication")
+	followup := h.settlement(settlements, "the settlement including the merge-window run")
+	if !slices.ContainsFunc(followup.CheckRuns, func(run cirecord.CheckRunRef) bool { return run.ID == 2 && run.Name == "merge-window" }) {
+		t.Fatalf("the follow-up omitted the merge-window run: %+v", followup.CheckRuns)
+	}
+	if runs, suites := len(h.github.sincePath(0, checkRunsPath)), len(h.github.sincePath(0, checkSuitesPath)); runs != 1 || suites != 1 {
+		t.Fatalf("both publications made %d check-run and %d check-suite GETs, want one of each", runs, suites)
+	}
+}
+
+func TestSettlementAckTimeoutDoesNotRepeatAnAnsweredRequestWhoseDeleteFailed(t *testing.T) {
+	t.Parallel()
+	var refused []uint64
+	h, request, _, _ := newSettlementAckTimeoutHarness(t, true, func(h *harness) {
+		open := h.reconciler.Open
+		h.reconciler.Open = func() (Writer, error) {
+			writer, err := open()
+			if err != nil {
+				return nil, err
+			}
+			return &proofWriter{Writer: writer, deleteRequest: func(_ context.Context, asked contracts.CIVerifyRequest) error {
+				refused = append(refused, asked.Revision)
+				return context.DeadlineExceeded
+			}}, nil
+		}
+	})
+	if !slices.Equal(refused, []uint64{request.Revision}) || !holdsRequest(h.requests(), request) {
+		t.Fatalf("failed delete left requests %+v after refusing revisions %v, want answered revision %d retained",
+			h.requests(), refused, request.Revision)
+	}
+	before := len(h.github.received())
+	h.verifyPass()
+	if requests := h.github.received()[before:]; len(requests) != 0 {
+		t.Fatalf("publish timeout left an answered request that sent GitHub requests: %+v", requests)
+	}
+	if !slices.Equal(refused, []uint64{request.Revision, request.Revision}) {
+		t.Fatalf("deletion attempts were for revisions %v, want two attempts on revision %d", refused, request.Revision)
+	}
+}
+
+func TestSettlementAckTimeoutRetriesWithTheSameJetStreamMessageID(t *testing.T) {
+	t.Parallel()
+	h, request, first, attempts := newSettlementAckTimeoutHarness(t, true)
+	h.awaitSettlementRetry(request)
+	h.waitForState("the retried publication to be confirmed", func(st cirecord.State) bool { return st.SettledEmitted })
+	retry := testwait.Receive(t, "the retried send to JetStream", attempts)
+	if got, want := envoybustest.StoredMsgID(retry), envoybustest.StoredMsgID(first); want == "" || got != want {
+		t.Fatalf("retry sent JetStream message ID %q, want the first send's ID %q (first dedupe key %q, retry dedupe key %q)",
+			got, want, first.DedupeKey, retry.DedupeKey)
+	}
+}
+
+func TestChangedCheckRunAfterSettlementAckTimeoutRereadsGitHub(t *testing.T) {
+	t.Parallel()
+	h, request, _, _ := newSettlementAckTimeoutHarness(t, false)
+	settlements := h.subscribe()
+	before := len(h.github.received())
+	run := checkRun(2, "ci-ok", "completed", "failure", otherApp, "2026-11-22T00:06:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d2")
+	reasked := drivenUntil(h, "the changed run to request a verification or settle", func() (bool, bool) {
+		for _, pending := range h.requests() {
+			if pending.Head.SHA == headSHA && pending.Revision > request.Revision {
+				return true, true
+			}
+		}
+		state, _, ok := h.record()
+		return false, ok && state.SettledEmitted && state.Checks["ci-ok"].CheckRunID == 2
+	})
+	h.verifyPass()
+	if runs, suites := len(h.github.sincePath(before, checkRunsPath)), len(h.github.sincePath(before, checkSuitesPath)); runs != 1 || suites != 1 {
+		t.Fatalf("changed check run made %d check-run and %d check-suite GETs, want one of each (new request: %t)", runs, suites, reasked)
+	}
+	if !reasked {
+		t.Fatal("the changed check settled without a newer verification request")
+	}
+	if settled := h.settlement(settlements, "after verifying the changed check run"); settled.Failed.Count != 1 {
+		t.Fatalf("settlement for the changed check run = %+v, want ci-ok failed", settled)
+	}
+}
+
 func TestAFailedWriteOfTheReadLeavesNoAnswerUntilALaterOneLands(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -725,7 +970,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		h.github.setCheckSuites(gitHubRepository, headSHA, suites...)
 		h.post("check_run", webhookBody("check_run", posted), "d1")
 		if posted["app"].(object)["id"] == actionsApp {
-			// The listener saw the completion; Verify still sees an open suite in GitHub's listing.
 			local := suite(stuck, "completed", actionsApp, "github-actions", 1, posted["completed_at"].(string))
 			local["conclusion"] = "success"
 			h.post("check_suite", webhookBody("check_suite", local), "suite-completed")
@@ -1643,6 +1887,102 @@ func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T)
 	}
 }
 
+func TestAVerifyReadOfAnOverflowedHeadEndsItsRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		past         int
+		held, listed bool
+		emptied      bool
+	}{
+		{name: "emptied by the mark, whose commit status GitHub lists again", past: 1024, held: true, listed: true, emptied: true},
+		{name: "emptied by the mark, with no commit status", past: 1024, emptied: true},
+		{name: "that keeps its checks, where GitHub lists a commit status it lacks", listed: true},
+		{name: "that keeps its checks, with no commit status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			advance := h.clockAt(h.ciClock.Now())
+			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
+			h.listHead()
+			settlements := h.subscribe()
+			const claimID = "an-earlier-listeners-claim"
+			full := h.completedRecord()
+			full.RunsWhole = false
+			full.Owner, full.Repo, full.Number, full.SHA, full.Schema, full.Generation = gitHubOwner, gitHubName, "7", headSHA, 1, 1
+			full.Checks["earlier"] = cirecord.Check{Name: "earlier", CheckRunID: 3, URL: "x", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:00:00Z"}
+			if tc.held {
+				full.Statuses = map[string]cirecord.Status{"ci/external": {ID: "1", Context: "ci/external", State: "success", CreatedAt: "2026-11-05T03:01:30Z"}}
+			}
+			if tc.listed {
+				h.github.setStatuses(gitHubRepository, headSHA, object{"id": 1, "context": "ci/external", "state": "success", "created_at": "2026-11-05T03:01:30Z"})
+			}
+			claim := cirecord.SettlementClaim{ID: claimID, Generation: 1, Hash: full.Hash(), ClaimedAt: h.ciClock.Now().UnixMilli(), Verify: true}
+			full.Claim = &claim
+			padRecord(t, full, "earlier", headBatchRecordBound+tc.past)
+			h.putRecordAt(gitHubOwner, gitHubName, fakePull{number: 7, sha: headSHA}, full)
+			h.github.setCheckRuns(gitHubRepository, headSHA,
+				checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
+				checkRun(2, "late", "completed", "success", otherApp, "2026-11-05T03:02:00Z"))
+			h.github.setCheckSuites(gitHubRepository, headSHA, checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T03:01:05Z"))
+			asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "7", SHA: headSHA}
+			h.requestVerifyClaimed(asked, claimID)
+			key := cirecord.Key(asked.Owner, asked.Repo, asked.Number, asked.SHA)
+			authorized := func() (cirecord.State, bool) {
+				state, held, err := h.listener.ClaimStillHeld(key, claim.Generation, claim.Hash, claimID, claim.ClaimedAt, 0, h.ciClock.Now().UnixMilli(), listenerDebounce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return state, held
+			}
+			if _, held := authorized(); !held {
+				t.Fatal("the claim does not authorize the record's settlement before the record is full")
+			}
+
+			h.verifyPass()
+
+			checks, gaveUp := len(full.Checks), 1
+			if tc.emptied {
+				checks, gaveUp = 0, 0
+			}
+			if state, _, ok := h.record(); !ok || !state.Overflowed || len(state.Checks) != checks || state.Checks["late"].CheckRunID != 0 || len(state.Statuses) != 0 || state.VerifiedRev != 0 {
+				t.Fatalf("the record after the read holds %d checks and %d statuses, overflowed %t, verified at %d (held %t); want it overflowed and unverified, with the %d checks it had and no status",
+					len(state.Checks), len(state.Statuses), state.Overflowed, state.VerifiedRev, ok, checks)
+			}
+			const mostBytes = headBatchRecordBound + len(`,"overflowed":true`)
+			entry, err := h.ci.Get(key)
+			if err != nil {
+				t.Fatalf("read the full record: %v", err)
+			}
+			if stored := len(entry.Value()); stored > mostBytes {
+				t.Fatalf("the full record is stored in %d bytes, want at most %d", stored, mostBytes)
+			}
+			if refused := slices.ContainsFunc(h.lines("ci reconcile did not record the suites and commit statuses of a head"), func(line map[string]any) bool {
+				return number(t, line, "statuses") > 0
+			}); refused != tc.listed {
+				t.Fatalf("the full record refused a commit status: %t, want %t", refused, tc.listed)
+			}
+			h.requireNoVerifyRequest(asked, "after a read of a head whose record is full")
+			if _, err := h.ci.GetFromLeader(t.Context(), verifyRequestKey(asked)); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatalf("the bucket's leader answers the request of the full record's head with %v, want no such key", err)
+			}
+			if logged := len(h.lines(verifyGaveUp)); logged != gaveUp {
+				t.Fatalf("the pass logged %d give-ups, want %d: one where the record keeps its checks, none where it is empty", logged, gaveUp)
+			}
+			sent := h.github.count()
+			for range 3 {
+				advance(verifyRetryMax)
+				h.verifyPass()
+			}
+			if more := h.github.count() - sent; more != 0 {
+				t.Fatalf("later verify passes sent GitHub %d requests about the full record's head, want none", more)
+			}
+			h.noSettlement(settlements, "after the verify passes over a full record")
+		})
+	}
+}
+
 func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -2268,11 +2608,11 @@ func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
 		request := h.requestVerify(asked)
 		var done <-chan error
 		early := false
-		h.reconciler.hooks = &passHooks{headLocked: func(_ string, number int, sha string) {
+		setAfterHeadLocked(t, h.reconciler, func(_ string, number int, sha string) {
 			if sha == pull.sha {
 				early, done = h.pushWhileLocked(gitHubRepository, int64(number), pull.sha, pushed.sha)
 			}
-		}}
+		})
 
 		h.verifyPass()
 

@@ -3,12 +3,18 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -59,19 +65,64 @@ func (p *windowReadinessMergeProjection) UnmarshalJSON(raw []byte) error {
 type windowReadinessRuleKey struct{ repo, branch string }
 
 type windowReadinessRuleResult struct {
-	rules    windowRulesRead
-	err      error
-	started  time.Time
-	policyAt time.Time
+	rules   mergewindow.GitHubReadinessRules
+	err     error
+	started time.Time
 }
 
-func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started, policyAt time.Time) windowReadinessRuleResult {
+func (c *windowPassCost) rememberReadinessRules(repo windowRepo, ref string, rules mergewindow.GitHubReadinessRules, err error, started time.Time) windowReadinessRuleResult {
 	if c.readinessRules == nil {
 		c.readinessRules = make(map[windowReadinessRuleKey]windowReadinessRuleResult)
 	}
-	result := windowReadinessRuleResult{rules: rules, err: err, started: started, policyAt: policyAt}
-	c.readinessRules[windowReadinessRuleKey{repo.full, rules.branch}] = result
+	result := windowReadinessRuleResult{rules: rules, err: err, started: started}
+	c.readinessRules[windowReadinessRuleKey{repo.full, ref}] = result
 	return result
+}
+
+// readinessRules answers the rules GitHub applies to ref of repo, read once a pass: the read cost
+// holds where this pass read them, else a read now, which cost then holds
+// (rememberReadinessRules). A failure to read the database clock answers its error and keeps
+// nothing, so a later call reads again.
+func (r *WindowReconcile) readinessRules(ctx context.Context, repo windowReadinessRepo, ref string, cost *windowPassCost) windowReadinessRuleResult {
+	if result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]; ok {
+		return result
+	}
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		return windowReadinessRuleResult{err: windowReadFailure{err}}
+	}
+	begin := r.clock.Now()
+	cost.readinessRuleReads++
+	rules, err := r.readRules(ctx, repo.windowRepo, ref)
+	if err != nil {
+		err = windowReadFailure{err}
+	}
+	cost.readinessRuleTime += r.clock.Now().Sub(begin)
+	return cost.rememberReadinessRules(repo.windowRepo, ref, rules, err, started)
+}
+
+func (r *WindowReconcile) readinessClassicOff(ctx context.Context, repo windowRepo, ref string, cost *windowPassCost) bool {
+	key := windowReadinessRuleKey{repo.full, ref}
+	if off, ok := cost.readinessClassicOff[key]; ok {
+		return off
+	}
+	protected, err := r.readClassicProtection(ctx, repo, ref)
+	if err != nil {
+		r.logger.Warn("dispatch: classic branch protection unread, so only approvals at the head count", "repo", repo.full, "branch", ref, "error", err)
+	}
+	if cost.readinessClassicOff == nil {
+		cost.readinessClassicOff = make(map[windowReadinessRuleKey]bool)
+	}
+	cost.readinessClassicOff[key] = err == nil && !protected
+	return cost.readinessClassicOff[key]
+}
+
+func (r *WindowReconcile) readClassicProtection(ctx context.Context, repo windowRepo, ref string) (bool, error) {
+	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
+	if err != nil {
+		return false, err
+	}
+	return r.github.ClassicBranchProtection(ctx, token, repo.owner, repo.name, ref)
 }
 
 func windowReviewDecision(raw json.RawMessage) string {
@@ -128,7 +179,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 			} `json:"contexts"`
 		}
 		if err := json.Unmarshal(raw, &rollup); err != nil {
-			return nil, fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)
+			return nil, windowReadFailure{fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)}
 		}
 		if rollup.Commit.OID != sha {
 			return nil, fmt.Errorf("check rollup page %d answered commit %q, want %q", pageIndex+1, rollup.Commit.OID, sha)
@@ -208,10 +259,12 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String!){
 		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
 		contexts(`+windowReadinessCheckArgs+`,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "oid": sha, "after": cursor}, &data, cost); err != nil {
-			return nil, fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)
+			windowCheckPageVariables{Owner: repo.owner, Name: repo.name, OID: sha, After: cursor}, &data, cost); err != nil {
+			return nil, windowReadFailure{fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)}
 		}
-		raw = data.Repository.Commit.Checks
+		if raw = data.Repository.Commit.Checks; len(raw) == 0 || string(raw) == "null" {
+			return nil, fmt.Errorf("check rollup page %d answered no rollup", pageIndex+2)
+		}
 	}
 	return nil, fmt.Errorf("check rollup still has a continuation after %d pages", windowReadinessCheckPages)
 }
@@ -224,7 +277,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
-	if p.Mergeable == "CONFLICTING" && p.ReadinessBaseOID == base {
+	if p.Mergeable != "CONFLICTING" || p.ReadinessBaseOID == base {
 		out.RepositoryID, out.PullID = p.readinessPullIDs()
 	}
 	if p.ReviewRequests != nil {
@@ -248,51 +301,93 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		nullMerge := projection.present && merge == nil && projection.err == nil
 		out.MergeabilityPending = staleBase || nullMerge
 	}
-	if out.NonCandidate {
+	if out.NonCandidate && !repo.readsReviewCheckPolicy(p) {
 		return out
 	}
+	// GitHub answered the facts, its review decision among them, under the rules it applied when
+	// their query ran. The facts keep rules read before that query (readReadinessBatch reads them
+	// first): rules read after it may be newer than the ones the facts answer, which would then
+	// pass as current, where older rules make the facts stale and owe them another read.
 	ref := windowReadinessRulesRef(p)
-	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
-	if !ok {
-		rulesStarted, err := r.windowClock(ctx)
-		if err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_rules")
-			return out
-		}
-		policies, policyAt, err := r.readReadinessPolicies(ctx, repo.full)
-		if err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_policy")
-			return out
-		}
-		begin := r.clock.Now()
-		cost.readinessRuleReads++
-		rules, err := r.readRules(ctx, repo.windowRepo, ref)
-		rules.branch = ref
-		if err == nil {
-			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, policies)
-		}
-		cost.readinessRuleTime += r.clock.Now().Sub(begin)
-		result = cost.rememberReadinessRules(repo.windowRepo, rules, err, rulesStarted, policyAt)
-	}
+	result := r.readinessRules(ctx, repo, ref, cost)
 	if result.err != nil {
-		cost.leftUnread(repo.full, p.Number, result.err.Error(), "github_readiness_rules")
+		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness rules", result.err, "github_readiness_rules")
+		return out
+	}
+	if result.started.After(started) {
+		cost.leftUnread(repo.full, p.Number, "the rules of "+ref+" were read after the pull request's facts", "github_readiness_rules")
 		return out
 	}
 	rules := result.rules
-	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews, ReadAt: result.started, PolicyAt: result.policyAt,
-		Checks: mergewindow.BranchRules{Read: true, CheckApps: rules.checkApps, MergeQueue: rules.mergeQueue}}
+	rules.ReadAt = result.started
+	out.Rules = &rules
 	var err error
-	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
+	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.Required)
 	if err != nil {
-		cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_head_checks")
+		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness head checks", err, "github_readiness_head_checks")
+	} else if err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil {
+		cost.leftUnreadError(repo.full, p.Number, "could not read the Apps of the readiness head check runs", err, "github_readiness_head_checks")
 	}
-	if mergeMatches {
-		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.required)
+	if mergeMatches && !out.NonCandidate {
+		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.Required)
 		if err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_merge_checks")
+			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness merge checks", err, "github_readiness_merge_checks")
 		}
 	}
 	return out
+}
+
+func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo windowRepo, number int, o *mergewindow.GitHubReadiness, cost *windowPassCost) error {
+	if len(o.Rules.Required) == 0 {
+		return nil // no stored run can be a required check without an App
+	}
+	var settlement []byte
+	err := r.pool.QueryRow(ctx, `select settlement from pull_request_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, o.Head).Scan(&settlement)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var held windowSettlement
+	if err := json.Unmarshal(settlement, &held); err != nil {
+		return fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo.full, number, o.Head, err)
+	}
+	var named []cistore.CheckRunRef
+	for _, run := range held.evidence() {
+		if run.AppID != 0 || !slices.Contains(o.Rules.Required, run.Name) || slices.ContainsFunc(o.HeadChecks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
+			return g.Name == run.Name && uint64(g.Run) == run.ID
+		}) {
+			continue
+		}
+		app, err := r.checkRunApp(ctx, repo, run)
+		if err != nil {
+			cost.leftUnreadError(repo.full, number, "could not read the App of a readiness head check run", err, "github_readiness_head_checks")
+			continue
+		}
+		run.AppID = app
+		named = append(named, run)
+	}
+	if len(named) == 0 {
+		return nil
+	}
+	return recordWindowRunApps(ctx, r.pool, repo.full, number, o.Head, named)
+}
+
+func (r *WindowReconcile) checkRunApp(ctx context.Context, repo windowRepo, run cistore.CheckRunRef) (uint64, error) {
+	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
+	if err != nil {
+		return 0, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
+	}
+	answer, err := r.github.CheckRun(ctx, token, repo.owner, repo.name, int64(run.ID))
+	if err != nil {
+		return 0, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
+	}
+	if answer.Name != run.Name || answer.AppID <= 0 {
+		return 0, fmt.Errorf("GitHub answered check run %d as %q of App %d, want %q of a named App", run.ID, answer.Name, answer.AppID, run.Name)
+	}
+	return uint64(answer.AppID), nil
 }
 
 func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
@@ -304,11 +399,11 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 	return repositoryID, pullID
 }
 
-func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement []byte) bool {
-	if checks == nil || rules == nil || len(settlement) == 0 {
+func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte) bool {
+	if checks == nil || rules == nil {
 		return true
 	}
-	runs, err := windowSettlementAppRuns(settlement)
+	runs, err := readinessRecordRuns(settlement, view)
 	if err != nil {
 		return false
 	}
@@ -317,15 +412,40 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			continue
 		}
 		apps := rules.Checks.CheckApps[run.Name]
-		if len(apps) > 0 && !slices.Contains(apps, int64(run.AppID)) {
+		if len(apps) > 0 && run.AppID != 0 && !slices.Contains(apps, int64(run.AppID)) {
 			continue
 		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
-			return g.Name == run.Name && g.App == int64(run.AppID) && g.Run > 0 && (uint64(g.Run) > run.ID ||
+			return g.Name == run.Name && (run.AppID == 0 || g.App == int64(run.AppID)) && g.Run > 0 && (run.AppID != 0 && uint64(g.Run) > run.ID ||
 				uint64(g.Run) == run.ID && (run.Conclusion == "" || strings.EqualFold(run.Conclusion, g.Conclusion)))
 		}) {
 			return false
 		}
 	}
 	return true
+}
+
+func readinessRecordRuns(settlement, view []byte) ([]cistore.CheckRunRef, error) {
+	var runs []cistore.CheckRunRef
+	if len(settlement) != 0 {
+		held, err := windowSettlementAppRuns(settlement)
+		if err != nil {
+			return nil, err
+		}
+		runs = held
+	}
+	if len(view) != 0 {
+		var held cievents.WindowChecks
+		if err := json.Unmarshal(view, &held); err != nil {
+			return nil, err
+		}
+		for _, run := range held.AppRuns {
+			ref := cistore.CheckRunRef{Name: run.Name, ID: uint64(run.ID), AppID: uint64(run.AppID)}
+			if run.Status == string(cievidence.RunCompleted) {
+				ref.Conclusion = run.Conclusion
+			}
+			runs = append(runs, ref)
+		}
+	}
+	return runs, nil
 }

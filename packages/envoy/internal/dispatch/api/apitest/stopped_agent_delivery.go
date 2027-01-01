@@ -124,6 +124,13 @@ func NewStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 			listener.publishes = append(listener.publishes, input)
 			count := len(listener.publishes)
 			topic, _ := input["topic"].(string)
+			name, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
+			claim, err := contracts.RoleClaimOf(name)
+			if !isRole || err != nil {
+				t.Errorf("read the role of the publish on %q: %v", topic, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			switch {
 			case listener.PublishAnswer.Load() == http.StatusOK:
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -131,9 +138,9 @@ func NewStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 				})
 			case listener.PublishAnswer.Load() == http.StatusNotFound:
 				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no holder for role ` + strings.TrimPrefix(topic, contracts.RoleTopicPrefix) +
+				_, _ = w.Write([]byte(`{"error":"no holder for role ` + claim.Key +
 					`","reason":"unclaimed","claim_revision":0}`))
-			case topic == contracts.RoleTopicPrefix+HandedOffRole && !listener.NotAnswering.Load():
+			case claim.Key == HandedOffRole && !listener.NotAnswering.Load():
 				listener.handoffs = append(listener.handoffs, listenerwire.LegionHandoffSubject("test", StoppedNewest))
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"event_id": "handed-off-" + strconv.Itoa(count), "topic": topic, "recipient": StoppedNewest,

@@ -28,7 +28,7 @@ import (
 
 func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 	t.Parallel()
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1"}})
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
 	createScratchDispatchIssue(t, scratch.base)
 	database, err := pgxpool.New(context.Background(), scratch.database)
 	if err != nil {
@@ -448,11 +448,15 @@ func (run *retentionRun) laterPending() {
 	}
 }
 
+func laneWaitingLocked(runner *outbox, key record.LaneKey) bool {
+	lane := runner.lanes[key]
+	return lane != nil && lane.waiting
+}
+
 func (run *retentionRun) laneIdle() bool {
 	run.runner.mu.Lock()
 	defer run.runner.mu.Unlock()
-	lane, ok := run.runner.lanes[record.LaneKey{Issue: run.issue, Lane: record.LaneBoard}]
-	return ok && lane.waiting
+	return laneWaitingLocked(run.runner, record.LaneKey{Issue: run.issue, Lane: record.LaneBoard})
 }
 
 func (run *retentionRun) retry() {

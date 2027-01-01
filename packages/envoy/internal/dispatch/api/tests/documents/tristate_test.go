@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
@@ -29,7 +30,7 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 		null   any
 		values []valueCase
 	}{
-		{"priority", testDecoderValue(core.ParseIssuePriorityForTest), nil, []valueCase{
+		{"priority", testDecoderValue(issuekit.ParseIssuePriorityForTest), nil, []valueCase{
 			{raw: `"null"`, code: apicode.InvalidPriority},
 			{raw: `2`, want: 2},
 			{raw: `0`, want: 0},
@@ -38,14 +39,14 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 			{raw: `"P0"`, code: apicode.InvalidPriority},
 		}},
 		{"assignee", testDecoderValue(func(raw json.RawMessage) (*string, bool, error) {
-			return core.ParseIssueAssigneeForTest(t.Context(), database.Pool, raw, "")
+			return issuekit.ParseIssueAssigneeForTest(t.Context(), database.Pool, raw, "")
 		}), nil, []valueCase{
 			{raw: `"null"`, code: apicode.AssigneeNotAllowed},
 			{raw: `" Alice "`, want: "alice"},
 			{raw: `42`, code: apicode.InvalidIssue},
 			{raw: `"unlisted@example.com"`, code: apicode.AssigneeNotAllowed},
 		}},
-		{"parent", testDecoderValue(core.ParseIssueParentForTest), nil, []valueCase{
+		{"parent", testDecoderValue(issuekit.ParseIssueParentForTest), nil, []valueCase{
 			{raw: `"null"`, want: "null"},
 			{raw: `"INFRA-1"`, want: "INFRA-1"},
 			{raw: `"  "`, code: apicode.ParentInput},
@@ -58,7 +59,7 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 			{raw: `"owner/name"`, want: "owner/name"},
 			{raw: `"nope"`, code: apicode.InvalidProject},
 		}},
-		{"components", testDecoderValue(core.ParseIssueComponentsForTest), core.ComponentsInputForTest{Mode: "inherit"}, []valueCase{
+		{"components", testDecoderValue(issuekit.ParseIssueComponentsForTest), core.ComponentsInputForTest{Mode: "inherit"}, []valueCase{
 			{raw: `"null"`, code: apicode.ComponentsInput},
 			{raw: `{"mode":"explicit","ids":["dispatch-server"]}`, want: core.ComponentsInputForTest{Mode: "explicit", IDs: []string{"dispatch-server"}}},
 			{raw: `"not an object"`, code: apicode.ComponentsInput},
@@ -150,7 +151,7 @@ func TestDecodeTriStateReadsAbsentNullAndAValue(t *testing.T) {
 				return &value, nil
 			})
 			if !reflect.DeepEqual(got, row.want) || provided != row.wantProvided || err != row.wantErr {
-				t.Errorf("decodeTriState(%q) = (%v, %t, %v), want (%v, %t, %v)", row.raw, got, provided, err, row.want, row.wantProvided, row.wantErr)
+				t.Errorf("apiform.TriState(%q) = (%v, %t, %v), want (%v, %t, %v)", row.raw, got, provided, err, row.want, row.wantProvided, row.wantErr)
 			}
 			if parses != row.parses || nulls != row.nulls {
 				t.Errorf("called parser %d times and null factory %d times, want %d and %d", parses, nulls, row.parses, row.nulls)

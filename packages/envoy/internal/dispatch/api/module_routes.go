@@ -6,18 +6,23 @@ import (
 	"io"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 // Bindings is the routes module api serves on a server built with deps: its rows at each version
-// they are served at and, with Deps.TestHooksEnabled, its test hooks.
-func Bindings(deps core.Deps) []core.Route { return registryRoutes(deps, core.ModuleAPI) }
+// they are served at and, with Deps.TestHooks on, its test hooks.
+func Bindings(deps core.Deps) []core.Route {
+	return registryRoutes(deps, core.PackageRegistries(), core.ModuleAPI)
+}
 
 // V1LegacyBindings is the routes module v1legacy serves: the frozen /api/v1 route files.
-func V1LegacyBindings(deps core.Deps) []core.Route { return registryRoutes(deps, core.ModuleV1Legacy) }
+func V1LegacyBindings(deps core.Deps) []core.Route {
+	return registryRoutes(deps, core.PackageRegistries(), core.ModuleV1Legacy)
+}
 
-func registryRoutes(deps core.Deps, module string) []core.Route {
-	served := &server{Server: &core.Server{Deps: deps}}
-	defaults := served.Registries().Of(module).Defaults
+func registryRoutes(deps core.Deps, registries core.RouteRegistries, module string) []core.Route {
+	served := &server{Server: &core.Server{Deps: deps, ServerRouteState: core.ServerRouteState{RouteRegistries: registries}}}
+	defaults := registries.Of(module).Defaults
 	var routes []core.Route
 	for _, route := range served.routes() {
 		if route.Ref.Module == module {
@@ -46,9 +51,9 @@ func WriteRouteIndexOf(w io.Writer, version int, routes []core.Route) error {
 	composed := composedRoutes(routes, nil)
 	switch core.ApiVersion(version) {
 	case core.ApiV1:
-		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(servedAt(core.ApiV1, composed))))
+		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(requestkit.ServedAt(core.ApiV1, composed))))
 	case core.ApiV2:
-		return json.NewEncoder(w).Encode(routeIndexV2Body(routeIndexV2Entries(servedAt(core.ApiV2, composed)), core.PageQuery{}))
+		return json.NewEncoder(w).Encode(requestkit.RouteIndexV2Body(requestkit.RouteIndexV2Entries(requestkit.ServedAt(core.ApiV2, composed)), core.PageQuery{}))
 	}
 	return fmt.Errorf("the API has no version %d: its versions are 1 and 2", version)
 }

@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -17,12 +17,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
 var (
@@ -33,6 +35,19 @@ var (
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
+}
+
+func readFormWithoutVersionTables(t *testing.T, db *store.Store) (versions.Form, error) {
+	t.Helper()
+	tx, err := db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `set local search_path = 'no such schema'`); err != nil {
+		t.Fatalf("set the search path: %v", err)
+	}
+	return versions.ReadForm(t.Context(), tx)
 }
 
 func seedDocument(t *testing.T, db *store.Store, projectKey, issueKey string, issueNum int, slug string) string {
@@ -344,11 +359,8 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	if !form.HasTextForm() {
 		t.Errorf("ReadForm().HasTextForm() = false on migrated database, want true")
 	}
-	if form, err := versions.ReadFormIn(ctx, db.Pool, "public"); err != nil || !form.HasTextForm() {
-		t.Errorf("ReadFormIn(public) = (%+v, %v), want the head form on a migrated database", form, err)
-	}
-	if form, err := versions.ReadFormIn(ctx, db.Pool, "no such schema"); err != nil || form.HasTextForm() {
-		t.Errorf("ReadFormIn of a schema that does not exist = (%+v, %v), want the base form", form, err)
+	if form, err := readFormWithoutVersionTables(t, db); err != nil || form.HasTextForm() {
+		t.Errorf("ReadForm where the search path holds no version table = (%+v, %v), want the base form", form, err)
 	}
 
 	pairArtifact := seedDocument(t, db, "ENC", "ENC-1", 1, "pairs")
@@ -435,7 +447,8 @@ func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
 		}); !errors.Is(err, versions.ErrInvalidSchemaVersion) {
 			t.Errorf("Insert(schemaVersion=%d): err = %v, want ErrInvalidSchemaVersion", bad, err)
 		}
-		if _, err := versions.HeadForm.CopyRow(
+		if _, err := versionstest.CopyRow(
+			versions.HeadForm,
 			"00000000-0000-4000-8000-000000000002",
 			"00000000-0000-4000-8000-000000000001",
 			1, "hi\n", "[]", false, time.Now(), bad, nil,
@@ -446,7 +459,7 @@ func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
 	const versionID = "00000000-0000-4000-8000-000000000002"
 	const artifactID = "00000000-0000-4000-8000-000000000001"
 	at := time.Now()
-	row, err := versions.BaseForm.CopyRow(versionID, artifactID, 1, "hi\n", "[]", false, at, 0, nil)
+	row, err := versionstest.CopyRow(versions.BaseForm, versionID, artifactID, 1, "hi\n", "[]", false, at, 0, nil)
 	want := []any{versionID, artifactID, 1, "hi\n", "[]", false, at}
 	if err != nil || !slices.Equal(row, want) {
 		t.Errorf("BaseForm.CopyRow = (%v, %v), want (%v, nil)", row, err, want)
@@ -501,18 +514,18 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	for name, operation := range map[string]func(){
 		"HasTextForm":     func() { unset.HasTextForm() },
 		"TextOf":          func() { unset.TextOf("v") },
-		"SizeOf":          func() { unset.SizeOf("v") },
 		"DocumentSizeOf":  func() { unset.DocumentSizeOf("v") },
 		"SearchOf":        func() { unset.SearchOf("v") },
 		"SchemaVersionOf": func() { unset.SchemaVersionOf("v") },
 		"IsDocument":      func() { unset.IsDocument("v") },
-		"CopyColumns":     func() { unset.CopyColumns() },
+		"CopyColumns":     func() { versionstest.CopyColumns(unset) },
 	} {
 		if !panicked(operation) {
 			t.Errorf("the zero Form's %s answered, want a panic", name)
 		}
 	}
-	if row, err := unset.CopyRow(
+	if row, err := versionstest.CopyRow(
+		unset,
 		"00000000-0000-4000-8000-000000000002",
 		"00000000-0000-4000-8000-000000000001",
 		1, "hi\n", "[]", false, time.Now(), 1, nil,
@@ -529,7 +542,7 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 		t.Errorf("the zero Form's Texts sent %d statements, want none", counted.statements)
 	}
 	copier := &countingCopier{}
-	if err := unset.CopyVersions(ctx, copier, [][]any{{"00000000-0000-4000-8000-000000000002"}}); err == nil {
+	if err := versionstest.CopyVersions(ctx, copier, unset, [][]any{{"00000000-0000-4000-8000-000000000002"}}); err == nil {
 		t.Error("the zero Form's CopyVersions answered no error, want one")
 	}
 	if copier.statements != 0 {
@@ -543,8 +556,8 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	if form, err := versions.ReadForm(ctx, db.Pool); err != nil || form != versions.HeadForm {
 		t.Errorf("ReadForm on a migrated database = (%+v, %v), want HeadForm", form, err)
 	}
-	if form, err := versions.ReadFormIn(ctx, db.Pool, "no such schema"); err != nil || form != versions.BaseForm {
-		t.Errorf("ReadFormIn of a schema that does not exist = (%+v, %v), want BaseForm", form, err)
+	if form, err := readFormWithoutVersionTables(t, db); err != nil || form != versions.BaseForm {
+		t.Errorf("ReadForm where the search path holds no version table = (%+v, %v), want BaseForm", form, err)
 	}
 }
 
@@ -589,64 +602,60 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			t.Errorf("%s: versions.Text = (%+v, %v), want ErrCorruptVersion", corrupt.name, stored, err)
 			continue
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "XX001" {
-			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE XX001", corrupt.name, pgErr)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.DataCorrupted) {
+			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE %s", corrupt.name, state.PgError(), pgerrcode.DataCorrupted)
 		}
 	}
-	t.Run("task run refill isolates unreadable text", func(t *testing.T) {
+	t.Run("a plan write passes corrupt earlier versions", func(t *testing.T) {
 		db := storetest.Open(t)
-		earlier := seedDocument(t, db, "COR", "COR-1", 1, "first-plan")
-		later := seedDocument(t, db, "COR", "COR-1", 1, "second-plan")
-		if later < earlier {
-			earlier, later = later, earlier
-		}
+		plan := seedDocument(t, db, "COR", "COR-1", 1, "plan")
 		const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
 		for number := 1; number <= 4; number++ {
-			insertWholeVersion(t, db, earlier, number, task, 1)
+			insertWholeVersion(t, db, plan, number, task, 1)
 		}
-		insertWholeVersion(t, db, earlier, 5, "é\n\n"+task, 1)
-		insertWholeVersion(t, db, later, 1, task, 1)
-		insertWholeVersion(t, db, later, 2, task, 1)
-		convertToDelta(t, db, later, 1, task, task)
+		insertWholeVersion(t, db, plan, 5, "é\n\n"+task, 1)
 		shapeSum := sha256.Sum256([]byte(task))
-		plantDelta(t, db, earlier, 2, 3, `{}`, shapeSum[:], len(task))
+		plantDelta(t, db, plan, 2, 3, `{}`, shapeSum[:], len(task))
 		invalidUTF8 := []byte{0xc3}
 		encodingSum := sha256.Sum256(invalidUTF8)
-		plantDelta(t, db, earlier, 4, 5, `[[0,1]]`, encodingSum[:], len(invalidUTF8))
+		plantDelta(t, db, plan, 4, 5, `[[0,1]]`, encodingSum[:], len(invalidUTF8))
 		for _, corrupt := range []struct {
 			version int
 			code    string
-		}{{2, "XX001"}, {4, "22021"}} {
-			if _, err := versions.Text(ctx, db.Pool, earlier, corrupt.version); !store.ReadSQLState(err).Is(corrupt.code) {
-				t.Fatalf("read corrupt version %d: %v, want SQLSTATE %s", corrupt.version, err, corrupt.code)
+		}{{2, pgerrcode.DataCorrupted}, {4, pgerrcode.CharacterNotInRepertoire}} {
+			if _, err := versions.Text(ctx, db.Pool, plan, corrupt.version); !errors.Is(err, versions.ErrCorruptVersion) || !store.ReadSQLState(err).Is(corrupt.code) {
+				t.Fatalf("read corrupt version %d: %v, want ErrCorruptVersion with SQLSTATE %s", corrupt.version, err, corrupt.code)
 			}
 		}
-		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("XX001", "22021") {
-			t.Fatalf("strict fill wrote %d versions and returned %v, want no writes and a reconstruction error", written, err)
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
-			t.Fatalf("tolerant fill wrote %d versions and returned %v, want five readable versions", written, err)
+		ids, err := versions.StoredPlanTaskIDs(task)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
 		}
-		for _, document := range []struct {
-			id, want string
-		}{
-			{earlier, `[{"review": 1}, null, {"review": 3}, null, {"review": 5}]`},
-			{later, `[{"review": 1}, {"review": 1}]`},
-		} {
-			var got string
-			if err := db.Pool.QueryRow(ctx, `
-				select jsonb_agg(f.task_run_starts order by v.number)::text
-				from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-				where v.artifact_id = $1`, document.id).Scan(&got); err != nil || got != document.want {
-				t.Errorf("document %s starts = %s, want %s: %v", document.id, got, document.want, err)
-			}
+		starts, err := versions.TaskRunStartsForWrite(ctx, tx, plan, 6, ids, nil)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("a plan write after a corrupt older version, with no version holding its value: %v", err)
 		}
-		if _, err := db.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
-			t.Fatalf("remove the column to test an unrelated database error: %v", err)
+		if starts != nil {
+			t.Errorf("a plan write after version 5, which has a text and no stored value, computed %v, want none", starts)
 		}
-		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("42703") {
-			t.Fatalf("fill without the column wrote %d versions and returned %v, want undefined column", written, err)
+		stmt, args, err := versions.Insert(versions.InsertParams{
+			Columns: "artifact_id, number, authors", Values: "$1::uuid, $2, '[]'", Args: []any{plan, 6},
+			Markdown: task, SchemaVersion: 1, TaskRunStarts: starts,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, stmt, args...); err != nil {
+			t.Fatalf("write version 6 in the transaction that read past the corrupt version: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
 		}
 	})
 }
@@ -781,6 +790,7 @@ func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *test
 		Args:          []any{artifactID, "the second"},
 		Markdown:      "second 日本語\n",
 		SchemaVersion: 3,
+		SchemaDigest:  "the schema of the second",
 	})
 	if err != nil {
 		t.Fatalf("Insert: %v", err)
@@ -798,6 +808,13 @@ func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *test
 	}
 	if got.Number != 2 || stored.Text != "second 日本語\n" || stored.File || stored.SchemaVersion != 3 || got.Summary == nil || *got.Summary != "the second" {
 		t.Errorf("Newest = %+v, %+v, want version 2 holding the inserted text, schema version 3 and the caller's summary", got, stored)
+	}
+	for number, want := range map[int]string{1: "", 2: "the schema of the second"} {
+		var named string
+		if err := db.Pool.QueryRow(ctx, `select `+versions.SchemaDigestOf("v")+` from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2`,
+			artifactID, number).Scan(&named); err != nil || named != want {
+			t.Errorf("version %d names the schema %q (%v), want %q", number, named, err, want)
+		}
 	}
 }
 
@@ -1017,174 +1034,6 @@ func TestDeleteVersionsOfDeletesOneDocumentsVersionsWithTheirFormRows(t *testing
 	}
 }
 
-func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	db := storetest.Open(t)
-	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
-	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
-	if _, err := db.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown)
-		select $1, n, case when n = 1026 then 'No tasks.' else $2 end
-		from generate_series(1, 1027) n`, document, task); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Pool.Exec(ctx, `
-		insert into artifact_version_forms (version_id, task_run_starts)
-		select id, '{"review": 1}' from artifact_versions where artifact_id = $1 and number <= 1024`, document); err != nil {
-		t.Fatal(err)
-	}
-	if filled, err := store.FillTaskRunStarts(ctx, db.Pool); err != nil || filled != 3 {
-		t.Fatalf("filled %d versions after the prefix, want three: %v", filled, err)
-	}
-	var tail string
-	if err := db.Pool.QueryRow(ctx, `
-		select jsonb_agg(f.task_run_starts order by v.number)::text
-		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1 and v.number > 1024`, document).Scan(&tail); err != nil {
-		t.Fatal(err)
-	}
-	if want := `[{"review": 1}, {}, {"review": 1027}]`; tail != want {
-		t.Errorf("backfill after the stored prefix = %s, want %s", tail, want)
-	}
-	if filled, err := store.FillTaskRunStarts(ctx, db.Pool); err != nil || filled != 0 {
-		t.Errorf("filled %d already stored versions on the second call, want zero: %v", filled, err)
-	}
-
-	if _, err := db.Pool.Exec(ctx, `
-		with damaged as (
-			update artifact_versions set markdown = ':::unknown'
-			where artifact_id = $1 and number = 1024
-		)
-		update artifact_version_forms f set task_run_starts = null
-		from artifact_versions v where v.artifact_id = $1 and v.number = 1025 and v.id = f.version_id`, document); err != nil {
-		t.Fatal(err)
-	}
-	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 1 {
-		t.Fatalf("refill after unreadable history wrote %d versions, want one: %v", filled, err)
-	}
-	if err := db.Pool.QueryRow(ctx, `
-		select jsonb_agg(f.task_run_starts order by v.number)::text
-		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1 and v.number in (1024, 1025)`, document).Scan(&tail); err != nil {
-		t.Fatal(err)
-	}
-	if want := `[{"review": 1}, {"review": 1025}]`; tail != want {
-		t.Errorf("prefilled unreadable version and its refilled successor = %s, want %s", tail, want)
-	}
-}
-
-func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	db := storetest.Open(t)
-	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
-	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
-	if _, err := db.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown)
-		select $1, n, case when n = 128 then ':::unknown' else $2 end
-		from generate_series(1, 257) n`, document, task); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Pool.Exec(ctx, `
-		insert into artifact_version_forms (version_id, task_run_starts)
-		select id, '{"review": 1}' from artifact_versions
-		where artifact_id = $1 and number not in (130, 257)`, document); err != nil {
-		t.Fatal(err)
-	}
-	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 2 {
-		t.Fatalf("refill after unreadable history wrote %d versions, want two: %v", filled, err)
-	}
-	var starts string
-	if err := db.Pool.QueryRow(ctx, `
-		select jsonb_object_agg(v.number, f.task_run_starts -> 'review')::text
-		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1 and v.number in (128, 129, 130, 256, 257)`, document).Scan(&starts); err != nil {
-		t.Fatal(err)
-	}
-	const want = `{"128": 1, "129": 1, "130": 129, "256": 1, "257": 129}`
-	if starts != want {
-		t.Errorf("starts after a prefilled unreadable version = %s, want %s", starts, want)
-	}
-}
-
-func TestReadableTaskRunStartsFillNamesAnUnreadableVersionWithoutQuotingIt(t *testing.T) {
-	ctx := t.Context()
-	db := storetest.Open(t)
-	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
-	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
-	const quoted = "PRIVATE-LINE-CANARY"
-	insertWholeVersion(t, db, document, 1, task, 1)
-	insertWholeVersion(t, db, document, 2, "<div\tclass=\"note\">"+quoted+"</div>\n\n:::unknown\nHistorical content.\n:::\n", 1)
-
-	var logged bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 1 {
-		t.Fatalf("the fill wrote %d versions, want the readable one alone: %v", filled, err)
-	}
-	if !strings.Contains(logged.String(), "artifact="+document+" version=2") {
-		t.Errorf("no log line names version 2 of document %s:\n%s", document, logged.String())
-	}
-	if strings.Contains(logged.String(), quoted) {
-		t.Errorf("a log line quotes the unreadable version:\n%s", logged.String())
-	}
-}
-
-func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	db := storetest.Open(t)
-	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
-	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
-	insertWholeVersion(t, db, document, 1, task, 1)
-	insertWholeVersion(t, db, document, 2, task, 1)
-	convertToDelta(t, db, document, 1, task, task)
-	insertWholeVersion(t, db, document, 3, "", 1)
-	if _, err := db.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-		values ($1, 4, '\x0102', 'application/octet-stream', 2, 'abcd', '[]')`, document); err != nil {
-		t.Fatal(err)
-	}
-
-	trace := &storetest.StatementRecorder{}
-	traced := storetest.TracedStore(t, db, trace)
-	readsBodies := func(statements []string) bool {
-		return slices.ContainsFunc(statements, func(sql string) bool {
-			return strings.Contains(sql, "artifact_version_text(")
-		})
-	}
-	if filled, err := store.FillReadableTaskRunStarts(ctx, traced.Pool); err != nil || filled != 2 {
-		t.Fatalf("first fill wrote %d versions, want two nonempty text versions: %v", filled, err)
-	}
-	first := trace.Statements()
-	if !readsBodies(first) {
-		t.Fatal("trace did not observe the first fill reading stored text")
-	}
-
-	started := time.Now()
-	filled, err := store.FillReadableTaskRunStarts(ctx, traced.Pool)
-	t.Logf("repeat fill took %s", time.Since(started))
-	if err != nil || filled != 0 {
-		t.Fatalf("repeat fill wrote %d versions, want zero: %v", filled, err)
-	}
-	repeat := trace.Statements()[len(first):]
-	if len(repeat) == 0 {
-		t.Fatal("trace did not observe the repeat fill checking the database")
-	}
-	if readsBodies(repeat) {
-		t.Error("repeat fill queried stored text with every nonempty text version already filled")
-	}
-	if filled, err := store.FillTaskRunStarts(ctx, traced.Pool); err != nil || filled != 0 {
-		t.Fatalf("strict fill wrote %d versions, want zero: %v", filled, err)
-	}
-	strict := trace.Statements()[len(first)+len(repeat):]
-	if !readsBodies(strict) {
-		t.Error("strict fill did not read prefilled stored text before cutover")
-	}
-}
-
 func TestATaskRunStartsWriteAfterAVersionWithNoStartsStoresNoneAndReadsNoEarlierVersion(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1209,13 +1058,13 @@ func TestATaskRunStartsWriteAfterAVersionWithNoStartsStoresNoneAndReadsNoEarlier
 		}
 	}
 
-	starts, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, task, nil)
+	starts, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, []string{"review"}, nil)
 	if err != nil || starts != nil {
 		t.Fatalf("version 4 after version 3, which stores no starts, answers %v and %v, want no starts", starts, err)
 	}
 	requireOneVersionRead("version 4")
 
-	if empty, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, "No tasks.\n", nil); err != nil || empty == nil || len(empty) != 0 {
+	if empty, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, nil, nil); err != nil || empty == nil || len(empty) != 0 {
 		t.Fatalf("version 4 with no plan task answers %v and %v, want an empty map", empty, err)
 	}
 	requireOneVersionRead("version 4 with no plan task")
@@ -1239,14 +1088,14 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 				if number == 2 {
 					starts["review"] = 1
 				}
-				row, err := form.CopyRow(fmt.Sprintf("00000000-0000-4000-8000-%012d", number), artifactID, number,
+				row, err := versionstest.CopyRow(form, fmt.Sprintf("00000000-0000-4000-8000-%012d", number), artifactID, number,
 					fmt.Sprintf("version %d\n", number), "[]", false, created.Add(time.Duration(number)*time.Hour), number+1, starts)
 				if err != nil {
 					t.Fatalf("CopyRow %d: %v", number, err)
 				}
 				rows = append(rows, row)
 			}
-			if err := form.CopyVersions(ctx, tx, rows); err != nil {
+			if err := versionstest.CopyVersions(ctx, tx, form, rows); err != nil {
 				t.Fatalf("CopyVersions %v: %v", batch, err)
 			}
 		}
@@ -1315,26 +1164,46 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 			t.Fatalf("version 2 reads %+v (%v), want the copied text and schema version", got, err)
 		}
 	})
+}
 
-	t.Run("on the schema before the version form", func(t *testing.T) {
-		db := storetest.OpenBeforeVersionForm(t)
-		if form, err := versions.ReadForm(ctx, db.Pool); err != nil || form != versions.BaseForm {
-			t.Fatalf("ReadForm before the version form = (%+v, %v), want BaseForm", form, err)
-		}
-		artifactID := seedDocument(t, db, "CPY", "CPY-1", 1, "spec")
-		copied(t, db, versions.BaseForm, artifactID, []int{1, 2})
-		stored, err := versions.BaseForm.Texts(ctx, db.Pool, artifactID, []int{1, 2})
-		if err != nil {
-			t.Fatalf("BaseForm.Texts: %v", err)
-		}
-		for number := 1; number <= 2; number++ {
-			if got := stored[number]; got.Text != fmt.Sprintf("version %d\n", number) || got.File || got.SchemaVersion != 0 {
-				t.Errorf("version %d reads %+v, want version %d declaring no schema version", number, got, number)
+func TestPreparedTaskRunsPreserveStoredHistoryBoundaries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	const task = ":::plan_task{#review}\nReview the change.\n:::\n"
+	for index, test := range []struct {
+		name    string
+		numbers []int
+		fileAt  int
+		pending *map[string]int
+		want    map[string]int
+	}{
+		{name: "missing predecessor", numbers: []int{1}, want: map[string]int{"review": 4}},
+		{name: "file predecessor", numbers: []int{1, 2}, fileAt: 3, want: map[string]int{"review": 4}},
+		{name: "queued predecessor with no task", numbers: []int{1, 2}, pending: &map[string]int{}, want: map[string]int{"review": 4}},
+		{name: "queued predecessor with the task", numbers: []int{1, 2}, pending: &map[string]int{"review": 2}, want: map[string]int{"review": 2}},
+		{name: "queued predecessor that stores no starts", numbers: []int{1, 2}, pending: new(map[string]int)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := seedDocument(t, db, "RUN", "RUN-1", 1, fmt.Sprintf("plan-%d", index))
+			for _, number := range test.numbers {
+				insertWholeVersion(t, db, document, number, task, 1)
 			}
-		}
-		var forms bool
-		if err := db.Pool.QueryRow(ctx, `select to_regclass('artifact_version_forms') is not null`).Scan(&forms); err != nil || forms {
-			t.Errorf("the schema before the version form holds artifact_version_forms: (%v, %v)", forms, err)
-		}
-	})
+			if test.fileAt != 0 {
+				if _, err := db.Pool.Exec(ctx, `
+					insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+					values ($1::uuid, $2, '\x0102'::bytea, 'application/octet-stream', 2, 'abcd', '[]')
+				`, document, test.fileAt); err != nil {
+					t.Fatalf("insert file predecessor %d: %v", test.fileAt, err)
+				}
+			}
+			got, err := versions.TaskRunStartsForWrite(ctx, db.Pool, document, 4, []string{"review"}, test.pending)
+			if err != nil {
+				t.Fatalf("read the task run starts of version 4: %v", err)
+			}
+			if !maps.Equal(got, test.want) || (got == nil) != (test.want == nil) {
+				t.Errorf("version 4 stores the task run starts %#v, want %#v", got, test.want)
+			}
+		})
+	}
 }

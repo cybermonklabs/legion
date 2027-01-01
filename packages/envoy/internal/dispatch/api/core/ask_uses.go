@@ -1,137 +1,37 @@
 package core
 
 import (
-	"context"
-	"fmt"
-
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/specform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-func (s *Server) AskUses() *asking.Asks {
-	return &asking.Asks{
-		Docs: s.Deps.Docs, Reads: s.AskReads(), Questions: s.questionSources(), Events: s.Deps.Events, Origins: s.Deps.Origins, Server: askServer{s},
-	}
-}
-
-type askServer struct {
-	*Server `dispatch:"private"`
-}
-
-func (s askServer) Begin(ctx context.Context) (pgx.Tx, error) { return s.Server.Begin(ctx) }
-
-func (s askServer) HoldOwner(ctx context.Context, tx pgx.Tx, owner asking.Owner) (store.OwnerLock, *string, error) {
-	return HoldOwnerForWrite(ctx, tx, OwnerOf(owner.IssueKey, owner.ArtifactID), RefusedWhenClosed)
-}
-
-func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write asking.AskWrite) (store.OwnerLock, error) {
-	facts, err := asks.FactsUnchecked(ctx, tx, askID)
-	if err != nil {
-		return store.OwnerLock{}, err
-	}
-	if write == asking.ToFollow {
-		return store.HoldOwner(ctx, tx, facts.Owner())
-	}
-	owner := OwnerOf(facts.IssueKey, facts.ArtifactID)
-	if !facts.Opened {
-		return store.OwnerLock{}, fmt.Errorf("ask %q has no event", facts.ID)
-	}
-	if write == asking.ToRewordInRun {
-		lock, _, _, err := HoldOwner(ctx, tx, owner, RefusesDeleted)
-		return lock, err
-	}
-	if write == asking.ToReword && facts.BlockArtifactID != nil {
-		s.PauseContentWrite(ctx, *facts.BlockArtifactID)
-	}
-	lock, _, err := HoldOwnerForWrite(ctx, tx, owner, RefusedWhenClosed)
-	return lock, err
-}
-
-func (s askServer) RefuseDeleted(document *asks.Document) error {
-	switch {
-	case document == nil:
+func ClaimAskBlock(tx pgx.Tx, facts asks.Facts) error {
+	if facts.BlockArtifactID == nil {
 		return nil
-	case !document.Found:
-		return Errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
-	artifact := model.Artifact{Slug: *document.Slug, Name: *document.Name}
-	var err error
-	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(document.DeletedAt, document.DeletedBy); err != nil {
-		return fmt.Errorf("decode the actor that deleted the artifact: %w", err)
-	}
-	return ArtifactDeletedError(artifact)
+	return store.ClaimDocument(tx, facts.Owner(), *facts.BlockArtifactID)
 }
 
-func (s askServer) RefuseDeletedScope(ctx context.Context, tx pgx.Tx, ask asks.Ask) error {
-	return RefuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask, ""))
+// AskRecovery is what the answer to the opening of an ask holds beside the ask's row, kept for a
+// repeat of the request. It names the ask's issue or document, so that the key takes its project.
+type AskRecovery struct {
+	AskID      string                    `json:"ask_id"`
+	Issue      *PointIssue               `json:"issue,omitempty"`
+	ArtifactID *string                   `json:"artifact_id,omitempty"`
+	Under      string                    `json:"under,omitempty"`
+	People     []string                  `json:"people,omitempty"`
+	Advice     *displaymodel.WriteAdvice `json:"advice,omitempty"`
+	Actor      *model.Actor              `json:"actor,omitempty"`
 }
 
-func (s askServer) Quote(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner asking.Owner, quote *model.AnchorInput, askID string, who model.Actor,
-) (asking.Quoted, error) {
-	quoting := OwnerOf(owner.IssueKey, owner.ArtifactID)
-	anchor, name, written, err := s.resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
-	if err != nil {
-		return asking.Quoted{}, err
-	}
-	quoted := asking.Quoted{Anchor: anchor}
-	if written != nil {
-		quoted.VersionEvent = func() (*model.Event, error) {
-			return s.CommitArtifactVersionEvent(ledger, quoting, who, anchor.ArtifactID, name, *written, nil)
-		}
-	}
-	return quoted, nil
-}
-
-func (s askServer) Mention(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, write threads.Write, people []string, named *[]string) error {
-	return queuePersonMentions(ctx, tx, ledger, write, people, nil, named)
-}
-
-func (s askServer) ReviewRequested(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, request asks.Ask, answer model.AskAnswer, who model.Actor,
-) ([]*model.Event, error) {
-	state, reason, err := asking.ReviewOf(answer.Selected, answer.Text)
-	if err != nil {
-		return nil, err
-	}
-	artifact, err := s.LoadArtifact(ctx, tx, request.Approval.ArtifactID)
-	if err != nil {
-		return nil, err
-	}
-	lead := request.Approval.Document(artifact.ID)
-	if lead == nil {
-		return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", request.ID, artifact.ID)
-	}
-	_, reviews, err := s.QueueApprovalReviews(ctx, tx, ledger, artifact, request.Approval, *lead, state, who, reason, &request.ID)
-	return reviews, err
-}
-
-func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, documents []model.AskApprovalDocument) (string, error) {
-	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, documents, specform.ActRestore)
-	if err != nil {
-		return "", err
-	}
-	refusal := form.refusal(specform.ActRestore)
-	if refusal == nil {
-		return "", nil
-	}
-	told, err := refusal.heldToAskReaders(ctx, tx, askID)
-	if err != nil {
-		return "", err
-	}
-	return told.Error(), nil
-}
-
-func (s askServer) Advise(ctx context.Context, tx pgx.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice {
-	return s.WriteAdvice(ctx, tx, RouteName(ctx), issue, who, adviceAsks{excluded: []string{askID}}, status, "ask.opened", true)
+// Opened is the ask that the point keeps, with what its first answer held beside it.
+func (p AskRecovery) Opened() asking.Written {
+	return asking.Written{Ask: asks.Ask{ID: p.AskID}, People: p.People, Advice: p.Advice, Under: p.Under, Sent: p.Actor}
 }

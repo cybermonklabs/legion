@@ -1,14 +1,11 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,11 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -102,6 +98,8 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	})
 	holdSlot(t, pool, keys...)
 	st := outboxTreeStore(t, pool, r.root)
+	st.QueueNewsLooks(answers.queueNewsAgain)
+	st.QueueStoppedSteps(answers.queueStoppedStep)
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
 	answers.engine, answers.handlers = engine, []intake.Handler{engine, r.admission}
 	r.sup.deps.Store = st
@@ -229,33 +227,6 @@ func (r *newsPathRig) complete(key string) {
 	applyCompletion(r.t, r.pool, fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
 }
 
-func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdict string) (int, string) {
-	r.t.Helper()
-	held := machine.Claim()
-	issue := readIssue(r.t, r.pool, held.Issue)
-	word, _, _ := phase.Handoff(issue.Phase)
-	grants := credential.New(nil)
-	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: r.pool, Handlers: []intake.Handler{r.engine, r.admission}, Completions: completionRunner(r.pool, r.engine),
-		Record: r.records, Grants: grants, Dispatch: handoffs,
-		Log: quietLogger(),
-	}).Handler
-	grant, err := grants.Mint(held)
-	if err != nil {
-		r.t.Fatalf("mint the grant %s completes with: %v", held.Token, err)
-	}
-	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the work is done", Verdict: verdict,
-		Report: handoffs.report(word, held.Session)})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete", bytes.NewReader(body)))
-	return recorder.Code, strings.TrimSpace(recorder.Body.String())
-}
-
 func (r *newsPathRig) observe() []pathRow {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox order by id`)
@@ -300,6 +271,7 @@ func (r *newsPathRig) held(match func(pathRow) bool) []pathRow {
 
 func (r *newsPathRig) run(match func(pathRow) bool) []pathRow {
 	r.t.Helper()
+	holdWorkerLaunches(r.t, r.ctx, r.pool, nil)
 	rows := r.held(match)
 	for _, row := range rows {
 		if err := r.runner.runRow(r.ctx, record.OutboxRow{ID: row.id, Kind: row.kind, Issue: row.issue}); err != nil {
@@ -488,9 +460,7 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 		t.Fatalf("the tester's prompts = %+v, want its phase task alone: no task goes into a running turn", sent)
 	}
 
-	if status, body := r.completeThroughTheRoute(tester, "pass"); status != http.StatusOK {
-		t.Fatalf("the tester's completion = %d %s, want 200", status, body)
-	}
+	r.complete(pathRoot)
 	if issue := readIssue(t, r.pool, pathRoot); issue.Phase != phase.Reviewing {
 		t.Fatalf("%s stands in %s after the tester's completion, want reviewing", pathRoot, issue.Phase)
 	}
@@ -682,15 +652,15 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
-		answer   func(record.VersionPair) (dispatch.ArtifactChanges, error)
+		answer   func(record.VersionPair) (documents.ArtifactChanges, error)
 		attempts int
 		state    record.DesignChangesState
 		says     []string
 	}{
 		{name: "recorded read", attempts: 1, state: record.DesignChangesRead, says: []string{`"Design" changed`, `"r2" changed`}},
 		{name: "recorded unavailable by a Dispatch without the route", attempts: designChangesAttempts, state: record.DesignChangesUnavailable,
-			answer: func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-				return dispatch.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v1/artifacts/%s/changes: 404 NOT_FOUND", dispatch.ErrNoChangesRoute, pair.ArtifactID)
+			answer: func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+				return documents.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v2/artifacts/%s/changes: 404 NOT_FOUND", dispatch.ErrNoChangesRoute, pair.ArtifactID)
 			},
 			says: []string{`The change list could not be read: "Dispatch failed`, "dispatch has no changes route"}},
 	} {
@@ -780,8 +750,8 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	}
 
 	mark, promptsBefore := r.lastRowID(), len(conn.Prompts())
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: !unchanged, Unchanged: unchanged}, nil
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: !unchanged, Unchanged: unchanged}, nil
 	}
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 4, true)

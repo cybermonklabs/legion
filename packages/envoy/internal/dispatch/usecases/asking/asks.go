@@ -5,6 +5,7 @@ package asking
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -18,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Asks are the use cases on asks. Each returns the events that its caller publishes.
+// Asks are the use cases on asks. Each returns the events that its caller publishes and, where it
+// commits them itself, the time at which that commit returned (events.Broker.CommitReturned).
 type Asks struct {
 	Docs      docs.API
 	Reads     *asks.Reads
@@ -33,6 +35,12 @@ type Asks struct {
 type Server interface {
 	Begin(ctx context.Context) (store.Tx, error)
 
+	// BeginInTurn is Begin for a write that takes the lock of an issue or a document. hold takes
+	// it. While another write has it, this one waits without a connection, and hold runs again in
+	// a new transaction. So hold changes nothing outside its transaction, and what it hands on
+	// belongs to its last run.
+	BeginInTurn(ctx context.Context, hold func(ctx context.Context, tx store.Tx) error) (store.Tx, error)
+
 	// HoldOwner takes the owner's lock and returns the status of an issue. It refuses a closed
 	// issue, a deleted document and an owner that the caller may not see.
 	HoldOwner(ctx context.Context, tx store.Tx, owner Owner) (store.OwnerLock, *string, error)
@@ -46,6 +54,12 @@ type Server interface {
 
 	// RefuseDeletedScope refuses a write to an ask that belongs to a deleted document or quotes one.
 	RefuseDeletedScope(ctx context.Context, tx store.Tx, ask asks.Ask) error
+
+	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under, askID string, at time.Time) (*asks.Under, error)
+
+	// ClaimQuoted claims the document that a new ask quotes, in the hold of the ask's write. It leaves
+	// a quote that Quote refuses to Quote.
+	ClaimQuoted(ctx context.Context, tx store.Tx, owner Owner, quote *model.AnchorInput) error
 
 	// Quote anchors a new ask on the text that it quotes.
 	Quote(ctx context.Context, tx store.Tx, ledger *docs.Ledger, owner Owner, quote *model.AnchorInput, askID string, who model.Actor) (Quoted, error)
@@ -72,7 +86,8 @@ type Server interface {
 
 	// CompleteReplies gives the replies what a reader may see of them beside their own rows, in one
 	// round trip, and looks up the routes with it where the read asks for them. tx may be nil. Where
-	// the look-up alone fails, the routes returned say so and the read goes on; tx has ended then.
+	// the look-up alone fails as it runs, the routes returned say so and the read goes on; tx has ended
+	// then. Where PostgreSQL does not prepare it, CompleteReplies fails with RoutesRefused.
 	CompleteReplies(ctx context.Context, tx store.Tx, replies *Replies, completing Completing) (Routes, error)
 }
 
@@ -82,11 +97,15 @@ type AskWrite int
 const (
 	// ToChange is a write that a closed issue and a deleted document refuse.
 	ToChange AskWrite = iota
+	// ToHandOn is ToChange for the person whom an ask asks, which leaves the ask's document alone.
+	ToHandOn
 	// ToReword is ToChange for the words of an ask.
 	ToReword
 	// ToRewordInRun is ToReword for a run of a model, which a deleted document refuses. The run
 	// judges by the ask whether its issue closed.
 	ToRewordInRun
+	// ToStartRun is ToRewordInRun for the start of the run, which leaves the ask's document alone.
+	ToStartRun
 	// ToFollow is a change of a follower, which neither refuses.
 	ToFollow
 )
@@ -106,70 +125,77 @@ func (a *Asks) readingBack(read ReadBack, askID *string) func(context.Context, s
 	return func(ctx context.Context, tx store.Tx) error { return read(ctx, a.Reads.In(tx), *askID) }
 }
 
-// Written is an ask that a use case wrote, with the events to publish. People are those whom its
-// words name and its writer may see.
+// Written is an ask that a use case wrote, with the events to publish and their commit's time.
+// People are those whom its words name and its writer may see.
 type Written struct {
-	Ask    asks.Ask
-	Events []model.Event
-	People []string
+	Ask         asks.Ask
+	Events      []model.Event
+	CommittedAt time.Time
+	People      []string
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
 	Advice *displaymodel.WriteAdvice
+	Under  string
+	// Sent is the actor that the request named, or nil.
+	Sent *model.Actor
 }
 
 func (a *Asks) withDocuments(
-	ctx context.Context, back func(context.Context, store.Tx) error, write func(ctx context.Context, tx store.Tx, ledger *docs.Ledger) error,
-) error {
-	tx, err := a.Server.Begin(ctx)
+	ctx context.Context, hold, back func(context.Context, store.Tx) error, write func(ctx context.Context, tx store.Tx, ledger *docs.Ledger) error,
+) (committed time.Time, err error) {
+	tx, err := a.Server.BeginInTurn(ctx, hold)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	joined, ledger := a.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := write(joined, tx, ledger); err != nil {
-		return err
+		return time.Time{}, err
 	}
-	if back == nil {
-		return ledger.Commit(ctx)
+	if err := ledger.CommitReading(ctx, back); err != nil {
+		return time.Time{}, err
 	}
-	return ledger.CommitReading(ctx, back)
+	return ledger.CommittedAt(), nil
 }
 
 func (a *Asks) withoutDocuments(
-	ctx context.Context, back func(context.Context, store.Tx) error, write func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error,
-) error {
-	tx, err := a.Server.Begin(ctx)
+	ctx context.Context, hold, back func(context.Context, store.Tx) error, write func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error,
+) (committed time.Time, err error) {
+	tx, err := a.Server.BeginInTurn(ctx, hold)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
 	if err := write(tx, writes, asks.NewUnsent(writes, a.Origins)); err != nil {
+		return time.Time{}, err
+	}
+	if err := writes.CommitReading(ctx, back); err != nil {
+		return time.Time{}, err
+	}
+	return a.Events.CommitReturned(), nil
+}
+
+func (a *Asks) holding(askID string, write AskWrite, lock *store.OwnerLock) func(context.Context, store.Tx) error {
+	return func(ctx context.Context, tx store.Tx) (err error) {
+		*lock, err = a.Server.HoldAsk(ctx, tx, askID, write)
 		return err
 	}
-	if back == nil {
-		return writes.Commit(ctx)
-	}
-	return writes.CommitReading(ctx, back)
 }
 
-func (a *Asks) holdStored(ctx context.Context, tx store.Tx, unsent *asks.Unsent, askID string, write AskWrite) (store.OwnerLock, asks.Stored, error) {
-	lock, err := a.Server.HoldAsk(ctx, tx, askID, write)
-	if err != nil {
-		return store.OwnerLock{}, asks.Stored{}, err
-	}
+func (a *Asks) heldStored(ctx context.Context, unsent *asks.Unsent, lock store.OwnerLock, askID string) (asks.Stored, error) {
 	stored, err := asks.Locked(ctx, unsent, lock, askID)
 	if err != nil {
-		return store.OwnerLock{}, asks.Stored{}, err
+		return asks.Stored{}, err
 	}
-	return lock, stored, a.Server.RefuseDeleted(stored.Document)
+	return stored, a.Server.RefuseDeleted(stored.Document)
 }
 
-func (a *Asks) holdAsk(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, write AskWrite) (store.OwnerLock, asks.Stored, error) {
-	lock, stored, err := a.holdStored(ctx, tx, ledger.Asks, askID, write)
+func (a *Asks) heldAsk(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, askID string) (asks.Stored, error) {
+	stored, err := a.heldStored(ctx, ledger.Asks, lock, askID)
 	if err != nil {
-		return store.OwnerLock{}, asks.Stored{}, err
+		return asks.Stored{}, err
 	}
 	if block := stored.Ask.BlockArtifact; block != nil && stored.Document.Name != nil {
 		ledger.RegisterArtifactOwner(block.ID, docs.ArtifactOwnerRow{
@@ -177,7 +203,7 @@ func (a *Asks) holdAsk(ctx context.Context, tx store.Tx, ledger *docs.Ledger, as
 			Primary: block.Primary,
 		})
 	}
-	return lock, stored, nil
+	return stored, nil
 }
 
 type queue interface {

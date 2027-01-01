@@ -1,24 +1,24 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { DispatchEvent, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerInboxReads, answerInboxReadsByType } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
+  myInboxKey,
   myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { ControlRow } from "../../components/list/ControlRow";
 import { dangerText } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -27,13 +27,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import type { InboxFilters } from "./grouping";
 import type { InboxListRow } from "./list-row";
-import {
-  MARK_ALL_REFUSED_TEXT,
-  MARK_ALL_STOPPED_TEXT,
-  markAllReadBody,
-  marksThread,
-  useMarkAllRead,
-} from "./mark-all";
+import { MARK_ALL_REFUSED_TEXT, markAllReadBody, marksThread, useMarkAllRead } from "./mark-all";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -62,7 +56,7 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
     thread,
   }));
   const markAll = useMarkAllRead({ asOf: AS_OF, filters, rows });
-  const count = useQuery(myRepliesCountQuery()).data;
+  const count = useQuery(myInboxCountQuery()).data?.threads_unread;
   return (
     <>
       <output data-testid="inbox-count">{count}</output>
@@ -73,15 +67,15 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
           markAll.offered ? [{ label: "Mark all read", more: true, onPress: markAll.markAll }] : []
         }
       />
-      {markAll.failure === "refused" ? (
+      {markAll.refused ? (
         <p className={dangerText} data-inbox-mark-all-refused="" role="alert">
           {MARK_ALL_REFUSED_TEXT}
         </p>
-      ) : markAll.failure === "stopped" ? (
+      ) : markAll.doubt === undefined ? null : (
         <p className={dangerText} data-inbox-mark-all-stopped="" role="alert">
-          {MARK_ALL_STOPPED_TEXT}
+          {markAll.doubt}
         </p>
-      ) : null}
+      )}
     </>
   );
 }
@@ -101,7 +95,12 @@ function renderBar(
 ) {
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
-  client.setQueryData(myRepliesCountQuery().queryKey, count);
+  client.setQueryData(myInboxCountQuery().queryKey, {
+    asks_waiting: 0,
+    by_type: {},
+    needs_you: count,
+    threads_unread: count,
+  });
   const tree = (narrowed: InboxFilters | undefined): ReactNode => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -295,13 +294,15 @@ test("a read of the list asked before Mark all read does not put back the rows t
   const listMyReplies = spyOn(api, "listMyReplies")
     .mockImplementationOnce(() => asked.promise)
     .mockImplementation(async (page) => repliesAnswer(page, after));
+  const listReads = () =>
+    listMyReplies.mock.calls.filter(([page]) => page.state === "inbox").length;
   try {
     const { client } = renderBar(before, 2, undefined, new DispatchQueryClient(CLIENT_OPTIONS));
     let read = Promise.resolve();
     await act(async () => {
       read = client.refetchQueries({ queryKey: inboxThreadsQuery().queryKey });
     });
-    expect(listMyReplies).toHaveBeenCalledTimes(1);
+    expect(listReads()).toBe(1);
 
     await markAllFromMore(user);
     await waitFor(() => expect(unread()).toBe("0"));
@@ -310,13 +311,13 @@ test("a read of the list asked before Mark all read does not put back the rows t
     });
     expect(unread()).toBe("0");
     expect(listed()).toBe("2");
-    expect(listMyReplies).toHaveBeenCalledTimes(1);
+    expect(listReads()).toBe(1);
 
     await act(async () => {
       settle.resolve({ marked: 2 });
       await read;
     });
-    await waitFor(() => expect(listMyReplies).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(listReads()).toBe(3));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(unread()).toBe("0");
     expect(inboxCount()).toBe("0");
@@ -340,7 +341,7 @@ test("a read of the unread count asked before Mark all read does not put back th
     const { client } = renderBar(before, 2, undefined, new DispatchQueryClient(CLIENT_OPTIONS));
     let read = Promise.resolve();
     await act(async () => {
-      read = client.refetchQueries({ queryKey: myRepliesCountQuery().queryKey });
+      read = client.refetchQueries({ queryKey: myInboxCountQuery().queryKey });
     });
     expect(listMyReplies).toHaveBeenCalledTimes(1);
 
@@ -388,10 +389,11 @@ test("a read of the list or the count asked while Mark all read is out waits for
 
     await act(async () => {
       void client.invalidateQueries({ queryKey: myRepliesKey });
+      void client.invalidateQueries({ queryKey: myInboxKey });
     });
     expect(listMyReplies).not.toHaveBeenCalled();
     expect(client.getQueryState(inboxThreadsQuery().queryKey)?.fetchStatus).toBe("fetching");
-    expect(client.getQueryState(myRepliesCountQuery().queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(myInboxCountQuery().queryKey)?.fetchStatus).toBe("fetching");
     expect(unread()).toBe("0");
     expect(inboxCount()).toBe("0");
 
@@ -462,16 +464,18 @@ test("a reply thread somebody else starts while Mark all read is out shows once 
       hearLiveEvent(client, threadStateEvent({ login: "bob" }), "alice");
       hearLiveEvent(client, agentStateEvent({ login: "alice", session_id: "planner" }), "alice");
       void client.invalidateQueries({ queryKey: myRepliesKey });
+      void client.invalidateQueries({ queryKey: myInboxKey });
       await settle();
     });
     expect(listMyReplies).not.toHaveBeenCalled();
     expect(client.getQueryState(inboxThreadsQuery().queryKey)?.fetchStatus).toBe("fetching");
-    expect(client.getQueryState(myRepliesCountQuery().queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryState(myInboxCountQuery().queryKey)?.fetchStatus).toBe("fetching");
     expect(listed()).toBe("2");
 
     await act(async () => {
       hearLiveEvent(client, threadStateEvent({ login: "alice" }), "alice");
       void client.invalidateQueries({ queryKey: myRepliesKey });
+      void client.invalidateQueries({ queryKey: myInboxKey });
     });
     await waitFor(() => expect(listed()).toBe("3"));
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -506,33 +510,37 @@ test("a refused press's word goes once the reader narrows the list another way",
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-test("a stopped press reads the list again rather than saying nothing was marked", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  answerInboxReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
-  );
-  const reread = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
-    page.limit === 1
-      ? threadsRead([])
-      : threadsRead([replyRow("c1", { unread: false }), replyRow("c2", { unread: false })])
-  );
-  const { client } = renderBar([replyRow("c1"), replyRow("c2")], 2);
-  try {
-    await markAllFromMore(user);
-    await stopTheLateWrite(client);
-
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the read mark", "saved", {
-        anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
-      })
+test.each(lateEndings)(
+  "a press %s reads the list again rather than saying nothing was marked",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const marks = answerInboxReads().mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
     );
-    expect(reread).toHaveBeenCalled();
-    expect(unread()).toBe("0");
-    expect(inboxCount()).toBe("0");
-    expect(listed()).toBe("2");
-  } finally {
-    reread.mockRestore();
-    realClock();
+    const reread = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
+      page.limit === 1
+        ? threadsRead([])
+        : threadsRead([replyRow("c1", { unread: false }), replyRow("c2", { unread: false })])
+    );
+    const { client } = renderBar([replyRow("c1"), replyRow("c2")], 2);
+    try {
+      await markAllFromMore(user);
+      await end(client, marks);
+
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the read mark", "saved", {
+          anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
+          stopped,
+        })
+      );
+      expect(reread).toHaveBeenCalled();
+      expect(unread()).toBe("0");
+      expect(inboxCount()).toBe("0");
+      expect(listed()).toBe("2");
+    } finally {
+      reread.mockRestore();
+      realClock();
+    }
   }
-});
+);

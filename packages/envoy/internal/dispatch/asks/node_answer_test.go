@@ -37,7 +37,7 @@ func TestReadNodeAnswerDecodesTheColumnAndApplyToLaysItOverTheRow(t *testing.T) 
 	if err != nil || node.Named {
 		t.Fatalf("readNodeAnswer(null) = %+v, %v, want an answer that names no node", node, err)
 	}
-	row := model.Ask{State: StateAnswered, Answer: &model.AskAnswer{User: "bob", At: at}}
+	row := Ask{State: StateAnswered, Answer: &model.AskAnswer{User: "bob", At: at}}
 	node.ApplyTo(&row)
 	if row.State != StateAnswered || row.Answer == nil || row.Answer.User != "bob" {
 		t.Errorf("a row that names no node reads %+v, want it as it was", row)
@@ -52,7 +52,7 @@ func TestReadNodeAnswerDecodesTheColumnAndApplyToLaysItOverTheRow(t *testing.T) 
 	if err != nil || !node.Named {
 		t.Fatalf("readNodeAnswer(facts) = %+v, %v, want an answer that names its node", node, err)
 	}
-	row = model.Ask{State: StateOpen}
+	row = Ask{State: StateOpen}
 	node.ApplyTo(&row)
 	if row.State != StateAnswered || row.Answer == nil || row.Answer.User != "alice" || !row.Answer.At.Equal(at) ||
 		row.Answer.Text == nil || *row.Answer.Text != "Ship it." || len(row.Answer.Selected) != 1 || row.Answer.Selected[0] != "Yes" {
@@ -98,10 +98,10 @@ func TestANewAsksAnswerPlanNeedsNoStoredRowAndKeepsItsMark(t *testing.T) {
 		}
 		var clearedAnswer, clearedResolution bool
 		for _, tuple := range reopened.Held.Tuples {
-			if !tuple.Asserted && tuple.Kind == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
+			if !tuple.Asserted && tuple.Name() == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
 				clearedAnswer = true
 			}
-			if !tuple.Asserted && tuple.Kind == graphstore.TupleResolution {
+			if !tuple.Asserted && tuple.Name() == graphstore.TupleResolution {
 				clearedResolution = true
 			}
 		}

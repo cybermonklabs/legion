@@ -1,12 +1,16 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import type { ArtifactText } from "@legion/contracts";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
-import type { ArtifactText, Definition } from "../../api/types";
+import * as loader from "../../components/panel-parts-loader";
+import { resetPanelParts } from "../../components/panel-parts-store";
 import * as rum from "../../lib/rum";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -80,10 +84,37 @@ function renderPopover({
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
+        <button type="button">Before the words</button>
         {strict ? <StrictMode>{contents}</StrictMode> : contents}
+        <button type="button">After the words</button>
       </QueryClientProvider>
     </MemoryRouter>
   );
+}
+
+function giveTheWindowASize(): void {
+  const root = document.documentElement;
+  const { innerHeight, innerWidth } = window;
+  Object.defineProperties(root, {
+    clientHeight: { configurable: true, get: () => innerHeight },
+    clientWidth: { configurable: true, get: () => innerWidth },
+  });
+  restores.push({
+    mockRestore: () => {
+      Reflect.deleteProperty(root, "clientHeight");
+      Reflect.deleteProperty(root, "clientWidth");
+    },
+  });
+}
+
+async function placed(dialog: HTMLElement): Promise<number[]> {
+  await act(async () => undefined);
+  const { left, top, transform } = dialog.parentElement?.style ?? {};
+  const [, across = "", down = ""] = /^translate\((.+)px, (.+)px\)$/.exec(transform ?? "") ?? [];
+  return [
+    Number.parseFloat(left ?? "") + Number(across),
+    Number.parseFloat(top ?? "") + Number(down),
+  ];
 }
 
 test("an ask or read-view error names d as the key to try again", async () => {
@@ -147,6 +178,7 @@ test("a scroll of the page moves the popover with the words while they are in vi
   restores.push(
     spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
   );
+  giveTheWindowASize();
   let words = new DOMRect(40, 40, 80, 20);
   const range = {
     commonAncestorContainer: document.body,
@@ -156,15 +188,14 @@ test("a scroll of the page moves the popover with the words while they are in vi
   renderPopover({ onClose, range });
   const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
   expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
-  const placed = () => [dialog.style.left, dialog.style.top];
-  expect(placed()).toEqual(["16px", "66px"]);
+  expect(await placed(dialog)).toEqual([16, 66]);
 
   words = new DOMRect(200, 300, 80, 20);
   act(() => {
     window.dispatchEvent(new Event("scroll"));
   });
   expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBe(dialog);
-  expect(placed()).toEqual(["200px", "326px"]);
+  expect(await placed(dialog)).toEqual([200, 326]);
   expect(onClose).not.toHaveBeenCalled();
 
   words = new DOMRect(200, -60, 80, 20);
@@ -172,6 +203,55 @@ test("a scroll of the page moves the popover with the words while they are in vi
     window.dispatchEvent(new Event("scroll"));
   });
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("an open popover takes no focus and adds no stop to the way Tab goes through the page", async () => {
+  const user = userEvent.setup();
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  renderPopover();
+  expect(await screen.findByText("A timed claim on a shard.")).toBeVisible();
+  expect(document.body).toHaveFocus();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Before the words" })).toHaveFocus();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "After the words" })).toHaveFocus();
+});
+
+test("a citation that has the focus keeps it as the panels' script comes", async () => {
+  const parts = await loader.importPanelParts();
+  const script = Promise.withResolvers<loader.PanelParts>();
+  resetPanelParts();
+  const load = spyOn(loader, "importPanelParts").mockImplementation(() => script.promise);
+  restores.push(
+    {
+      mockRestore: () => {
+        script.resolve(parts);
+        load.mockRestore();
+      },
+    },
+    spyOn(api, "defineWords").mockResolvedValue({
+      ...definitionOf("lease", "A timed claim on a shard."),
+      definitions: [
+        {
+          links: ["https://example.test/leases"],
+          meaning: "A timed claim on a shard.",
+          words: "lease",
+        },
+      ],
+    })
+  );
+  renderPopover();
+  const citation = await screen.findByRole("link", { name: /leases/ });
+  act(() => citation.focus());
+  expect(citation).toHaveFocus();
+  await act(async () => {
+    script.resolve(parts);
+    await script.promise;
+  });
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("link", { name: /leases/ })).toHaveFocus();
 });
 
 test("the popover visibly says which words are being defined until Dispatch answers", async () => {
@@ -238,6 +318,7 @@ for (const tooltips of [true, false]) {
 }
 
 test("a reopened popover joins the same running Define without sending another request", async () => {
+  giveTheWindowASize();
   await onFakeClock(async () => {
     const held = Promise.withResolvers<Definition>();
     const send = spyOn(api, "defineWords").mockReturnValue(held.promise);
@@ -258,7 +339,7 @@ test("a reopened popover joins the same running Define without sending another r
       });
       const dialog = screen.getByRole("dialog", { name: "What “lease” means" });
       expect(within(dialog).getByText("A timed claim on a shard.")).toBeTruthy();
-      expect([dialog.style.left, dialog.style.top]).toEqual(["200px", "326px"]);
+      expect(await placed(dialog)).toEqual([200, 326]);
       expect(send).toHaveBeenCalledTimes(1);
     } finally {
       reopened.unmount();
@@ -464,4 +545,45 @@ test("a popover opened again on words still being defined sends nothing more for
   expect(await screen.findByText("A timed claim on a shard.")).toBeTruthy();
   expect(define).toHaveBeenCalledTimes(1);
   expect(watch.marks()).toEqual([{ aid: "define", outcome: "abandoned" }]);
+});
+
+test("the popover stands over the dialog that holds its words, and keeps the page's layer for words on the page", async () => {
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  render(
+    <>
+      <p>A lease on the page</p>
+      <Dialog open>
+        <DialogPopup aria-label="Inbox">
+          <p>A lease in the drawer</p>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  for (const [text, layer] of [
+    ["A lease on the page", "z-50"],
+    ["A lease in the drawer", "z-(--layer-popup-in-modal)"],
+  ] as const) {
+    const range = document.createRange();
+    range.selectNodeContents(screen.getByText(text));
+    const view = renderPopover({ range });
+    const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+    await act(async () => undefined);
+    expect(dialog.parentElement?.className).toBe(layer);
+    view.unmount();
+  }
+});
+
+test("on the new issue page the popup stands on that page's ground", async () => {
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  for (const tooltips of [true, false]) {
+    const view = renderPopover({ tooltips });
+    const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+    await act(async () => undefined);
+    expect(dialog.getAttribute("data-palette")).toBe(tooltips ? null : "page");
+    view.unmount();
+  }
 });

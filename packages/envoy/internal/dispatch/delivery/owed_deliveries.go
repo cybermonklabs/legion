@@ -1,52 +1,40 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	owedDeliveryBatch = 100
-	maxOwedBackoff    = time.Hour
+	owedDeliveryBatch    = 100
+	owedEnvelopeLifetime = 28 * 24 * time.Hour
+	maxOwedBackoff       = time.Hour
 )
 
-type owedPayload struct {
-	Kind   string `json:"kind"`
-	Action string `json:"action"`
-	Merged string `json:"merged"`
-}
-
-func readOwedPayload(raw string) (owedPayload, bool) {
-	var payload owedPayload
-	return payload, json.Unmarshal([]byte(raw), &payload) == nil
-}
-
-func needsPullRequestReplay(raw string) bool {
-	payload, ok := readOwedPayload(raw)
-	return ok && payload.Kind == "pr" &&
-		(payload.Action == "reopened" || (payload.Action == "closed" && payload.Merged == "true"))
-}
-
 func saveOwedEnvelope(ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string, received time.Time) (bool, error) {
-	fields, _ := readOwedPayload(payload)
+	var fields struct {
+		Kind   string `json:"kind"`
+		Action string `json:"action"`
+	}
+	_ = json.Unmarshal([]byte(payload), &fields)
 	var receivedAt *time.Time
 	if !received.IsZero() {
 		receivedAt = &received
 	}
-	tag, err := pool.Exec(ctx, `
+	tag, err := duty.ExecFenced(ctx, pool, `
 		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, last_error, received_at)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now())) on conflict (delivery_guid) do nothing`,
 		guid, subject, payload, fields.Kind, fields.Action, lastError, receivedAt)
@@ -60,96 +48,98 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	return time.UnixMilli(envelope.IssuedAt)
 }
 
-const headRowHandBackLine = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
-
-func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) deliverEnd {
-	if ctx.Err() != nil {
-		return deliverHandBack
-	}
-	handBack := "dispatch delivery: the timeline row was not stored; handing the envelope back"
-	refused := false
-	switch {
-	case errors.Is(cause, errMergedHeadCINotKept):
-		handBack = mergedHeadHandBackLine
-	case errors.Is(cause, ErrHeadNotStored):
-		handBack = headRowHandBackLine
-	default:
-		refused = errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
-			errors.Is(cause, errUnclassifiedPullRequest)
-	}
-	_, limited := githubapp.AsRateLimit(cause)
-	if !limited && !refused && in.notStoredHandBack(msg, cause,
-		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
-		handBack) == deliverHandBack {
-		return deliverHandBack
-	}
-	writeCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-	defer cancel()
-	shown := githubapp.ShownErr(cause)
-	saved, err := saveOwedEnvelope(writeCtx, in.pool, envelope.SourceEventID, msg.Subject, envelope.Payload, shown.Error(), envelopeReceivedAt(envelope))
-	if err != nil {
-		delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-		state := store.ReadSQLState(err)
-		if state.DataException() || state.IntegrityConstraintViolation() || delivered >= 2*in.tuning.headWriteMaxDeliveries {
-			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope for reconcile",
-				"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err, "cause", shown)
-			return deliverGiveUp
-		}
-		in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; handing it back",
-			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err)
-		return deliverHandBack
-	}
-	if saved {
-		in.tuning.log.Info("dispatch delivery: saved an envelope for reconcile",
-			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "error", shown)
-	}
-	return deliverAcknowledge
+type expiredDelivery struct {
+	GUID      string
+	Subject   string
+	Kind      string
+	OwedSince time.Time
+	LastError string
 }
 
-func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {
-	rows, err := pool.Query(ctx, `
+func (r *Reconcile) expireOwedDeliveries(ctx context.Context, cutoff time.Time) error {
+	expired, err := duty.CollectFenced(ctx, r.pool, pgx.RowToStructByPos[expiredDelivery], `
 		delete from delivery_owed_envelopes where delivery_guid in (
-			select delivery_guid from delivery_owed_envelopes where owed_since < $1
+			select delivery_guid from delivery_owed_envelopes
+			where owed_since < $1 and (not $3 or kind = 'pr')
 			order by owed_since, delivery_guid limit $2
-		) returning delivery_guid, subject, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch)
-	if err != nil {
-		return err
+		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch, r.pullReplayOnly())
+	for _, delivery := range expired {
+		part := cmp.Or(keptKinds[delivery.Kind].part, partEnvelope)
+		r.logger().Error(eventTooOldLine, "delivery_guid", delivery.GUID, "subject", delivery.Subject, "part", part,
+			"owed_since", delivery.OwedSince, "last_error", delivery.LastError)
+		r.outcomes.count(part, outcomeTooOld)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var guid, subject, lastError string
-		var since time.Time
-		if err := rows.Scan(&guid, &subject, &since, &lastError); err != nil {
-			return err
-		}
-		log.Error("dispatch delivery: owed envelope expired with its work still owed",
-			"delivery_guid", guid, "subject", subject, "owed_since", since, "last_error", lastError)
-	}
-	return rows.Err()
+	return err
 }
 
 type owedDelivery struct {
 	GUID       string
+	Kind       string
 	Payload    []byte
 	Attempts   int64
 	ReceivedAt time.Time
 }
 
-type owedFailure struct {
+type owedAttempt struct {
 	delivery owedDelivery
 	err      error
 }
 
-func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, now time.Time, timeline bool, kept []owedFailure) ([]owedFailure, error) {
-	keptGUIDs := make([]string, 0, len(kept))
-	for _, failure := range kept {
-		keptGUIDs = append(keptGUIDs, failure.delivery.GUID)
+type owedPullPosition struct {
+	since time.Time
+	guid  string
+}
+
+type owedPullHead struct {
+	GUID       string
+	Payload    []byte
+	ReceivedAt time.Time
+	OwedSince  time.Time
+}
+
+func (r *Reconcile) replayOwedPullHeads(ctx context.Context, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
+	defer cancel()
+	rows, err := r.pool.Query(ctx, `
+		select o.delivery_guid, o.payload, o.received_at, o.owed_since from delivery_owed_envelopes o
+		where o.kind = 'pr' and o.owed_since >= $1 and (o.owed_since, o.delivery_guid) > ($2, $3)
+		  and not exists (select from applied_deliveries a where a.delivery_id = o.delivery_guid and a.effect in ($4, $5))
+		order by o.owed_since, o.delivery_guid limit $6`,
+		now.Add(-BackfillWindow), r.pullReplayAfter.since, r.pullReplayAfter.guid, effectPullRequestEvent, effectPullRequestHead, owedDeliveryBatch)
+	if err != nil {
+		return err
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedPullHead])
+	if err != nil {
+		return err
+	}
+	for _, pull := range owed {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		delivery := owedDelivery{GUID: pull.GUID, Kind: "pr", Payload: pull.Payload, ReceivedAt: pull.ReceivedAt}
+		readCtx := withReceivedAt(withDeliveryID(ctx, pull.GUID), pull.ReceivedAt)
+		if _, _, err := r.replayOwedDelivery(readCtx, nil, delivery); err != nil {
+			r.logger().Warn("dispatch delivery: the saved pull request head is still owed", "delivery_guid", pull.GUID, "error", githubapp.ShownErr(err))
+		}
+		r.pullReplayAfter = owedPullPosition{since: pull.OwedSince, guid: pull.GUID}
+	}
+	if len(owed) < owedDeliveryBatch {
+		r.pullReplayAfter = owedPullPosition{}
+	}
+	return nil
+}
+
+func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, kinds []string, now time.Time, settingsFollow bool, waiting []owedAttempt) ([]owedAttempt, error) {
+	waitingGUIDs := make([]string, 0, len(waiting))
+	for _, attempt := range waiting {
+		waitingGUIDs = append(waitingGUIDs, attempt.delivery.GUID)
 	}
 	rows, err := r.pool.Query(ctx, `
-		select delivery_guid, payload, attempts, received_at from delivery_owed_envelopes
-		where (owed_since >= $1 and next_attempt_at <= $2 and ($4 or kind = 'pr')) or delivery_guid = any($5)
+		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes
+		where (owed_since >= $1 and next_attempt_at <= $2 and kind = any($4)) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil, keptGUIDs)
+		now.Add(-owedEnvelopeLifetime), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -157,103 +147,91 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	if err != nil || len(owed) == 0 {
 		return nil, err
 	}
-	keepForTimeline := !timeline && settings != nil
-	var failed []owedFailure
+	waiting = nil
 	deadline := time.Now().Add(intakeMessageTimeout)
 	for _, delivery := range owed {
 		if time.Now().After(deadline) {
 			break
 		}
 		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-		err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery.Payload, timeline)
+		merge, final, err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery)
 		cancel()
-		retry := errors.Is(err, errTimelineNotStored) || errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)
-		if err == nil && keepForTimeline {
-			continue
-		}
-		if err == nil || (!retry && timelineFinal(err)) {
-			if _, err := r.pool.Exec(ctx, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
-				return failed, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
+		_, limited := githubapp.AsRateLimit(err)
+		switch {
+		case settingsFollow && (merge || err != nil && !final):
+			waiting = append(waiting, owedAttempt{delivery: delivery, err: err})
+		case err == nil || final:
+			if _, err := duty.ExecFenced(ctx, r.pool, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
+				return waiting, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
 			}
 			if err == nil {
-				slog.Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
+				r.logger().Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
 			} else {
-				slog.Warn("dispatch delivery: dropped an owed envelope GitHub has no answer for", "delivery_guid", delivery.GUID, "error", githubapp.ShownErr(err))
+				part := keptKinds[delivery.Kind].part
+				r.logger().Error(eventGivenUpLine, "delivery_guid", delivery.GUID, "part", part, "error", githubapp.ShownErr(err))
+				r.outcomes.count(part, outcomeGaveUp)
 			}
-			continue
-		}
-		_, limited := githubapp.AsRateLimit(err)
-		if keepForTimeline {
-			failed = append(failed, owedFailure{delivery: delivery, err: err})
-		} else if writeErr := r.oweAgain(ctx, owedFailure{delivery: delivery, err: err}); writeErr != nil {
-			return failed, writeErr
+		default:
+			if err := r.oweAgain(ctx, owedAttempt{delivery: delivery, err: err}); err != nil {
+				return waiting, err
+			}
 		}
 		if limited {
 			break
 		}
 	}
-	return failed, nil
+	return waiting, nil
 }
 
-func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error {
-	for _, failure := range failures {
-		_, limited := githubapp.AsRateLimit(failure.err)
-		attempts, wait := failure.delivery.Attempts, 2*r.tickInterval()
+func (r *Reconcile) oweTimelines(ctx context.Context, cause error, waiting []owedAttempt) error {
+	for i := range waiting {
+		if waiting[i].err == nil {
+			waiting[i].err = fmt.Errorf("the merge is stored, and its timeline row waits: %w", cause)
+		}
+	}
+	return r.oweAgain(ctx, waiting...)
+}
+
+func (r *Reconcile) oweAgain(ctx context.Context, attempts ...owedAttempt) error {
+	for _, attempt := range attempts {
+		_, limited := githubapp.AsRateLimit(attempt.err)
+		made, wait := attempt.delivery.Attempts, 2*r.tickInterval()
 		if !limited {
-			attempts++
-			wait = r.owedBackoff(attempts)
+			made++
+			wait = r.owedBackoff(made)
 		}
 		next := r.clock.Now().Add(wait)
-		shown := githubapp.ShownErr(failure.err)
-		if _, err := r.pool.Exec(ctx, `
+		shown := githubapp.ShownErr(attempt.err)
+		if _, err := duty.ExecFenced(ctx, r.pool, `
 			update delivery_owed_envelopes set last_error = $2, next_attempt_at = $3, attempts = $4 where delivery_guid = $1`,
-			failure.delivery.GUID, shown.Error(), next, attempts); err != nil {
-			return fmt.Errorf("retain owed delivery %s: %w", failure.delivery.GUID, err)
+			attempt.delivery.GUID, shown.Error(), next, made); err != nil {
+			return fmt.Errorf("retain owed delivery %s: %w", attempt.delivery.GUID, err)
 		}
-		slog.Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", failure.delivery.GUID,
-			"attempts", attempts, "next_attempt_at", next, "error", shown)
+		r.logger().Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", attempt.delivery.GUID,
+			"attempts", made, "next_attempt_at", next, "error", shown)
 	}
 	return nil
 }
 
 func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
-	wait := 2 * r.tickInterval()
-	for i := int64(1); i < attempts && wait < maxOwedBackoff; i++ {
-		wait *= 2
-	}
-	return min(wait, maxOwedBackoff)
+	return retry.Backoff{Base: min(2*r.tickInterval(), maxOwedBackoff), Cap: maxOwedBackoff}.Ceiling(int(attempts))
 }
 
-func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, raw []byte, timeline bool) error {
+func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, delivery owedDelivery) (merge, final bool, err error) {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
+	if err := json.Unmarshal(delivery.Payload, &fields); err != nil {
+		return false, false, err
 	}
 	payload := flatPayload(fields)
-	switch payload["kind"] {
-	case "pr":
-		writer := pullRequestWriter{
-			pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
-			clock: r.clock, deadlines: clock.Real(), log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
-		}
-		applied := settings
-		if !timeline {
-			applied = nil
-		}
-		if _, err := writer.apply(ctx, applied, payload); err != nil {
-			return err
-		}
-		if payload["action"] == "closed" && r.mergedHeadRecords == nil && (timeline || settings == nil) {
-			return fmt.Errorf("%w: this server has no reader of the listener's CI records", errMergedHeadCINotKept)
-		}
-		return nil
-	case "workflow":
-		if !strings.EqualFold(payload["repo"], settings.DeployRepo) || !workflowPathIs(payload["path"], settings.DeployWorkflowPath) {
-			return nil
-		}
-		_, err := storeDeployDelivery(ctx, r.clock, r.pool, r.github, *settings, payload)
-		return err
-	default:
-		return fmt.Errorf("unexpected owed delivery kind %q", payload["kind"])
+	apply := eventApply{pullRequestWriter: pullRequestWriter{
+		pool: r.pool, github: cmp.Or(r.github, r.withoutApp), events: r.events, attributor: r.attributor,
+		clock: r.clock, deadlines: clock.Real(), log: r.logger(),
+	}, pushes: r.pushes}
+	work := keptKinds[delivery.Kind]
+	_, errs := work.apply(apply, ctx, settings, payload)
+	final = true
+	for _, err := range errs {
+		final = final && fateOf(partFailure{work.part, err}, true) == giveUp
 	}
+	return isMerge(payload), final, errors.Join(errs...)
 }

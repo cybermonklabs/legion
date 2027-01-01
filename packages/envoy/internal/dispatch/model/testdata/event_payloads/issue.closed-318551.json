@@ -18,16 +18,11 @@
     "claim": null,
     "route": null,
     "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum d",
-    "labels": [
-      "lorem "
-    ],
+    "labels": ["lorem "],
     "number": 2200,
     "parent": null,
     "status": "done",
-    "changed": [
-      "status",
-      "closed_at"
-    ],
+    "changed": ["status", "closed_at"],
     "project": "ACME",
     "assignee": null,
     "last_seq": 36,

@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -116,17 +117,32 @@ func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
+const (
+	lateCompletionDaemonClone    = "LEGION_TEST_LATE_COMPLETION_DAEMON_CLONE"
+	lateCompletionDispatchClone  = "LEGION_TEST_LATE_COMPLETION_DISPATCH_CLONE"
+	lateCompletionDispatchBinary = "LEGION_TEST_LATE_COMPLETION_DISPATCH_BINARY"
+)
+
 //nolint:paralleltest // Only the Bazel parent can run in parallel; the subprocess and non-Bazel proof own their process environment.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
+	var env []string
 	if os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE") != "" && os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
 		t.Parallel()
+		// The child owns its detached processes; this parent owns both database
+		// clones and can reuse the templates that the other chain case uses.
+		binary, dsn := scratchDispatchClone(t, proofCheckoutRoot(t))
+		env = []string{
+			lateCompletionDaemonClone + "=" + testDSN(t),
+			lateCompletionDispatchClone + "=" + dsn,
+			lateCompletionDispatchBinary + "=" + binary,
+		}
 	}
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
 	runOwnedOmpProof(t, func(homeRoot string) {
 		proveLateCompletionPairing(t, runtime.BackendClaude, homeRoot)
-	})
+	}, env...)
 }
 
 func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot string) {
@@ -214,11 +230,20 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			}
 			t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 		}
-		proof = newLiveProofOn(t, testnats.InProcessURL(t))
+		natsURL := testnats.InProcessURL(t)
+		if dsn := os.Getenv(lateCompletionDaemonClone); dsn != "" {
+			cfg := workflowConfigWith(t, testConfigOn(t, dsn), natsURL, workflowDispatch)
+			proof = newLiveProofWithConfig(t, cfg, true, false)
+		} else {
+			proof = newLiveProofOn(t, natsURL)
+		}
 	} else {
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
 	if inputs == nil {
+		if err := sqlcheck.Load(t.Context(), proof.st.Pool()); err != nil {
+			t.Fatalf("load the current SQL fences before booting the retained database: %v", err)
+		}
 		st, dsn := storeOfTheReleaseBefore(t)
 		proof.st, proof.cfg.PostgresDSN = st, dsn
 	}
@@ -266,7 +291,11 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 
 	root := proofCheckoutRoot(t)
-	r.dispatch = startHandoffDispatch(t, root)
+	r.dispatch = startHandoffDispatchOn(t, scratchDispatchOptions{
+		root:     root,
+		binary:   os.Getenv(lateCompletionDispatchBinary),
+		database: os.Getenv(lateCompletionDispatchClone),
+	})
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -378,8 +407,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 func (r *lateCompletionLive) setUpDispatch() {
 	t := r.t
 	t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Late completion live proof"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Late completion live proof"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
 	var created struct {
 		Key string `json:"key"`
 	}
@@ -516,6 +545,54 @@ func (r *lateCompletionLive) testFacts() report.Facts {
 
 func (r *lateCompletionLive) testing() map[string]any {
 	return map[string]any{"op": "handoff_complete", "summary": lateTestSummary, "verdict": "pass", "report": r.report("test")}
+}
+
+const handoffReportMarker = "Task report identity: "
+
+type handoffReportIdentity struct {
+	Run          string `json:"run"`
+	Launch       int    `json:"launch"`
+	BindingID    string `json:"binding_id"`
+	AfterReceipt string `json:"after_receipt,omitempty"`
+	Phase        string `json:"phase"`
+	Branch       string `json:"branch,omitempty"`
+}
+
+func taskReportIdentity(t *testing.T, task string) (*handoffReportIdentity, string) {
+	t.Helper()
+	var binding *handoffReportIdentity
+	var carried string
+	for line := range strings.SplitSeq(task, "\n") {
+		if text, ok := strings.CutPrefix(strings.TrimSpace(line), handoffReportMarker); ok {
+			if binding != nil {
+				t.Fatal("one task contained multiple report identities")
+			}
+			var got handoffReportIdentity
+			if err := json.Unmarshal([]byte(text), &got); err != nil || got.Run == "" || got.Launch <= 0 || got.BindingID == "" || got.Phase == "" {
+				t.Fatalf("the delivered task did not carry a complete report identity: %v", err)
+			}
+			binding, carried = &got, text
+		}
+	}
+	return binding, carried
+}
+
+func handoffTaskReport(t *testing.T, call *paneCall) *handoffReportIdentity {
+	t.Helper()
+	binding, carried := taskReportIdentity(t, call.task)
+	if binding != nil {
+		call.input["task_report"] = json.RawMessage(carried)
+	}
+	return binding
+}
+
+func requireHandoffReportInputs(t *testing.T, setup string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if os.Getenv(name) == "" {
+			t.Fatalf("%s is unset; see %s", name, setup)
+		}
+	}
 }
 
 func (r *lateCompletionLive) unimportedClaimIsRefused() {
@@ -976,9 +1053,8 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	t := r.t
 	t.Helper()
 	token := r.workerToken(role)
-	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
-		held := r.claim(token)
-		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+	r.await(fmt.Sprintf("the %s to stand between turns holding no task its agent has not taken", role), time.Minute, func() bool {
+		return freeForAnOperatorTask(r.claim(token))
 	})
 	call := r.panes[r.drivenToken(token)].arm(marker, input, false)
 	task := lateRepeatTask(marker)
@@ -1188,7 +1264,9 @@ type paneCall struct {
 	search  string
 	refused chan string
 	held    chan struct{}
+	again   bool
 	release func()
+	reach   func()
 	reached chan struct{}
 	task    string
 	result  chan toolResult
@@ -1225,9 +1303,10 @@ func (c *paneCall) then(input map[string]any, held bool) *paneCall {
 
 func (s *completionStandin) newCall(marker string, input map[string]any, held bool) *paneCall {
 	s.calls++
+	reached := make(chan struct{})
 	call := &paneCall{
 		pane: s, marker: marker, input: input, id: fmt.Sprintf("toolu_%s_%d", s.name, s.calls),
-		release: func() {}, reached: make(chan struct{}), result: make(chan toolResult, 1), refused: make(chan string, 1),
+		release: func() {}, reach: sync.OnceFunc(func() { close(reached) }), reached: reached, result: make(chan toolResult, 1), refused: make(chan string, 1),
 	}
 	if held {
 		hold := make(chan struct{})
@@ -1246,7 +1325,7 @@ func (s *completionStandin) goOn(call *paneCall) *paneCall {
 	}
 	next.tool, next.task = call.tool, call.task
 	s.made = append(s.made, next)
-	close(next.reached)
+	next.reach()
 	return next
 }
 
@@ -1346,7 +1425,7 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	if call, deferred := s.callFor(request, turn); call != nil {
-		close(call.reached)
+		call.reach()
 		if deferred != "" {
 			streamAnthropicToolUse(w, s.name, call.search, claudeToolSearch, map[string]any{"query": "select:" + deferred})
 			return
@@ -1364,6 +1443,11 @@ func (s *completionStandin) makeCall(w http.ResponseWriter, req *http.Request, c
 		case <-req.Context().Done():
 			return
 		}
+	}
+	if call.again {
+		s.mu.Lock()
+		s.armed = slices.DeleteFunc(s.armed, func(armed *paneCall) bool { return armed == call })
+		s.mu.Unlock()
 	}
 	streamAnthropicToolUse(w, s.name, call.id, call.tool, call.input)
 }
@@ -1429,9 +1513,13 @@ func (s *completionStandin) callFor(request messagesRequest, turn []requestBlock
 				return nil, ""
 			}
 		}
-		s.armed = slices.Delete(s.armed, i, i+1)
-		s.made = append(s.made, call)
-		call.task = text
+		if !call.again {
+			s.armed = slices.Delete(s.armed, i, i+1)
+		}
+		if !slices.Contains(s.made, call) {
+			s.made = append(s.made, call)
+			call.task = text
+		}
 		if at >= 0 {
 			call.tool = request.Tools[at].Name
 		} else {

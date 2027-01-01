@@ -15,20 +15,23 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -44,6 +47,7 @@ const (
 
 	accessCaseLastWriter    = "dave@example.com"
 	accessCaseReadSession   = "ses_accesscasesread"
+	accessCaseListSession   = "ses_accesscaseslist"
 	accessCaseReadToken     = "a-read-only-token-of-a-full-member"
 	accessCasePublicX       = "PUBX"
 	accessCasePrivateX      = "PRIVX"
@@ -87,7 +91,7 @@ type accessCasePlace struct {
 	documentComment                                     string
 	thread, documentThread                              string
 	definitionOfAsk, definitionOfDocument               string
-	listAsk, ownerAsk                                   string
+	listAsk, listSession, ownerAsk                      string
 	documentAsk, shortDocumentComment                   string
 	shortAsk, shortComment, shortMessage, shortDocument string
 	sharedAsk                                           string
@@ -112,6 +116,7 @@ func (place accessCasePlace) Fill(pattern string) string {
 		"{definition}", place.definitionOfAsk,
 		"{document_definition}", place.definitionOfDocument,
 		"{list_ask}", place.listAsk,
+		"{list_session}", place.listSession,
 		"{owner_ask}", place.ownerAsk,
 		"{document_ask}", place.documentAsk,
 		"{short_document_comment}", place.shortDocumentComment,
@@ -128,19 +133,20 @@ type accessCaseWorld struct {
 	*testserver.PrivateDocumentRig
 	hidden, shown, absent       accessCasePlace
 	saved                       []accessCaseSaved
-	identities                  *strings.Replacer
-	reads                       *accessCaseReads
+	reads                       *apitest.AccessCaseReads
 	privateXIssue, publicXIssue string
 	live                        func(header http.Header) *testserver.SocketClient
 }
 
 func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	t.Helper()
-	reads := &accessCaseReads{}
+	reads := &apitest.AccessCaseReads{}
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
-		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		Register:           apptest.RegisterModules,
+		RecipientsAtCommit: true,
+		Store:              storetest.TracedStore(t, storetest.Open(t), reads),
+		RewriteDefine:      requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	world := &accessCaseWorld{PrivateDocumentRig: rig, reads: reads}
 	world.absent = accessCasePlace{
@@ -170,55 +176,7 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	world.seedCase12(t)
 	testserver.AwaitSettled(t, rig.Database, world.hidden.document, world.shown.document)
 	world.live = accessCaseLiveSockets(t, rig.Handler, rig.Database)
-	world.identities = world.identityNames()
 	return world
-}
-
-func (world *accessCaseWorld) identityNames() *strings.Replacer {
-	pairs := []string{}
-	seen := map[string]bool{}
-	add := func(id, name string) {
-		for _, spelled := range []struct{ id, name string }{{id, name}, {strings.ToUpper(id), strings.TrimSuffix(name, ">") + "-upper>"}} {
-			if spelled.id == "" || seen[spelled.id] {
-				continue
-			}
-			seen[spelled.id] = true
-			pairs = append(pairs, spelled.id, spelled.name)
-		}
-	}
-	for _, saved := range world.saved {
-		tag := "pub"
-		if saved.project == world.hidden.project {
-			tag = "priv"
-		}
-		add(saved.ofAsk, "<"+tag+"-def-ask-"+saved.person+">")
-		add(saved.ofDocument, "<"+tag+"-def-doc-"+saved.person+">")
-	}
-	for _, place := range []struct {
-		tag string
-		at  accessCasePlace
-	}{{"priv", world.hidden}, {"pub", world.shown}, {"twin", world.absent}} {
-		for _, row := range []struct{ id, kind string }{
-			{place.at.ask, "ask"}, {place.at.comment, "comment"}, {place.at.message, "message"},
-			{place.at.document, "document"}, {place.at.documentComment, "document-comment"},
-			{place.at.thread, "thread"}, {place.at.documentThread, "document-thread"},
-			{place.at.listAsk, "list-ask"}, {place.at.ownerAsk, "owner-ask"}, {place.at.documentAsk, "document-ask"},
-			{place.at.definitionOfAsk, "def-ask"}, {place.at.definitionOfDocument, "def-doc"},
-		} {
-			add(row.id, "<"+place.tag+"-"+row.kind+">")
-		}
-	}
-	for _, short := range accessCaseShortKinds {
-		add(apitest.ChosenID(short.shared, 1), "<pub-short-"+short.kind+">")
-		add(apitest.ChosenID(short.shared, 2), "<priv-short-"+short.kind+">")
-		add(apitest.ChosenID(short.hidden, 1), "<priv-short-"+short.kind+"-alone>")
-	}
-	add(apitest.ChosenID(accessCaseDocumentCommentPrefix.shared, 1), "<pub-short-document-comment>")
-	add(apitest.ChosenID(accessCaseDocumentCommentPrefix.shared, 2), "<priv-short-document-comment>")
-	add(apitest.ChosenID(accessCaseDocumentCommentPrefix.hidden, 1), "<priv-short-document-comment-alone>")
-	add(accessCasePrivateLens, "<priv-lens>")
-	add(accessCaseMissingLens, "<twin-lens>")
-	return strings.NewReplacer(pairs...)
 }
 
 func (world *accessCaseWorld) seedItems(t *testing.T, place testserver.DocumentPlace) accessCasePlace {
@@ -315,23 +273,25 @@ func (world *accessCaseWorld) placeOf(place accessCasePlace, login string) acces
 
 func (world *accessCaseWorld) seedListAsks(t *testing.T) {
 	t.Helper()
+	world.hidden.listSession, world.shown.listSession = apitest.BrokerTestSession, accessCaseListSession
 	opened := world.Send(t, apitest.NamingToken, http.MethodPost, "/api/v1/issues/"+world.hidden.issue+"/asks", map[string]any{
 		"question": accessCaseListQuestion(apitest.PrivateTestProject),
-		"actor":    map[string]any{"kind": "session", "id": apitest.BrokerTestSession},
+		"actor":    map[string]any{"kind": "session", "id": world.hidden.listSession},
 		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
 	})
 	apitest.RequireTaken(t, "open the private project's list ask", opened, http.StatusCreated)
 	world.hidden.listAsk = apitest.DecodeBody[model.Ask](t, opened).ID
-	world.shown.listAsk = testserver.OpenAskAs(t, world.Handler, world.shown.issue, apitest.BrokerTestSession, accessCaseListQuestion(apitest.BrokerTestProject))
-	for _, ask := range []string{world.shown.listAsk, world.hidden.listAsk} {
+	world.shown.listAsk = testserver.OpenAskAs(t, world.Handler, world.shown.issue, world.shown.listSession, accessCaseListQuestion(apitest.BrokerTestProject))
+	for _, place := range []accessCasePlace{world.shown, world.hidden} {
+		ask, session := place.listAsk, place.listSession
 		answered := apitest.DispatchRequest(t, world.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
 			map[string]any{"text": "The way is kept."}, apitest.BrokerTestPerson)
 		apitest.RequireTaken(t, "answer the list ask "+ask, answered, http.StatusOK)
 		if tag, err := world.Database.Pool.Exec(context.Background(), `
-			update events set published_destinations = array[$2::text], published_at = now()
-			where type = 'ask.answered' and payload->>'id' = $1
-		`, ask, contracts.LegacyAgentSubject(apitest.BrokerTestSession)); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("mark the answer of %s delivered to %s: %s, %v", ask, apitest.BrokerTestSession, tag, err)
+			update event_delivery_state set published_destinations = array[$2::text], published_at = now()
+			where id in (select id from events where type = 'ask.answered' and payload->>'id' = $1)
+		`, ask, contracts.LegacyAgentSubject(session)); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("mark the answer of %s delivered to %s: %s, %v", ask, session, tag, err)
 		}
 	}
 	askedOf := func(issue, of string) string {
@@ -405,7 +365,7 @@ func (world *accessCaseWorld) seedShortItems(t *testing.T) {
 func (world *accessCaseWorld) seedLens(t *testing.T) {
 	t.Helper()
 	testserver.WriteReasoningAs(t, world.Database, world.hidden.issue, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson},
-		core.NewLensForTest(accessCasePrivateLens, "trade-off", *core.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindIssue, Id: world.hidden.issue}), "", nil))
+		issuekit.NewLensForTest(accessCasePrivateLens, "trade-off", *graphkit.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindIssue, Id: world.hidden.issue}), "", nil))
 }
 
 func (world *accessCaseWorld) writeVersion(t *testing.T, document, secret, summary string) {
@@ -425,7 +385,7 @@ func (world *accessCaseWorld) writeHiddenVersion(t *testing.T, summary string) {
 func (world *accessCaseWorld) seedCase12(t *testing.T) {
 	t.Helper()
 	for _, project := range []string{accessCasePublicX, accessCasePrivateX} {
-		created := world.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
+		created := world.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project})
 		apitest.RequireTaken(t, "create project "+project, created, http.StatusCreated)
 		for nth := 1; nth <= 3; nth++ {
 			key := world.Issue(t, project, fmt.Sprintf("The %s issue %d", project, nth), nil)
@@ -449,8 +409,8 @@ func (world *accessCaseWorld) seedCase12(t *testing.T) {
 	})
 	answer := apitest.LiveNamedToken(world.Caller.Jkt)
 	answer.Session, answer.Person = accessCaseReadSession, apitest.UnlistedPerson
-	answer.ProjectScope, answer.Projects = oauthwire.ProjectScopeReadPerson, nil
-	answer.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopePerson
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopeReadPerson, nil
+	answer.Scope = cipheroauth.ScopeRead + " " + cipheroauth.ScopePerson
 	world.Broker.Says(accessCaseReadToken, answer)
 }
 
@@ -499,46 +459,6 @@ func accessCaseReplacer(from, to accessCasePlace, extra []string) *strings.Repla
 	return strings.NewReplacer(pairs...)
 }
 
-type accessCaseReads struct {
-	mu   sync.Mutex
-	sent []apitest.SentStatement
-}
-
-type accessCaseHandlerStatements struct{}
-
-func (reads *accessCaseReads) Record(ctx context.Context, sql string, args []any) {
-	if ctx.Value(accessCaseHandlerStatements{}) != nil {
-		reads.mu.Lock()
-		reads.sent = append(reads.sent, apitest.SentStatement{Sql: sql, Args: args})
-		reads.mu.Unlock()
-	}
-}
-
-func (reads *accessCaseReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	reads.Record(ctx, data.SQL, data.Args)
-	return ctx
-}
-
-func (reads *accessCaseReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (reads *accessCaseReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (reads *accessCaseReads) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	reads.Record(ctx, data.SQL, data.Args)
-}
-
-func (reads *accessCaseReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (reads *accessCaseReads) Take() []apitest.SentStatement {
-	reads.mu.Lock()
-	defer reads.mu.Unlock()
-	sent := reads.sent
-	reads.sent = nil
-	return sent
-}
-
 func accessCaseNamesHidden(statement apitest.SentStatement, names []string) (string, bool) {
 	for _, arg := range statement.Args {
 		var texts []string
@@ -564,13 +484,13 @@ func accessCaseNamesHidden(statement apitest.SentStatement, names []string) (str
 func (world *accessCaseWorld) handlerReads(t *testing.T, method, pattern string, request *http.Request) (*httptest.ResponseRecorder, []apitest.SentStatement) {
 	t.Helper()
 	name := method + " " + pattern
-	for _, route := range api.ServerRoutesForTest(world.Served) {
+	for _, route := range testserver.ServedRoutes(world.Served) {
 		if route.Method+" "+route.Pattern != name {
 			continue
 		}
 		own := route.Handler
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
-			own(w, r.WithContext(context.WithValue(r.Context(), accessCaseHandlerStatements{}, true)))
+			own(w, r.WithContext(context.WithValue(r.Context(), apitest.AccessCaseHandlerStatements{}, true)))
 		}
 		mux := http.NewServeMux()
 		mux.Handle(name, api.ServerRouteHandlerForTest(world.Served, route))
@@ -597,7 +517,7 @@ func accessCaseLiveSockets(t *testing.T, handler http.Handler, database *store.S
 func accessCaseFeedThrough(t *testing.T, client *testserver.SocketClient, sub, what string, done func([]byte) bool) []byte {
 	t.Helper()
 	var sent []byte
-	for range api.MaxLiveReplayForTest {
+	for range apiaccess.MaxLiveReplayForTest {
 		frame := testserver.EventFeedEvent(t, client, sub).Event
 		sent = append(sent, frame...)
 		sent = append(sent, '\n')
@@ -605,7 +525,7 @@ func accessCaseFeedThrough(t *testing.T, client *testserver.SocketClient, sub, w
 			return sent
 		}
 	}
-	t.Fatalf("%s did not reach %s within %d events", sub, what, api.MaxLiveReplayForTest)
+	t.Fatalf("%s did not reach %s within %d events", sub, what, apiaccess.MaxLiveReplayForTest)
 	return nil
 }
 

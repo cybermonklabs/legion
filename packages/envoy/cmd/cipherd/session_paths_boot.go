@@ -12,35 +12,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var nativeGrantBuild string
-
-func nativeGrant() func(session string) (natsgrant.Permissions, error) {
-	if nativeGrantBuild == "" {
-		return nil
-	}
-	return func(session string) (natsgrant.Permissions, error) {
-		subjects := strings.Split(strings.ReplaceAll(nativeGrantBuild, "SESSION", session), ",")
-		return natsgrant.Permissions{Publish: subjects, Subscribe: subjects}, nil
-	}
-}
-
-func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) error {
+func refuseSessionPathSettings(paths config.NATSSessionPaths) error {
 	rules := paths.Rules
 	var faults []string
 	switch rules.Offer {
 	case sessionpath.Restoring:
 		return nil
 	case sessionpath.Offered:
-		if !granted {
-			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and this release has no grant for a session on native")
-		}
 		if paths.Install == "" {
 			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and "+config.NATSNativeInstallVariable+" does not say which versions can run it")
 		}
@@ -68,6 +54,9 @@ type sessionPaths struct {
 
 func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error {
+		if err := logindb.PrepareWrites(ctx, conn); err != nil {
+			return err
+		}
 		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
 			return err
 		}
@@ -75,9 +64,10 @@ func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
 	}
 }
 
-func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, metrics *natscallout.Metrics) sessionPaths {
+func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) sessionPaths {
+	writes := logindb.NewWrites(pool)
 	return sessionPaths{
-		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema},
+		store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
 		rules: settings.Rules, text: settings.Install, metrics: metrics,
 	}
 }
@@ -101,17 +91,23 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 			reading(err)
 			return told, err
 		},
-		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
-			if p.rules.Offer == sessionpath.Restoring {
-				return p.store.Stored(ctx, p.rules, l)
-			}
-			reading := p.reading(ctx)
-			standing, err := p.store.Stored(ctx, p.rules, l)
-			reading(err)
-			return standing, err
-		},
+		Stored:      p.standing(p.store.Stored),
+		Serves:      p.standing(p.store.Serves),
+		Hub:         config.NATSAuthReader(),
 		ListDiffers: p.listDiffers,
 		Install:     p.text,
+	}
+}
+
+func (p sessionPaths) standing(ask func(context.Context, sessionpath.Rules, sessionpath.Login) (sessionpath.Standing, error)) func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
+	return func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+		if p.rules.Offer == sessionpath.Restoring {
+			return ask(ctx, p.rules, l)
+		}
+		reading := p.reading(ctx)
+		standing, err := ask(ctx, p.rules, l)
+		reading(err)
+		return standing, err
 	}
 }
 
@@ -159,18 +155,18 @@ func (p sessionPaths) log() {
 func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
-	failing := false
+	cuts, failing := ends.Store{Pool: p.store.Pool, Schema: p.store.Schema}, false
 	for {
 		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
-		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping))
+		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping), cuts.Sweep(sweeping))
 		cancel()
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err != nil && !failing:
-			slog.Warn("broker: delete the mail paths and the lists of projects that count as none", "error", err)
+			slog.Warn("broker: delete the mail paths and the lists of projects that count as none, and the ends of paths whose connections were cut a day ago", "error", err)
 		case err == nil && failing:
-			slog.Info("broker: the mail paths and the lists of projects that count as none are deleted again")
+			slog.Info("broker: the mail paths, the lists of projects and the ends of paths that count no more are deleted again")
 		}
 		failing = err != nil
 		select {

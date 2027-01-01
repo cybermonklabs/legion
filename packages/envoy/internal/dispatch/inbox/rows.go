@@ -26,7 +26,6 @@ const (
 	TypeQuestion = "question"
 	TypeDecision = "decision"
 	TypeApproval = "approval"
-	TypeThread   = "thread"
 )
 
 // The kinds of entry: an ask that waits on somebody, a thread the reader takes part in
@@ -88,7 +87,7 @@ type AskRow struct {
 	Edits, Followers []Record
 	// Reach is its claimant and route (askrows.ReachesUnchecked), Parts its part ids
 	// (refs.AskPartRowsStatement), Rewrite its rewrite (askrows.RewordingsUnchecked) and Backlinks its
-	// reference count (refs.BacklinkCountRead); each is absent (Held false) where the read holds
+	// reference count (refs.AskBacklinkCountRead); each is absent (Held false) where the read holds
 	// none, and Parts, Rewrite and Backlinks are never read at a cut.
 	Reach, Parts, Rewrite, Backlinks Record
 }
@@ -124,12 +123,14 @@ type Counts struct {
 	ByType                               map[string]int
 }
 
-// Page is what Read answers.
+// Page is what Read answers. Viewer is the present project access the statements read to
+// choose their rows, including on a read at a past cut.
 type Page struct {
 	Entries []Entry
 	Asks    []AskRow
 	Threads []ThreadRow
 	Agents  []AgentRow
+	Viewer  model.Viewer
 	// Gates are the approval gates of the issues of the page's asks, and under StateInbox of its
 	// threads; Titles the stored names of its agent rows' sessions
 	// (delivery.ResolveSessionTitlesQuery); Trees the stored display trees of its texts

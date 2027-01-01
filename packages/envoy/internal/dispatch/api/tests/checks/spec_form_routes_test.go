@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,18 +29,23 @@ import (
 
 func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
 	for _, fault := range append(slices.Clone(testserver.FormFaults), procedureFaults...) {
-		t.Run(fault.Name, func(t *testing.T) { requireEveryApprovalRouteRefuses(t, tree, fault) })
+		t.Run(fault.Name, func(t *testing.T) {
+			t.Parallel()
+			requireEveryApprovalRouteRefuses(t, newRootedFormTree(t), fault)
+		})
 	}
 	fault := testserver.FormFaults[0]
 	t.Run("path 6 control: the issue stays outside the root", func(t *testing.T) {
+		t.Parallel()
+		tree := newRootedFormTree(t)
 		outside := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Reopened outside the root", fault.Document(fault.Broken))
 		request := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, outside.PrimaryArtifactID, nil)).Ask.ID
 		seq := testserver.ReopenFormIssue(t, tree, outside.Key)
 		requireRestoredOpen(t, tree, outside.Key, seq, request)
 	})
 	t.Run("path 6 control: the server names no root", func(t *testing.T) {
+		t.Parallel()
 		unnamed := testserver.NewSpecFormTree(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now())})
 		issue := apitest.CreateFormIssue(t, unnamed.Handler, unnamed.Outside, "Reopened with no root named", fault.Document(fault.Broken))
 		request := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, unnamed.Handler, issue.PrimaryArtifactID, nil)).Ask.ID
@@ -49,6 +55,14 @@ func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 	})
 }
 
+func newRootedFormTree(t *testing.T) testserver.SpecFormTree {
+	t.Helper()
+	return clonedSpecFormTree(t, specFormTreeTemplate, testserver.TestServerOptions{
+		SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now()),
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+	}, nil)
+}
+
 func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree, fault testserver.FormFault) {
 	t.Helper()
 	first := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Broken at first: "+fault.Name, fault.Document(fault.Broken))
@@ -56,7 +70,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree
 	before := readFormState(t, tree.Database, first.Key)
 	requireFormRefusal(t, "path 1, open a request", apitest.RequestFormApproval(t, tree.Handler, first.PrimaryArtifactID, nil), specform.ActRequest, fault.Findings(first, 1)...)
 	requireFormRefusal(t, "path 3 with no request open", apitest.ReviewFormDocument(t, tree.Handler, first.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.Findings(first, 1)...)
-	requireFormRefusal(t, "path 4 with no request open", reviewFormVersion(t, tree.Handler, first.PrimaryArtifactID, 1, "approved"), specform.ActApproval, fault.Findings(first, 1)...)
+	requireFormRefusal(t, "path 4 with no request open", apitest.ReviewFormVersion(t, tree.Handler, first.PrimaryArtifactID, 1, "approved"), specform.ActApproval, fault.Findings(first, 1)...)
 	testserver.AwaitSettled(t, tree.Database, first.PrimaryArtifactID)
 	if after := readFormState(t, tree.Database, first.Key); after != before {
 		t.Fatalf("the refused writes on the first version changed %+v to %+v", before, after)
@@ -69,7 +83,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree
 	before = readFormState(t, tree.Database, moved.Key)
 	requireFormRefusal(t, "path 2, hand the moved request back", apitest.RequestFormApproval(t, tree.Handler, moved.PrimaryArtifactID, nil), specform.ActRequest, fault.Findings(moved, 2)...)
 	requireFormRefusal(t, "path 3 on the moved request", apitest.ReviewFormDocument(t, tree.Handler, moved.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.Findings(moved, 2)...)
-	requireFormRefusal(t, "path 4 on the moved request", reviewFormVersion(t, tree.Handler, moved.PrimaryArtifactID, 2, "approved"), specform.ActApproval, fault.Findings(moved, 2)...)
+	requireFormRefusal(t, "path 4 on the moved request", apitest.ReviewFormVersion(t, tree.Handler, moved.PrimaryArtifactID, 2, "approved"), specform.ActApproval, fault.Findings(moved, 2)...)
 	requireFormRefusal(t, "path 5 on the moved request", answerFormApproval(t, tree.Handler, ask, docs.ApprovalOptionApprove, ""), specform.ActApproval, fault.Findings(moved, 2)...)
 	testserver.AwaitSettled(t, tree.Database, moved.PrimaryArtifactID)
 	if after := readFormState(t, tree.Database, moved.Key); after != before {
@@ -224,7 +238,7 @@ func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testin
 		t.Fatalf("path 3: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 	versioned := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Path 4 control", statement.Document(twentyFiveWords))
-	if response := reviewFormVersion(t, tree.Handler, versioned.PrimaryArtifactID, 1, "approved"); response.Code != http.StatusCreated {
+	if response := apitest.ReviewFormVersion(t, tree.Handler, versioned.PrimaryArtifactID, 1, "approved"); response.Code != http.StatusCreated {
 		t.Fatalf("path 4: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 	inbox := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Path 5 control", statement.Document(statement.Clean))
@@ -244,7 +258,7 @@ func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testin
 	}
 }
 
-func requireScope(t *testing.T, read api.SpecFormReadForTest, scope string, root *string) {
+func requireScope(t *testing.T, read documents.SpecFormReadForTest, scope string, root *string) {
 	t.Helper()
 	if read.Scope != scope || !reflect.DeepEqual(read.Root, root) {
 		t.Fatalf("read = scope %q, root %v; want %q, %v", read.Scope, apitest.PtrText(read.Root), scope, apitest.PtrText(root))
@@ -288,19 +302,6 @@ func TestACoveredLevelsNotesAreNotRefused(t *testing.T) {
 	if read.Plays != "" {
 		t.Fatalf("notes.md plays %q, want nothing", read.Plays)
 	}
-}
-
-// A root's own spec holds the design, which is not written in the form, so it is not judged.
-func TestTheRootsOwnDocumentsAreNotRefused(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	apitest.SeedPeople(t, database, "ada.lovelace@example.com")
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project ACME: status=%d body=%s", response.Code, response.Body.String())
-	}
-	root := apitest.CreateFormIssue(t, handler, "", "A root that breaks the form", testserver.FormFaults[0].Document(testserver.FormFaults[0].Broken))
-	testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, handler, root.PrimaryArtifactID, nil))
-	requireScope(t, testserver.SpecFormReadOf(t, handler, root.PrimaryArtifactID), "root", new("ACME-1"))
 }
 
 // The nearest named root decides: a named root inside another covers its own subtree, and its own
@@ -364,7 +365,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	before := readFormState(t, tree.Database, issue.Key)
 	read := testserver.SpecFormReadOf(t, tree.Handler, issue.PrimaryArtifactID)
 	read.FindingLines = nil
-	want := api.SpecFormReadForTest{
+	want := documents.SpecFormReadForTest{
 		ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 1,
 		InScope: true, Scope: "covered", Plays: "spec", Root: new("ACME-1"),
 		Texts: map[specform.Kind]int{
@@ -399,6 +400,49 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	}
 	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, ""); response.Code != http.StatusUnauthorized {
 		t.Fatalf("a read with no credential: status=%d body=%s, want 401", response.Code, response.Body.String())
+	}
+
+	path := "/artifacts/" + issue.PrimaryArtifactID + "/spec-form"
+	for _, query := range []string{"", "?version=1"} {
+		v1 := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1"+path+query, nil, "alice")
+		v2 := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+path+query, nil, "alice")
+		if v2.Code != http.StatusOK || v2.Body.String() != v1.Body.String() {
+			t.Errorf("GET /api/v2%s%s: status=%d body=%s, want 200 with the answer of /api/v1, %s", path, query, v2.Code, v2.Body.String(), v1.Body.String())
+		}
+		if link, want := v1.Header().Values("Link"), apitest.SuccessorLinkOf("/api/v2"+path); !slices.Equal(link, []string{want}) {
+			t.Errorf("GET /api/v1%s%s links %q, want %q", path, query, link, want)
+		}
+	}
+	attachment := apitest.MultipartRequest(t, tree.Handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "log.txt"},
+		"log.txt", "text/plain", []byte("A log line.\n"), "alice")
+	if attachment.Code != http.StatusCreated {
+		t.Fatalf("upload a file: status=%d body=%s", attachment.Code, attachment.Body.String())
+	}
+	file := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, attachment).Artifact.ID
+	unsettled := testserver.UploadFormDocument(t, tree.Handler, issue.Key, "unsettled.md", "# Unsettled\n\nNo version.\n")
+	testserver.AwaitSettled(t, tree.Database, unsettled.ID)
+	apitest.SeedExec(t, tree.Database, "remove the version of unsettled.md", `delete from artifact_versions where artifact_id = $1`, unsettled.ID)
+	for _, refused := range []struct {
+		path   string
+		status int
+		code   string
+	}{
+		{path + "?version=0", http.StatusBadRequest, "INVALID_QUERY"},
+		{path + "?version=one", http.StatusBadRequest, "INVALID_QUERY"},
+		{path + "?version=2147483648", http.StatusBadRequest, "INVALID_QUERY"},
+		{path + "?number=1", http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		{path + "?version=99", http.StatusNotFound, "VERSION_NOT_FOUND"},
+		{"/artifacts/00000000-0000-0000-0000-00000000c0de/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
+		{"/artifacts/" + file + "/spec-form", http.StatusBadRequest, "NOT_DOCUMENT"},
+		{"/artifacts/" + unsettled.ID + "/spec-form", http.StatusConflict, "NO_VERSION"},
+	} {
+		response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+refused.path, nil, "alice")
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != refused.status || refusal.Code != refused.code {
+			t.Errorf("GET /api/v2%s: status=%d body=%s, want %d %s", refused.path, response.Code, response.Body.String(), refused.status, refused.code)
+		}
+		if contentType := response.Header().Get("Content-Type"); contentType != "application/problem+json" {
+			t.Errorf("GET /api/v2%s answered Content-Type %q, want a problem document", refused.path, contentType)
+		}
 	}
 }
 
@@ -541,7 +585,7 @@ func reserveIssueForAuthor(t *testing.T, database *store.Store, key string) {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "issue", ID: key, Supertag: "issue", State: graphstore.StateLive,
+		Type: graphstore.TypeIssue, ID: key, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("write the reserved issue %s: %v", key, err)

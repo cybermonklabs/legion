@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 
 export type KeymapScope =
   | "global"
@@ -14,7 +15,9 @@ export type KeymapScope =
   | "agents"
   | "agent-live"
   | "answers"
-  | "ask";
+  | "ask"
+  | "threads"
+  | "tree";
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
 
@@ -27,6 +30,7 @@ export interface KeyBinding {
   when?: () => boolean;
   inEditable?: boolean;
   fallback?: boolean;
+  help?: boolean;
   palette?: boolean;
   suppressRepeat?: boolean;
 }
@@ -106,14 +110,6 @@ interface Registration {
   scope: KeymapScope;
   texts: readonly { prefixes: readonly string[]; whole: string }[];
 }
-
-const MODIFIER_KEYS: Record<string, true> = {
-  Alt: true,
-  AltGraph: true,
-  Control: true,
-  Meta: true,
-  Shift: true,
-};
 
 function parseCombo(text: string): KeyCombo {
   const parts = text.split("+");
@@ -226,7 +222,7 @@ export const PANEL_ATTRIBUTE = "data-anchored-panel";
 const IN_PANEL = `[${PANEL_ATTRIBUTE}]`;
 export const WAITING_PANEL_ATTRIBUTE = "data-waiting-panel";
 const WAITING_PANEL = `[${WAITING_PANEL_ATTRIBUTE}]`;
-const LIST_TRIGGER = '[aria-haspopup="listbox"]';
+export const LIST_TRIGGER = '[aria-haspopup="listbox"]';
 
 const COMMIT_ON_BLUR_TYPES: Record<string, true> = {
   email: true,
@@ -268,9 +264,10 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
+  const panel = target.closest(IN_PANEL);
   if (
     takesText(target) ||
-    target.closest(IN_PANEL) !== null ||
+    (panel !== null && panel.getAttribute("aria-modal") !== "true") ||
     document.querySelector(WAITING_PANEL) !== null
   ) {
     return true;
@@ -279,6 +276,12 @@ export function isEditableTarget(target: EventTarget | null): boolean {
     return false;
   }
   return target.tagName === "SELECT" || target.matches(LIST_TRIGGER);
+}
+
+const PAGE_KEY_TAKERS = "input, [role='checkbox']";
+
+export function takesPageKeys(element: Element | null): boolean {
+  return element?.matches(PAGE_KEY_TAKERS) === true;
 }
 
 export interface KeymapOptions {
@@ -291,6 +294,7 @@ export interface KeymapOptions {
 export interface Keymap {
   actions(): KeymapAction[];
   describe(): KeyBindingDescription[];
+  dropPending(): void;
   conflicts(): KeyConflict[];
   effectOf(event: KeyboardEvent): ShortcutEffect | undefined;
   handleKeyDown(event: KeyboardEvent): void;
@@ -354,6 +358,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
   const checkPrefixConflicts = (incoming: readonly Registration[]) => {
     const reportPrefixes = (candidate: Registration, other: Registration) => {
+      if (
+        candidate.scope !== other.scope &&
+        (candidate.binding.fallback === true || other.binding.fallback === true)
+      ) {
+        return;
+      }
       for (const chord of candidate.chords) {
         for (const otherChord of other.chords) {
           if (
@@ -522,6 +532,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     describe() {
       const described = new Map<string, KeyBindingDescription>();
       for (const { binding, scope } of registrations) {
+        if (binding.help === false) continue;
         const enabled = binding.when?.() !== false;
         const key = `${scope}\u0000${binding.id}`;
         const seen = described.get(key);
@@ -539,6 +550,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       return [...described.values()];
     },
+    dropPending: clearPending,
     effectOf(event) {
       const resolution = readThePress(event)?.resolution;
       if (resolution?.exact !== undefined) {

@@ -10,10 +10,6 @@ var (
 )
 
 var (
-	FrameInput = both("FRAME_INPUT", http.StatusBadRequest, "The agent stream test hook's frame or responder body is refused: for example the frame cannot be read or is not UTF-8 text, or the responder body is not JSON that decodes as an object with a boolean responding.")
-)
-
-var (
 	InterruptInput = both("INTERRUPT_INPUT", http.StatusBadRequest, "The turn_id of a request to stop an agent's turn is missing or not within its length limit.")
 )
 
@@ -23,7 +19,7 @@ var (
 )
 
 var (
-	NotRemovable = both("NOT_REMOVABLE", http.StatusConflict, "The session is subscribed only through a broader topic, and removing that subscription would affect every other issue and document it covers.")
+	NotRemovable = v2Only("NOT_REMOVABLE", http.StatusConflict, "The session is subscribed only through a broader topic, and removing that subscription would affect every other issue and document it covers.")
 )
 
 var (
@@ -32,7 +28,7 @@ var (
 
 var (
 	StreamUnavailable  = both("STREAM_UNAVAILABLE", http.StatusServiceUnavailable, "This deployment has no agent stream relay, or the relay could not carry the request to the agent's session.")
-	SubscriberNotFound = both("SUBSCRIBER_NOT_FOUND", http.StatusNotFound, "The session is not subscribed, so there is no subscription to remove.")
+	SubscriberNotFound = v2Only("SUBSCRIBER_NOT_FOUND", http.StatusNotFound, "The session is not subscribed, so there is no subscription to remove.")
 )
 
 var (

@@ -14,7 +14,7 @@ var ErrNodeAnswerUnreadable = errors.New("the node holds an answer that does not
 func IsAnswerKind(kind string) bool {
 	switch kind {
 	case graphstore.TupleAnswerState, graphstore.TupleAnswer, graphstore.TupleSelected,
-		graphstore.TupleAnsweredAt, graphstore.TupleAnsweredBy, graphstore.TupleResolution:
+		graphstore.TupleAnsweredAt, graphstore.TupleAnswerAct, graphstore.TupleAnsweredBy, graphstore.TupleResolution:
 		return true
 	}
 	return false
@@ -43,17 +43,17 @@ func readNodeAnswer(encoded []byte) (NodeAnswer, error) {
 	return node, nil
 }
 
-func ReadAnswer(askID, state string, answer, nodeAnswer []byte) (model.Ask, error) {
-	ask := model.Ask{ID: askID, State: state}
+func ReadAnswer(askID, state string, answer, nodeAnswer []byte) (Ask, error) {
+	ask := Ask{ID: askID, State: state}
 	if len(answer) > 0 {
 		ask.Answer = new(model.AskAnswer)
 		if err := json.Unmarshal(answer, ask.Answer); err != nil {
-			return model.Ask{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
+			return Ask{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
 		}
 	}
 	node, err := readNodeAnswer(nodeAnswer)
 	if err != nil {
-		return model.Ask{}, fmt.Errorf("read ask %s: %w", askID, err)
+		return Ask{}, fmt.Errorf("read ask %s: %w", askID, err)
 	}
 	node.ApplyTo(&ask)
 	return ask, nil

@@ -41,7 +41,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	row.proxy = testnats.StartProxy(t, url)
-	direct, err := envoybustest.Connect([]string{url})
+	direct, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}
@@ -59,15 +59,12 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 			claimed <- rig.claimUnder(keepHandoverRole, keepHandoverHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 		})
 		deps.Publisher = row.keeps
-	}, row.probes.setOutboxWithHoldClock, envoybustest.WithWindowClock(row.probes))
+	}, row.probes.setOutboxWithHoldClock(t), envoybustest.WithWindowClock(row.probes))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, rig.database), url, counter)
 
 	row.gate.arm()
 	routed := routedEvents(t, rig.database, row.held.broker, "T-2", keepHandoverRole, model.Actor{Kind: "user", ID: "alice"}, kept)
-	for _, event := range routed {
-		row.held.broker.Publish(event)
-	}
 	testwait.Receive(t, "the handover behind the first keep reaching its read of the role's kept lane", row.gate.reached)
 	if err := testwait.Receive(t, "the claim made under the first keep", claimed); err != nil {
 		t.Fatalf("the claim made under the first keep: %v", err)

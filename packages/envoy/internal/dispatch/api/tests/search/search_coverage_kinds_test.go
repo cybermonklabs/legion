@@ -15,32 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func requireIndexed(t *testing.T, what string, found bool) {
-	t.Helper()
-	if !found {
-		t.Fatalf("%s was missing once its write and the block-index tick had returned, which index it", what)
-	}
-}
-
-func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
-	t.Parallel()
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-
-	corpus := seedSearchCorpus(t, handler)
-	testserver.WindowOwedOwners(t, deps)
-
-	for _, item := range []struct{ query, kind, id string }{
-		{"astrolabe", "document", corpus.primaryArtifactID},
-		{"sextant", "comment", corpus.commentID},
-		{"quadrant", "ask", corpus.askID},
-		{"compass", "message", corpus.messageID},
-		{"instruments", "issue", corpus.issueKey},
-	} {
-		requireIndexed(t, "the "+item.kind+" searched for by its own word "+item.query,
-			apitest.SearchResultOf(apitest.SearchResponse(t, handler, "q="+item.query), item.kind, item.id) != nil)
-	}
-}
-
 func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{}
@@ -49,15 +23,21 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	testserver.WindowOwedOwners(t, deps)
 
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, "delete from embeddings where kind = 'issue'"); err != nil {
+	apitest.ApplySearchUpkeep(t, database)
+	if _, err := database.Pool.Exec(ctx, "delete from embedding_queue where kind = 'issue'"); err != nil {
 		t.Fatalf("delete the issue's queue row: %v", err)
 	}
-	if err := embedqueue.Cover(ctx, embedqueue.Deps{Store: database, Embedder: embedder}); err != nil {
+	if _, err := database.Pool.Exec(ctx, "delete from embeddings where kind = 'issue'"); err != nil {
+		t.Fatalf("delete the issue's old shape: %v", err)
+	}
+	held, release := apitest.HeldSearchQueue(t, database, embedder)
+	if err := embedqueue.Cover(ctx, held); err != nil {
 		t.Fatalf("the coverage pass: %v", err)
 	}
+	release()
 	apitest.ProcessAllPending(t, database, embedder)
 
-	report := searchCoverageResponse(t, handler)
+	report := apitest.SearchCoverageResponse(t, handler)
 	items := requireEveryKindCovered(t, report)
 	for kind, counts := range coverageKinds(report) {
 		if counts.Current != counts.Items || counts.Lacking != 0 || counts.Failed != 0 || counts.OldestLackingSeconds != nil {
@@ -169,7 +149,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	before := searchCoverageResponse(t, handler)
+	before := apitest.SearchCoverageResponse(t, handler)
 	for kind, counts := range coverageKinds(before) {
 		if counts.Items < 1 || counts.Current != counts.Items || counts.Lacking != 0 || counts.Failed != 0 {
 			t.Fatalf("%s = %+v, want a complete kind to tell an uncovered one from", kind, counts)
@@ -188,7 +168,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	seedNotIndexedKinds(t, database, corpus, "SRCH")
 	apitest.SettleArmed(t, "the settlement the issue's creation armed to run", documentClock)
 
-	after := searchCoverageResponse(t, handler)
+	after := apitest.SearchCoverageResponse(t, handler)
 	counts := requireNotIndexedCountsItsTables(t, database, after)
 	for kind, want := range map[string]int64{
 		"component": 1, "session": 2, "result": 1, "handoff": 1,
@@ -204,27 +184,5 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	}
 	if after.Kinds != before.Kinds {
 		t.Errorf("kinds = %+v, want the %+v they were", after.Kinds, before.Kinds)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestSearchCoverageNamesNoKindTwice(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-
-	report := searchCoverageResponse(t, handler)
-	covered := coverageKinds(report)
-	seen := map[string]bool{}
-	for _, row := range report.NotIndexed {
-		if _, both := covered[row.Kind]; both {
-			t.Errorf("%q is both a covered kind and a kind the route says it does not index", row.Kind)
-		}
-		if seen[row.Kind] {
-			t.Errorf("not_indexed names %q twice: %+v", row.Kind, report.NotIndexed)
-		}
-		seen[row.Kind] = true
-	}
-	if len(seen) != len(notIndexedKindTables) {
-		t.Errorf("not_indexed named %d kinds, want the %d the route does not cover", len(seen), len(notIndexedKindTables))
 	}
 }

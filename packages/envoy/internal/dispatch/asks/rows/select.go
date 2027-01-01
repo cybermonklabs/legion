@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/followrows"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,8 +64,12 @@ const (
 
 	// Resolution is the ask's resolution as the graph holds it.
 	Resolution Column = "resolution"
-	// AnsweredAtText is AnsweredAt as it was written.
-	AnsweredAtText Column = "answered_at_text"
+	// AnsweredAtText is AnsweredAt as it was written, and FirstAnsweredAtText the same of the first
+	// answer that the ask holds since it last held none: a change of the answer leaves it, and an
+	// ask that opens again and takes another answer starts it again. An ask whose row names no node
+	// writes its row's AnsweredAtText.
+	AnsweredAtText      Column = "answered_at_text"
+	FirstAnsweredAtText Column = "first_answered_at_text"
 	// Named is set for an ask whose row names its node.
 	Named Column = "named"
 	// Restorable is set for an ask that a reopen of its issue opens again.
@@ -204,21 +209,32 @@ var lookups = [...]string{
 	reply: `
 		left join lateral (` + NewestReply + `) lr on true`,
 	blockDocument:   documentLookup(`ba`, `a.block_artifact_id`),
-	anchorDocument:  documentLookup(`aa`, store.CastableUUID(`a.anchor->>'artifact_id'`)),
-	requestDocument: documentLookup(`pa`, `(a.approval->>'artifact_id')::uuid`),
+	anchorDocument:  writtenDocumentLookup(`aa`, store.CastableUUID(`a.anchor->>'artifact_id'`)),
+	requestDocument: writtenDocumentLookup(`pa`, `(a.approval->>'artifact_id')::uuid`),
 }
 
 func documentLookup(alias, id string) string {
+	return documentWhere(alias, `where ar.id = `+id)
+}
+
+func writtenDocumentLookup(alias, id string) string {
+	return documentWhere(alias, `join (select `+id+` as id offset 0) written on ar.id = written.id`)
+}
+
+func documentWhere(alias, found string) string {
 	return `
 		left join lateral (
 			select ar.id, ar.issue_key, ar.project_key, ar.slug, ar.name, ar.is_primary from artifacts ar
-			where ar.id = ` + id + ` limit 1
+			` + found + ` limit 1
 		) ` + alias + ` on true`
 }
 
 const (
 	ownerProject    = `coalesce(i.project_key, oa.project_key)`
 	documentSession = `oa.session_id`
+
+	ownerAssignee = `(select (select p.default_assignee from projects p where p.key = named_owner.project_key)
+		from (select ` + ownerProject + ` as project_key offset 0) named_owner)`
 )
 
 var owner = []lookup{issue, document}
@@ -229,48 +245,49 @@ type definition struct {
 }
 
 var definitions = map[Column]definition{
-	ID:              {sql: `a.id`},
-	IssueKey:        {sql: `a.issue_key`},
-	ArtifactID:      {sql: `a.artifact_id`},
-	BlockArtifactID: {sql: `a.block_artifact_id`},
-	BlockID:         {sql: `a.block_id`},
-	Anchor:          {sql: `a.anchor`},
-	Author:          {sql: `a.author`},
-	Question:        {sql: `a.question`},
-	Options:         {sql: `a.options`},
-	Multiple:        {sql: `a.multiple`},
-	Kind:            {sql: `a.kind`},
-	Urgency:         {sql: `a.urgency`},
-	AskedOf:         {sql: `a.asked_of`},
-	AskedOfBy:       {sql: `a.asked_of_by`},
-	AskedOfAt:       {sql: `a.asked_of_at`},
-	Approval:        {sql: `a.approval`},
-	AnsweredBy:      {sql: nodeAnswererOf(`a`)},
-	AnsweredAt:      {sql: nodeAnsweredAtOf(`a`)},
-	AnsweredAtText:  {sql: nodeAnsweredAtTextOf(`a`)},
-	CreatedAt:       {sql: `a.created_at`},
-	EditedAt:        {sql: `a.edited_at`},
-	Search:          {sql: `a.search`},
-	State:           {sql: NodeStateOf(`a`)},
-	Answer:          {sql: NodeAnswerJSONOf(`a`)},
-	AnswerText:      {sql: nodeAnswerTextOf(`a`)},
-	Resolution:      {sql: NodeResolutionOf(`a`)},
-	RowState:        {sql: `a.state`},
-	RowAnswer:       {sql: `a.answer`},
-	RowResolution:   {sql: `a.resolution`},
-	NodeAnswer:      {sql: NodeAnswerColumn(`a`)},
-	Named:           {sql: `a.node_kind is not null and a.node_address is not null`},
-	FoundText:       {sql: foundText},
-	FoundPieces:     {sql: foundPieces},
-	Restorable:      {sql: RestorableOf(`a`)},
-	RowOpen:         {sql: RowOpenOf(`a`)},
-	NodeOpen:        {sql: nodeOpenOf(`a`)},
-	Open:            {sql: OpenOf(`a`)},
-	IssueOpen:       {sql: IssueIsOpen, reads: []lookup{issue}},
-	ProjectKey:      {sql: ownerProject, reads: owner},
-	Person:          {sql: askedOfPerson(`(select p.default_assignee from projects p where p.key = ` + ownerProject + `)`), reads: owner},
-	Turn:            {sql: WhoseTurn, reads: []lookup{reply}},
-	Moved:           {sql: moved},
+	ID:                  {sql: `a.id`},
+	IssueKey:            {sql: `a.issue_key`},
+	ArtifactID:          {sql: `a.artifact_id`},
+	BlockArtifactID:     {sql: `a.block_artifact_id`},
+	BlockID:             {sql: `a.block_id`},
+	Anchor:              {sql: `a.anchor`},
+	Author:              {sql: `a.author`},
+	Question:            {sql: `a.question`},
+	Options:             {sql: `a.options`},
+	Multiple:            {sql: `a.multiple`},
+	Kind:                {sql: `a.kind`},
+	Urgency:             {sql: `a.urgency`},
+	AskedOf:             {sql: `a.asked_of`},
+	AskedOfBy:           {sql: `a.asked_of_by`},
+	AskedOfAt:           {sql: `a.asked_of_at`},
+	Approval:            {sql: `a.approval`},
+	AnsweredBy:          {sql: nodeAnswererOf(`a`)},
+	AnsweredAt:          {sql: nodeAnsweredAtOf(`a`)},
+	AnsweredAtText:      {sql: nodeAnsweredAtTextOf(`a`)},
+	FirstAnsweredAtText: {sql: firstAnsweredAtTextOf(`a`)},
+	CreatedAt:           {sql: `a.created_at`},
+	EditedAt:            {sql: `a.edited_at`},
+	Search:              {sql: `a.search`},
+	State:               {sql: NodeStateOf(`a`)},
+	Answer:              {sql: NodeAnswerJSONOf(`a`)},
+	AnswerText:          {sql: nodeAnswerTextOf(`a`)},
+	Resolution:          {sql: NodeResolutionOf(`a`)},
+	RowState:            {sql: `a.state`},
+	RowAnswer:           {sql: `a.answer`},
+	RowResolution:       {sql: `a.resolution`},
+	NodeAnswer:          {sql: NodeAnswerColumn(`a`)},
+	Named:               {sql: `a.node_kind is not null and a.node_address is not null`},
+	FoundText:           {sql: foundText},
+	FoundPieces:         {sql: foundPieces},
+	Restorable:          {sql: RestorableOf(`a`)},
+	RowOpen:             {sql: RowOpenOf(`a`)},
+	NodeOpen:            {sql: nodeOpenOf(`a`)},
+	Open:                {sql: OpenOf(`a`)},
+	IssueOpen:           {sql: IssueIsOpen, reads: []lookup{issue}},
+	ProjectKey:          {sql: ownerProject, reads: owner},
+	Person:              {sql: askedOfPerson(ownerAssignee), reads: owner},
+	Turn:                {sql: WhoseTurn, reads: []lookup{reply}},
+	Moved:               {sql: moved},
 	Type: {sql: `case when a.block_id is not null and a.block_artifact_id is not null then 'decision'
 			when a.kind = 'approval' then 'approval' else 'question' end`},
 	IssueTitle:      {sql: `i.title`, reads: []lookup{issue}},
@@ -301,12 +318,15 @@ const moved = `a.kind = 'approval' and case when a.approval ? 'documents'
 			then jsonb_path_exists(a.approval, '$.documents[*] ? (@.requested_version < @.version)')
 			else jsonb_path_exists(a.approval, '$ ? (@.requested_version < @.version)') end`
 
-// WhoseTurn is Turn for the ask aliased a and its newest reply (NewestReply) aliased lr.
+// WhoseTurn is Turn for the ask aliased a and its newest reply (NewestReply) aliased lr. An ask
+// whose turn no reply decides takes the turn it opened on (asks.turn): agent for a question that a
+// person wrote in its issue's conversation tree and asked of nobody, until it is handed to a person
+// (asks.HandTo), else a person's.
 const WhoseTurn = `case
 			when ` + moved + `
 			then 'agent'
 			when a.kind = 'approval' and lr.id = a.handed_back_reply_id then 'human'
-			else coalesce(lr.turn, 'human') end`
+			else coalesce(lr.turn, a.turn, 'human') end`
 
 // ItemRoute is the page of the ask aliased a on the site. Its issue is aliased i and its project's
 // document ar. The page of an issue lands an anchored ask on its document.
@@ -379,7 +399,7 @@ func Sight(viewer string) string {
 }
 
 const (
-	FollowersUnchecked = `(select ask_id, session_id, since from ask_followers)`
+	FollowersUnchecked = followrows.Unchecked
 	SnoozedUnchecked   = `(select login, ask_id, snoozed_until from user_ask_snooze)`
 )
 

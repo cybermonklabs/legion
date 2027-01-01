@@ -22,6 +22,7 @@ import { PriorityWord } from "../../components/list/priority";
 import { StatusWord } from "../../components/list/status";
 import { MOVING_STATUSES } from "../../components/list/status-glyph";
 import { QueryError } from "../../components/QueryError";
+import { remPixels } from "../../lib/rem-pixels";
 import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
@@ -105,7 +106,7 @@ function measureCards(host: HTMLElement, keys: readonly string[]): Measured | un
   for (const key of keys) {
     if (!cards.has(key)) return undefined;
   }
-  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const rem = remPixels();
   if (!Number.isFinite(rem) || rem <= 0) return undefined;
   return { cards, channel: rem, gutter: 3 * rem, height: origin.height, width: origin.width };
 }
@@ -476,7 +477,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
       <QueryError
         error={map.error}
         message="Could not refresh the map. Showing the last loaded map."
-        onRetry={() => void map.refetch()}
+        onRetry={() => map.refetch()}
         retrying={map.isFetching}
       />
     );
@@ -494,7 +495,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
         <QueryError
           error={refusal}
           message="Could not load the map."
-          onRetry={() => void map.refetch()}
+          onRetry={() => map.refetch()}
           retrying={map.isFetching}
         />
       </MapRegion>

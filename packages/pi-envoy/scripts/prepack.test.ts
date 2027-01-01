@@ -21,12 +21,14 @@ import { readdir } from "node:fs/promises";
 import * as path from "node:path";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
 const PACK_SCRIPT = "scripts/e2e/lib/pack-plugin.sh";
+const PARSER_MARKER = "abrupt-closing-of-empty-comment";
 const manifest: { readonly name: string } = JSON.parse(
   readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")
 );
@@ -273,7 +275,7 @@ fi
           return name === undefined ? [] : [name];
         })
       );
-      for (const bundle of ["envoy"]) {
+      for (const bundle of ["envoy", "ask-form-question"]) {
         const metadata: { inputs: Record<string, unknown> } = JSON.parse(
           readFileSync(path.join(built, `${bundle}.json`), "utf8")
         );
@@ -292,6 +294,52 @@ fi
           unlisted: [],
         });
       }
+    });
+
+    test("the bundle the host loads at start holds no HTML parser, and the form reader beside it reads an ask form in a process of its own", () => {
+      const parserCode = path.join(
+        path.dirname(Bun.resolveSync("parse5", PACKAGE_ROOT)),
+        "common/error-codes.js"
+      );
+      expect(readFileSync(parserCode, "utf8")).toContain(PARSER_MARKER);
+      const dist = path.join(unpacked, "dist");
+      const reader = path.join(dist, "ask-form-question.js");
+      expect({
+        envoy: readFileSync(path.join(dist, "envoy.js"), "utf8").includes(PARSER_MARKER),
+        reader: existsSync(reader) && readFileSync(reader, "utf8").includes(PARSER_MARKER),
+      }).toEqual({ envoy: false, reader: true });
+
+      const html = `<form>
+        <p>Which branch ships?</p>
+        <label><input type="radio" name="branch" value="a"> Main</label>
+        <label><input type="radio" name="branch" value="b"> Release</label>
+        <fieldset><legend>Checks</legend>
+          <label><input type="checkbox" name="checks" value="u"> Unit</label>
+          <label><input type="checkbox" name="checks" value="e"> End to end</label>
+        </fieldset>
+        <label for="why">Why?</label><textarea id="why" name="why"></textarea>
+      </form>`;
+      const read = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-install",
+          "-e",
+          `process.stdout.write(JSON.stringify(require(${JSON.stringify(reader)}).askFormView(${JSON.stringify(html)})))`,
+        ],
+        { cwd: work, env: { ...bunCacheOff, PATH: noInstallPath, HOME: work }, stderr: "pipe" }
+      );
+      expect({ exit: read.exitCode, stderr: read.stderr.toString() }).toEqual({
+        exit: 0,
+        stderr: "",
+      });
+      expect(JSON.parse(read.stdout.toString())).toEqual({
+        kind: "question",
+        more: [
+          { choices: ["Unit", "End to end"], multiple: true, question: "Checks" },
+          { choices: [], question: "Why?" },
+        ],
+        question: { choices: ["Main", "Release"], question: "Which branch ships?" },
+      });
     });
   });
 });

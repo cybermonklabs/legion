@@ -56,9 +56,9 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 		where i.issue = $1 and i.imported_at is not null and (a->>'current')::boolean and a->>'role' = 'reviewer'`, r.key); !slices.Equal(got, []string{want}) {
 		t.Fatalf("at %s the import of %s holds the current reviewer attempts %q, want the run the uncounted start opened, %s", mark, r.key, got, want)
 	}
-	if got := textRows(t, pool, `select concat_ws(' ', attempt::text, session, process_generation::text) from task_agent_launches
-		where issue = $1 and claim_token = $2`, r.key, string(token)); !slices.Equal(got, []string{want + " " + recorded + " 1"}) {
-		t.Fatalf("at %s the task custody of %s is %q, want attempt %s in the recorded session %s at generation 1", mark, token, got, want, recorded)
+	if got := textRows(t, pool, `select concat_ws(' ', attempt::text, session) from task_agent_launches
+		where issue = $1 and claim_token = $2`, r.key, string(token)); !slices.Equal(got, []string{want + " " + recorded}) {
+		t.Fatalf("at %s the task custody of %s is %q, want attempt %s in the recorded session %s", mark, token, got, want, recorded)
 	}
 	if got := textRows(t, pool, `select concat_ws(' ', (attempt).starts::text, run, claim, record->>'id', entry::text) from step_starts
 		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place); !slices.Equal(got, []string{
@@ -69,6 +69,11 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 
 	r.meet(claim.RoleReviewer)
 	r.resumedInItsSession(claim.RoleReviewer)
+	testwait.Eventually(t, "the launch of "+string(token)+" to be bound to the process that resumed its session", func() bool {
+		return len(textRows(t, pool, `select l.attempt::text from task_agent_launches l join claims c on c.token = l.claim_token
+			where l.issue = $1 and l.claim_token = $2 and l.session = $3 and l.process_generation = c.generation and l.ended_at is null`,
+			r.key, string(token), recorded)) == 1
+	})
 
 	// The outbox names a claim of its role's default slot by no claim, so the starts are read by role.
 	if starts := textRows(t, pool, `select concat_ws(' ', id::text, op, role, coalesce(claim, 'default'), coalesce(news, 'false'))

@@ -30,6 +30,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	legionruntime "github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -241,7 +243,7 @@ func (l *contractProofLive) podReady(pod, uid string, roles map[string]string) {
 		l.t.Errorf("the pod %s of %s: %v", pod, issue.key, err)
 		return
 	}
-	workspace, err := sandbox.WorkspaceDir(ghrepo.MustParse(liveRepo), issue.key)
+	workspace, err := rolestart.WorkspaceDir(ghrepo.MustParse(liveRepo), issue.key)
 	if err != nil {
 		l.t.Errorf("the workspace of %s: %v", issue.key, err)
 		return
@@ -253,7 +255,7 @@ func (l *contractProofLive) podReady(pod, uid string, roles map[string]string) {
 		}
 	}
 	at := launchAdapterPod{issue: issue.key, image: l.imageLink(issue.key), workspace: workspace, workspaceDir: r.pods.workspace}
-	r.pods.podReady(r.kube.prefix, pod, uid, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
+	r.pods.podReady(r.kube.prefix, pod, uid, issue.key, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
 		r.agents.setPrivate(issue.key, role, dir)
 		if err := l.adapter.record(at, role, dir); err != nil {
 			l.t.Errorf("record the pod root of %s/%s for the launch adapter: %v", pod, role, err)
@@ -1092,9 +1094,14 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 		miss("load", "the --extension roots of generation %d cannot be read without its diff and its pod root", ask.generation)
 	} else {
 		roots := extensionRoots(diff.Rewritten.Argv)
-		wantRoots := []string{filepath.Join(root, "opt", "legion", "pi-envoy"), filepath.Join(root, "opt", "legion", "pi-legion")}
+		// Each launcher here is a launcher.Run built from this checkout, whose hello says nestedFiles, and each role
+		// runs Oh My Pi, so the daemon writes its Oh My Pi rules as start files of the generation (launcherCommand,
+		// internal/runtime/sandbox/launcher.go) and names their directory as a third --extension, after the two
+		// plugin roots (agentArgv, internal/runtime/sandbox/manifest.go).
+		rules := filepath.Join(root, sandbox.LauncherPrivateDir, generationDir, omprules.Dir)
+		wantRoots := []string{filepath.Join(root, "opt", "legion", "pi-envoy"), filepath.Join(root, "opt", "legion", "pi-legion"), rules}
 		if want.installs != nil {
-			wantRoots = []string{filepath.Join(installed, "pi-envoy"), filepath.Join(installed, "pi-legion"), filepath.Join(installed, "pi-dispatch")}
+			wantRoots = []string{filepath.Join(installed, "pi-envoy"), filepath.Join(installed, "pi-legion"), rules, filepath.Join(installed, "pi-dispatch")}
 		}
 		if !slices.Equal(roots, wantRoots) {
 			miss("load", "generation %d's Oh My Pi loads %v, want %v", ask.generation, roots, wantRoots)
@@ -1112,14 +1119,47 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 			}
 			contractProofNote("loaded %s %s from %s, declaring contract %d", manifest.Name, manifest.Version, roots[i], manifest.Legion.DaemonAPIVersion)
 		}
-		if want.installs != nil && len(roots) >= 3 {
-			manifest, readErr := readContractProofManifest(roots[2])
+		if want.installs != nil && len(roots) >= 4 {
+			manifest, readErr := readContractProofManifest(roots[3])
 			if readErr != nil || manifest.Name != "@sjawhar/pi-dispatch" {
-				miss("load", "the --extension root %s holds the package %q (%v), want @sjawhar/pi-dispatch", roots[2], manifest.Name, readErr)
+				miss("load", "the --extension root %s holds the package %q (%v), want @sjawhar/pi-dispatch", roots[3], manifest.Name, readErr)
 			}
-			contractProofNote("loaded %s %s from %s", manifest.Name, manifest.Version, roots[2])
+			contractProofNote("loaded %s %s from %s", manifest.Name, manifest.Version, roots[3])
 		}
-		if want.installs == nil && len(roots) == 2 {
+		if slices.Contains(roots, rules) {
+			held := map[string]string{}
+			walkErr := filepath.WalkDir(rules, func(path string, entry fs.DirEntry, err error) error {
+				if err != nil || entry.IsDir() {
+					return err
+				}
+				rel, err := filepath.Rel(filepath.Dir(rules), path)
+				if err != nil {
+					return err
+				}
+				content, err := os.ReadFile(path)
+				held[filepath.ToSlash(rel)] = string(content)
+				return err
+			})
+			sent := omprules.Files()
+			differ := map[string]bool{}
+			for name, content := range sent {
+				if got, ok := held[name]; !ok || got != content {
+					differ[name] = true
+				}
+			}
+			for name := range held {
+				if _, ok := sent[name]; !ok {
+					differ[name] = true
+				}
+			}
+			if walkErr != nil || len(differ) > 0 {
+				miss("load", "the rule extension %s holds %v (%v), want exactly this legiond's rules %v; missing, extra or changed: %v",
+					rules, slices.Sorted(maps.Keys(held)), walkErr, slices.Sorted(maps.Keys(sent)), slices.Sorted(maps.Keys(differ)))
+			} else {
+				contractProofNote("the rule extension %s holds this legiond's rules %v", rules, slices.Sorted(maps.Keys(held)))
+			}
+		}
+		if want.installs == nil && len(roots) > 1 {
 			loaded, loadErr := filepath.EvalSymlinks(roots[1])
 			image, imageErr := filepath.EvalSymlinks(filepath.Join(want.image.dir, "pi-legion"))
 			if loadErr != nil || imageErr != nil || loaded != image {

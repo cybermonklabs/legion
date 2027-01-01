@@ -11,13 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-func testHookModels(built *routes.AppContextOptions, cfg writingSettings, pacer *modelpace.Pacer) error {
+func testHookModels(built *routes.AppContextOptions, cfg writingSettings, pacer *modelpace.Pacer, exitBoot func()) {
 	models, err := newTestModels(cfg, pacer)
 	if err != nil {
-		return err
+		slog.Error("dispatch: build the test models", "error", err)
+		exitBoot()
 	}
-	built.TestModels = models
-	return nil
+	built.TestHooks.Models = models
 }
 
 func newTestModels(cfg writingSettings, pacer *modelpace.Pacer) (map[string]reviewer.Model, error) {

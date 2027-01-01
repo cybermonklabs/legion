@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/rolerules"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/versioninfo"
 )
@@ -58,9 +59,13 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 		Args:  clicmd.NoArguments,
 	}
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
+	roleRules := cmd.Flags().Bool("role-rules", false, "print the value of the label org.cybermonklabs.envoy.role-rules that this build's image has to carry")
+	cmd.MarkFlagsMutuallyExclusive("contracts", "role-rules")
 	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if *contracts {
 			versioninfo.Contracts(stdout)
+		} else if *roleRules {
+			fmt.Fprintln(stdout, rolerules.RoleRules)
 		} else {
 			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion, piDispatchVersion)
 		}
@@ -152,9 +157,13 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		return 1
 	}
 
+	return printState(c.name(), address, body, asJSON, stdout, stderr)
+}
+
+func printState(name, address string, body []byte, asJSON bool, stdout, stderr io.Writer) int {
 	if asJSON {
 		if _, err := stdout.Write(body); err != nil {
-			fmt.Fprintf(stderr, "legion state: %v\n", err)
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
 			return 1
 		}
 		return 0
@@ -162,7 +171,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
-		fmt.Fprintf(stderr, "legion state: read the state %s served: %v\n", redact.URL(address), err)
+		fmt.Fprintf(stderr, "%s: read the state %s served: %v\n", name, redact.URL(address), err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "legion %s on %s — schema %d, boot %d started %s (first boot %s)\n",
@@ -217,6 +226,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range webhookAppLines(state.Repositories.WithoutWebhookApp) {
 		fmt.Fprintln(stdout, line)
 	}
+	if line := keptVolumesLine(state.KeptVolumes); line != "" {
+		fmt.Fprintln(stdout, line)
+	}
 	fmt.Fprintln(stdout, consumerNamesLine(state.Settings))
 	for _, line := range consumerLines(state.Consumers, state.Daemon.StartedAt, time.Now()) {
 		fmt.Fprintln(stdout, line)
@@ -225,6 +237,16 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		fmt.Fprintln(stdout, line)
 	}
 	return 0
+}
+
+func keptVolumesLine(kept *api.KeptVolumesView) string {
+	if kept == nil {
+		return ""
+	}
+	if kept.Limit == nil {
+		return fmt.Sprintf("kept claims %d, no limit", kept.Claims)
+	}
+	return fmt.Sprintf("kept claims %d of limit %d; %d kept volumes refused at the limit since the daemon started", kept.Claims, *kept.Limit, kept.Refusals)
 }
 
 func blockedSummary(blocked []api.BlockedIssue) string {
@@ -1007,7 +1029,7 @@ func main() {
 		_, _ = fmt.Fprintf(redact.Writer(os.Stderr), "legion %s: %v\n", route, err)
 		os.Exit(1)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals(os.Args[1:])...)
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
 }

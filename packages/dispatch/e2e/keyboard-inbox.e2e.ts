@@ -6,12 +6,12 @@ import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { openAgents, setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, getInbox, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
+import { readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter, pickAssignee } from "./inbox-filter";
 import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
-import { pressOnceTheShellListens } from "./keyboard";
 import {
   agentRowId,
   replyRowId,
@@ -19,6 +19,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import {
   askIdOf,
   goToRow,
@@ -35,17 +36,18 @@ import {
   distinctKeys,
   dropFirstAnswer,
   runClockUntil,
-  watchStoredPuts,
+  watchWritesUnder,
 } from "./keyed-writes";
+import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 function snoozeRequest(page: Page, askId: string) {
   return page.waitForRequest(
     (request) =>
-      request.method() === "PUT" &&
-      new URL(request.url()).pathname === `/api/v1/me/asks/${askId}/snooze`
+      request.method() === "PATCH" &&
+      new URL(request.url()).pathname === `/api/v2/me/marks/ask/${askId}`
   );
 }
 // SLOW(>=2s): each row seeds asks on the real stack and waits for a snooze write or its refusal.
@@ -122,7 +124,7 @@ test.describe("inbox selection", () => {
       const rows = page.locator("[data-inbox-row]");
       const first = await askIdOf(page, 0);
 
-      await page.route(`**/api/v1/me/asks/${first}/snooze`, (route) =>
+      await page.route(`**/api/v2/me/marks/ask/${first}`, (route) =>
         route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
           contentType: "application/json",
@@ -161,7 +163,7 @@ test.describe("inbox selection", () => {
       const takenAsk = await askIdOf(page, 1);
       const held = Promise.withResolvers<void>();
       const requested = Promise.withResolvers<void>();
-      await page.route(`**/api/v1/me/asks/${refusedAsk}/snooze`, async (route) => {
+      await page.route(`**/api/v2/me/marks/ask/${refusedAsk}`, async (route) => {
         requested.resolve();
         await held.promise;
         return route.fulfill({
@@ -210,7 +212,7 @@ test.describe("inbox selection", () => {
       const page = await context.newPage();
       const held = Promise.withResolvers<void>();
       const requested = Promise.withResolvers<void>();
-      await page.route(`**/api/v1/me/asks/${refusedAsk.id}/snooze`, async (route) => {
+      await page.route(`**/api/v2/me/marks/ask/${refusedAsk.id}`, async (route) => {
         requested.resolve();
         await held.promise;
         return route.fulfill({
@@ -273,7 +275,7 @@ test.describe("inbox selection", () => {
       const page = await context.newPage();
       const inboxReads: string[] = [];
       page.on("request", (request) => {
-        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
+        if (request.method() === "GET" && inboxRead(new URL(request.url()))) {
           inboxReads.push(request.url());
         }
       });
@@ -300,7 +302,7 @@ test.describe("inbox selection", () => {
       const held = new Promise<void>((resolve) => {
         refuse = resolve;
       });
-      await page.route(`**/api/v1/me/asks/${refusedAsk.id}/snooze`, async (route) => {
+      await page.route(`**/api/v2/me/marks/ask/${refusedAsk.id}`, async (route) => {
         await held;
         return route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
@@ -368,7 +370,7 @@ test.describe("inbox selection", () => {
       await expect(rows.nth(0).getByRole("checkbox")).toBeChecked();
       await expect(bar).toContainText("1 selected");
 
-      await page.route("**/api/v1/me/asks/*/snooze", (route) =>
+      await page.route("**/api/v2/me/marks/ask/*", (route) =>
         route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
           contentType: "application/json",
@@ -411,9 +413,9 @@ test.describe("inbox selection", () => {
       await openInbox(page, 2);
       const rows = page.locator("[data-inbox-row]");
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
-      const path = `/api/v1/me/asks/${live.id}/snooze`;
-      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PUT");
-      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
+      const path = `/api/v2/me/marks/ask/${live.id}`;
+      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PATCH");
+      const writes = watchWritesUnder(page, ["/api/v2/me/marks/ask"]);
 
       await markFromKeyboard(page, 2);
       await expect(bar).toContainText("2 selected");
@@ -428,7 +430,7 @@ test.describe("inbox selection", () => {
 
       await page.mouse.move(0, 0);
       await page.keyboard.press("h");
-      const retry = answerTo(page, "PUT", path);
+      const retry = answerTo(page, "PATCH", path);
       await pickFromList(listTrigger(bar, "Snooze selected asks"), "Next week");
       expect((await runClockUntil(page, retry)).status()).toBe(200);
       expect(await firstAnswer).toBe(200);
@@ -452,13 +454,13 @@ test.describe("inbox selection", () => {
       await page.clock.install();
       await openInbox(page);
       const held = Promise.withResolvers<void>();
-      const path = `/api/v1/me/asks/${await askIdOf(page, 0)}/snooze`;
-      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PUT");
-      await page.route("**/api/v1/me/asks/*/snooze", async (route) => {
+      const path = `/api/v2/me/marks/ask/${await askIdOf(page, 0)}`;
+      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PATCH");
+      await page.route("**/api/v2/me/marks/ask/*", async (route) => {
         await held.promise;
         return route.fallback();
       });
-      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
+      const writes = watchWritesUnder(page, ["/api/v2/me/marks/ask"]);
 
       await markFromKeyboard(page, 2);
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
@@ -476,7 +478,7 @@ test.describe("inbox selection", () => {
       expect(distinctKeys(writes)).toHaveLength(2);
       expect(writes).toHaveLength(2);
 
-      const retry = answerTo(page, "PUT", path);
+      const retry = answerTo(page, "PATCH", path);
       held.resolve();
       expect((await runClockUntil(page, retry)).status()).toBe(200);
       expect(await firstAnswer).toBe(200);
@@ -724,9 +726,9 @@ for (const { width, origin } of heldReadCases) {
     const intercepted = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     await page.setViewportSize({ height: 900, width });
-    const text = new RegExp(`/api/v1/artifacts/${issue.primary_artifact_id}/text(?:\\?|$)`);
+    const text = `/api/v1/artifacts/${issue.primary_artifact_id}/text`;
     await page.route(
-      text,
+      (url) => url.pathname === text || readsTextWithBlocks(url, issue.primary_artifact_id),
       async (route) => {
         intercepted.resolve();
         await release.promise;
@@ -774,6 +776,50 @@ for (const { width, origin } of heldReadCases) {
   });
 }
 
+async function drawnDigits(card: Locator): Promise<string[]> {
+  return card.locator("label:has(input[type='radio'])").evaluateAll((rows) =>
+    rows.flatMap((row) =>
+      [row, ...row.querySelectorAll("*")].flatMap((element) => {
+        const own = [...element.childNodes]
+          .filter((node) => node.nodeType === Node.TEXT_NODE)
+          .map((node) => node.textContent ?? "")
+          .join("");
+        const drawn = [
+          own,
+          ...["::before", "::after", "::marker"].map((at) =>
+            getComputedStyle(element, at).content.replace(/^"(.*)"$/u, "$1")
+          ),
+        ];
+        return drawn
+          .map((text) => text.trim())
+          .filter((text) => /^[0-9]$/u.test(text))
+          .map(
+            (digit) =>
+              `${element.tagName.toLowerCase()} draws ${digit} beside ${(row.textContent ?? "").trim()}`
+          );
+      })
+    )
+  );
+}
+
+async function expectKeysNamedNotDrawn(card: Locator, at: string): Promise<void> {
+  await expect(
+    card.locator("label:has(input[type='radio'])"),
+    `${at}: the option rows`
+  ).toHaveCount(10);
+  expect(await drawnDigits(card), `${at}: a digit drawn beside an option`).toEqual([]);
+  for (let digit = 1; digit <= 9; digit += 1) {
+    await expect(
+      card.getByRole("radio", { exact: true, name: `Window ${digit}` }),
+      `${at}: the key of Window ${digit}`
+    ).toHaveAttribute("aria-keyshortcuts", String(digit));
+  }
+  await expect(
+    card.getByRole("radio", { exact: true, name: "Other" }),
+    `${at}: the key of Other`
+  ).toHaveAttribute("aria-keyshortcuts", "0");
+}
+
 // SLOW(>=2s): index a real decision block, then exercise the same options in all Inbox layouts.
 test("k-other-key: nine picks the ninth option and zero picks Other and focuses its draft", async ({
   page,
@@ -809,10 +855,8 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
       const answer = card.locator("[data-ask-answer]");
       await expect(card.getByRole("radio", { name: "Window 9" })).toBeChecked();
       await expect(other).not.toBeChecked();
-      await expect(card.locator("label:has(input[type=radio]) kbd")).toHaveText(
-        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
-      );
-      await expect(card.locator("label:has(input[type=radio]) kbd").last()).toBeVisible();
+      await expect(other).toBeVisible();
+      await expectKeysNamedNotDrawn(card, `${width} px`);
 
       if (width < 1024) {
         await page.goto("/");

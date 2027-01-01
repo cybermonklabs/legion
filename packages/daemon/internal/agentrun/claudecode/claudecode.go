@@ -1,12 +1,18 @@
 // Package claudecode is the file of the agent program Claude Code: how it starts behind its ACP
 // adapter (@agentclientprotocol/claude-agent-acp), and what the messages of the two mean.
+//
+// The code relies on what Claude Code 2.1.355 did: it writes rows of an assistant by itself, with the model
+// "<synthetic>", when a request failed and when it loads a conversation after a death. All parts of one answer have the
+// same message ID. The turn of the command /compact ends with end_turn also when nothing was compacted. After a stop,
+// a turn can need more than four seconds to end.
 package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,8 +22,11 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -56,23 +65,40 @@ type Settings struct {
 type Claude struct {
 	settings Settings
 	roleText string
+	route    claudelaunch.ModelRouteSettings
 
-	mu    sync.Mutex
-	turn  turn
-	over  []turn
-	spent float64
+	mu       sync.Mutex
+	turn     turn
+	over     []turn
+	spent    float64
+	children map[acp.SessionId]bool
+	jobs     int
+	owed     bool
 
 	reading sync.Mutex
 	kept    conversation
+	disk    rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
 func Prepare(settings Settings) (*Claude, error) {
-	text, err := os.ReadFile(settings.RoleText)
+	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the text of the role: %w", err)
+	}
+	defer file.Close()
+	text, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text)}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), disk: rows.Disk{Sync: rows.Sync}}, nil
+}
+
+// UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
+// the environment with the rest of it. Both come from claudelaunch.PrepareModelRouteOfRole, which runs a command
+// of the role. That command can change the files of the start, so the call comes after Prepare.
+func (c *Claude) UseModelRoute(route claudelaunch.ModelRouteSettings, env []string) {
+	c.route, c.settings.Environment = route, env
 }
 
 // Skills names Claude Code's own directory of skills.
@@ -80,16 +106,50 @@ func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
 
+// Capabilities ask the adapter for the sessions of subagents, and for the output of a command while it runs.
+// They do not name JetBrains AIR, for which the adapter sends its updates in another form and leaves out the
+// text of a file that Claude Code read.
+func (c *Claude) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{
+		Subagents: &acp.SubagentCapabilities{},
+		Meta:      acp.Meta{"terminal_output_delta": json.RawMessage("true")},
+	}
+}
+
+// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
+// its background jobs did not end.
+func (c *Claude) Background() []agentrun.Job { return nil }
+
+// Busy says that a background task of Claude Code runs, as its last list of them since this start of the program
+// says (background_tasks_changed), or that a task ended and Claude Code has not yet taken up its end. An ambient
+// task, such as a watcher that Claude Code started by itself, does not count: Claude Code says that such a task
+// is no activity.
+//
+// The end of a task leaves the list before Claude Code's turn for it starts, so the list alone would say for a
+// moment that nothing is to do. Claude Code tells of the end first (task_notification) and then starts its turn
+// for it (session_state_changed running), or, while it still runs, takes the end into that run. Either is over at
+// its next idle, so the end counts until then. It does not stop at running: the runner reads that state, and opens
+// the turn, only after this program has read it, and a read of the gate in between would see neither. At idle
+// Claude Code has taken the end up (it goes idle only when no background work is left for the run), so nothing
+// is owed from then on. An end that Claude Code tells with a reason (a task that a new start found unfinished)
+// gets no turn, so it does not count.
+func (c *Claude) Busy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.jobs > 0 || c.owed
+}
+
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
 		return strings.HasPrefix(entry, claudebridge.InboxVariable+"=")
 	})
-	env = append(claudelaunch.HoldModelRoute(env), claudelaunch.Environment(c.settings.ConfigDir)...)
+	env = append(env, claudelaunch.Environment(c.settings.ConfigDir)...)
 	return agentrun.Command{
 		Argv: c.settings.Adapter,
 		Environment: append(env,
 			"CLAUDE_CODE_EXECUTABLE="+c.settings.Claude,
+			"CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=65536",
 			"CLAUDE_CODE_THINKING_DISPLAY=summarized",
 			"CLAUDE_CODE_TMPDIR="+c.settings.Temporary,
 			launcherwire.SocketVariable+"="+c.settings.Socket,
@@ -99,7 +159,10 @@ func (c *Claude) Command() agentrun.Command {
 }
 
 // Open opens the conversation, and lets Claude Code use each tool without a question.
-func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string, history bool) (*acpclient.Session, error) {
+func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
+	c.mu.Lock()
+	c.jobs, c.owed = 0, false
+	c.mu.Unlock()
 	meta, err := acp.NewMeta(c.meta())
 	if err != nil {
 		return nil, err
@@ -108,15 +171,11 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string, hist
 	if servers == nil {
 		servers = []acp.McpServer{}
 	}
-	again := acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: c.meta()}
 	var session *acpclient.Session
-	switch {
-	case id == "":
+	if id == "" {
 		session, err = conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: meta})
-	case history:
-		session, err = conn.Load(ctx, acp.SessionId(id), again)
-	default:
-		session, err = conn.Resume(ctx, acp.SessionId(id), again)
+	} else {
+		session, err = conn.Load(ctx, acp.SessionId(id), acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: c.meta()})
 	}
 	if errors.Is(err, acpclient.ErrNoSession) {
 		return nil, fmt.Errorf("%w: %w", agentrun.ErrConversationGone, err)
@@ -148,23 +207,44 @@ func (c *Claude) meta() map[string]any {
 		"plugins":           plugins,
 		"strictMcpConfig":   true,
 		"permissionPrompts": "none",
+		"disallowedTools":   []string{"AskUserQuestion", "EnterPlanMode", "ExitPlanMode"},
 	}
 	if c.settings.Model != "" {
 		options["model"] = c.settings.Model
 	}
+	switch {
+	case c.route.File != "":
+		options["settings"] = c.route.File
+	case c.route.Inline != "":
+		options["settings"] = json.RawMessage(c.route.Inline)
+	}
 	return map[string]any{
-		"systemPrompt": map[string]any{"append": c.roleText},
+		"systemPrompt": map[string]any{"append": c.roleText, "snapshot": false},
 		"claudeCode": map[string]any{
 			"options": options,
 			"emitRawSDKMessages": []map[string]any{
 				{"type": "command_lifecycle"},
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
+				{"type": "system", "subtype": "background_tasks_changed"},
+				{"type": "system", "subtype": "task_notification"},
 				{"type": "system", "subtype": "api_retry"},
 			},
 		},
 	}
 }
+
+// Ask sets the permission mode that Claude Code has already.
+func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.Session) error {
+	err := session.SetOption(ctx, modeOption, modeAllowed)
+	if isGone(err) {
+		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
+	}
+	return err
+}
+
+// Withholds names nothing: Claude Code has no command that turns its plan mode on.
+func (c *Claude) Withholds() map[string]string { return nil }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.
@@ -195,6 +275,11 @@ func isDocument(kind string) bool {
 			"application/pdf", "application/json", "application/xml", "application/javascript", "application/typescript",
 			"application/x-yaml", "application/yaml", "application/toml", "application/x-sh", "application/sql", "application/graphql",
 		}, kind)
+}
+
+func isPDF(file *acp.ContentBlockResource) bool {
+	return file.Resource.BlobResourceContents != nil && file.Resource.BlobResourceContents.MimeType != nil &&
+		plain(*file.Resource.BlobResourceContents.MimeType) == "application/pdf"
 }
 
 func plain(kind string) string {

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -13,13 +12,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -39,7 +39,7 @@ func newAwaitedRig(t *testing.T) awaitedRig {
 	rig.exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
 		values (1, 'activate', 'event-fed', 'test', now() - interval '1 day', $1, 0, 'lane-control:1:event-fed', '{}', true, now())`, awaitedStream)
 	rig.exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		values ($1, 0, $2, $3, now(), now())`, bus.DispatchCICopiesPosition, awaitedStream, awaitedRead)
+		values ($1, 0, $2, $3, now(), now())`, envoybustest.DispatchCICopiesPosition, awaitedStream, awaitedRead)
 	return rig
 }
 
@@ -99,7 +99,7 @@ func (r awaitedRig) park(guid string, reason string) {
 func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
-	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{RawStream: cievidence.CopiesStream}}
+	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{}}
 	const guid = "receipt"
 	copyAt := func(epoch, seq int64, age time.Duration) {
 		rig.store(guid, 91, epoch, seq, cievidence.CopiesStream, age)
@@ -218,13 +218,13 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Errorf("the oldest awaited receipt is %v old and %d are set aside; want the receipt itself awaited %t, else the newer one of 10 minutes, and %d set aside",
 					age, read.SetAside, row.awaited, setAside)
 			}
-			listed, err := step.receiptPage(t.Context(), row.epoch, row.seq, row.seq, lossPosition{}, 1)
+			listed, err := step.receiptPage(t.Context(), "octo-org", row.epoch, row.seq, row.seq, lossPosition{}, 1, gitHubLimits{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			claimed := false
 			if len(listed) == 1 && !listed[0].skippable {
-				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000, false); err != nil {
+				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -232,7 +232,7 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Errorf("the repair claims the receipt: %t, want %t", claimed, row.claimed)
 			}
 			if debt, passedOver := rig.debt(guid); !row.claimed && !passedOver {
-				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false); err != nil || claimed {
+				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000); err != nil || claimed {
 					t.Errorf("the claim by itself takes the receipt: %t, %v; want false", claimed, err)
 				}
 			}
@@ -308,7 +308,7 @@ func TestTheOldestUnreadHeadFollowsTheReceiptsWhileEventFedCIServes(t *testing.T
 	applyCommitted(t, rig.pool, NewRegistry(handler), deliveryRaw(t, "check_run", awaitedStream, 150, "applied", `{}`))
 	serves("0 once the other's message is applied", 0, 0, 1)
 
-	rig.store("before-the-lane", 93, awaitedStream, 7, bus.Stream, time.Hour)
+	rig.store("before-the-lane", 93, awaitedStream, 7, testnatsstream.NotificationsStream, time.Hour)
 	serves("the age of a receipt stored before the lane", hour, hour+600, 1)
 	rig.exec(`update ci_lane_controls set stream_seq = 8`)
 	rig.exec(`insert into ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery) values (1, 'octo-org/octo-repo', $1, now(), 'covers')`, readerSHA)

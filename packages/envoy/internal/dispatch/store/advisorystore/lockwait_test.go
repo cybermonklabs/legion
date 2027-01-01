@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -86,11 +88,11 @@ func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
 		hold, wait func(context.Context, pgx.Tx) error
 	}{
 		{name: "Exec", hold: takeOf(LockIssueRank("WAIT")), wait: takeOf(LockIssueRank("WAIT"))},
-		{name: "Scan", hold: takeOf(LockSpecTerms("WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
-			return LockSpecTerms("WAIT-1").Scan(ctx, tx, nil)
+		{name: "Scan", hold: takeOf(TakeOf(&SpecTerms, Exclusive, Transaction, "WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
+			return TakeOf(&SpecTerms, Exclusive, Transaction, "WAIT-1").Scan(ctx, tx, nil)
 		}},
-		{name: "Query of one kind", hold: takeOf(OwnerWrite("issue:WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
-			rows, err := OwnerLocks(Exclusive, []string{"issue:WAIT-1"}).Query(ctx, tx)
+		{name: "Query of one kind", hold: takeOf(ownerWrite(&OwnerIssue, "issue:WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := ownerLock(&OwnerIssue, Exclusive, "issue:WAIT-1").Query(ctx, tx)
 			if err != nil {
 				return err
 			}
@@ -98,11 +100,11 @@ func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
 			}
 			return rows.Err()
 		}},
-		{name: "a batch of two kinds and the read they guard", hold: takeOf(OwnerWrite("project:WAIT")), wait: func(ctx context.Context, tx pgx.Tx) error {
+		{name: "a batch of two kinds and the read they guard", hold: takeOf(ownerWrite(&OwnerProject, "project:WAIT")), wait: func(ctx context.Context, tx pgx.Tx) error {
 			batch := &pgx.Batch{}
 			var locks Batch
-			issue := locks.Queue(batch, OwnerLocks(Exclusive, []string{"issue:WAIT-1"}))
-			project := locks.Queue(batch, OwnerLocks(Exclusive, []string{"project:WAIT"}))
+			issue := locks.Queue(batch, ownerLock(&OwnerIssue, Exclusive, "issue:WAIT-1"))
+			project := locks.Queue(batch, ownerLock(&OwnerProject, Exclusive, "project:WAIT"))
 			batch.Queue(`select setting::bigint from pg_settings where name = 'statement_timeout'`)
 			results := locks.Send(ctx, tx, batch)
 			defer func() { _ = results.Close() }()
@@ -126,8 +128,8 @@ func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
 			}
 			return results.Close()
 		}},
-		{name: "a tracked query with its own callback", hold: takeOf(OwnerWrite("issue:WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
-			owner := OwnerWrite("issue:WAIT-1")
+		{name: "a tracked query with its own callback", hold: takeOf(ownerWrite(&OwnerIssue, "issue:WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
+			owner := ownerWrite(&OwnerIssue, "issue:WAIT-1")
 			sql, args := owner.SQL()
 			batch := &pgx.Batch{}
 			called := false
@@ -229,9 +231,8 @@ func TestATakeThatWaitsKeepsATransactionsOwnBound(t *testing.T) {
 			_, err = waiter.Exec(ctx, `set local statement_timeout = 100`)
 			must(t, err)
 			err = path.wait("BOUND")(ctx, waiter)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-				t.Fatalf("the wait answered %v, want SQLSTATE 57014 at the transaction's own bound of 100 ms", err)
+			if !sqlstate.Read(err).Is(pgerrcode.QueryCanceled) {
+				t.Fatalf("the wait answered %v, want SQLSTATE %s at the transaction's own bound of 100 ms", err, pgerrcode.QueryCanceled)
 			}
 			must(t, waiter.Rollback(ctx))
 		})
@@ -271,9 +272,8 @@ func TestATakeThatWaitsKeepsATransactionsOwnBound(t *testing.T) {
 				t.Fatal("a division by zero answered nil")
 			}
 			err = path.wait("ABORTED")(ctx, tx)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "25P02" {
-				t.Fatalf("the take answered %v, want SQLSTATE 25P02 from the aborted transaction's first statement", err)
+			if !sqlstate.Read(err).Is(pgerrcode.InFailedSQLTransaction) {
+				t.Fatalf("the take answered %v, want SQLSTATE %s from the aborted transaction's first statement", err, pgerrcode.InFailedSQLTransaction)
 			}
 			must(t, tx.Rollback(ctx))
 			if waits, _ := r.samples(&IssueRank, waitMetric); waits != before {
@@ -411,12 +411,11 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 			t.Fatalf("the wait did not end within %s under the transaction's own bound of %s; once the lock was let go it answered %v", pastOwnBound, ownBound, testwait.Receive(t, "the wait to answer once the lock was let go", waited))
 		}
 		elapsed := time.Since(began)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
-			t.Fatalf("the wait answered %v after %s, want SQLSTATE 57014 (statement timeout) at the transaction's own bound of %s", err, elapsed, ownBound)
+		if state := sqlstate.Read(err); !state.Is(pgerrcode.QueryCanceled) || !strings.Contains(state.PgError().Message, "statement timeout") {
+			t.Fatalf("the wait answered %v after %s, want SQLSTATE %s (statement timeout) at the transaction's own bound of %s", err, elapsed, pgerrcode.QueryCanceled, ownBound)
 		}
 		if elapsed < ownBound {
-			t.Fatalf("the wait ended with 57014 after %s, before the transaction's own bound of %s", elapsed, ownBound)
+			t.Fatalf("the wait ended with %s after %s, before the transaction's own bound of %s", pgerrcode.QueryCanceled, elapsed, ownBound)
 		}
 	}
 
@@ -558,12 +557,11 @@ func TestATakeWhosePrepareQueuesBehindATableLockWaitsPastTheRolesDefault(t *test
 			awaitQueuedBehind(t, holder, pid, waited)
 			if row.endsAtOwnBound {
 				err := testwait.Receive(t, "the wait to end at the transaction's own bound", waited)
-				var pgErr *pgconn.PgError
-				if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-					t.Fatalf("the wait answered %v, want SQLSTATE 57014 at the transaction's own %s bound: the lift keeps a bound the transaction set, for the prepare too", err, row.ownBound)
+				if !sqlstate.Read(err).Is(pgerrcode.QueryCanceled) {
+					t.Fatalf("the wait answered %v, want SQLSTATE %s at the transaction's own %s bound: the lift keeps a bound the transaction set, for the prepare too", err, pgerrcode.QueryCanceled, row.ownBound)
 				}
 				if elapsed := time.Since(began); elapsed < row.ownBound {
-					t.Fatalf("the wait ended with 57014 after %s, before the transaction's %s bound", elapsed, row.ownBound)
+					t.Fatalf("the wait ended with %s after %s, before the transaction's %s bound", pgerrcode.QueryCanceled, elapsed, row.ownBound)
 				}
 				return
 			}

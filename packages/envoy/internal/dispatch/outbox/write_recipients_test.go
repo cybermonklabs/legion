@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"maps"
 	"reflect"
 	"testing"
 
@@ -12,9 +11,9 @@ import (
 func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.T) {
 	item := &batchEvent{pendingEvent: pendingEvent{event: model.Event{
 		Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "writer"},
-		Payload: map[string]any{"named_targets": []any{"session:recipient", "role:reviewer"}},
+		Payload: answeredPayload(model.Ask{}, "session:recipient", "role:reviewer"),
 	}}}
-	item.item.Topic = "notifications.dispatch.issue.T-1"
+	item.item.Topic = "notifications.dispatch.issue.TT.T-1"
 	selected, err := eventDestinations(item, &lookups{})
 	if err != nil {
 		t.Fatal(err)
@@ -30,19 +29,17 @@ func TestTheReportOfAnUnsubscribeNamesNobody(t *testing.T) {
 	seedIssue(t, rig.database, "T-1", new("session:router"))
 	itself := model.Actor{Kind: "session", ID: "planner"}
 	for _, tc := range []struct {
-		name  string
-		actor model.Actor
-		more  map[string]any
-		names bool
+		name     string
+		actor    model.Actor
+		reported bool
+		names    bool
 	}{
-		{"a session's report", itself, map[string]any{"request_event_id": 1, "reported": true}, false},
-		{"a removal that an older build stored", model.Actor{Kind: "user", ID: "alice"}, map[string]any{"request_event_id": 1}, true},
+		{"a session's report", itself, true, false},
+		{"a removal that an older build stored", model.Actor{Kind: "user", ID: "alice"}, false, true},
 	} {
-		payload := map[string]any{"session_id": "planner", "by": tc.actor, "topics": []any{"notifications.dispatch.issue.T-1.>"}}
-		maps.Copy(payload, tc.more)
-		event := appendEvent(t, rig.database, rig.broker, model.Event{
-			IssueKey: new("T-1"), Type: "subscription.removed", Actor: tc.actor, Payload: payload,
-		})
+		event := appendEvent(t, rig.database, rig.broker, model.SubscriptionRemoved.New(model.Event{IssueKey: new("T-1")}, tc.actor, model.SubscriptionRemovedEventPayload{
+			SessionID: "planner", By: tc.actor, Topics: []string{"notifications.dispatch.issue.T-1.>"}, RequestEventID: 1, Reported: tc.reported,
+		}))
 		chosen, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 		if err != nil || len(chosen) != 1 {
 			t.Fatalf("%s: %+v (%v), want the destinations of one event", tc.name, chosen, err)
@@ -54,7 +51,7 @@ func TestTheReportOfAnUnsubscribeNamesNobody(t *testing.T) {
 }
 
 func TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted(t *testing.T) {
-	topic := "notifications.dispatch.issue.T-1.comment.created"
+	topic := "notifications.dispatch.issue.TT.T-1.comment.created"
 	var answer model.WriteEventDestinations
 	for _, subject := range []string{
 		topic, contracts.LegacyAgentSubject("s1"), dispatchForm(t, contracts.NoProject, "s2"), dispatchForm(t, "TT", "s3"),

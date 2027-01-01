@@ -24,12 +24,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestARebuildQueryRefusalAnswersDocumentLive(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"the owner did not judge the rebuild", fmt.Errorf("%w: %w: the owner did not answer", docs.ErrDocumentLive, docs.ErrDocumentTooLarge), http.StatusConflict, "DOCUMENT_LIVE"},
+		{"the document exceeds its cap", docs.ErrDocumentTooLarge, http.StatusRequestEntityTooLarge, "CAP_EXCEEDED"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/document/edits", nil)
+			(&core.Server{}).WriteHandlerError(response, request, row.err)
+			if response.Code != row.status || !strings.Contains(response.Body.String(), `"code":"`+row.code+`"`) {
+				t.Fatalf("refusal = %d %s, want %d %s", response.Code, response.Body.String(), row.status, row.code)
+			}
+		})
+	}
+}
 
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
@@ -99,7 +125,7 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 				logged := apitest.CaptureDebugLog(t)
 				ctx, closeRequest := context.WithCancel(context.Background())
 				defer closeRequest()
-				handler := accesslog.HandlerFunc("/api/v1/projects", api.CompressAnswersForTest(func(w http.ResponseWriter, r *http.Request) {
+				handler := accesslog.HandlerFunc("/api/v1/projects", requestkit.CompressAnswersForTest(func(w http.ResponseWriter, r *http.Request) {
 					if test.closed {
 						closeRequest()
 					}
@@ -243,7 +269,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 	if class := docs.RefusalClass(failure); class != "" || !strings.Contains(failure.Error(), address) {
 		t.Fatalf("the formatted refusal has class %q and message %q, want no class and the address in the message", class, failure.Error())
 	}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.CreateArtifactIssue(t, handler)
 	for _, sent := range []struct {
 		method, pattern, key, forward string
@@ -263,7 +289,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			logs := &logtest.Recorder{}
 			logtest.SetDefault(t, logs)
-			table := testserver.ReadOnlyTable()
+			table := apptest.ReadOnlyTable()
 			index := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool {
 				return route.Method == sent.method && route.Pattern == sent.pattern
 			})
@@ -291,7 +317,8 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				case "keyed":
 					api.ServerRefuseKeyedForTest(served, w, r, core.KeyedRouteForTest{}, failure, nil)
 				case "keyed status":
-					api.ServerRefuseKeyedForTest(served, w, r, api.ServerStatusChangeKeyedRouteForTest(served), failure, nil)
+					statusChange := api.V1RouteForTest(served, core.PackageRegistriesForTest().Declaration(apiissues.RoutePostV1IssuesKeyStatusChange))
+					api.ServerRefuseKeyedForTest(served, w, r, core.ApiRouteKeyedForTest(statusChange), failure, nil)
 				}
 				_, _, lastLine, _ = runtime.Caller(0)
 			}
@@ -328,6 +355,9 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				if got := attributes["route"].String(); got != sent.pattern {
 					t.Errorf("the line's route is %q, want %q", got, sent.pattern)
 				}
+				if site, _, _ := strings.Cut(t.Name(), "/"); strings.HasPrefix(sent.forward, "keyed") && !strings.Contains(attributes["site"].String(), site) {
+					t.Errorf("the line's site is %q, want the handler in %s", attributes["site"], site)
+				}
 			}
 			if failed != 1 {
 				t.Errorf("the log has %d handler-failed lines, want one", failed)
@@ -345,7 +375,7 @@ func TestAFootnoteReadLogsAParserRefusalWithoutDocumentText(t *testing.T) {
 	if !errors.Is(refusal, pmdoc.ErrUnknownElement) || !strings.Contains(refusal.Error(), address) {
 		t.Fatalf("parse = %v, want a refusal quoting the stored value", refusal)
 	}
-	if parsed := core.FootnoteParseOfForTest(markdown, "privacy-footnotes", true); parsed.Read || len(parsed.Called) != 0 || len(parsed.Nested) != 0 {
+	if parsed := graphkit.FootnoteParseOfForTest(t.Context(), markdown, "privacy-footnotes", true); parsed.Read || len(parsed.Called) != 0 || len(parsed.Nested) != 0 {
 		t.Fatalf("the refused footnote read returned %+v, want no parsed document", parsed)
 	}
 	if logged := logs.String(); strings.Contains(logged, address) {

@@ -127,7 +127,6 @@ worker_stream_port: 13371
 provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_FIXTURE, GEMINI_API_KEY: GEMINI_API_KEY_FIXTURE}
 instructions: /etc/legion/deployment-instructions.md
 plan_guidance: /etc/legion/plan-guidance.md
-private_name_rules_file: /etc/legion/private-names.toml
 worker_boot_timeout_seconds: 180
 worker_boot_registration_deadline_intervals: 2
 worker_rpc_timeout_seconds: 8
@@ -174,11 +173,10 @@ github_apps:
       -----END PRIVATE KEY-----
     installations: {sjawhar: "2003"}
 linger_hours: 1.5
-production_check_hours: 240
 pod_update_max_open_rounds: 6
 pod_update_rounds_per_minute: 2
 controller: daemon
-consumer_names: fresh
+consumer_names: fixed
 worker_backends: {tester: omp}
 repository_renames:
   - {from: acme/widgets-legacy, to: acme/widgets}

@@ -15,11 +15,15 @@ go_test(
     name = "githubreceipts_test",
     size = "small",
     srcs = ["reader_test.go"],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/githubrate:native-cost.receipt.schema.json",  # keep
+    ],
     embed = [":githubreceipts"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/roundtrip",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
     ],
 )

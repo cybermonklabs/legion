@@ -22,7 +22,7 @@ import {
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
 import { normalizeUUID } from "./refs";
-import { newestVersion } from "./uploaded-file";
+import { newestVersion, versionsOf } from "./uploaded-file";
 
 function artifactByReference(
   artifacts: readonly DocumentArtifact[],
@@ -606,7 +606,7 @@ export function approvalLine(
 
 export function retiredLine(resolved: ResolvedArtifact): string {
   const { artifact } = resolved;
-  const latest = newestVersion(artifact.versions ?? [])?.number ?? 0;
+  const latest = newestVersion(versionsOf(artifact) ?? [])?.number ?? 0;
   const saved =
     latest === 0
       ? ""

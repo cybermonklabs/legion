@@ -58,7 +58,8 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 	check := func(t *testing.T, req Request, decision Decision, denied, kept []string, unchanged bool) {
 		t.Helper()
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, nil)
+		req.Received = now
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, nil, now, nil)
 		require.Nil(t, refused)
 		for _, subject := range denied {
 			require.Contains(t, []string(user.Pub.Deny), subject)
@@ -76,7 +77,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			}
 		}
 	}
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		if kind == config.NATSOperator {
 			continue
 		}
@@ -95,6 +96,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-AB2-dispatch",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-other-machine",
 					"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.listener-example-machine",
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
 				}
 				kept = []string{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-example-machine"}
 				if kind == config.NATSEdgeListener {
@@ -131,12 +135,21 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
 				}
+			case config.NATSDispatchListener:
+				entry.MachineID = "example-machine"
+				owner = natsgrant.ListenerPairOwner(entry.MachineID)
+				kept = []string{
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
+					"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-machine.>",
+				}
 			case config.NATSTopology:
 				owner = natsgrant.TopologyOwner()
 				kept = []string{
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
 				}
+			case config.NATSFanout:
+				owner = natsgrant.FanoutOwner()
 			case config.NATSDaemon:
 				owner = natsgrant.DaemonOwner()
 				require.NotContains(t, serviceGrant(entry).Publish, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>")
@@ -145,6 +158,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-other-machine",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + bus.NextRetentionDurable,
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.>",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
 				}
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-INFRA-dispatch"}
 				unchanged = false
@@ -161,8 +177,18 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			case config.NATSOSSVFindConsumers:
 				owner = natsgrant.OSSVFindConsumersOwner()
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder"}
+			case config.NATSCatchupStore:
+				owner = natsgrant.CatchupStoreOwner()
+				kept = []string{"$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
+			case config.NATSSessionWatch:
+				owner = natsgrant.SessionWatchOwner()
+				kept = []string{
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.notifications.legion.wake",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.ACK.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.>",
+				}
 			}
-			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed"})
+			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 			require.NoError(t, err)
 			require.Equal(t, serviceGrant(entry), decision.Grant)
 			check(t, Request{}, decision, denied, kept, unchanged)
@@ -206,8 +232,6 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				require.Equal(t, account, decision.Account)
 				check(t, Request{}, decision, []string{
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements",
-					"$JS.API.CONSUMER.DELETE.ENVOY_CATCHUP_REQUESTS.envoy-catchup",
 					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + bus.RetentionDurable,
 				}, []string{
@@ -229,7 +253,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 	t.Run("clickhouse", func(t *testing.T) {
 		issuer, public := newIssuer(t)
 		token, _ := clickHouseJWT(t, issuer, now, now.Add(time.Hour))
-		req := Request{User: natscred.ClickHouseUser, Password: token}
+		req := Request{User: natscred.ClickHouseUser, Password: token, Received: now}
 		decision, err := Decide(t.Context(), Deps{ClickHouseIssuer: public}, nil, req)
 		require.NoError(t, err)
 		check(t, req, decision, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}, true)
@@ -261,12 +285,6 @@ func TestAScopedDaemonReadsEachSubjectOfItsWakesThroughItsOwnReader(t *testing.T
 	require.NoError(t, err)
 	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
-	stream, err := adminJS.Stream(t.Context(), bus.Stream)
-	require.NoError(t, err)
-	captured := stream.CachedInfo().Config
-	captured.Subjects = append(captured.Subjects, "private.*.notifications.>")
-	_, err = adminJS.UpdateStream(t.Context(), captured)
-	require.NoError(t, err)
 	settings := serviceSettings(t, url, keys)
 	settings.Services, err = config.ParseNATSServices("daemon/-/-="+account, boot.Settings{})
 	require.NoError(t, err)
@@ -282,8 +300,10 @@ func TestAScopedDaemonReadsEachSubjectOfItsWakesThroughItsOwnReader(t *testing.T
 
 	type reader struct{ name, subject string }
 	readersOf := func(project, token string) []reader {
-		wake := "notifications.legion." + token + ".wake"
-		return []reader{{"legion-go-" + project + "-wake-project", wake}, {"legion-go-" + project + "-wake-project%2", "private." + project + "." + wake}}
+		return []reader{
+			{"legion-go-" + project + "-wake-project", "notifications.legion." + token + ".wake"},
+			{"legion-go-" + project + "-private-wake", "private." + project + ".notifications.legion.wake"},
+		}
 	}
 	configOf := func(name, subject string) jetstream.ConsumerConfig {
 		return jetstream.ConsumerConfig{Durable: name, FilterSubject: subject, AckPolicy: jetstream.AckExplicitPolicy}
@@ -315,6 +335,8 @@ func TestAScopedDaemonReadsEachSubjectOfItsWakesThroughItsOwnReader(t *testing.T
 		before := positions(own)
 		for i, r := range own {
 			subject, body := create(r.name, own[1-i].subject)
+			daemon.refused(t, subject, body)
+			subject, body = create(own[0].name+"%2", r.subject)
 			daemon.refused(t, subject, body)
 			for _, verb := range []string{"DELETE", "PAUSE", "RESET"} {
 				daemon.refused(t, "$JS.API.CONSUMER."+verb+"."+bus.Stream+"."+r.name, nil)

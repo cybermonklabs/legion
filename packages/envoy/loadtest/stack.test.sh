@@ -2,6 +2,19 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 
+cases=(migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers
+  replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse
+  postgres-locks pg-statements step-name nats-module help)
+case ${1:-} in
+  -h | --help)
+    printf 'usage: bash loadtest/stack.test.sh [CASE], from packages/envoy\n'
+    printf '  -h, --help  print this help\n'
+    printf '  CASE        run that case alone; with no CASE, every case runs:\n'
+    printf '                %s\n' "${cases[@]}"
+    exit 0
+    ;;
+esac
+
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fixtures=$here/testdata
 work=$(mktemp -d)
@@ -38,6 +51,7 @@ BASH
   chmod +x -- "$BIN/envoy-dispatch"
 
   check_port() { :; }
+  postgres_locks_check() { :; }
   pid_of() { printf '123\n'; }
   running() { [ "$1" != dispatch ] || [ -f "$ROOT/launch.env" ]; }
   stop_one() { [ "$1" != dispatch ] || rm -f -- "$ROOT/launch.env"; }
@@ -95,8 +109,11 @@ launch() { launch_dispatch "$LOGS/dispatch.log" false '' "$BIN/envoy-dispatch" d
 case_migrate_step() (
   rig migrate-step
   printf '2\n' >"$ROOT/help-exit"
-  write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
-  jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail 'writer did not record migrate_step=true'
+  local row
+  for row in '{"migrate", migrateCommand},' '{name: "migrate", run: migrateCommand},'; do
+    write_fixture_record "$BIN/envoy-dispatch" "$row"
+    jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail "writer did not record migrate_step=true for the row $row"
+  done
   launch
   expect_trace $'migrate\nlaunch\nreadyz\nreadyz\nreadyz\nhealthz\nhealthz'
   grep -qxF 'declare -x DISPATCH_MIGRATE_STEP="on"' "$ROOT/launch.env" || fail 'serving did not set step-on'
@@ -124,7 +141,7 @@ write_fixture_record() {
   local tree=$ROOT/tree table_row=$2
   mkdir -p -- "$tree/cmd/dispatch" "$tree/internal/dispatch/store/migrations"
   : >"$tree/internal/dispatch/store/migrations/0001_first.up.sql"
-  printf 'var other = []subcommand{\n\t{"migrate", unused},\n}\nvar subcommands = []subcommand{\n\t%s\n}\n' \
+  printf 'var other = []subcommand{\n\t{"migrate", unused},\n\t{name: "migrate", run: unused},\n}\nvar subcommands = []subcommand{\n\t%s\n}\n' \
     "$table_row" >"$tree/cmd/dispatch/subcommands.go"
   go() { printf '%s: go1.27.3\n' "$2"; }
   write_build_json "$1" "$tree" head tree false '' '' false
@@ -262,7 +279,8 @@ BASH
       'select coalesce(json_agg'*) printf '%s\n' "$fixture_versions" ;;
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
-      'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
+      checkpoint | 'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
+      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
@@ -277,6 +295,7 @@ BASH
   wait_quiet() { QUIET_SECONDS=0; }
   start_listener() { :; }
   start_nats() { :; }
+  start_postgres() { :; }
   build_dispatch_at() { cp -p -- "$BIN/envoy-dispatch" "$2"; cp -- "$record" "$2.json"; }
 
   rm -f -- "$ROOT/launch.env"
@@ -368,7 +387,7 @@ package main
 func main() { println("fixture nats-server v2.15.4") }
 EOF
   local package
-  for package in cmd/dispatch cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
     mkdir -p "$repo/packages/envoy/$package"
     printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
   done
@@ -421,6 +440,7 @@ case_replay_reuse() (
         cp -- "$dbs/${2##* }" "$dbs/${name%% *}"
         ;;
       'vacuum analyze') : ;;
+      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
@@ -711,6 +731,54 @@ case_start_dispatch() (
   expect_trace $'stop dispatch\nlaunch older-dispatch dispatch_kept'
 )
 
+case_postgres_locks() (
+  rig postgres-locks
+  # shellcheck source=loadtest/stack.sh
+  source "$here/stack.sh"
+  local limit command up=false
+  running() { [ "$1" = postgres ] && "$up"; }
+  spawn() {
+    local word
+    up=true limit=64
+    for word in "$@"; do [[ $word != max_locks_per_transaction=* ]] || limit=${word#*=}; done
+  }
+  check_port() { :; }
+  check_cluster_locale() { :; }
+  pid_of() { echo 123; }
+  sql() {
+    case "$2" in
+      'show shared_preload_libraries') echo pg_textsearch ;;
+      'show pg_textsearch.compress_segments') echo off ;;
+      'show log_parameter_max_length') echo 0 ;;
+      'show max_locks_per_transaction') echo "$limit" ;;
+      'select 1') ;;
+      *) fail "unexpected SQL: $*" ;;
+    esac
+  }
+  mkdir -p -- "$PGDATA"
+  touch -- "$PGDATA/postgresql.conf"
+  start_postgres 0
+  [ "$limit" = 64 ] || fail "Postgres started at $limit locks with no lock limit given, not at 64"
+  start_postgres 0
+  up=false
+  start_postgres 0 256
+  if (start_postgres 0) 2>"$ROOT/notes"; then fail 'start took a Postgres that still ran with the lock limit of a seed'; fi
+  grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail 'the refusal did not name both lock limits'
+  start_postgres 0 256
+  printf '{"schema":1,"seed":{"migration":1}}\n' >"$ROOT/replay.json"
+  printf '#!/usr/bin/env bash\n' >"$BIN/loadgen"
+  chmod +x -- "$BIN/loadgen"
+  stack_set ".dispatch_log = \"$LOGS/dispatch.log\""
+  export LOADTEST_REPLAY_ISSUE=LT-1
+  for command in cmd_seed cmd_reset 'cmd_reset --replay' cmd_start_dispatch cmd_restart_dispatch \
+    'cmd_restart_dispatch cold-restart' 'cmd_pg_statements table' cmd_replay_prepare "cmd_replay_get --manifest $ROOT/replay.json" \
+    "cmd_replay_seed --bundle $ROOT" 'cmd_loadgen run'; do
+    # shellcheck disable=SC2086 # One word for each argument of the command.
+    if ($command) 2>"$ROOT/notes"; then fail "$command took a Postgres that still ran with the lock limit of a seed"; fi
+    grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail "$command did not refuse a Postgres at 256 locks: $(<"$ROOT/notes")"
+  done
+)
+
 case_pg_statements() (
   rig pg-statements
   local command
@@ -739,17 +807,42 @@ case_seed_record() (
   printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   chmod +x -- "$PGBIN/postgres"
   running() { [ "$1" = postgres ]; }
-  stop_one() { :; }
+  stop_one() {
+    [ "$1" != postgres ] || printf 'stop postgres\n' >>"$trace"
+    set_pid "$1" 0
+  }
+  jq() {
+    if [ -f "$ROOT/disk-full" ] && [ -f /dev/stdout ]; then return 2; fi
+    command jq "$@"
+  }
+  local checkpoints=taken refused_starts=0
+  start_postgres() {
+    printf 'postgres at %s locks\n' "${2:-the default}" >>"$trace"
+    [ -n "${2:-}" ] || ((refused_starts-- <= 0)) || exit 1
+  }
   start_dispatch() { :; }
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
-  loadgen() { [ "${2:-}" = -h ] || printf 'loadgen %s\n' "$1" >>"$trace"; }
+  local broken=none
+  loadgen() {
+    [ "${2:-}" != -h ] || return 0
+    printf 'loadgen %s\n' "$1" >>"$trace"
+    if [ "$broken:$1" = disk:seed-refs ]; then
+      : >"$ROOT/disk-full"
+      return 1
+    fi
+    [ "$1" != "$broken" ]
+  }
   sql() {
     case "$2" in
       'select count(*) from pg_database'*) echo 0 ;;
       'select max(version)'*) echo 2 ;;
       'select coalesce(json_agg'*) echo '[1,2]' ;;
       'select json_build_object('*) echo '{}' ;;
+      checkpoint)
+        printf 'checkpoint\n' >>"$trace"
+        [ "$checkpoints" = taken ]
+        ;;
       'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
     esac
@@ -759,6 +852,41 @@ case_seed_record() (
   cmd_seed
   seeded=$'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\nalter database dispatch rename to dispatch_seed'
   expect_trace "$seeded"
+
+  unset LOADTEST_ISSUE_LIST_PROFILE
+  local raised lowered written status
+  raised=$'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncheckpoint\nstop postgres\npostgres at 256 locks\ncreate database dispatch\nloadgen seed-issue-lists\nloadgen seed\nloadgen seed-refs'
+  written=$'\nloadgen seed-tokens\nloadgen seed-finish'
+  lowered=$'\ncheckpoint\nstop postgres\npostgres at the default locks'
+  : >"$trace"
+  cmd_seed --corpus issue-lists
+  expect_trace "$raised$written$lowered"$'\nalter database dispatch rename to dispatch_seed'
+
+  failed_seed() {
+    : >"$trace"
+    set +e
+    (set -e; cmd_seed --corpus issue-lists) 2>"${2:-$ROOT/notes}"
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] || fail "seed passed although $1 failed"
+  }
+  broken=seed-refs
+  for checkpoints in taken refused; do
+    failed_seed "loadgen seed-refs, with its checkpoints $checkpoints,"
+    expect_trace "$raised$lowered"
+  done
+  failed_seed 'loadgen seed-refs, with a standard error that takes nothing,' /dev/full
+  expect_trace "$raised$lowered"
+  broken=disk checkpoints=taken
+  failed_seed 'loadgen seed-refs, on a disk that it filled,'
+  expect_trace "$raised"$'\ncheckpoint\nstop postgres'
+  grep -qF 'Dispatch did not stop cleanly' "$ROOT/notes" || fail 'a seed on a full disk did not say that it could not record the stop of Dispatch'
+  command jq -e '.ports.postgres == 10001' "$STACK" >/dev/null || fail 'a full disk cost the stack its record of the ports'
+  rm -- "$ROOT/disk-full"
+  broken=none refused_starts=1
+  failed_seed 'the last start of Postgres'
+  expect_trace "$raised$written$lowered$lowered"
+  refused_starts=0
 
   jq '.dispatch_binary_sha256 = "0"' "$record" >"$ROOT/another-binary.json"
   printf 'unreadable\n' >"$ROOT/unreadable.json"
@@ -817,6 +945,7 @@ cp -- "${*: -1}/toc.dat" "$root/restored-corpus"
 BASH
   chmod +x -- "$PGBIN/postgres" "$PGBIN/pg_dump" "$PGBIN/pg_restore"
   running() { [ "$1" = postgres ]; }
+  start_postgres() { :; }
   stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
   start_dispatch() { :; }
   loadgen() {
@@ -838,6 +967,7 @@ BASH
       'select coalesce(json_agg'*) echo '[1,2]' ;;
       'select json_build_object('*) echo '{}' ;;
       'select count(*) from events') echo 8000 ;;
+      checkpoint) ;;
       'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
     esac
@@ -1082,6 +1212,61 @@ case_replay_manifest_reuse() (
   expect_trace $'download\nseed-download\nrestore'
 )
 
+# shellcheck source=packages/envoy/loadtest/parser-flags.sh
+# shellcheck disable=SC1091
+source "$here/parser-flags.sh"
+
+case_help() (
+  local script=$1 flag status want flags
+  flags=$(parser_flags "${@/#/$here/}")
+  for want in --help -h; do
+    grep -qx -- "$want" <<<"$flags" || fail "$script: its parser takes no $want: $flags"
+  done
+  for flag in --help -h; do
+    status=0
+    rm -rf -- "$work/help-root"
+    (cd -- "$here/.." && LOADTEST_ROOT=$work/help-root LOADTEST_SERVER_CPUS=invalid "loadtest/$script" "$flag") \
+      >"$work/help.out" 2>"$work/help.err" || status=$?
+    ((status == 0)) || fail "$script $flag exited $status: $(<"$work/help.err")"
+    [ ! -s "$work/help.err" ] || fail "$script $flag wrote to stderr: $(<"$work/help.err")"
+    [ ! -e "$work/help-root" ] || fail "$script $flag made LOADTEST_ROOT before it printed its help"
+    head -n 1 "$work/help.out" | grep -qF -- "${script##*/}" ||
+      fail "$script $flag does not open with its usage: $(head -n 1 "$work/help.out")"
+    while read -r want; do
+      grep -qE -- "(^|[^-A-Za-z0-9])$want([^-A-Za-z0-9]|\$)" "$work/help.out" ||
+        fail "$script $flag: the help names no $want, which its parser accepts"
+    done <<<"$flags"
+  done
+)
+
+case_help_replay_commands() (
+  local args status
+  for args in "" replay-get --wrong; do
+    status=0
+    "$here/replay.sh" ${args:+"$args"} >"$work/help.out" 2>"$work/help.err" || status=$?
+    ((status == 2)) || fail "replay.sh $args exited $status, not 2"
+    [ ! -s "$work/help.out" ] || fail "replay.sh $args wrote to stdout: $(<"$work/help.out")"
+    grep -qF -- 'replay.sh --help' "$work/help.err" || fail "replay.sh $args does not name its help: $(<"$work/help.err")"
+  done
+)
+
+case_help_replay_step() (
+  local flag flags said named accepted
+  "$here/run-step.sh" --help | sed -n '/run-step.sh <name> --replay/,/^From a fresh checkout/p' >"$work/replay.help"
+  install -m 755 /dev/null "$work/value"
+  flags=$(parser_flags "$here/run-step.sh")
+  while read -r flag; do
+    case $flag in -h | --help | --replay) continue ;; esac
+    said=$(env -u LOADTEST_REPLAY_ISSUE LOADTEST_ROOT="$work/help-root" \
+      "$here/run-step.sh" replay-flag --replay "$flag" "$work/value" 2>&1 </dev/null) && fail "run-step.sh --replay $flag ran a step"
+    accepted=true named=false
+    ! grep -qF -e "$flag is not a replay flag" -e "unknown flag '$flag'" <<<"$said" || accepted=false
+    ! grep -qE -- "(^|[^-A-Za-z0-9])$flag([^-A-Za-z0-9]|\$)" "$work/replay.help" || named=true
+    [ "$accepted" = "$named" ] ||
+      fail "run-step.sh --replay accepts $flag: $accepted; the help's replay flags name it: $named; it said: $said"
+  done <<<"$flags"
+)
+
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -1100,16 +1285,8 @@ run_case() {
 }
 
 failed=0
-for name in pg-statements step-name; do
-  [[ ${1:-all} == all || $1 == "$name" ]] || continue
-  run_case "$name" "case_${name//-/_}"
-  [[ ${1:-all} == all ]] || exit "$failed"
-done
-case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | seed-boot-deadline | start-dispatch | seed-record | corpus-options | replay-manifest-reuse | nats-module) ;;
-  *) fail "unknown case: $1" ;;
-esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse nats-module; do
+[[ ${1:-all} == all || " ${cases[*]} " == *" $1 "* ]] || fail "unknown case: $1"
+for name in "${cases[@]}"; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
@@ -1125,6 +1302,16 @@ for name in migrate-step historical record-without-key no-metadata migrate-fails
       for layout in nested root; do
         run_case "nats-module/$layout" case_nats_module "$layout"
       done
+      ;;
+    help)
+      run_case help/stack.sh case_help stack.sh replay.sh
+      for script in replay.sh run-step.sh run-series.sh restart-step.sh read-limits.sh polls-check.sh polls-limits.sh \
+        job/ask-comparison-run.sh job/continuation-run.sh job/issue-list-run.sh job/lists-run.sh \
+        job/v2-tenfold-start-state.sh; do
+        run_case "help/$script" case_help "$script"
+      done
+      run_case help/replay-commands case_help_replay_commands
+      run_case help/replay-step case_help_replay_step
       ;;
     *) run_case "$name" "case_${name//-/_}" ;;
   esac

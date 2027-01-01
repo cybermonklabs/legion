@@ -1,4 +1,4 @@
-import { CONTROL_GAP, ToolbarButton } from "@legion/design/ui";
+import { Chip, CONTROL_GAP, ToolbarButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -17,10 +17,21 @@ import { observeStrip } from "../../hooks/observe-strip";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
-import { Chip } from "../Chip";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
+import {
+  type ControlRowScope,
+  DISPLAY_IN_MORE,
+  keepHandBack,
+  useControlRowKeys,
+} from "../control-keys";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
-import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
+import {
+  DisplayMenu,
+  type DisplayMenuProps,
+  displayFieldGroups,
+  LoadedFieldMenu,
+} from "../DisplayMenu";
+import type { FieldGroup, MenuField } from "../field-menu";
 import { type FilterChip, filterChips } from "../filter-chips";
 import { ARM_ON_PRESS, focusNoScroll, landWhole, useFocusPlace } from "../focus-place";
 import { MoreMenu } from "../MoreMenu";
@@ -30,10 +41,22 @@ import { PANEL_FRAME, PanelTrigger } from "../PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
 import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
+import { useWrapWhenFull } from "./wrap-when-full";
 
-const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2`;
+const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${XL_CLEARANCE_FOR_32}`;
 
-export type FilterTriggerProps = Omit<ViewPanelOptions, "label">;
+export type FilterTriggerProps = Omit<ViewPanelOptions, "label"> & { readonly count?: number };
+
+export interface FilterFields {
+  readonly actionName?: string;
+  readonly count: number;
+  readonly fields: () => readonly MenuField[];
+  readonly onOpenChange: (open: boolean) => void;
+  readonly open: boolean;
+  readonly switch?: SegmentedControlProps;
+}
+
+const FIELDS_SHEET_CLASS = "flex w-[294px] flex-col";
 
 const FILTER_WORD = "Filter";
 
@@ -42,6 +65,8 @@ const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3`;
 const STACK = `flex flex-col items-start ${CONTROL_GAP}`;
 
 const SLACK_PX = 0.5;
+
+const CHIPS_ROOM = "min-w-24 flex-1";
 
 function Slot({
   children,
@@ -98,8 +123,9 @@ function readLine(
 ): LineReading | null {
   const width = box.getBoundingClientRect().width;
   const strip = box.firstElementChild;
-  if (width === 0 || !(strip instanceof HTMLElement)) return null;
   const row = box.parentElement;
+  if (!(strip instanceof HTMLElement)) return null;
+  if (width === 0 && (row === null || row.getBoundingClientRect().width === 0)) return null;
   const room = searchGivesWay && row !== null ? chipRoom(box, row) : width;
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
   const moreWidth = more?.getBoundingClientRect().width;
@@ -207,7 +233,7 @@ function PanelChips({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the list took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the list (`armOnPress`), so the list needs no role of its own.
     <div
-      className="flex w-full flex-col items-start gap-2"
+      className={`flex w-full flex-col items-start gap-2 ${XL_CLEARANCE_FOR_32}`}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={list}
@@ -285,7 +311,9 @@ export interface ControlRowProps<TData = unknown> {
   readonly clear?: () => void;
   readonly columns?: ColumnsMenuProps<TData> & { readonly Menu: typeof ColumnsMenu };
   readonly display?: DisplayMenuProps;
+  readonly filter?: FilterFields;
   readonly hint?: ViewPanelOptions & { readonly label: string };
+  readonly keyScope?: ControlRowScope;
   readonly main?: BarActionProps;
   readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
@@ -295,6 +323,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly size?: ControlSize;
   readonly switch?: SegmentedControlProps;
   readonly trigger?: FilterTriggerProps;
+  readonly wrap?: boolean;
 }
 
 export function ControlRow<TData = unknown>({
@@ -305,7 +334,9 @@ export function ControlRow<TData = unknown>({
   clear,
   columns,
   display,
+  filter,
   hint,
+  keyScope,
   main,
   narrowClearInMore = false,
   narrowDisplayInMore = false,
@@ -315,21 +346,30 @@ export function ControlRow<TData = unknown>({
   size = "comfortable",
   switch: segments,
   trigger,
+  wrap = false,
 }: ControlRowProps<TData>): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
+  useControlRowKeys(keyScope, rowRef);
   const handOff = useLeavingWatch<HandOff>();
   const boxRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<LineLayout | null>(null);
   const [open, setOpen] = useState(false);
-  const focused = useRef<{ element: Element; from: "action" | "chips" } | null>(null);
+  const focused = useRef<{ element: Element; from: "action" | "chips" | "more" } | null>(null);
   const focusedDisplay = useRef<Element | null>(null);
   const layoutBefore = useRef(layout);
 
-  const [narrowBar, narrowedByReader, byReader] = useNarrowBar(rowRef);
+  const [narrowWidth, changedByReader, byReader] = useNarrowBar(rowRef);
+  const narrowBar =
+    narrowWidth || ((chips !== undefined || filter !== undefined) && search === undefined);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
+  const wraps = useWrapWhenFull(
+    rowRef,
+    wrap && !inPhone,
+    `${narrowBar} ${filter?.count ?? ""} ${clear === undefined} ${segments?.value ?? ""}`
+  );
 
   const all =
     chips === undefined || inPhone || (narrowBar && trigger !== undefined)
@@ -356,8 +396,11 @@ export function ControlRow<TData = unknown>({
     : keptInMore;
   const inMore = narrowControls ? actions : actions.filter(goesInMore);
   const clearInMore = narrowClearInMore && (narrowBar || inPhone);
+  const fieldSheet = inPhone && (filter !== undefined || display?.layout === "fields");
   const moreActions =
-    clearInMore && clear !== undefined && trigger !== undefined
+    clearInMore &&
+    clear !== undefined &&
+    (trigger !== undefined || (filter !== undefined && !fieldSheet))
       ? [...inMore, { label: "Clear filters", onPress: clear }]
       : inMore;
   const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
@@ -411,41 +454,52 @@ export function ControlRow<TData = unknown>({
     const panelPlace = panel.length > 0 ? pending.panelPlace : null;
     const among = panelPlace === null ? [...line, ...panel] : panel;
     const at = panelPlace ?? pending.index;
-    const chip = at === -1 ? undefined : (among[at] ?? among[at - 1]);
+    const chip = at === -1 ? undefined : among[Math.min(at, among.length - 1)];
     const next = chip === undefined ? triggerNow() : focusableOf(chip);
     if (next !== null) landWhole(next);
   });
   const wasNarrow = useRef(narrowBar);
+  const displayWasInMore = useRef(displayInMore);
+  const inPlaceOfMore = (row: HTMLElement) => {
+    if (controlIn(row, CONTROL.moreMenu) !== null) return null;
+    const first = displayWasInMore.current ? controlIn(row, CONTROL.displayMenu) : null;
+    if (first !== null && displayNow.current?.open === true) return null;
+    return first ?? row.querySelector<HTMLElement>("[data-bar-actions] button") ?? triggerNow();
+  };
   useLayoutEffect(() => {
     const refitted = causedByReader();
     layoutBefore.current = layout;
-    const narrowed = narrowBar && !wasNarrow.current;
+    const changed = narrowBar !== wasNarrow.current;
     wasNarrow.current = narrowBar;
     const held = focused.current;
     if (held === null || held.element.isConnected) return;
     focused.current = null;
     const ofChips = held.from === "chips";
-    const byTheReader = narrowed ? narrowedByReader.current : ofChips && refitted;
+    const ofMore = held.from === "more";
+    const byTheReader =
+      changed && (narrowBar || ofMore) ? changedByReader.current : ofChips && refitted;
     if (!byTheReader || !focusOnDocument() || rowRef.current === null) return;
     const lastChip = boxRef.current?.firstElementChild?.lastElementChild ?? null;
     const next = ofChips
       ? (moreRef.current ?? (lastChip === null ? triggerNow() : focusableOf(lastChip)))
-      : controlIn(rowRef.current, CONTROL.moreMenu);
+      : ofMore && !narrowBar
+        ? inPlaceOfMore(rowRef.current)
+        : controlIn(rowRef.current, CONTROL.moreMenu);
     if (next !== null) focusNoScroll(next);
   });
-  const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
-    const moved = displayInMore && !displayWasInMore.current;
+    const moved = displayInMore !== displayWasInMore.current;
     displayWasInMore.current = displayInMore;
     const held = focusedDisplay.current;
     const taken = held !== null && !held.isConnected;
     if (taken) focusedDisplay.current = null;
     const menu = displayNow.current;
-    if (!moved || menu === undefined || !menu.open) return;
-    menu.onOpenChange(false);
-    if (!taken || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null)
-      return;
-    const more = controlIn(rowRef.current, CONTROL.moreMenu);
+    const root = rowRef.current;
+    if (!moved || menu === undefined || !menu.open || root === null) return;
+    if (displayInMore) menu.onOpenChange(false);
+    if (keepHandBack(root) || !displayInMore) return;
+    if (!taken || !changedByReader.current || !focusOnDocument()) return;
+    const more = controlIn(root, CONTROL.moreMenu);
     if (more !== null) focusNoScroll(more);
   });
   const noteFocus = useFocusPlace((element) => {
@@ -461,7 +515,7 @@ export function ControlRow<TData = unknown>({
     if (boxRef.current?.contains(element) === true) focused.current = { element, from: "chips" };
     else if (element.closest("[data-bar-actions]") !== null) {
       focused.current = { element, from: "action" };
-    } else focused.current = null;
+    } else if (focused.current?.element !== element) focused.current = null;
   };
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
     if (focusLeaves(focused.current?.element, event)) focused.current = null;
@@ -470,12 +524,14 @@ export function ControlRow<TData = unknown>({
 
   const chipsBox = (
     <div
-      className={`flex min-w-0 flex-nowrap items-center gap-2 ${
+      className={`flex flex-nowrap items-center gap-2 [&>button]:tabular-nums ${
         narrowBar && inPanel.length > 0
-          ? "shrink-0"
+          ? "min-w-0 shrink-0"
           : searchGivesWay
-            ? "flex-auto [flex-shrink:0.001]"
-            : "flex-1"
+            ? "min-w-0 flex-auto [flex-shrink:0.001]"
+            : all.length > 0 && search !== undefined
+              ? CHIPS_ROOM
+              : "min-w-0 flex-1"
       }`}
       ref={boxRef}
     >
@@ -499,12 +555,12 @@ export function ControlRow<TData = unknown>({
           aria-expanded={open}
           aria-haspopup="dialog"
           aria-label={moreName}
+          data-control={CONTROL.chip}
+          label={searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
           onClick={() => setOpen((was) => !was)}
           ref={moreRef}
           size={size}
-        >
-          {searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
-        </Chip>
+        />
       )}
       <PanelPopover
         anchorRef={moreRef}
@@ -565,22 +621,43 @@ export function ControlRow<TData = unknown>({
       </div>
     );
 
+  const clearShown = clear !== undefined && !narrowBar && !clearInMore;
+  const clearButton = clearShown ? (
+    <ToolbarButton
+      glyph={{ text: "×" }}
+      glyphOnly
+      joined="right"
+      label="Clear filters"
+      onClick={(event) => {
+        const from = event.currentTarget;
+        handOff.start({ from, index: -1, panelPlace: null }, (into) => from.contains(into));
+        clear();
+      }}
+      size={size}
+      tone={(trigger?.count ?? filter?.count ?? 0) > 0 ? "tint" : "quiet"}
+    />
+  ) : null;
+  const filterLook = {
+    kind: "bar",
+    look: { icon: narrowControls ? "funnel" : undefined, joined: clearShown },
+  } as const;
+  const filterGroup = (heading?: string): FieldGroup[] =>
+    filter === undefined
+      ? []
+      : [
+          {
+            fields: filter.fields(),
+            foot: clear === undefined ? undefined : { label: "Clear filters", onPress: clear },
+            heading,
+            id: "filter",
+          },
+        ];
   let triggerSlot: ReactNode = null;
   if (trigger !== undefined) {
-    const tinted = trigger.count !== undefined && trigger.count > 0;
-    const clearShown = clear !== undefined && !narrowBar && !clearInMore;
     const fields = trigger.children;
     triggerSlot = (
       <div className="flex shrink-0 items-stretch" data-row-slot="">
-        <PanelTrigger
-          {...trigger}
-          appearance={{
-            kind: "bar",
-            look: { icon: narrowControls ? "funnel" : undefined, joined: clearShown },
-          }}
-          label={FILTER_WORD}
-          size={size}
-        >
+        <PanelTrigger {...trigger} appearance={filterLook} label={FILTER_WORD} size={size}>
           {(close) => (
             <>
               {chips === undefined || chips.length === 0 ? null : (
@@ -590,21 +667,35 @@ export function ControlRow<TData = unknown>({
             </>
           )}
         </PanelTrigger>
-        {clearShown ? (
-          <ToolbarButton
-            glyph={{ text: "×" }}
-            glyphOnly
-            joined="right"
-            label="Clear filters"
-            onClick={(event) => {
-              const from = event.currentTarget;
-              handOff.start({ from, index: -1, panelPlace: null }, (into) => from.contains(into));
-              clear();
-            }}
-            size={size}
-            tone={tinted ? "tint" : "quiet"}
-          />
-        ) : null}
+        {clearButton}
+      </div>
+    );
+  } else if (filter !== undefined && !fieldSheet) {
+    triggerSlot = (
+      <div className="flex shrink-0 items-stretch" data-row-slot="">
+        <PanelTrigger
+          actionName={filter.actionName}
+          appearance={filterLook}
+          count={filter.count}
+          fields
+          handOffOnPress={false}
+          label={FILTER_WORD}
+          onOpenChange={filter.onOpenChange}
+          open={filter.open}
+          openOnArrow
+          size={size}
+        >
+          {() => (
+            <LoadedFieldMenu groups={filterGroup()}>
+              {filter.switch === undefined ? undefined : (
+                <div className="px-2 pb-1">
+                  <SegmentedControl {...filter.switch} />
+                </div>
+              )}
+            </LoadedFieldMenu>
+          )}
+        </PanelTrigger>
+        {clearButton}
       </div>
     );
   }
@@ -633,7 +724,7 @@ export function ControlRow<TData = unknown>({
     const { Menu, ...menu } = columns;
     end.push(<Menu {...menu} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />);
   }
-  if (display !== undefined && !displayInMore) {
+  if (display !== undefined && !displayInMore && !(fieldSheet && display.layout === "fields")) {
     end.push(
       // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the display menu took the focus, for the hand-off to **More** as the bar narrows, so the box needs no role of its own.
       <span
@@ -653,12 +744,16 @@ export function ControlRow<TData = unknown>({
   }
   if (moreActions.length > 0 || displayInMore) {
     end.push(
-      <MoreMenu
-        actions={moreActions}
-        display={displayInMore ? display : undefined}
+      // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of **More** took the focus, for the hand-off to the bar as it gets wider, so the box needs no role of its own.
+      <span
+        className="contents"
         key="more"
-        size={size}
-      />
+        onFocus={(event) => {
+          focused.current = { element: event.target, from: "more" };
+        }}
+      >
+        <MoreMenu actions={moreActions} display={displayInMore ? display : undefined} size={size} />
+      </span>
     );
   }
   const mainAction =
@@ -694,7 +789,7 @@ export function ControlRow<TData = unknown>({
   );
   const own = inPhone
     ? "flex min-w-0 flex-col -mx-2.5 px-2.5"
-    : "flex min-w-0 flex-nowrap items-center gap-2";
+    : `flex min-w-0 ${wraps ? "flex-wrap" : "flex-nowrap"} items-center gap-2`;
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus and blur handlers only note which control of a slot holds the focus, for the hand-off when a commit takes that control away (`useFocusPlace`) and for the one to **More** as the bar narrows, and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.
@@ -702,6 +797,7 @@ export function ControlRow<TData = unknown>({
       className={className === undefined ? own : `${own} ${className}`}
       data-control={CONTROL.controlRow}
       data-list-part="controls"
+      {...(displayInMore ? { [DISPLAY_IN_MORE]: "" } : undefined)}
       {...ARM_ON_PRESS}
       onBlur={onBlur}
       onFocus={onFocus}
@@ -730,19 +826,42 @@ export function ControlRow<TData = unknown>({
         <PanelPopover
           align="right"
           anchorRef={optionsRef}
-          className={OPTIONS_PANEL_CLASS}
+          className={fieldSheet ? FIELDS_SHEET_CLASS : OPTIONS_PANEL_CLASS}
           id={optionsId}
           label={phone.label}
           onOpenChange={setOptionsOpen}
           open={optionsOpen}
         >
-          {children?.("lead")}
-          {}
-          <div className={STACK} ref={lineRef}>
-            {switchSlot}
-            {triggerSlot}
-            <Slot stacked>{endControls}</Slot>
-          </div>
+          {fieldSheet ? (
+            <>
+              <LoadedFieldMenu
+                groups={[
+                  ...filterGroup("Filter"),
+                  ...(display?.layout === "fields" ? displayFieldGroups(display) : []),
+                ]}
+              >
+                <div className={`${STACK} px-2 pt-1 pb-2`} ref={lineRef}>
+                  {children?.("lead")}
+                  {switchSlot}
+                </div>
+              </LoadedFieldMenu>
+              {endControls === null ? null : (
+                <div className={`mt-1 border-t px-2 pt-2 pb-1 ${borderDefault}`}>
+                  <Slot stacked>{endControls}</Slot>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {children?.("lead")}
+              {}
+              <div className={STACK} ref={lineRef}>
+                {switchSlot}
+                {triggerSlot}
+                <Slot stacked>{endControls}</Slot>
+              </div>
+            </>
+          )}
         </PanelPopover>
       )}
     </div>

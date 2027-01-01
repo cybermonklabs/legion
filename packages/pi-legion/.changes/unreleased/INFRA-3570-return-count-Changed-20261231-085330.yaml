@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `legion-stalled-work` skill counts the returns of a pull request by round,
+  as the pod prompt does: a round that ends with a test failure, a request for
+  changes or a CI fix that commits a change is one return, and a CI fix that
+  commits no change and whose checks all pass is none.
+time: 2026-12-31T08:53:30Z
+custom:
+  Issue: INFRA-3570

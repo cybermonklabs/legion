@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The package `dispatchwire/posts` holds the bodies of a new comment and of the replies to a comment
+  and to a message, without the member `actor`. Dispatch's routes read their bodies into these types.
+time: 2026-12-31T10:00:00Z
+custom:
+  Issue: INFRA-10463

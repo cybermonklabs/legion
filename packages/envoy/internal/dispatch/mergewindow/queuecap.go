@@ -92,6 +92,9 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 			return capCandidate{}, false
 		case Free:
 			i := h.members[m]
+			if w.draft(i) || !w.mayLandOnDefault(i) {
+				continue
+			}
 			c.subjects = append(c.subjects, i)
 			c.ready = c.ready || w.rankReady(i)
 		}
@@ -245,7 +248,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 				switch {
 				case w.keptAsRecorded(i):
 					freed[i] = true
-				case w.onItsWayIn(i) || h.at(m).kind == Free:
+				case w.onItsWayIn(i) || h.at(m).kind == Free && !w.draft(i):
 					taken = append(taken, w.prs[i].Number)
 					freed[i] = true
 				}
@@ -265,7 +268,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			if h.at(m).kind == Free {
 				freed[i] = true
 				moving = i
-				admissions = append(admissions, w.admission(i, h.head, kind, "it may already be in the merge queue: a move of it waits for a read of the queue, so it keeps its verdict"+fails))
+				admissions = w.appendAdmission(admissions, i, h.head, kind, "it may already be in the merge queue: a move of it waits for a read of the queue, so it keeps its verdict"+fails)
 			}
 		}
 		keeper, reason := -1, ""
@@ -281,7 +284,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			continue
 		}
 		for m, i := range h.members {
-			if h.at(m).kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.at(m).kind != Free {
+			if h.at(m).kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.at(m).kind != Free || w.draft(i) {
 				continue
 			}
 			taken = append(taken, w.prs[i].Number)
@@ -290,8 +293,8 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			if h.queued >= 0 && w.s.Bot != nil {
 				admitKind = h.at(m).kind
 			}
-			admissions = append(admissions, w.admission(i, h.head, admitKind,
-				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
+			admissions = w.appendAdmission(admissions, i, h.head, admitKind,
+				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails))
 		}
 	}
 	// A head whose check fails for a member that keeps its own unread run charges the cap no
@@ -312,7 +315,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 	case limit == 0:
 		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
-		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
+		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "", 0)}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	for _, c := range uncharged {
 		admissions = w.admitted(admissions, heads[c.head], c, NotJudged,
@@ -348,6 +351,15 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 	var waiting []Admission
 	stopped, above := false, 0
 	counted := map[int]bool{}
+	numbers := make([]int, 0, length+len(w.prs))
+	for _, entry := range w.s.Queue {
+		numbers = append(numbers, entry.Number)
+	}
+	number := func(c capCandidate) {
+		for _, i := range c.subjects {
+			numbers = append(numbers, w.prs[i].Number)
+		}
+	}
 	for _, c := range w.capOrder(known) {
 		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
 		switch {
@@ -356,8 +368,10 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			if slices.ContainsFunc(c.below, func(x int) bool { return !freed[x] && !counted[x] }) {
 				continue
 			}
+			number(c)
 		case !stopped && (len(c.subjects) <= free || free == limit):
 			free -= len(c.subjects)
+			number(c)
 			for _, i := range c.subjects {
 				freed[i] = true
 			}
@@ -366,9 +380,10 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			continue
 		default:
 			stopped = true
+			number(c)
 			waiting = w.wait(waiting, heads[c.head], c, CapWait{
 				Length: length, Cap: limit, Above: above, Taken: taken,
-				Given: initialFree - free, Needed: len(c.subjects),
+				Given: initialFree - free, Needed: len(c.subjects), counted: numbers[:len(numbers):len(numbers)],
 			})
 		}
 		above += len(c.subjects)
@@ -434,9 +449,17 @@ func (w *window) admitAll(admissions []Admission, heads []headJudgement, candida
 
 func (w *window) admitted(admissions []Admission, h headJudgement, c capCandidate, kind VerdictKind, reason string) []Admission {
 	for _, i := range c.subjects {
-		admissions = append(admissions, w.admission(i, h.head, kind, reason))
+		admissions = w.appendAdmission(admissions, i, h.head, kind, reason)
 	}
 	return admissions
+}
+
+func (w *window) appendAdmission(out []Admission, i int, head string, kind VerdictKind, reason string) []Admission {
+	r := w.readiness[i]
+	if w.s.Bot != nil && !r.Ready && r.Unread == "" {
+		return out
+	}
+	return append(out, w.admission(i, head, kind, reason))
 }
 
 func (w *window) admission(i int, head string, kind VerdictKind, reason string) Admission {

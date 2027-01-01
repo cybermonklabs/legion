@@ -67,9 +67,8 @@ func (p pathSession) startHost(t *testing.T, broker *brokerProcess, keepsRefused
 	}
 	config, err := json.Marshal(map[string]any{
 		"broker": "http://" + broker.Addr, "hub": p.hub, "session": p.name,
-		"keyFile":       write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
-		"identityFile":  write("identity", []byte(p.podToken(t))),
-		"nativeSubject": "test.native." + p.name + ".x", "keepsRefusedToken": keepsRefusedToken, "clockRate": max(p.clockRate, 1),
+		"keyFile":      write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
+		"identityFile": write("identity", []byte(p.podToken(t))), "keepsRefusedToken": keepsRefusedToken, "clockRate": max(p.clockRate, 1),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +128,7 @@ func (h *pathHost) admittedOn(t *testing.T, path string, after int) (int, []path
 		return -1
 	})
 	if publishes := *events[at].PublishesNative; publishes != (path == "native") {
-		t.Fatalf("the host was admitted with a token for %s, and the hub took its publish on a subject of the native grant: %t", path, publishes)
+		t.Fatalf("the host was admitted with a token for %s, and the hub took its heartbeat: %t", path, publishes)
 	}
 	return at, events
 }
@@ -203,9 +202,31 @@ func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
 	control.end(t)
 }
 
+func TestATypeScriptHostThatIsRestartedWithAnotherListIsInWithinTwentySeconds(t *testing.T) {
+	t.Parallel()
+	s := newListsStand(t)
+	p := s.session(t, "ses_host_restarted")
+	p.admittedOn(t, s.brokers[0], "native").Close()
+	over := s.listIsOver(t, p.name)
+	host := p.startHost(t, s.brokers[1], false)
+	t.Cleanup(func() { t.Logf("the host said:\n%s", host.Output.String()) })
+	refused, _ := host.await(t, "the hub to refuse the host's first try", func(events []pathHostEvent) int {
+		return slices.IndexFunc(events, func(e pathHostEvent) bool { return e.Event == "refused" && e.Problem == "another_list" })
+	})
+	first := time.Now()
+	host.admittedOn(t, "native", refused)
+	in := time.Now()
+	t.Logf("the host is in %s after its first try", in.Sub(first).Round(time.Millisecond))
+	if took := in.Sub(first); took > otherListIsInWithin || !in.Before(over) {
+		t.Errorf("the host was in %s after its first try, and the first list is over at %s; want it in within %s and before that", took, over, otherListIsInWithin)
+	}
+	s.requireNothingCut(t)
+	host.end(t)
+}
+
 func TestATypeScriptHostWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.T) {
 	t.Parallel()
-	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 3, 1, 1
+	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 4, 1, 1
 	s := newPathStandWithDeployedTimes(t)
 	s.startWithEntries(t, twoLists()...)
 	p, end := s.sessionWithAHeldList(t, "ses_host_that_waits")

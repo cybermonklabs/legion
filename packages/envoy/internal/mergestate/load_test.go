@@ -194,6 +194,8 @@ func (b *loadBucket) Get(key string) ([]byte, uint64, error) {
 	return kept.value, kept.revision, nil
 }
 
+func (b *loadBucket) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
+
 func (b *loadBucket) Create(key string, value []byte) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -436,6 +438,8 @@ func (p *loadProcess) Get(key string) ([]byte, uint64, error) {
 	return p.load.bucket.Get(key)
 }
 
+func (p *loadProcess) GetFromLeader(key string) ([]byte, uint64, error) { return p.Get(key) }
+
 func (p *loadProcess) Create(key string, value []byte) (uint64, error) {
 	if err := p.reach(true); err != nil {
 		return 0, err
@@ -556,7 +560,7 @@ func newLoadSimulation(t *testing.T, row loadRow) *loadSimulation {
 		sessions: &loadSubscribers{sessions: map[PullRequest][]string{}},
 		conflict: map[PullRequest]time.Duration{},
 	}
-	l.listener = &Listener{Bucket: l.bucket, Subscribers: l.sessions, Publisher: l.stream, Log: slog.New(slog.DiscardHandler), scanned: map[PullRequest]bool{}}
+	l.listener = &Listener{Bucket: l.bucket, Subscribers: l.sessions, Publisher: l.stream, Log: slog.New(slog.DiscardHandler)}
 	for number, starts := range []time.Duration{1700300 * time.Microsecond, 4300700 * time.Microsecond} {
 		l.processes = append(l.processes, &loadProcess{number: number, starts: starts, load: l})
 	}
@@ -588,7 +592,7 @@ func (l *loadSimulation) add(t *testing.T, p PullRequest, base string, closed bo
 	l.github.pulls[p] = &loadPull{seed: uint64(len(l.github.pulls)), base: loadBase{p.Owner, p.Repo, base}, closed: closed}
 	l.sessions.sessions[p] = []string{session}
 	l.sessions.list = append(l.sessions.list, Subscription{PullRequest: p, Sessions: []string{session}})
-	l.listener.scanned[p] = true
+	l.listener.scanned.Store(p, true)
 	kept := Record{PullRequest: p, Base: base, Owed: l.row.unknown, OwedSeq: 1, Observed: []string{session}, InterestUntil: ms(l.began.Add(3 * time.Hour))}
 	if closed {
 		kept.Closed, kept.ClosedAt = true, ms(l.began)
@@ -669,6 +673,7 @@ func runLoad(t *testing.T, row loadRow) loadResult {
 		if !row.unknown {
 			running.Go(func() { load.listener.Run(ctx) })
 		}
+		running.Go(func() { load.listener.RunPushes(ctx) })
 		shared := &loadShared{}
 		for _, process := range load.processes {
 			ctx, stop := context.WithCancel(ctx)

@@ -54,8 +54,11 @@ import type {
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
+  IssueRoleFailedEventPayload,
   IssueRoleHoldersChangedEventPayload,
   IssueStoppedEventPayload,
+  NodeChangedEventPayload,
+  NodeChangedPageEventPayload,
 } from "./dispatch-api-issues";
 import type {
   MessageAcceptedEventPayload,
@@ -147,7 +150,6 @@ export const PlanRecordSchema = /* @__PURE__ */ lazySchema("PlanRecordSchema", (
     generation: z.number().int().positive(),
     source: z.enum(["default", "owner"]),
     plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
-    production_check_role: z.string().optional(),
     artifact_id: z.string().nullable(),
     version: z.number().int().positive().nullable(),
     text_edit_base_version: z.number().int().optional(),
@@ -226,36 +228,77 @@ export type GitHubRepositoryInvalidatedPayload = z.output<
   typeof GitHubRepositoryInvalidatedPayloadSchema
 >;
 
-export const ControllerFeedEventPayloadSchema = z
-  .object({
-    project: z.string(),
-    write: z
+export const ControllerFeedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "ControllerFeedEventPayloadSchema",
+  () =>
+    z
       .object({
-        event_type: z.enum(["issue.created", "issue.updated", "issue.closed", "priority.updated"]),
-        event_id: z.number().int().positive(),
-        actor: ActorSchema,
-      })
-      .readonly(),
-    changes: z
-      .array(
-        z
+        project: z.string(),
+        write: z
           .object({
-            kind: z.enum(["created", "closed", "level", "membership", "priority"]),
-            issue: z.string().optional(),
-            title: z.string().optional(),
-            priority: z.string().optional(),
-            field: z.enum(["priority", "resolved_priority", "title", "rank", "deleted"]).optional(),
-            before: z.string().optional(),
-            after: z.string().optional(),
+            event_type: z.enum([
+              "issue.created",
+              "issue.updated",
+              "issue.closed",
+              "priority.updated",
+            ]),
+            event_id: z.number().int().positive(),
+            actor: ActorSchema,
           })
-          .readonly()
-      )
-      .readonly(),
-    text: z.string(),
-  })
-  .readonly();
+          .readonly(),
+        changes: z
+          .array(
+            z
+              .object({
+                kind: z.enum(["created", "closed", "level", "membership", "priority"]),
+                issue: z.string().optional(),
+                title: z.string().optional(),
+                priority: z.string().optional(),
+                field: z
+                  .enum(["priority", "resolved_priority", "title", "rank", "deleted"])
+                  .optional(),
+                before: z.string().optional(),
+                after: z.string().optional(),
+              })
+              .readonly()
+          )
+          .readonly(),
+        text: z.string(),
+      })
+      .readonly()
+);
 
 export type ControllerFeedEventPayload = z.output<typeof ControllerFeedEventPayloadSchema>;
+
+export interface CheckInChangedEventPayload {
+  readonly check_in_id: string;
+  readonly thread_id: string;
+  readonly previous_thread_id?: string;
+  readonly session_id: string;
+  readonly previous_session_id?: string;
+  readonly state: "active" | "paused" | "removed";
+  readonly change:
+    | "created"
+    | "moved"
+    | "agent"
+    | "paused"
+    | "resumed"
+    | "removed"
+    | "settings"
+    | "claim_takeover"
+    | "reopened";
+}
+
+export interface CheckInRemindedEventPayload {
+  readonly issue: string;
+  readonly check_in_id: string;
+  readonly thread_id: string;
+  readonly session_id: string;
+  readonly due_at: string;
+  readonly recorded_at: string;
+  readonly inserted_at: string;
+  readonly text: string;
+}
 
 interface DispatchEventBase {
   readonly id: number;
@@ -376,6 +419,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.role_holders_changed";
       readonly payload: IssueRoleHoldersChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.role_failed";
+      readonly payload: IssueRoleFailedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.deployed";
@@ -541,12 +588,16 @@ export type DispatchEvent =
         readonly result_id: string;
         readonly supersedes: string;
         readonly check_block_id: string;
-        readonly commit_sha: string;
+        readonly commit_sha?: string;
       };
     })
   | (DispatchEventBase & {
       readonly type: "check.state_changed";
       readonly payload: CheckStateChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "node.changed";
+      readonly payload: NodeChangedEventPayload | NodeChangedPageEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";
@@ -667,6 +718,14 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "thread.follower_removed";
       readonly payload: ThreadFollowerEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "check_in.changed";
+      readonly payload: CheckInChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "check_in.reminded";
+      readonly payload: CheckInRemindedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "workflow.wait.declared";

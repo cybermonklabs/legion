@@ -27,16 +27,35 @@ type cachedRecord struct {
 	waiting          bool
 	rerun            bool
 	stopped          bool
+	refused          bool
+	owesMembership   bool
+	owesFacts        bool
+	owesResult       bool
 	snapshot         [sha256.Size]byte
 }
 
+// runsRead is what a record's row and its evidence both read of its runs.
+type runsRead struct {
+	view     runView
+	runs     []projectedRun
+	gaps     []suiteGap
+	snapshot [sha256.Size]byte
+}
+
+func readRuns(st State, verdictApp string) runsRead {
+	view := projectRuns(st)
+	runs := observedRuns(st, view.runs)
+	return runsRead{view: view, runs: runs, gaps: membershipGaps(st, runs, verdictApp), snapshot: st.snapshotOf(view)}
+}
+
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
-	snapshot := st.snapshot()
-	ready := readyButSuites(st)
-	var gaps []suiteGap
-	if ready {
-		gaps = suiteGaps(st, verdictApp)
-	}
+	return rowFrom(st, readRuns(st, verdictApp), revision, verdictApp)
+}
+
+func rowFrom(st State, read runsRead, revision uint64, verdictApp string) cachedRecord {
+	runs, gaps, snapshot := read.runs, read.gaps, read.snapshot
+	ready := readyWithRuns(st, runs)
+	refused := st.RefusedHash != "" && st.RefusedHash == hex.EncodeToString(snapshot[:])
 	return cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,
@@ -51,12 +70,24 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            ready && len(gaps) == 0,
-		waiting:          waitsOnAnEnd(st) && st.Webhook,
-		rerun:            len(shortReruns(gaps)) > 0 && st.Webhook,
+		ready:            ready && len(gaps) == 0 && !refused,
+		waiting:          waitsWithRuns(st, runs) && st.Webhook,
+		rerun:            ready && len(gaps) > 0 && st.Webhook && len(shortReruns(gapsOf(st, suiteRuns(st, verdictApp)))) > 0,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		refused:          refused,
+		owesMembership:   !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
+		owesFacts:        refused && !st.Overflowed && (!st.holdsEveryRun() || !st.HoldsEverySuite() || HeadRecord{state: st}.LacksAnAttempt(verdictApp)),
+		owesResult:       st.Webhook && !st.Overflowed && lacksAResult(runs),
 		snapshot:         snapshot,
 	}
+}
+
+func (r cachedRecord) withOwnClaim() cachedRecord {
+	if r.Claim != nil {
+		claim := *r.Claim
+		r.Claim = &claim
+	}
+	return r
 }
 
 func (r cachedRecord) Hash() string {
@@ -64,26 +95,57 @@ func (r cachedRecord) Hash() string {
 }
 
 func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, error) {
-	st, keep, err := DecodeState(entry)
+	row, _, _, keep, err := readRecord(entry, verdictApp)
+	return row, keep, err
+}
+
+func readRecord(entry kvwatch.Entry, verdictApp string) (row cachedRecord, st State, read runsRead, keep bool, err error) {
+	st, keep, err = DecodeState(entry)
 	if err != nil || !keep {
-		return cachedRecord{}, keep, err
+		return cachedRecord{}, State{}, runsRead{}, keep, err
 	}
-	row := cachedOf(st, entry.Revision, verdictApp)
+	read = readRuns(st, verdictApp)
+	row = rowFrom(st, read, entry.Revision, verdictApp)
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
 	}
+	return row, st, read, true, nil
+}
+
+// decodeRecord is the row of entry, as decodeRecord reads it. Where entry is the record the store's
+// own last write of its key put (writtenRecords), it is the row the write read from the state it
+// encoded, and the record is not decoded again. Where another store wrote it, the state goes to this
+// store's next write of the key.
+func (s *Store) decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
+	row, held := s.written.rowOf(entry.Key, entry.Revision, entry.Value)
+	if !held {
+		row, st, read, keep, err := readRecord(entry, s.verdictApp)
+		if err != nil || !keep {
+			return cachedRecord{}, keep, err
+		}
+		s.written.saw(entry, st, func() recordEvidence { return s.evidenceFrom(st, read) })
+		return row.withOwnClaim(), true, nil
+	}
+	if !entry.Created.IsZero() {
+		row.stored = entry.Created.UnixMilli()
+	}
+	checkTaken(entry.Key, row, func() (any, error) {
+		decoded, _, err := decodeRecord(entry, s.verdictApp)
+		return decoded, err
+	})
 	return row, true, nil
 }
 
 func waitsOnAnEnd(st State) bool {
+	return waitsWithRuns(st, observedRuns(st, currentRuns(st)))
+}
+
+func waitsWithRuns(st State, runs []projectedRun) bool {
 	if st.Overflowed {
 		return false
 	}
-	for _, check := range st.Checks {
-		switch classify(check) {
-		case catRunning, catQueued:
-			return true
-		}
+	if waitsOnRun(runs) {
+		return true
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {

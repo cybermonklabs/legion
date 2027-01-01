@@ -1,6 +1,7 @@
 package asks
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,9 +25,12 @@ import (
 
 // Reads reads asks for the requests of people and agents.
 type Reads struct {
-	db    refs.BatchQueryer
-	pool  Pool
-	sends func(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+	db     refs.BatchQueryer
+	pool   Pool
+	pooled bool
+	tx     store.Tx
+	sends  func(ctx context.Context, b *pgx.Batch) error
+	ends   func(ctx context.Context, b *pgx.Batch) error
 	Settings
 }
 
@@ -51,24 +55,70 @@ type Settings struct {
 
 // NewReads returns the reads of a server's pool.
 func NewReads(pool Pool, settings Settings) *Reads {
-	return &Reads{db: pool, pool: pool, sends: pool.SendBatchInOneTrip, Settings: settings}
+	sends := func(ctx context.Context, b *pgx.Batch) error { return pool.SendBatchInOneTrip(ctx, b).Close() }
+	return &Reads{db: pool, pool: pool, pooled: true, sends: sends, ends: sends, Settings: settings}
 }
 
 // In returns the reads of a transaction that writes, which see what it wrote.
 func (r *Reads) In(tx refs.BatchQueryer) *Reads {
-	return &Reads{db: tx, pool: r.pool, sends: tx.SendBatch, Settings: r.Settings}
+	sends := func(ctx context.Context, b *pgx.Batch) error { return tx.SendBatch(ctx, b).Close() }
+	return &Reads{db: tx, pool: r.pool, sends: sends, ends: sends, Settings: r.Settings}
 }
 
-// InRead returns the reads of a transaction of the pool that writes nothing.
+// InRead returns the reads of a transaction that writes nothing. In one of the request pool they read two facts as the tables' owner:
+// which event opened an ask, since a reader of an ask may see a later event of it and not that one, and how many things refer to it.
 func (r *Reads) InRead(tx store.Tx) *Reads {
-	return &Reads{db: tx, pool: r.pool, Settings: r.Settings, sends: func(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-		return r.pool.SendTxBatchInOneTrip(ctx, tx, b)
-	}}
+	sends := func(ctx context.Context, b *pgx.Batch) error { return r.pool.SendTxBatchInOneTrip(ctx, tx, b).Close() }
+	return &Reads{db: tx, pool: r.pool, tx: tx, sends: sends, ends: sends, Settings: r.Settings}
+}
+
+// Tx is the transaction of InRead or of OverSnapshot, or nil.
+func (r *Reads) Tx() store.Tx { return r.tx }
+
+// OverSnapshot runs read with the reads of a case. Those of a list that is read outside a transaction
+// take two round trips, so they are of one snapshot of the database: a page draws an ask's words
+// beside the Rewrite that wrote them, and both must be of one time. The first batch opens the snapshot
+// and the second ends it, each in its own round trip. more says that read reads beyond the case: then
+// the snapshot ends after read, in a round trip of its own. Asks that a case names take one round trip,
+// and a snapshot only where the case is Judged. A read at a past time takes no snapshot: its cut holds
+// each statement to one time.
+func (r *Reads) OverSnapshot(ctx context.Context, c Case, more bool, read func(reads *Reads) error) error {
+	if _, past := asof.CutFrom(ctx); past || !r.pooled || c.ids != nil && !c.judged {
+		return read(r)
+	}
+	var snapshot *store.ReadSnapshot
+	defer func() {
+		if snapshot != nil {
+			snapshot.Rollback(ctx)
+		}
+	}()
+	over, ended := &Reads{pool: r.pool, Settings: r.Settings}, false
+	over.sends = func(ctx context.Context, b *pgx.Batch) (err error) {
+		if snapshot != nil {
+			return r.pool.SendTxBatchInOneTrip(ctx, over.tx, b).Close()
+		}
+		if snapshot, err = r.pool.ReadSnapshot(ctx, b); err == nil {
+			over.tx, over.db = snapshot.Tx(), snapshot.Tx()
+		}
+		return err
+	}
+	end := func(ctx context.Context, b *pgx.Batch) error {
+		ended = true
+		return snapshot.Commit(ctx, b)
+	}
+	over.ends = end
+	if more || c.ids != nil {
+		over.ends = over.sends
+	}
+	if err := read(over); err != nil || snapshot == nil || ended {
+		return err
+	}
+	return end(ctx, &pgx.Batch{})
 }
 
 // Snapshot runs read over one snapshot of the database, which its first statement takes.
 func (r *Reads) Snapshot(ctx context.Context, read func(tx store.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error { return read(tx) })
+	return r.pool.InSnapshot(ctx, read)
 }
 
 // SnapshotTime is the statement that QueueSnapshotTime queues.
@@ -87,7 +137,8 @@ func QueueSnapshotTime(b *pgx.Batch, at *time.Time) {
 // Pool is what Reads runs its statements on outside a transaction.
 type Pool interface {
 	refs.BatchQueryer
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+	InSnapshot(ctx context.Context, read func(pgx.Tx) error) error
+	ReadSnapshot(ctx context.Context, first *pgx.Batch) (*store.ReadSnapshot, error)
 	SendBatchInOneTrip(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, b *pgx.Batch) pgx.BatchResults
 }
@@ -132,8 +183,11 @@ type Answer struct {
 	// Total counts the asks of a case that takes a Page, over all its pages, and OnHuman and OnAgent
 	// the open ones of Across by whose turn it is.
 	Total, OnHuman, OnAgent int
-	// Undecoded are the asks that OpenQuestions leaves out, since a stored value of each cannot be
-	// read. Every other case fails on such an ask.
+	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
+	// and for the other cases.
+	Viewer *model.Viewer
+	// Undecoded are the asks that OpenQuestions and OpenInDocument leave out, since a stored value of
+	// each cannot be read. Every other case fails on such an ask.
 	Undecoded []*UndecodableError
 
 	ids     []string
@@ -151,13 +205,22 @@ type Case struct {
 	hangs hanging
 	// ids are the asks of a case that names them, so that what hangs on them goes in the same round
 	// trip as their rows.
-	ids      []string
+	ids []string
+	// judged says that the same batch judges the request. A case that names its asks then takes a
+	// snapshot too, so that the judgement holds for every row.
+	judged   bool
 	one      bool
 	unscoped bool
 	lenient  bool
 	planned  bool
 	// waits narrows by whom an ask waits on, which a read at a past time may not know.
 	waits bool
+}
+
+// Judged returns the case for a request that is judged in the same batch.
+func (c Case) Judged() Case {
+	c.judged = true
+	return c
 }
 
 // IsOne says that the case is of One.
@@ -191,7 +254,11 @@ func (c Case) Planned() Case {
 }
 
 // Written is One for the answer to a write of the ask.
-func Written(id string) Case { return Case{write: byID(id), hangs: parted, unscoped: true} }
+func Written(id string) Case {
+	written := One(id)
+	written.one, written.hangs, written.unscoped = false, parted, true
+	return written
+}
 
 func byID(id string) func(*statement) {
 	return func(s *statement) {
@@ -227,9 +294,10 @@ func OfDocument(id, state string, page *Page) Case {
 	}}
 }
 
-// OpenInDocument reads the open asks on an issue whose blocks a document holds.
+// OpenInDocument reads the open asks on an issue whose blocks a document holds. It leaves out an ask
+// with a stored value that cannot be read, and names it in Undecoded.
 func OpenInDocument(key, document string) Case {
-	return Case{hangs: reworded, write: func(s *statement) {
+	return Case{hangs: reworded, lenient: true, write: func(s *statement) {
 		s.where(`a.issue_key = ` + s.arg(key))
 		s.inState(rows.StateOpen)
 		s.where(`a.block_artifact_id = ` + s.arg(document) + `::uuid`)
@@ -243,7 +311,7 @@ func aboutDocument(key, document string, sources []string, state string, withOpe
 		s.where(`a.issue_key = ` + issue)
 		s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.issue_key = ` + issue + ` and doc.kind = 'doc')`)
 		s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = ` + held + `::uuid
-			or a.id = any(` + s.arg(sources) + `::uuid[]) or (` + s.arg(withOpen) + `::boolean and a.state = 'open'))`)
+			or a.id = any(` + s.arg(sources) + `::uuid[]) or (` + s.arg(withOpen) + `::boolean and a.node_open))`)
 		s.inState(state)
 		s.orderBy(oldestFirst)
 	}}
@@ -443,15 +511,15 @@ func (s *statement) filter() string {
 	  and `)
 }
 
-var wholeColumns = append(slices.Clone(rows.Whole), rows.State, rows.Open, rows.IssueOpen, rows.ProjectKey)
+var wholeColumns = append(slices.Clone(rows.Whole), rows.State, rows.NodeOpen, rows.Open, rows.IssueOpen, rows.ProjectKey)
 
 func (s *statement) count(b *pgx.Batch, answer *Answer) {
 	columns, counted, into := append(slices.Clone(s.reads), rows.ID), `count(*)`, []any{&answer.Total}
 	if s.viewer != "" {
-		columns, into = append(columns, rows.State, rows.Turn), append(into, &answer.OnHuman, &answer.OnAgent)
+		columns, into = append(columns, rows.NodeOpen, rows.Turn), append(into, &answer.OnHuman, &answer.OnAgent)
 		counted += `,
-		count(*) filter (where a.state = 'open' and a.turn = 'human'),
-		count(*) filter (where a.state = 'open' and a.turn = 'agent')`
+		count(*) filter (where a.node_open and a.turn = 'human'),
+		count(*) filter (where a.node_open and a.turn = 'agent')`
 	}
 	b.Queue(s.with+`select `+counted+s.from(columns)+s.filter(), slices.Clone(s.args)...).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(into...); err != nil {
@@ -469,7 +537,7 @@ var (
 )
 
 func (s *statement) list(reader Reader, c Case, atCut bool) string {
-	priority, snoozed, scope := `null::int, null::text`, `null::timestamptz`, `null::text`
+	priority, snoozed, scope, viewer := `null::int, null::text`, `null::timestamptz`, `null::text`, cmp.Or(s.viewer, `null::jsonb`)
 	if s.resolved {
 		priority = refs.IssuePriorityColumns
 	}
@@ -483,7 +551,7 @@ func (s *statement) list(reader Reader, c Case, atCut bool) string {
 	if c.page != nil {
 		s.pick(c.page)
 	}
-	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope +
+	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
 		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
 	order by ` + s.order
 }
@@ -507,8 +575,12 @@ func readerScope(param string) string {
 }
 
 // Read reads the asks of a case for reader.
-func (r *Reads) Read(ctx context.Context, reader Reader, c Case) (Answer, error) {
-	return r.ReadWith(ctx, &pgx.Batch{}, reader, c, func(*pgx.Batch, *Answer, []string) {})
+func (r *Reads) Read(ctx context.Context, reader Reader, c Case) (answer Answer, err error) {
+	err = r.OverSnapshot(ctx, c, false, func(reads *Reads) error {
+		answer, err = reads.ReadWith(ctx, &pgx.Batch{}, reader, c, func(*pgx.Batch, *Answer, []string) {})
+		return err
+	})
+	return answer, err
 }
 
 // ReadWith is Read for a request that reads more than the asks. What first holds goes before them
@@ -532,7 +604,7 @@ func (r *Reads) ReadWith(ctx context.Context, first *pgx.Batch, reader Reader, c
 	}
 	give := r.QueueBeside(ctx, hanging, reader.Who, answer)
 	beside(hanging, answer, answer.ids)
-	if err := r.Send(ctx, hanging); err != nil {
+	if err := r.ends(ctx, hanging); err != nil {
 		return Answer{}, err
 	}
 	return *answer, give()
@@ -568,13 +640,21 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string
-			shown, err := ScanShown(found, &holder, &scope)
+			var viewer []byte
+			shown, err := ScanShown(found, &holder, &scope, &viewer)
 			if undecodable, ok := errors.AsType[*UndecodableError](err); ok && c.lenient {
 				answer.Undecoded = append(answer.Undecoded, undecodable)
 				continue
 			}
 			if err != nil {
 				return err
+			}
+			if viewer != nil && answer.Viewer == nil {
+				chosenBy, err := access.ArgumentViewer(viewer)
+				if err != nil {
+					return err
+				}
+				answer.Viewer = &chosenBy
 			}
 			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
 				continue

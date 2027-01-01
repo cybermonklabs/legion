@@ -47,7 +47,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "retained_task_roles", "claims", "step_starts", "admission_rank",
-	"admission_blockers"}
+	"dispatch_recovery_generations", "dispatch_recovery_rows", "admission_blockers"}
 
 func (s *Postgres) JudgedWrites(ctx context.Context, tx pgx.Tx) (count int64, ok bool, err error) {
 	if err = tx.QueryRow(ctx, `select current_setting('track_counts')::boolean,
@@ -85,6 +85,15 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 	return marked, nil
 }
 
+func (s *Postgres) PreparedTaskBrief(ctx context.Context, tx pgx.Tx, binding string) (string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return "", err
+	}
+	var text string
+	err := tx.QueryRow(ctx, `select coalesce(prepared_task_brief->>'text', '') from task_agent_launches where binding_id = $1::uuid`, binding).Scan(&text)
+	return text, err
+}
+
 func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, eventIDs []string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, source, eventIDs)
 	if err != nil {
@@ -101,7 +110,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
-	pods.RunningColumn("issues.key", "issues.generation") + `, stopped_by, stop_seq`)
+	pods.RunningColumn("issues.key", "issues.generation") + `, stopped_by, stop_seq, priority_seq, row_version`)
 
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
@@ -162,7 +171,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
-		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change, todo_move_seq)
+		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change, todo_move_seq, priority_seq)
 		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12, $13::text, $14,
 		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
@@ -170,7 +179,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce(nullif($55::bigint, 0), $7),
 		case when $54::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($60::text, ''),
 		nullif($61::integer, 0), case when $61::integer > 0 then nullif($62::text, '') end, case when $61::integer > 0 then nullif($63::text, '') end,
-		$64::text, $65::boolean, $66::text, $67::integer, $49::bigint, case when $16::text = 'todo' then $69::bigint else 0 end)
+		$64::text, $65::boolean, $66::text, $67::integer, $49::bigint, case when $16::text = 'todo' then $69::bigint else 0 end, $70)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -190,7 +199,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		children_wait_reason = excluded.children_wait_reason, children_wait_since = excluded.children_wait_since,
 		children_wait_children = excluded.children_wait_children, children_waited_at = excluded.children_waited_at,
 		priority = excluded.priority, resolved_known = excluded.resolved_known, resolved_priority = excluded.resolved_priority,
-		priority_from = excluded.priority_from,
+		priority_from = excluded.priority_from, priority_seq = excluded.priority_seq,
 		close_wait_since = excluded.close_wait_since, close_wait = excluded.close_wait, closed_on_checks_at = excluded.closed_on_checks_at,
 		next_change = excluded.next_change, next_change_follows = excluded.next_change_follows,
 		next_change_follows_repo = excluded.next_change_follows_repo, next_changes = excluded.next_changes,
@@ -207,6 +216,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
 		children_wait_pull_number = excluded.children_wait_pull_number,
+		row_version = issues.row_version + 1,
 		gateway_class_seq = case when $68::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`)
 
@@ -296,7 +306,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &issue.TodoMoveSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.StoppedBy, &issue.StopSeq); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.StoppedBy, &issue.StopSeq, &issue.PrioritySeq, &issue.RowVersion); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -459,12 +469,21 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return taskActs(ctx, tx, "every issue of "+project, "i.project = $1", project)
+}
+
+// TaskActsOfIssue reads of one issue what TaskActsOf reads of a project.
+func (s *Postgres) TaskActsOfIssue(ctx context.Context, tx pgx.Tx, issue string) (map[string]map[string]RunningStep, error) {
+	return taskActs(ctx, tx, issue, "i.key = $1", issue)
+}
+
+func taskActs(ctx context.Context, tx pgx.Tx, what, of, arg string) (map[string]map[string]RunningStep, error) {
 	rows, err := tx.Query(ctx, `select i.key, `+pods.ActsColumn("i.key", "i.generation")+`
-		from issues i where i.project = $1 and exists (
+		from issues i where `+of+` and exists (
 			select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation and t.running_kind <> ''
-		)`, project)
+		)`, arg)
 	if err != nil {
-		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
+		return nil, fmt.Errorf("list the task acts of %s: %w", what, err)
 	}
 	defer rows.Close()
 	acts := make(map[string]map[string]RunningStep)
@@ -472,7 +491,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		var key string
 		var raw []byte
 		if err := rows.Scan(&key, &raw); err != nil {
-			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
+			return nil, fmt.Errorf("read the task acts of %s: %w", what, err)
 		}
 		steps, _, err := pods.DecodeRunning(raw)
 		if err != nil {
@@ -488,7 +507,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		acts[key] = byTask
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
+		return nil, fmt.Errorf("list the task acts of %s: %w", what, err)
 	}
 	return acts, nil
 }
@@ -512,125 +531,6 @@ func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase
 
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
-func keptCounts(row, owner string) string {
-	return `(` + row + `.claimed_by is null or not exists (
-		select 1 from outbox claimer join issues claimed on claimed.key = claimer.issue
-		where claimer.id = ` + row + `.claimed_by and claimed.tree = ` + owner + `.tree))
-		and (` + row + `.held_by_claim is null or not exists (
-		select 1 from claims holder join pending_task_deliveries held on held.claim_token = holder.token
-		where holder.token = ` + row + `.held_by_claim and held.delivery_id = ` + row + `.held_by_delivery
-		and held.confirmed_at is null and holder.tree = ` + owner + `.tree))`
-}
-
-var (
-	keptNameable     = builtSQL(keptCounts("kept", "owner"))
-	approvalNameable = builtSQL(keptCounts("readmitted_approvals", "owner"))
-)
-
-func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
-	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
-		values ($1, $2, $3, $4, $5, nullif($6::bigint, 0), $7, nullif($8::integer, 0))
-		on conflict (issue, ref) do update set decision = excluded.decision, actor = excluded.actor,
-		at = excluded.at, seq = excluded.seq, artifact = excluded.artifact, version = excluded.version,
-		claimed_by = null, held_by_claim = null, held_by_delivery = null
-		where parked_decisions.at <= excluded.at`,
-		decision.Issue, decision.Ref, string(decision.Decision), decision.Actor, decision.At, decision.Seq,
-		decision.Artifact, decision.Version); err != nil {
-		return fmt.Errorf("keep the decision %s on %s: %w", decision.Ref, decision.Issue, err)
-	}
-	return nil
-}
-
-func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error) {
-	return parkedDecisions(ctx, tx, tree, false)
-}
-
-func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
-	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
-		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
-		return nil, KeptApproval{}, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
-	}
-	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, tree); err != nil {
-		return nil, KeptApproval{}, fmt.Errorf("lock the approval kept for %s: %w", tree, err)
-	}
-	decisions, err := parkedDecisions(ctx, tx, tree, true)
-	if err != nil {
-		return nil, KeptApproval{}, err
-	}
-	var approval KeptApproval
-	err = tx.QueryRow(ctx, `select step, readmitted_approvals.artifact, approved_version, latest_version from readmitted_approvals
-		join issues owner on owner.key = readmitted_approvals.issue
-		where readmitted_approvals.issue = $1 and `+string(approvalNameable), tree).Scan(&approval.Step, &approval.Artifact,
-		&approval.Approved, &approval.Latest)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, KeptApproval{}, fmt.Errorf("read the approval kept for %s: %w", tree, err)
-	}
-	// kept for one release: design-gate-rows
-	if err == nil && !approval.Step.Valid() {
-		approval = KeptApproval{}
-	}
-	return decisions, approval, nil
-}
-
-func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool) ([]ParkedDecision, error) {
-	rows, err := tx.Query(ctx, `select kept.issue, kept.ref, kept.decision, kept.actor, kept.at,
-		coalesce(kept.seq, 0), kept.artifact, coalesce(kept.version, 0), coalesce(kept.claimed_by, 0),
-		coalesce(kept.held_by_claim, ''), coalesce(kept.held_by_delivery, '')
-		from parked_decisions kept join issues owner on owner.key = kept.issue
-		where owner.tree = $1 and (not $2 or (`+string(keptNameable)+`)) order by kept.at desc, kept.ref`, tree, nameable)
-	if err != nil {
-		return nil, fmt.Errorf("read the decisions owed to %s: %w", tree, err)
-	}
-	defer rows.Close()
-	var decisions []ParkedDecision
-	for rows.Next() {
-		var decision ParkedDecision
-		if err := rows.Scan(&decision.Issue, &decision.Ref, &decision.Decision, &decision.Actor,
-			&decision.At, &decision.Seq, &decision.Artifact, &decision.Version, &decision.ClaimedBy,
-			&decision.HeldBy.Claim, &decision.HeldBy.Delivery); err != nil {
-			return nil, fmt.Errorf("scan a decision owed to %s: %w", tree, err)
-		}
-		decisions = append(decisions, decision)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the decisions owed to %s: %w", tree, err)
-	}
-	return decisions, nil
-}
-
-func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
-	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
-		values ($1, $2, $3, $4, $5)
-		on conflict (issue) do update set step = excluded.step, artifact = excluded.artifact,
-		approved_version = excluded.approved_version, latest_version = excluded.latest_version,
-		claimed_by = null, held_by_claim = null, held_by_delivery = null`,
-		root, string(approval.Step), approval.Artifact, approval.Approved, approval.Latest); err != nil {
-		return fmt.Errorf("keep the approval of %s's %s step at version %d below version %d: %w",
-			root, approval.Step, approval.Approved, approval.Latest, err)
-	}
-	return nil
-}
-
-func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
-	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
-		values ($1, $2, $3, $4, $5)
-		on conflict (issue) do update set claimed_by = null, held_by_claim = null, held_by_delivery = null
-		where readmitted_approvals.step = excluded.step and readmitted_approvals.artifact = excluded.artifact
-		and readmitted_approvals.approved_version = excluded.approved_version
-		and readmitted_approvals.latest_version = excluded.latest_version`,
-		root, string(approval.Step.OrSpec()), approval.Artifact, approval.Approved, approval.Latest); err != nil {
-		return fmt.Errorf("owe the approval of %s's %s step at version %d again: %w", root, approval.Step.OrSpec(), approval.Approved, err)
-	}
-	return nil
-}
-
-func (s *Postgres) DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error {
-	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1", root); err != nil {
-		return fmt.Errorf("drop the approval kept for %s: %w", root, err)
-	}
-	return nil
-}
-
 func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `insert into children_first_notices (issue, tree, generation, told_at) values ($1, $2, $3, $4)
 		on conflict (issue, tree, generation) do nothing`, issue, tree, int64(generation), at)
@@ -638,187 +538,6 @@ func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree
 		return false, fmt.Errorf("mark %s told it waits for its children: %w", issue, err)
 	}
 	return tag.RowsAffected() == 1, nil
-}
-
-func (s *Postgres) ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error) {
-	err = tx.QueryRow(ctx, "select approved_version, latest_version from readmitted_approvals where issue = $1", root).Scan(&approved, &latest)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, nil
-	}
-	if err != nil {
-		return 0, 0, fmt.Errorf("read the approval kept for %s: %w", root, err)
-	}
-	return approved, latest, nil
-}
-
-func keptMarks(kept KeptDecisions) ([]string, []time.Time) {
-	refs := make([]string, 0, len(kept.Decisions))
-	at := make([]time.Time, 0, len(kept.Decisions))
-	for _, named := range kept.Decisions {
-		refs = append(refs, named.Ref)
-		at = append(at, named.At)
-	}
-	return refs, at
-}
-
-func (s *Postgres) ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error {
-	if len(kept.Decisions) > 0 {
-		refs, at := keptMarks(kept)
-		claimed, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = $4, held_by_claim = null, held_by_delivery = null
-			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
-			and kept.at = named.at and `+string(keptNameable), tree, refs, at, row)
-		if err != nil {
-			return fmt.Errorf("claim the decisions named to %s for outbox row %d: %w", tree, row, err)
-		}
-		if claimed.RowsAffected() != int64(len(kept.Decisions)) {
-			return fmt.Errorf("outbox row %d names %d decisions owed to %s and could claim %d: a row names only what it claims",
-				row, len(kept.Decisions), tree, claimed.RowsAffected())
-		}
-	}
-	if kept.Approved > 0 {
-		claimed, err := tx.Exec(ctx, `update readmitted_approvals set claimed_by = $4, held_by_claim = null, held_by_delivery = null
-			from issues owner
-			where owner.key = readmitted_approvals.issue and readmitted_approvals.issue = $1
-			and approved_version = $2 and latest_version = $3 and `+string(approvalNameable),
-			tree, kept.Approved, kept.Latest, row)
-		if err != nil {
-			return fmt.Errorf("claim the approval named to %s for outbox row %d: %w", tree, row, err)
-		}
-		if claimed.RowsAffected() != 1 {
-			return fmt.Errorf("outbox row %d names the approval kept for %s and could not claim it: a row names only what it claims", row, tree)
-		}
-	}
-	return nil
-}
-
-func (s *Postgres) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error {
-	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
-		if _, err := tx.Exec(ctx, "update "+table+" set claimed_by = $2 where claimed_by = $1", from, to); err != nil {
-			return fmt.Errorf("move the claims of outbox row %d to %d: %w", from, to, err)
-		}
-	}
-	return nil
-}
-
-func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	trees, err := releasedTrees(ctx, tx, `with decisions as (
-		update parked_decisions set claimed_by = null where claimed_by = $1 returning issue
-	), approvals as (
-		update readmitted_approvals set claimed_by = null where claimed_by = $1 returning issue
-	), released as (
-		select issue from decisions union all select issue from approvals
-	)`, row)
-	if err != nil {
-		return nil, fmt.Errorf("release the claims of outbox row %d: %w", row, err)
-	}
-	return trees, nil
-}
-
-func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string,
-	marks []DecisionMark) ([]string, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	if len(marks) == 0 {
-		return nil, nil
-	}
-	refs := make([]string, 0, len(marks))
-	for _, mark := range marks {
-		refs = append(refs, mark.Ref)
-	}
-	trees, err := releasedTrees(ctx, tx, `with released as (
-		update parked_decisions set held_by_claim = null, held_by_delivery = null
-		where held_by_claim = $1 and held_by_delivery = $3 and ref = any($2::text[]) returning issue
-	)`, string(token), refs, delivery)
-	if err != nil {
-		return nil, fmt.Errorf("release what the task %s held for %s names of another tree: %w", delivery, token, err)
-	}
-	return trees, nil
-}
-
-func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
-	approval KeptApproval) error {
-	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
-		where issue = $1 and approved_version = $2 and latest_version = $3 and held_by_claim = $4 and held_by_delivery = $5`,
-		tree, approval.Approved, approval.Latest, string(token), delivery); err != nil {
-		return fmt.Errorf("release the approval of %s the task %s held for %s names: %w", tree, delivery, token, err)
-	}
-	return nil
-}
-
-func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `select ref from parked_decisions where held_by_claim = $1 and held_by_delivery = $2`,
-		string(token), delivery)
-	if err != nil {
-		return nil, fmt.Errorf("read what the delivery %s on %s holds: %w", delivery, token, err)
-	}
-	defer rows.Close()
-	var refs []string
-	for rows.Next() {
-		var ref string
-		if err := rows.Scan(&ref); err != nil {
-			return nil, fmt.Errorf("scan what the delivery %s on %s holds: %w", delivery, token, err)
-		}
-		refs = append(refs, ref)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read what the delivery %s on %s holds: %w", delivery, token, err)
-	}
-	return refs, nil
-}
-
-func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) ([]string, error) {
-	rows, err := tx.Query(ctx, release+`
-		select distinct owner.tree from issues owner
-		where owner.key in (select issue from released) order by owner.tree`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var trees []string
-	for rows.Next() {
-		var tree string
-		if err := rows.Scan(&tree); err != nil {
-			return nil, err
-		}
-		trees = append(trees, tree)
-	}
-	return trees, rows.Err()
-}
-
-func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error {
-	if len(kept.Decisions) > 0 {
-		refs, at := keptMarks(kept)
-		if _, err := tx.Exec(ctx, `delete from parked_decisions kept
-			using unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
-			and kept.at = named.at and (kept.claimed_by = $4 or kept.claimed_by is null)`,
-			tree, refs, at, row); err != nil {
-			return fmt.Errorf("tell the decisions named to %s: %w", tree, err)
-		}
-		if _, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = null
-			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree <> $1 and kept.ref = named.ref
-			and kept.at = named.at and kept.claimed_by = $4`, tree, refs, at, row); err != nil {
-			return fmt.Errorf("leave the decisions named to %s that its tree no longer owes: %w", tree, err)
-		}
-	}
-	if kept.Approved > 0 {
-		if _, err := tx.Exec(ctx, `delete from readmitted_approvals using issues owner
-			where owner.key = readmitted_approvals.issue and owner.tree = $1 and readmitted_approvals.issue = $1
-			and approved_version = $2 and latest_version = $3 and (claimed_by = $4 or claimed_by is null)`,
-			tree, kept.Approved, kept.Latest, row); err != nil {
-			return fmt.Errorf("tell the approval named to %s: %w", tree, err)
-		}
-	}
-	return nil
 }
 
 func markValues(mark EventMark) (seq, at any) {

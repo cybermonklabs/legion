@@ -38,7 +38,7 @@ func TestASessionKeepsItsRelayWhileTheMonitorRepairsTheDurableAfterAnUnansweredR
 	listener.Control.AwaitReached(t, lossFrom, rebind)
 
 	health = listener.Control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
-	relay.stallFirst(1, readSubject)
+	relay.stallFirst(1+len(durableReadRepeatsAfter), readSubject)
 	listener.Control.Release(t, rebind.ID)
 	unanswered := testwait.Next(t, "the rebind's durable read to be kept from the server", &relay.dropped, func(droppedRequest) bool { return true })
 	if unanswered.subject != readSubject || unanswered.reply == "" {
@@ -83,6 +83,10 @@ func TestASessionKeepsItsRelayWhileTheMonitorRepairsTheDurableAfterAnUnansweredR
 	if starts := listenerRecords(listener, relayEventStart, map[string]any{"session_id": sessionID}); len(starts) != 1 ||
 		starts[0]["relay_id"] != start["relay_id"] || starts[0]["run_id"] != start["run_id"] {
 		t.Fatalf("the session's relay starts are %v, want only the one from before the loss, %v", starts, start)
+	}
+	if binds := awaitLogRecords(t, listener, relayEventBind, nil, 2); len(binds) != 2 || binds[1]["bind_id"] == binds[0]["bind_id"] ||
+		binds[1]["branch"] != bindBranchSame || binds[1]["deliver_subject"] != repaired.Config.DeliverSubject {
+		t.Fatalf("the relay log holds the bind records %v, want the first bind's and one of the repair, with branch %s, an id of its own and the subject %s", binds, bindBranchSame, repaired.Config.DeliverSubject)
 	}
 	if terms := linesIn(listener.Output.String(), "durable receiving", nil); len(terms) != 1 {
 		t.Fatalf("the listener began receiving the durable %d times, want one receive term across the loss and its repair: %v", len(terms), terms)

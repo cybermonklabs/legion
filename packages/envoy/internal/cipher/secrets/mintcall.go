@@ -15,10 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/nettimeout"
+	"github.com/sjawhar/envoy/internal/cipher/transportclass"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/tlsalert"
 )
 
 const mintResponseLimit = 1 << 20
@@ -128,6 +127,7 @@ func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request
 	}
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
+	unanswered := false
 	for attempt := 1; ; attempt++ {
 		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil, observe)
 		outcome, retry := classify(ctx, err)
@@ -140,8 +140,9 @@ func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request
 		}
 		var transport *mintTransportError
 		served := errors.As(err, &transport) && transport.sent
+		unanswered = unanswered || served && (transport.status == 0 || transport.status == want)
 		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {
-			return body, &attemptsError{err: err, attempts: attempt}
+			return body, &attemptsError{err: err, attempts: attempt, unanswered: unanswered}
 		}
 	}
 }
@@ -272,26 +273,7 @@ func beforeConnection(err error) bool {
 	return false
 }
 
+// TransportFailure is the class of err, a failed request or read under ctx (transportclass.Of).
 func TransportFailure(ctx context.Context, err error) string {
-	var dns *net.DNSError
-	var op *net.OpError
-	var certificate *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	switch {
-	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
-		return "was cancelled before it answered"
-	case nettimeout.InChain(err):
-		return "did not answer in time"
-	case errors.As(err, &dns):
-		return "could not be resolved"
-	case errors.As(err, &certificate) || errors.As(err, &record):
-		return "failed its TLS handshake"
-	case tlsalert.In(err):
-		return "answered, but the TLS exchange failed"
-	case errors.As(err, &op):
-		return "could not be reached"
-	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
-		return "ended its answer early"
-	}
-	return "gave no usable HTTP answer"
+	return transportclass.Of(ctx, err)
 }

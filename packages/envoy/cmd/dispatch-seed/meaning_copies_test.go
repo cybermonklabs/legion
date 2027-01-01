@@ -122,13 +122,40 @@ const copyScale = 0.001
 
 func requirePerRowCopyEnabled(t *testing.T, database *store.Store) {
 	t.Helper()
-	var enabled string
-	if err := database.Pool.QueryRow(context.Background(), `select tgenabled::text from pg_trigger
-		where tgrelid = 'public.embeddings'::regclass and tgname = 'meaning_vectors_update'`).Scan(&enabled); err != nil {
-		t.Fatalf("read the trigger meaning_vectors_update: %v", err)
+	rows, err := database.Pool.Query(context.Background(), `select tgname::text, tgenabled::text from pg_trigger
+		where tgrelid = 'public.embeddings'::regclass and tgname in ('meaning_vectors_insert', 'meaning_vectors_update')
+		order by tgname`)
+	if err != nil {
+		t.Fatalf("read the triggers meaning_vectors_insert and meaning_vectors_update: %v", err)
 	}
-	if enabled != "O" {
-		t.Fatalf("the trigger meaning_vectors_update is in state %q after the seed; want %q, enabled as its migration made it", enabled, "O")
+	var states []string
+	var name, enabled string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &enabled}, func() error {
+		states = append(states, name+" "+enabled)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the triggers meaning_vectors_insert and meaning_vectors_update: %v", err)
+	}
+	if want := []string{"meaning_vectors_insert O", "meaning_vectors_update O"}; !slices.Equal(states, want) {
+		t.Fatalf("after the seed the triggers stand %q; want %q, enabled as their migration made them", states, want)
+	}
+}
+
+func requireUpkeepTriggersEnabled(t *testing.T, database *store.Store) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select c.relname::text || '.' || t.tgname::text || ' ' || t.tgenabled::text
+		from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		where c.relname in ('embeddings', 'embedding_queue') and t.tgname ~ '^search_upkeep_(embeddings|embedding_queue)_'
+		order by 1`)
+	if err != nil {
+		t.Fatalf("read the search upkeep triggers: %v", err)
+	}
+	states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the search upkeep triggers: %v", err)
+	}
+	if len(states) != 8 || slices.ContainsFunc(states, func(state string) bool { return !strings.HasSuffix(state, " O") }) {
+		t.Fatalf("after the seed the search upkeep triggers stand %q; want all eight enabled, as their migrations made them", states)
 	}
 }
 
@@ -304,6 +331,7 @@ func TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled(t *testing.T) {
 		t.Fatalf("the seed answered %v; want its vector step refused by %s", err, check)
 	}
 	requirePerRowCopyEnabled(t, database)
+	requireUpkeepTriggersEnabled(t, database)
 	vectors, copies := vectorsAndCopies(t, database)
 	if vectors < embeddingBatch || copies != vectors {
 		t.Fatalf("after the failed batch: %d vectors and %d copies; want the first batch's %d or more, each with its copy", vectors, copies, embeddingBatch)
@@ -321,18 +349,32 @@ var unownedVectors = []struct{ kind, id string }{
 
 func TestTheBatchCopyQueuesTheRepairsThePerRowCopyQueues(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	for _, form := range []struct {
+		name    string
+		present bool
+	}{{"rows that the batch inserts", false}, {"rows that the batch updates", true}} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			requireSameOwnerRepairs(t, storetest.Open(t), form.present)
+		})
+	}
+}
+
+func requireSameOwnerRepairs(t *testing.T, database *store.Store, present bool) {
+	t.Helper()
 	ctx := context.Background()
 	kinds := make([]string, len(unownedVectors))
 	ids := make([]string, len(unownedVectors))
 	for i, vector := range unownedVectors {
 		kinds[i], ids[i] = vector.kind, vector.id
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into embeddings (kind, id, text_snapshot, content_hash)
-		select kind, id, 'a vector of no owner', md5(id) from unnest($1::text[], $2::text[]) as v (kind, id)`,
-		kinds, ids); err != nil {
-		t.Fatalf("write the rows of the vectors of no owner: %v", err)
+	if present {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into embeddings (kind, id, text_snapshot, content_hash)
+			select kind, id, 'a vector of no owner', md5(id) from unnest($1::text[], $2::text[]) as v (kind, id)`,
+			kinds, ids); err != nil {
+			t.Fatalf("write the rows of the vectors of no owner: %v", err)
+		}
 	}
 	write := func(batched bool) (repairs []string, copies int) {
 		t.Helper()
@@ -342,21 +384,22 @@ func TestTheBatchCopyQueuesTheRepairsThePerRowCopyQueues(t *testing.T) {
 		}
 		defer tx.Rollback(context.WithoutCancel(ctx))
 		if batched {
-			if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_update`); err != nil {
+			if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			update embeddings e set embedding = array_fill(0.01::real, array[1536])::vector, model = 'seed-test'
+			insert into embeddings (kind, id, text_snapshot, content_hash, model, embedding)
+			select kind, id, 'a vector of no owner', md5(id), 'seed-test', array_fill(0.01::real, array[1536])::vector
 			  from unnest($1::text[], $2::text[]) as v (kind, id)
-			 where e.kind = v.kind and e.id = v.id`, kinds, ids); err != nil {
+			on conflict (kind, id) do update set model = excluded.model, embedding = excluded.embedding`, kinds, ids); err != nil {
 			t.Fatalf("write the vectors of no owner: %v", err)
 		}
 		if batched {
 			if _, err := tx.Exec(ctx, meaningVectorCopies, kinds, ids); err != nil {
 				t.Fatalf("copy the vectors of no owner as the seed does: %v", err)
 			}
-			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_update`); err != nil {
+			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -481,10 +524,16 @@ func TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan(t *testing.T) {
 	})
 	sizes := newSizes(copyScale)
 	var plan, control json.RawMessage
+	var rowKinds, ids []string
 	steps := &afterSteps{hooks: map[string]func(){
 		"owed work": func() {
 			if _, err := database.Pool.Exec(ctx, `analyze public.embeddings`); err != nil {
 				t.Fatalf("analyze embeddings before the vector step: %v", err)
+			}
+			run := &seedRun{database: database, sizes: sizes, plan: newPlan(sizes, newLegionPlan(sizes))}
+			var err error
+			if rowKinds, ids, err = run.embeddedRows(ctx); err != nil {
+				t.Fatal(err)
 			}
 		},
 		"embeddings": func() {
@@ -495,11 +544,6 @@ func TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan(t *testing.T) {
 			}
 			if nulls != 1 {
 				t.Fatalf("after the vector step the statistics of embeddings hold embedding null in a fraction %g of rows; want 1, as they stood before its first vector", nulls)
-			}
-			run := &seedRun{database: database, sizes: sizes, plan: newPlan(sizes, newLegionPlan(sizes))}
-			rowKinds, ids, err := run.embeddedRows(ctx)
-			if err != nil {
-				t.Fatal(err)
 			}
 			last := (len(ids) - 1) / embeddingBatch * embeddingBatch
 			arguments := []any{rowKinds[last:], ids[last:]}

@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
@@ -53,13 +55,8 @@ type EntraTokenSource struct {
 	mu      sync.Mutex
 	token   string
 	expires time.Time
-	running *entraExchange
-}
 
-type entraExchange struct {
-	done  chan struct{}
-	token string
-	err   error
+	exchanges singleflight.Group
 }
 
 func NewEntraTokenSource(cfg EntraConfig) (*EntraTokenSource, error) {
@@ -90,42 +87,44 @@ func NewEntraTokenSource(cfg EntraConfig) (*EntraTokenSource, error) {
 // ends. One exchange runs at a time, for every caller. It runs under a bound of its own (30 s) and
 // not under ctx, so a caller that leaves does not end it, and the next caller gets its token.
 func (s *EntraTokenSource) Token(ctx context.Context) (string, error) {
-	s.mu.Lock()
-	token, left := s.token, s.expires.Sub(s.now())
-	running := s.running
-	if left <= entraRefreshMargin && running == nil {
-		running = s.startExchange(ctx)
+	token, left := s.held()
+	if left > entraRefreshMargin {
+		return token, nil
 	}
-	s.mu.Unlock()
+	exchanged := s.startExchange(ctx)
 	if left > entraUseMargin {
 		return token, nil
 	}
 	select {
-	case <-running.done:
-		return running.token, running.err
+	case result := <-exchanged:
+		return result.Val.(string), result.Err
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
 }
 
-func (s *EntraTokenSource) startExchange(ctx context.Context) *entraExchange {
-	running := &entraExchange{done: make(chan struct{})}
-	s.running = running
+func (s *EntraTokenSource) held() (string, time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.token, s.expires.Sub(s.now())
+}
+
+func (s *EntraTokenSource) startExchange(ctx context.Context) <-chan singleflight.Result {
 	asked := s.now()
-	go func() {
-		defer close(running.done)
+	return s.exchanges.DoChan("", func() (any, error) {
+		if token, left := s.held(); left > entraRefreshMargin {
+			return token, nil
+		}
 		token, lifetime, err := s.exchange(context.WithoutCancel(ctx))
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		running.token, running.err = token, err
 		if err == nil {
 			s.token, s.expires = token, asked.Add(lifetime)
 		} else if s.expires.Sub(asked) > entraUseMargin {
 			slog.Warn(entraRefreshFailedLine, "error", err)
 		}
-		s.running = nil
-	}()
-	return running
+		return token, err
+	})
 }
 
 type entraTokenResponse struct {

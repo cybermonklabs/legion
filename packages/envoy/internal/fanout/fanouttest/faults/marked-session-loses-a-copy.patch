@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
+--- a/packages/envoy/internal/fanout/fanouttest/harness.go
++++ b/packages/envoy/internal/fanout/fanouttest/harness.go
+@@ -444,6 +444,13 @@
+ 			}
+ 		}
+ 		for _, c := range verdict.Copies {
++			s.lines.mu.Lock()
++			behind := s.lines.of(c.Session).mark == marked
++			s.lines.mu.Unlock()
++			if behind {
++				s.lines.stored(c.Session, m.Seq, 0)
++				continue
++			}
+ 			s.writer.Send(c, m, func(r copywrite.Result) {
+ 				if r.Err != nil || r.Answer.Outcome != copywrite.Stored {
+ 					s.copyErrors.Add(1)

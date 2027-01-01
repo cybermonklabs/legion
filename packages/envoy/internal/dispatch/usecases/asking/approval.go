@@ -29,11 +29,12 @@ var ApprovalOptions = []model.AskOption{
 type ApprovalRequest struct {
 	Summary string
 	// Hold takes the lock of the owner of the document that leads the request, and reads which
-	// documents the request names.
+	// documents the request names. It is a Server.BeginInTurn's hold.
 	Hold func(ctx context.Context, tx store.Tx) (Requested, error)
 	// Judge refuses a request for documents that a person may not be asked to approve. open is
 	// the open request that the new one renews, or nil. For an open one Judge returns whom it
-	// waits on: "human" or "agent".
+	// waits on: "human" or "agent". ctx is the write's own, for a judgment that depends on the
+	// block schema (docs.UnderWriteSchema).
 	Judge func(ctx context.Context, tx store.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error)
 	// Changed hears, before the write commits, which documents the open request named, none where no
 	// request was open, and which it names now. An error of it undoes the request.
@@ -57,8 +58,9 @@ type Requested struct {
 // Requesting is what a request for approval came to: the request that is open now, or none
 // where the documents are approved already.
 type Requesting struct {
-	Ask    *asks.Ask
-	Events []model.Event
+	Ask         *asks.Ask
+	Events      []model.Event
+	CommittedAt time.Time
 }
 
 var errApprovedAlready = errors.New("usecases: a person approved the requested documents already")
@@ -69,11 +71,11 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	var ask asks.Ask
 	var appended []*model.Event
 	var opened bool
-	err := a.withDocuments(ctx, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		requested, err := request.Hold(ctx, tx)
-		if err != nil {
-			return err
-		}
+	var requested Requested
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		requested, err = request.Hold(ctx, tx)
+		return err
+	}, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		if requested.Approved {
 			return errApprovedAlready
 		}
@@ -82,7 +84,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 			return err
 		}
 		documents := RequestedOver(open, requested.Documents)
-		waitsOn, err := request.Judge(ctx, tx, open, documents)
+		waitsOn, err := request.Judge(joined, tx, open, documents)
 		if err != nil {
 			return err
 		}
@@ -120,7 +122,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	if err != nil {
 		return Requesting{}, err
 	}
-	requesting := Requesting{Ask: &ask, Events: stored(appended)}
+	requesting := Requesting{Ask: &ask, Events: stored(appended), CommittedAt: committed}
 	if opened {
 		ask.OpenedEventID = &requesting.Events[0].ID
 	}
@@ -157,14 +159,6 @@ type renewal struct {
 	documents        []model.AskApprovalDocument
 	summary, waitsOn string
 	changed          bool
-}
-
-// RefuseRenewing refuses a request for approval that would rewrite the open one while the person asked
-// reads it: one with another summary, or with a document that the open one does not name. documents are
-// RequestedOver's, an empty summary keeps the one that stands, and waitsOn is "human" or "agent".
-func RefuseRenewing(open asks.Ask, documents []model.AskApprovalDocument, summary, waitsOn string) error {
-	_, err := renewalOf(open, documents, summary, waitsOn)
-	return err
 }
 
 func renewalOf(open asks.Ask, documents []model.AskApprovalDocument, summary, waitsOn string) (renewal, error) {

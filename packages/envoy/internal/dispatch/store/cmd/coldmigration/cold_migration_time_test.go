@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -13,29 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-// coldMigrationBound is the most shared-buffer blocks a cold migration of the whole set may hit or
-// read: the 20 s figure of the calibration the store README records (coldmigration --calibrate),
-// rounded down to a whole thousand blocks. So a cold migration within it takes at most 20 s on an
-// ubuntu-24.04-arm runner, the calibration's class, at the cost a block of its slowest run, the
-// one whose 20 s figure is the lowest. The count is the migration's work, not its time, so a loaded
-// machine leaves it about as it is: beside 32 busy loops on 16 CPUs it moved by under 3%
-// (build-cluster run 20261222T173911Z-492e4ef85236-d740).
-const coldMigrationBound = 1_214_000
-
-// A cold migration of Dispatch's whole set, on an empty database the command makes from
-// template1, hits or reads at most coldMigrationBound shared-buffer blocks. The count is the
-// migration's work, which a loaded machine leaves about as it is, so the test runs beside others.
-// Its log prints the count of migrations, the blocks and the bound.
+// A cut is due when the count in the log of coldmigration_test reaches the figure of Mark, which the
+// log gives too: above the bound, coldmigration_test fails in main's own run
+// (.github/workflows/main-cache.yaml) for each change that reaches the store, and a cut can have to
+// wait for a deploy. A baseline takes many blocks of its own, so a cut gains little until many files
+// stand after the newest baseline.
 func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {
 		testdb.SkipOutsideCI(t, "set %s to the server to migrate on, as the target's postgres service does", databaseURLEnv)
 	}
+	t.Logf("the processor is %s, and the load average is %s", processorOf(readProc("cpuinfo")), lastMinuteOf(readProc("loadavg")))
 	var stdout, stderr bytes.Buffer
-	code := run([]string{urlFlag, server, "--bound", strconv.Itoa(coldMigrationBound)}, &stdout, &stderr)
+	code := run([]string{urlFlag, server}, &stdout, &stderr)
 	for _, out := range []*bytes.Buffer{&stdout, &stderr} {
 		for line := range strings.Lines(out.String()) {
 			t.Log(strings.TrimSuffix(line, "\n"))

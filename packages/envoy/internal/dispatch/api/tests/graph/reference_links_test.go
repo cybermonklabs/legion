@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -33,7 +34,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("the upload answers %d %s, want 201", upload.Code, upload.Body)
 	}
-	if compared := core.StoredMarkdownForTest(content); compared != stored {
+	if compared := graphkit.StoredMarkdownForTest(content); compared != stored {
 		t.Errorf("the search for duplicates compares %q, want the text the upload stores", compared)
 	}
 	id := apitest.DecodeBody[struct {
@@ -73,7 +74,15 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	kept := ""
 	for _, test := range []struct{ name, content, stored string }{
 		{"text.md", "text\n[a]: /u\n", "text \\[a]: /u\n"},
+		{"address.md", "[https://a.test]: https://b.test\n", "\\[https://a.test]: https://b.test\n"},
+		{"label.md", "[see https://x.test/1]: /u\n", "\\[see https://x.test/1]: /u\n"},
+		{
+			"beside.md", "See [x][a].\n\n[https://a.test]: https://b.test\n[see https://x.test/1]: /u\n[a]: /v\n",
+			"See [x](/v).\n\n\\[https://a.test]: https://b.test\n\n\\[see https://x.test/1]: /u\n",
+		},
+		{"title.md", "# [x][r]\n\nText.\n\n[r]: /u \"one\ntwo\"\n", "# [x](/u \"one&#10;two\")\n\nText.\n"},
 		{"image.md", "![x][img]\n\n[img]: /i.png\n", "![x](/i.png)\n"},
+		{"linked.md", "# [![x](/i.png)][r]\n\n[r]: /u \"one\ntwo\"\n", "# [![x](/i.png)](/u \"one&#10;two\")\n"},
 		{"kept.md", "See [x][a].\n\n[a]: /u\nThis line stays.\n", "See [x](/u).\n\nThis line stays.\n"},
 	} {
 		taken := apitest.DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]string{"name": test.name, "content": test.content}, "alice")

@@ -1,6 +1,7 @@
 package goingplan
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,18 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-// Response is the status and body returned by the write route. It is not a
-// request to execute a change.
-type Response struct {
-	Status int
-	Body   json.RawMessage
-}
-
 // These projections describe the fields consumed from Dispatch route JSON.
 // The tests encode the server's actual response types rather than these projections.
 type issueSnapshot struct {
 	Key              string          `json:"key"`
-	Project          string          `json:"project"`
 	Title            string          `json:"title"`
 	Status           string          `json:"status"`
 	Priority         *int            `json:"priority"`
@@ -62,16 +55,11 @@ type askFollower struct {
 	SessionID string `json:"session_id"`
 }
 
-// Observe reads the proposed change through the person's lookups when answer is
-// nil. Otherwise it takes the actual after value from the write's response and
-// retains the preflight observation; it never reads another writer's later state.
-func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (Observation, error) {
+// Observe reads the proposed change through the person's lookups.
+func Observe(ctx context.Context, lookups Lookups, row Row) (Observation, error) {
 	tool, args, err := fieldArguments(row)
 	if err != nil {
 		return Observation{}, err
-	}
-	if answer != nil {
-		return observeResponse(lookups, row, tool.Class, args, answer)
 	}
 	change, err := prepareFieldChange(ctx, lookups, row, tool, args, true)
 	if err != nil {
@@ -82,7 +70,19 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	switch tool.Class {
 	case goingtools.CreatePlain:
 		shown.Item = change.project
-		after = pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
+		made := pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
+		named, err := json.Marshal(made["assignee"])
+		if err != nil {
+			return Observation{}, err
+		}
+		if string(named) == "null" {
+			person, err := json.Marshal(lookups.Person.ID)
+			if err != nil {
+				return Observation{}, err
+			}
+			made["assignee"] = json.RawMessage(person)
+		}
+		after = made
 	case goingtools.Link:
 		shown.Item = change.ask.ID
 		if change.ask.IssueKey != nil {
@@ -111,7 +111,10 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 			}
 		} else {
 			before = issueValues(issue, shown.Fields)
-			after = proposedIssueValues(issue, shown.Fields, change.body)
+			after, err = proposedIssueValues(issue, shown.Fields, change.body)
+			if err != nil {
+				return Observation{}, err
+			}
 		}
 	}
 	shown.Before, err = json.Marshal(before)
@@ -124,14 +127,15 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 // FilterRelationships limits displayed values, never the arguments used by Translate.
 func (shown *Observation) FilterRelationships(ctx context.Context, visible func(context.Context, []string) (map[string]bool, error)) error {
 	if !slices.ContainsFunc(shown.Fields, func(field string) bool {
-		return field == "issue" || field == "parent" || field == "blocked_by" || field == "priority"
+		return field == "issue" || field == "parent" || IssueField(field) == blockersField || field == "priority" || field == "rank"
 	}) {
 		return nil
 	}
 	type projection struct {
 		body                 map[string]json.RawMessage
 		parent, priorityFrom string
-		blockers             []string
+		blockers             [len(blockersWords)][]string
+		neighbours           map[string]*string
 	}
 	values := [...]*json.RawMessage{&shown.Before, &shown.After}
 	var projections [len(values)]projection
@@ -151,17 +155,30 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 				return err
 			}
 		}
-		if raw, ok := p.body["blocked_by"]; ok {
-			if err := json.Unmarshal(raw, &p.blockers); err != nil {
+		for w, word := range blockersWords {
+			if raw, ok := p.body[word]; ok {
+				if err := json.Unmarshal(raw, &p.blockers[w]); err != nil {
+					return err
+				}
+			}
+		}
+		if raw := p.body["rank"]; bytes.HasPrefix(raw, []byte("{")) {
+			if err := json.Unmarshal(raw, &p.neighbours); err != nil {
 				return err
 			}
 		}
-		for _, key := range []string{p.parent, p.priorityFrom} {
+		linked := []string{p.parent, p.priorityFrom}
+		for _, key := range p.neighbours {
+			if key != nil {
+				linked = append(linked, *key)
+			}
+		}
+		for _, key := range linked {
 			if _, symbolic := issueRef(key); key != "" && !symbolic {
 				keys = append(keys, key)
 			}
 		}
-		for _, key := range p.blockers {
+		for _, key := range slices.Concat(p.blockers[:]...) {
 			if _, symbolic := issueRef(key); !symbolic {
 				keys = append(keys, key)
 			}
@@ -190,16 +207,29 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 			p.body["resolved_priority"] = p.body["priority"]
 			changed = true
 		}
-		kept := slices.DeleteFunc(p.blockers, hidden)
-		switch {
-		case len(kept) != len(p.blockers):
-			p.body["blocked_by"], err = json.Marshal(kept)
+		for w, word := range blockersWords {
+			kept := slices.DeleteFunc(p.blockers[w], hidden)
+			switch {
+			case len(kept) != len(p.blockers[w]):
+				p.body[word], err = json.Marshal(kept)
+				if err != nil {
+					return err
+				}
+				changed = true
+			case string(p.body[word]) == "null":
+				p.body[word] = json.RawMessage("[]")
+				changed = true
+			}
+		}
+		for side, key := range p.neighbours {
+			if key == nil || !hidden(*key) {
+				continue
+			}
+			p.neighbours[side] = nil
+			p.body["rank"], err = json.Marshal(p.neighbours)
 			if err != nil {
 				return err
 			}
-			changed = true
-		case string(p.body["blocked_by"]) == "null":
-			p.body["blocked_by"] = json.RawMessage("[]")
 			changed = true
 		}
 		if changed {
@@ -212,60 +242,32 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 	return nil
 }
 
-func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args map[string]any, answer *Response) (Observation, error) {
-	shown := row.Observation
-	if shown.Item == "" {
-		return Observation{}, refusal("observe the change before reading its response")
+// WithholdAdvances empties the strategic priorities in the shown values, as a limited member reads them. Values that hold none keep their bytes.
+func (shown *Observation) WithholdAdvances() error {
+	if !slices.Contains(shown.Fields, "advances") && !slices.Contains(shown.Fields, "issue") {
+		return nil
 	}
-	shown.Fields = observedFields(row.Tool, class, args)
-	status := http.StatusOK
-	switch {
-	case class == goingtools.CreatePlain:
-		status = http.StatusCreated // An existing issue is not a created dependency.
-	case row.Tool == "dispatch_unfollow":
-		status = http.StatusNoContent
-	}
-	if answer.Status != status {
-		return Observation{}, fmt.Errorf("%s returned HTTP %d; expected %d", row.Tool, answer.Status, status)
-	}
-	if class == goingtools.Link {
-		if status == http.StatusOK {
-			var follower askFollower
-			if err := json.Unmarshal(answer.Body, &follower); err != nil {
-				return Observation{}, fmt.Errorf("decode ask follower: %w", err)
-			}
-			if follower.SessionID == "" || follower.SessionID != lookups.SessionID {
-				return Observation{}, fmt.Errorf("follow response did not identify the bound session")
-			}
+	for _, value := range [...]*json.RawMessage{&shown.Before, &shown.After} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(*value, &body); err != nil {
+			return err
 		}
-		return observationAfter(shown, followingValue(status == http.StatusOK))
-	}
-	// The v2 PATCH and claim answers embed Issue, as does the create's
-	// response. The PATCH has no previous snapshot; Before stays the read.
-	var issue issueSnapshot
-	if err := json.Unmarshal(answer.Body, &issue); err != nil {
-		return Observation{}, fmt.Errorf("decode %s response: %w", row.Tool, err)
-	}
-	if issue.Key == "" {
-		return Observation{}, fmt.Errorf("%s response did not identify the issue", row.Tool)
-	}
-	if class == goingtools.CreatePlain {
-		if issue.Project != shown.Item {
-			return Observation{}, fmt.Errorf("create response project %q does not match %q", issue.Project, shown.Item)
+		held, named := body["advances"]
+		none := json.RawMessage(`{"ids":[],"revision":0}`)
+		if bytes.HasPrefix(held, []byte("[")) {
+			none = json.RawMessage(`[]`)
 		}
-		shown.Item, shown.Issue, shown.Claim = issue.Key, issue.Key, issueHolder(&issue)
-		values := issueValues(&issue, observedFields(issueUpdate, goingtools.Field, args))
-		values.Key, values.Title, values.Status = &issue.Key, &issue.Title, &issue.Status
-		return observationAfter(shown, values)
+		if !named || SameValue(held, none) {
+			continue
+		}
+		body["advances"] = none
+		emptied, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		*value = emptied
 	}
-	if issue.Key != shown.Item || issue.Key != shown.Issue {
-		return Observation{}, fmt.Errorf("%s response issue %q does not match %q", row.Tool, issue.Key, shown.Item)
-	}
-	shown.Claim = issueHolder(&issue)
-	if class == goingtools.Claim {
-		return observationAfter(shown, shown.Claim)
-	}
-	return observationAfter(shown, issueValues(&issue, shown.Fields))
+	return nil
 }
 
 func observationAfter(shown Observation, value any) (Observation, error) {
@@ -288,7 +290,7 @@ func followingValue(following bool) map[string]bool {
 	return map[string]bool{"following": following}
 }
 
-func observedFields(tool string, class goingtools.WriteClass, args map[string]any) []string {
+func observedFields(tool string, class goingtools.WriteClass, args goingtools.Arguments) []string {
 	switch class {
 	case goingtools.CreatePlain:
 		return []string{"issue"}
@@ -321,33 +323,43 @@ func observedFields(tool string, class goingtools.WriteClass, args map[string]an
 	return fields
 }
 
-func proposedIssueValues(issue *issueSnapshot, fields []string, body map[string]any) map[string]any {
+func proposedIssueValues(issue *issueSnapshot, fields []string, body goingtools.Arguments) (goingtools.Arguments, error) {
 	after := pickFields(body, fields...)
-	if added, ok := body["labels_add"].([]any); ok {
+	if added, ok := goingtools.ArgumentList[string](body["labels_add"]); ok {
 		labels := append([]string{}, issue.Labels...)
-		for _, value := range added {
-			label := value.(string)
+		for _, label := range added {
 			if !slices.Contains(labels, label) {
 				labels = append(labels, label)
 			}
 		}
-		after["labels"] = labels
+		if err := after.Put("labels", labels); err != nil {
+			return nil, err
+		}
 	}
-	if added, ok := body["needs_add"].([]string); ok {
+	if added, ok := goingtools.ArgumentList[string](body["needs_add"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
 		for _, key := range added {
 			if !slices.Contains(blockers, key) {
 				blockers = append(blockers, key)
 			}
 		}
-		after["blocked_by"] = blockers
+		if err := after.Put("blocked_by", blockers); err != nil {
+			return nil, err
+		}
 	}
-	if removed, ok := body["needs_remove"].([]string); ok {
+	if removed, ok := goingtools.ArgumentList[string](body["needs_remove"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
-		after["blocked_by"] = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
+		blockers = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
+		if err := after.Put("blocked_by", blockers); err != nil {
+			return nil, err
+		}
 	}
 	if ids, ok := body["advances"]; ok {
-		after["advances"] = map[string]any{"ids": ids}
+		if err := after.Put("advances", struct {
+			IDs json.RawMessage `json:"ids"`
+		}{ids}); err != nil {
+			return nil, err
+		}
 	}
-	return after
+	return after, nil
 }

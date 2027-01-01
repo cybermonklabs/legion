@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Each write of the OpenAPI documents that takes a body lists the refusal `REQUEST_BODIES_BUSY` at
+  503: the server holds as many large request bodies as it can, and the same request can be sent
+  again after `Retry-After`.
+time: 2026-12-31T07:25:00Z
+custom:
+    Issue: INFRA-7364

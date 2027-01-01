@@ -59,6 +59,18 @@ export const TEXT_REWRITE_STATES = ["rewriting", "rewritten", "failed"] as const
 
 export const TEXT_REWRITE_BY = ["person"] as const;
 
+const blockRewriteReceiptSchema = /* @__PURE__ */ lazySchema("blockRewriteReceiptSchema", () =>
+  z
+    .strictObject({
+      block_id: z.string(),
+      run_at: z.string(),
+      saved: z.string(),
+      snapshot: z.string(),
+      unchanged: z.boolean().optional(),
+    })
+    .readonly()
+);
+
 export const textRewriteFields = /* @__PURE__ */ lazySchema("textRewriteFields", () => ({
   state: z.enum(TEXT_REWRITE_STATES),
   by: z.enum(TEXT_REWRITE_BY),
@@ -66,6 +78,7 @@ export const textRewriteFields = /* @__PURE__ */ lazySchema("textRewriteFields",
   original: TextWordingSchema,
   reason: z.string().optional(),
   instructions: z.string().optional(),
+  block_receipt: blockRewriteReceiptSchema.optional(),
 }));
 
 export const TextRewriteSchema = /* @__PURE__ */ lazySchema("TextRewriteSchema", () =>
@@ -200,6 +213,7 @@ export const askFields = /* @__PURE__ */ lazySchema("askFields", () => ({
     .strictObject({
       key: issueFields.key,
       title: issueFields.title,
+      status: issueFields.status.optional(),
       assignee: issueFields.assignee,
     })
     .readonly()
@@ -255,6 +269,9 @@ export const askEventPayloadFields = /* @__PURE__ */ lazySchema("askEventPayload
   restored: z.boolean().optional(),
   quiet: z.boolean().optional(),
   ...askScopeFields,
+  cleared_block_id: z.string().optional(),
+  orphaned_before: z.boolean().optional(),
+  under: z.string().optional(),
 }));
 
 export const WrittenAskEventPayloadSchema = /* @__PURE__ */ lazySchema(
@@ -296,6 +313,7 @@ export const WrittenAskEditEventPayloadSchema = /* @__PURE__ */ lazySchema(
             agent_answer: z.boolean().optional(),
             question_message: z.string().optional(),
             original: TextWordingSchema.optional(),
+            block_receipt: blockRewriteReceiptSchema.optional(),
           })
           .optional(),
       })
@@ -402,6 +420,7 @@ const inboundAskEventPayloadFields = /* @__PURE__ */ lazySchema(
     asked_of_at: askFields.asked_of_at.optional(),
     thread_logins: threadLoginsFields.thread_logins,
     scope_artifact_id: askScopeFields.scope_artifact_id,
+    under: askEventPayloadFields.under,
   })
 );
 

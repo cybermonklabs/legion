@@ -26,6 +26,7 @@ import {
   BrokerTradeFailedError,
   isFinalRefusal,
   LockHeldError,
+  ProjectsRequiredError,
   RegistrationPendingError,
   TokenClientClosedError,
   TradeRetryingError,
@@ -33,11 +34,13 @@ import {
 } from "./token-errors";
 import {
   ACTOR_TOKEN_TYPE_MACHINE,
+  ANSWER_PROJECTS_REQUIRED,
   EXCHANGE_CLIENT_ID,
   FORM_APPROVE,
   FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
+  FORM_MEMBER,
   FORM_PATHS,
   FORM_PROJECTS,
   FORM_REPLACES,
@@ -45,6 +48,7 @@ import {
   FORM_SCOPE,
   FORM_SESSION,
   GRANT_TYPE_TOKEN_EXCHANGE,
+  isPathPlace,
   knownListParts,
   PATH_TRY_AGAIN,
   PLACEHOLDER_PREFIX,
@@ -79,11 +83,13 @@ export interface BrokerToken {
     readonly verificationUri?: string;
   } | null;
   readonly path: string;
+  readonly pathPlace: number | null;
   readonly pathProblem: string;
   readonly listDiffers: string;
   /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
    *  from it, from one token. It is null where the answer named none, as an auth service of an earlier
-   *  release does, or one outside the form: such a token serves everything but a send to a role. */
+   *  release does, or one outside the form: such a token serves everything but a role send through
+   *  the role service. */
   readonly authority: TokenAnswer | null;
 }
 
@@ -191,6 +197,17 @@ export interface BrokerTokenClientOptions {
 interface HeldToken {
   readonly token: BrokerToken;
   readonly renewsAt: number;
+}
+
+let tradesBegun = 0;
+const tradeOf = new WeakMap<BrokerToken, number>();
+
+export function lastTradeBegun(): number {
+  return tradesBegun;
+}
+
+export function isOfTradeAfter(token: BrokerToken, trade: number): boolean {
+  return (tradeOf.get(token) ?? Number.POSITIVE_INFINITY) > trade;
 }
 
 export class BrokerTokenClient {
@@ -406,9 +423,12 @@ export class BrokerTokenClient {
       const attempt = AbortSignal.timeout(this.#attemptMs);
       const progress: TradeProgress = { stage: "identity", startedAt: this.#now(), sentAt: 0 };
       this.#progress = progress;
+      tradesBegun += 1;
+      const trade = tradesBegun;
       let token: BrokerToken;
       try {
         token = await this.#trade(AbortSignal.any([closed, attempt]), progress);
+        tradeOf.set(token, trade);
       } catch (error) {
         if (closed.aborted) throw closed.reason;
         if (this.#retried(error, attempt.aborted ? progress : null)) continue;
@@ -577,7 +597,7 @@ export class BrokerTokenClient {
       signal,
       {
         ...(this.#approveRequest ? { [FORM_APPROVE]: "true" } : {}),
-        ...(this.#paths === "" ? {} : { [FORM_PATHS]: this.#paths }),
+        ...(this.#paths === "" ? {} : { [FORM_PATHS]: this.#paths, [FORM_MEMBER]: "true" }),
         ...(this.#replaces === "" ? {} : { [FORM_REPLACES]: this.#replaces }),
       },
       progress
@@ -750,6 +770,9 @@ export class BrokerTokenClient {
         `the broker at ${endpoint} answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead`
       );
     }
+    if (answered[ANSWER_PROJECTS_REQUIRED] === true) {
+      throw new ProjectsRequiredError(this.describe());
+    }
     const seconds = answered.expires_in ?? 0;
     if (!(seconds > 0)) {
       throw new BrokerTradeFailedError(
@@ -776,6 +799,12 @@ export class BrokerTokenClient {
         `the broker at ${endpoint} answered a ${name} that is no text`
       );
     };
+    const pathPlace = answered["envoy_path_place"] ?? null;
+    if (pathPlace !== null && !isPathPlace(pathPlace)) {
+      throw new BrokerTradeFailedError(
+        `the broker at ${endpoint} answered an envoy_path_place that is no count`
+      );
+    }
     const request = answered["approve_request"];
     const approveRequest =
       typeof request === "object" &&
@@ -804,6 +833,7 @@ export class BrokerTokenClient {
       scope: answered.scope ?? "",
       approveRequest,
       path: told("envoy_path"),
+      pathPlace,
       pathProblem: told("envoy_path_problem"),
       listDiffers: knownListParts(told("envoy_list_differs")),
       authority: decodeSignInAuthority(raw.text) ?? null,

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -27,8 +29,8 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 		"POST "+cspReportsRoute, "/api/github/rest/", "GET /ws/live", "/", "GET /auth/_dev/signin",
 	)
 	hookPatterns := extraPatterns(mountedPatterns(t, roleTestContext(t, true), roles.All), mountedPatterns(t, roleTestContext(t, false), roles.All))
-	if len(hookPatterns) == 0 {
-		t.Fatal("turning the test hooks on mounts no route")
+	if (len(hookPatterns) > 0) != hookRoutesBuilt {
+		t.Fatalf("turning the test hooks on mounts %d routes; this build holds hook routes: %t", len(hookPatterns), hookRoutesBuilt)
 	}
 	for _, pattern := range hookPatterns {
 		if !strings.Contains(pattern, "/_test") {
@@ -97,11 +99,15 @@ func roleTestContext(t *testing.T, hooks bool) *AppContext {
 	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("the SPA shell"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var testHooks core.TestHooks
+	if hooks {
+		testHooks = everyRouteHooks()
+	}
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey: testSigningKey, People: people, Sessions: sessions,
 		Identity:  identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		ServerURL: devSignInOrigin, WebDistDir: webDist, DevSignIn: true,
-		Lifetime: t.Context(), TestHooksEnabled: hooks,
+		Lifetime: t.Context(), TestHooks: testHooks,
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +144,11 @@ func apiTablePatterns(t *testing.T) []string {
 		for _, row := range slices.Concat(index.Routes, index.Items) {
 			patterns = append(patterns, row.Method+" "+row.Path)
 		}
+	}
+	mux := http.NewServeMux()
+	api.Register(mux, t.Context(), core.Deps{})
+	for call := range internalRows(t, mux) {
+		patterns = append(patterns, call)
 	}
 	return patterns
 }

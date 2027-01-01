@@ -1,6 +1,7 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 _SRCS = glob(
     [
@@ -49,20 +50,27 @@ _ENVOY_HOST_SWITCHES = "envoy OMP extension every host switch against every esta
 
 _ENVOY_A_ROWS = "envoy OMP extension a (?!person.s direct message )"
 
+_SCHEMAS_AT_IMPORT_TESTS = ["extensions/schemas-at-import.test.ts"]
+
 _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
+    "native-stops",
     "repeats",
     "saves",
     "shell",
     "stop-returns",
     "stops",
+    "unsubscribe",
 ]
 
 _OMP = glob(["extensions/*-omp.test.ts"])
 
 _OMP_NATS = [
+    "extensions/admission-omp.test.ts",
+    "extensions/ask-form-packed-omp.test.ts",
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
@@ -91,7 +99,7 @@ _OMP_PARTS = {
         "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
     },
     "extensions/session-surface-omp.test.ts": {
-        "fresh_sessions": "a (switch to a model with no context window |Send reading .GIT_DIR. )",
+        "fresh_sessions": "(a (switch to a model with no context window |Send reading .GIT_DIR. )|after an abort )",
         "home_profile": "a Send of `!pwd -P`",
         "shell_limits": "a (Send of `!sleep 600`|second `!` sent while one runs|`!sleep` holds none)",
         "replay": "(the brief a role message brings|after omp (restarts|moves off the session))",
@@ -108,6 +116,8 @@ _OMP_PARTS = {
 }
 
 _LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
+
+_PACKED_OMP_TEST = "extensions/ask-form-packed-omp.test.ts"
 
 bun_output(
     name = "omp_test_cache",
@@ -164,7 +174,7 @@ bun_test(
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
+        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + _SCHEMAS_AT_IMPORT_TESTS + [
             "src/host-records-%s.test.ts" % part
             for part in _HOST_RECORDS
         ] + [
@@ -173,7 +183,7 @@ bun_test(
             "scripts/prepack.test.ts",
         ],
     ),
-    bun_args = _TIMEOUT,
+    bun_args = ["--parallel=4"] + _TIMEOUT,
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
@@ -182,6 +192,16 @@ bun_test(
         "x86_64",
     ],
     tools = ["omp"],
+)
+
+bun_test(
+    name = "bun_test_schemas_at_import",
+    size = "small",
+    srcs = _SCHEMAS_AT_IMPORT_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
 )
 
 [
@@ -282,7 +302,7 @@ bun_test(
     size = "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
-    data = _TEST_DATA + [":omp_test_cache"],
+    data = _TEST_DATA + [":omp_test_cache"] + (_PACKS + ["//scripts/e2e/lib:pack-plugin.sh"] if src == _PACKED_OMP_TEST else []),
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
         "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
@@ -294,7 +314,7 @@ bun_test(
         "cpu:2",
         "x86_64",
     ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
-    tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
+    tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []) + (["tar"] if src == _PACKED_OMP_TEST else []),
 ) for src in _OMP for part, rows in ([
     (
         "_" + name,
@@ -428,6 +448,20 @@ bun_test(
     ],
 }.items()]
 
+tool_harness_test(
+    name = "sign_in_files_test",
+    size = "small",
+    src = "scripts/sign-in-files.test.sh",
+    data = [
+        "scripts/smoke-btw.sh",
+        "scripts/smoke-registration-stall.sh",
+        "//bazel/sh:sign-in-watch.sh",
+        "//bazel/sh:test-lib.sh",
+        "//scripts/e2e/lib:operator-dispatch.sh",
+    ],
+    tools = ["jq"],
+)
+
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
@@ -455,12 +489,12 @@ filegroup(
 filegroup(
     name = "callout_clients",
     srcs = glob(
-        ["src/**"],
+        [
+            "extensions/**",
+            "src/**",
+        ],
         exclude = ["**/*.test.ts"],
     ) + [
-        "extensions/envoy.ts",
-        "extensions/envoy-message-renderer.ts",
-        "extensions/envoy-whoami-command.ts",
         "package.json",
         "scripts/role-takeover/claude-client.ts",
         "scripts/role-takeover/clients.sh",

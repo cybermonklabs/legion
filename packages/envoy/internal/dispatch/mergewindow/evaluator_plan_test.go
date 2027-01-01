@@ -1,13 +1,16 @@
 package mergewindow
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func ownRank(key, board string, made time.Time) DeliveryRank {
@@ -34,7 +37,7 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		group,
 		verdict("c-10", "success", plannedRank("ACME", 10)),
 		verdict("d-held", "failure", plannedRank("ACME", 30)),
-		verdict("e-unread", "failure", DeliveryRank{Unread: "the Dispatch issue of #5"}),
+		verdict("e-unread", "action_required", DeliveryRank{Unread: "the Dispatch issue of #5"}),
 		verdict("f-20-patch", "success", plannedRank("ACME", 20)),
 		verdict("g-20", "success", plannedRank("OTHER", 20)),
 		verdict("h-30", "success", plannedRank("ACME", 30)),
@@ -43,7 +46,7 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		verdict("k-stay-unposted", "success", plannedRank("ACME", 10)),
 		verdict("l-posted", "success", plannedRank("ACME", 10)),
 		verdict("m-failure-patch", "failure", plannedRank("ACME", 40)),
-		verdict("n-revoked", "failure", plannedRank("ACME", 50)),
+		verdict("n-revoked", "action_required", plannedRank("ACME", 50)),
 	}
 	at := func(head string) HeadVerdict {
 		k := slices.IndexFunc(verdicts, func(v HeadVerdict) bool { return v.Head == head })
@@ -68,14 +71,14 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		got = append(got, "create "+p.create.verdict.Conclusion+" "+p.create.verdict.Head)
 	}
 	want := []string{
-		"create failure n-revoked",
+		"create action_required n-revoked",
 		"create success b-group",
 		"create success c-10",
 		"create success g-20",
 		"create success h-30",
 		"create success a-40",
 		"create failure d-held",
-		"create failure e-unread",
+		"create action_required e-unread",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the creates are\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
@@ -91,8 +94,11 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		t.Fatalf("the plan kept %d heads' runs, withheld %d and left %d waiting for facts, want one, one and none", kept, withheld, waiting)
 	}
 	stay := patches[slices.IndexFunc(patches, func(p change) bool { return p.verdict.Head == "j-stay" })]
-	if stay.verdict.Title != rows["j-stay"].title || stay.summary != summarySHA(stay.verdict.Summary) || stay.verdict.Summary != queueStaySummary(at("j-stay"), []int{10}) {
-		t.Fatalf("the queue stay's patch = %+v, want the published title and a summary that says why the run stays", stay)
+	if stay.verdict.Title != "success of j-stay" ||
+		stay.summary != fmt.Sprintf("%x", sha256.Sum256([]byte(stay.verdict.Summary))) ||
+		!strings.Contains(stay.verdict.Summary, "#10 queued at this commit") ||
+		!strings.Contains(stay.verdict.Summary, "the lines of j-stay") {
+		t.Fatalf("the queue stay's patch = %+v, want the published title and a summary that identifies #10's queue place", stay)
 	}
 }
 
@@ -220,6 +226,80 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 	}
 }
 
+// A success that clears a failure posted at its head posts before the other new verdicts of its
+// installation, whatever its delivery rank, after two writes that keep their place: the merge-group
+// acknowledgements, by queue position, and each repository's holds that revoke a recorded pass,
+// just before that repository's first success. Among themselves the clearing successes keep the
+// rank order. Here o/r's clearing success has no Dispatch issue, so it ranks below o/r's new success
+// at place 10; a clearing success at a merge-group head keeps its queue position; and o/q's first
+// success is a clearing success, so o/q's revoking hold posts just before it.
+// Negative control: ordering the successes at ordinary heads by delivery rank alone, as before,
+// puts o/r's place 10 ahead of each clearing success at an ordinary head, and the test fails.
+func TestEvaluatorPlansClearingSuccessesBeforeTheOtherNewVerdicts(t *testing.T) {
+	t.Parallel()
+	verdict := func(head, conclusion string, rank DeliveryRank) HeadVerdict {
+		return HeadVerdict{Head: head, Conclusion: conclusion, Title: conclusion + " of " + head, Summary: "the lines of " + head, Rank: rank}
+	}
+	recorded := func(conclusion, head string) verdictRow {
+		return verdictRow{id: 7, conclusion: conclusion, title: conclusion + " of " + head, summary: summarySHA("the lines of " + head), confirmed: true}
+	}
+	planOf := func(repo string, rows map[string]verdictRow, verdicts ...HeadVerdict) *publication {
+		creates, _, _, _, _ := planPosts(verdicts, rows, nil, nil)
+		return &publication{member: &member{repo: repo}, creates: creates}
+	}
+	first := planOf("o/r", map[string]verdictRow{
+		"c-clear-no-issue": recorded("failure", "c-clear-no-issue"),
+		"d-revoked":        recorded("success", "d-revoked"),
+		"z-group-clear":    recorded("failure", "z-group-clear"),
+	},
+		mergeGroupVerdict("a-group"),
+		verdict("b-10", "success", plannedRank("ACME", 10)),
+		verdict("c-clear-no-issue", "success", DeliveryRank{Known: true}),
+		verdict("d-revoked", "failure", plannedRank("ACME", 20)),
+		verdict("e-held", "failure", plannedRank("ACME", 5)),
+		mergeGroupVerdict("z-group-clear"),
+	)
+	first.snapshot.Queue = []QueueEntry{{Group: "z-group-clear", Position: 2}, {Group: "a-group", Position: 1}}
+	second := planOf("o/q", map[string]verdictRow{
+		"f-clear-30": recorded("failure", "f-clear-30"),
+		"h-revoked":  recorded("success", "h-revoked"),
+	},
+		verdict("f-clear-30", "success", plannedRank("ACME", 30)),
+		verdict("g-40", "success", plannedRank("ACME", 40)),
+		verdict("h-revoked", "failure", plannedRank("ACME", 50)),
+	)
+	third := planOf("o/s", map[string]verdictRow{"s-clear-60": recorded("failure", "s-clear-60")},
+		verdict("s-clear-60", "success", plannedRank("ACME", 60)),
+	)
+	want := []string{
+		"create failure o/r d-revoked",
+		"create success o/r a-group",
+		"create success o/r z-group-clear",
+		"create failure o/q h-revoked",
+		"create success o/q f-clear-30",
+		"create success o/s s-clear-60",
+		"create success o/r c-clear-no-issue",
+		"create success o/r b-10",
+		"create success o/q g-40",
+		"create failure o/r e-held",
+	}
+	for _, input := range []string{"forward_input", "reversed_input"} {
+		t.Run(input, func(t *testing.T) {
+			pubs := []*publication{first, second, third}
+			if input == "reversed_input" {
+				slices.Reverse(pubs)
+			}
+			var got []string
+			for _, p := range installationOrder(pubs) {
+				got = append(got, "create "+p.create.verdict.Conclusion+" "+p.publication.repo+" "+p.create.verdict.Head)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the installation's order is\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+			}
+		})
+	}
+}
+
 func TestEvaluatorPostOrderKeepsCompareRank(t *testing.T) {
 	t.Parallel()
 	noIssue := DeliveryRank{Known: true}
@@ -266,9 +346,9 @@ func TestEvaluatorPostOrderKeepsCompareRank(t *testing.T) {
 
 func TestEvaluatorPlansNoPatchOfAGiveWaySummaryAlone(t *testing.T) {
 	t.Parallel()
-	const since = gaveWayPrefix + "GitHub not read since 2026-12-20T10:29:59Z"
+	const since = "GitHub not read since 2026-12-20T10:29:59Z"
 	givesWay := func(head string) HeadVerdict {
-		return HeadVerdict{Head: head, Conclusion: "success", Title: since, Summary: "the questions of " + head + " the window could not ask now",
+		return HeadVerdict{Head: head, Conclusion: "action_required", Title: since, Summary: "the questions of " + head + " the window could not ask now",
 			PullRequests: []PullRequestVerdict{{Number: 1, Kind: GivesWay}}}
 	}
 	held := HeadVerdict{Head: "held-summary", Conclusion: "failure", Title: "Held by #2", Summary: "the files #2 conflicts in now",
@@ -279,7 +359,7 @@ func TestEvaluatorPlansNoPatchOfAGiveWaySummaryAlone(t *testing.T) {
 	}
 	rows := map[string]verdictRow{
 		"give-way-summary": row(verdicts[0], since, summarySHA("the questions it could not ask before")),
-		"give-way-title":   row(verdicts[1], gaveWayPrefix+"GitHub not read since 2026-12-20T09:00:00Z", summarySHA("the questions it could not ask before")),
+		"give-way-title":   row(verdicts[1], "GitHub not read since 2026-12-20T09:00:00Z", summarySHA("the questions it could not ask before")),
 		"give-way-unknown": row(verdicts[2], since, ""),
 		"give-way-same":    row(verdicts[3], since, summarySHA(verdicts[3].Summary)),
 		"held-summary":     row(held, held.Title, summarySHA("the files #2 conflicted in before")),
@@ -295,5 +375,134 @@ func TestEvaluatorPlansNoPatchOfAGiveWaySummaryAlone(t *testing.T) {
 	}
 	if want := []string{"give-way-title", "give-way-unknown", "held-summary"}; !slices.Equal(got, want) {
 		t.Fatalf("the plan patches %q, want %q", got, want)
+	}
+}
+
+func TestEvaluatorReplacesOnlyTheLegacyUnreadSuccessDuringRetention(t *testing.T) {
+	t.Parallel()
+	const oldTitle = "Could not judge, holds nothing: GitHub not read since 2026-12-20T10:29:59Z"
+	for _, tc := range []struct {
+		name, previousTitle, current, want, title string
+		kind                                      VerdictKind
+		stay, kept, waits                         bool
+	}{
+		{name: "queue_stay", previousTitle: oldTitle, current: "success", kind: Free, stay: true, want: "action_required", title: "Not judged: #2 waits for its place in the merge queue"},
+		{name: "cap_keep", previousTitle: oldTitle, current: "success", kind: Free, kept: true, want: "action_required"},
+		{name: "peer_wait", previousTitle: oldTitle, current: "action_required", kind: NotJudged, waits: true, want: "action_required"},
+		{name: "same_head_confirmed_queued", previousTitle: oldTitle, current: "success", kind: Queued, stay: true, want: "success"},
+		{name: "real_queue_stay", previousTitle: "In the merge queue: #1 lands", current: "action_required", kind: NotJudged, stay: true},
+		{name: "real_peer_wait", previousTitle: "No ready pull request of higher delivery rank conflicts with #1", current: "action_required", kind: NotJudged, waits: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := HeadVerdict{Head: "head", Conclusion: tc.current, Title: "the current verdict", Kept: tc.kept,
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: tc.kind}}}
+			if tc.waits {
+				v.waitsFor = []string{"the checks of #2"}
+			}
+			stays := map[string][]int{}
+			if tc.stay {
+				stays[v.Head] = []int{2}
+			}
+			rows := map[string]verdictRow{v.Head: {id: 17, conclusion: "success", title: tc.previousTitle, confirmed: true}}
+			creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, stays)
+			if tc.want == "" {
+				if len(creates) != 0 {
+					t.Fatalf("created %+v while keeping %q", creates, tc.previousTitle)
+				}
+				return
+			}
+			got := creates
+			if tc.want == "success" {
+				got = patches
+			}
+			if len(got) != 1 || got[0].verdict.Conclusion != tc.want || tc.want == "action_required" && !got[0].revokes {
+				t.Fatalf("creates=%+v patches=%+v, want %s to replace %q", creates, patches, tc.want, tc.previousTitle)
+			}
+			if got[0].stay {
+				t.Errorf("the replacement of %q counts as a kept queue stay", tc.previousTitle)
+			}
+			if tc.title != "" && got[0].verdict.Title != tc.title {
+				t.Errorf("title = %q, want %q", got[0].verdict.Title, tc.title)
+			}
+		})
+	}
+}
+
+// TestEvaluatorGivesAnUnreadQueueWaitTheFullWriteAllowance checks that a failure which told its
+// pull request to wait for the queue or for a lower layer is replaced within the full write
+// allowance once the window cannot judge it, and any other failure within half of it.
+func TestEvaluatorGivesAnUnreadQueueWaitTheFullWriteAllowance(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		title string
+		half  bool
+	}{
+		{title: "Not judged: the code owners of #1", half: true},
+		{title: "Held by #2", half: true},
+		{title: queueCapPrefix + "#1 waits for a place in a queue capped at 3"},
+		{title: layerWaitPrefix + "2, a layer below it, to enter first"},
+	} {
+		v := HeadVerdict{Head: "head", Conclusion: "action_required", Title: "Not judged: #1 waits for its checks",
+			PullRequests: []PullRequestVerdict{{Number: 1, Kind: NotJudged}}}
+		rows := map[string]verdictRow{v.Head: {id: 17, conclusion: "failure", title: tc.title, confirmed: true}}
+		creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, nil)
+		if len(creates) != 1 || len(patches) != 0 {
+			t.Fatalf("%q: creates=%+v patches=%+v, want one new run", tc.title, creates, patches)
+		}
+		if got := creates[0].halfBound(false); got != tc.half {
+			t.Errorf("%q: held to half of the write allowance = %t, want %t", tc.title, got, tc.half)
+		}
+	}
+}
+
+func TestEvaluatorLogsThePlannedLegacyReplacement(t *testing.T) {
+	t.Parallel()
+	verdicts := []HeadVerdict{{
+		Head: "head", Conclusion: "success", Title: "the current verdict", Kept: true,
+		PullRequests: []PullRequestVerdict{{Number: 1, Kind: Free}},
+	}}
+	rows := map[string]verdictRow{"head": {
+		id: 17, conclusion: "success", title: "Could not judge, holds nothing: GitHub not read since yesterday", confirmed: true,
+	}}
+	creates, patches, _, _, _ := planPosts(verdicts, rows, nil, nil)
+	logged := &logtest.Buffer{}
+	p := publication{
+		member:  &member{ctx: t.Context(), log: slog.New(slog.NewJSONHandler(logged, nil))},
+		creates: creates, patches: patches,
+	}
+	p.logPlan(verdicts, rows)
+	records := logtest.JSONLines(t, logged.String())
+	if len(records) != 1 || records[0]["plan"] != "planned_create" || records[0]["recorded_conclusion"] != "success" ||
+		records[0]["planned_conclusion"] != "action_required" || !strings.Contains(fmt.Sprint(records[0]["planned_title"]), "merge queue") {
+		t.Fatalf("log records = %v, want a planned action_required that explains the unread queue and replaces the recorded success", records)
+	}
+}
+
+func TestEvaluatorAddsTheHistoryNoticeOnlyWithAnotherChange(t *testing.T) {
+	t.Parallel()
+	const oldLine = "The check cleared the pull request."
+	v := HeadVerdict{Head: "head", Title: "Cleared", Conclusion: "success",
+		Summary: summary([]PullRequestVerdict{{Line: oldLine}})}
+	rows := map[string]verdictRow{v.Head: {id: 17, title: "Cleared", conclusion: "success",
+		summary: fmt.Sprintf("%x", sha256.Sum256([]byte(oldLine))), confirmed: true}}
+	creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, nil)
+	if len(creates) != 0 || len(patches) != 0 {
+		t.Fatalf("adding the history notice alone planned creates=%+v patches=%+v", creates, patches)
+	}
+	v.Summary = summary([]PullRequestVerdict{{Line: "The proven queue place changed."}})
+	creates, patches, _, _, _ = planPosts([]HeadVerdict{v}, rows, nil, nil)
+	if len(creates) != 0 || len(patches) != 1 || !strings.Contains(patches[0].verdict.Summary, "filter=all") {
+		t.Fatalf("the changed summary planned creates=%+v patches=%+v, want one patch with the history notice", creates, patches)
+	}
+}
+
+func TestQueueStaySummaryKeepsTheHistoryNoticeAtTheBound(t *testing.T) {
+	t.Parallel()
+	v := HeadVerdict{PullRequests: []PullRequestVerdict{{Line: strings.Repeat("界", 40_000)}}}
+	v.Summary = summary(v.PullRequests)
+	got := queueStaySummary(v, []int{1, 2})
+	if len(got) > 60_000 || strings.Count(got, "filter=all") != 1 ||
+		!strings.Contains(got, "check_name=merge-window") || !strings.Contains(got, "#1 and #2") {
+		t.Fatalf("the queue stay's %d-byte summary must keep the queue explanation and one history notice", len(got))
 	}
 }

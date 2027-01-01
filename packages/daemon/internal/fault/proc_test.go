@@ -293,11 +293,6 @@ func testProcErrnos(t *testing.T) {
 		{"a raw kill does not pass over EPERM", fault.ProcKillError, fault.ProcSignal, syscall.EPERM, fault.Permanent, "EPERM"},
 		{"a handle reports a reaped process before ESRCH", fault.ProcHandleSignalError, fault.ProcSignal, errors.Join(syscall.ESRCH, os.ErrProcessDone), fault.Gone, "process_done"},
 		{"a handle passes over ESRCH even with unsupported", fault.ProcHandleSignalError, fault.ProcSignal, errors.Join(errors.ErrUnsupported, syscall.ESRCH), fault.Gone, "ESRCH"},
-		{"a broadcast skips EPERM", fault.ProcSignalEachError, fault.ProcSignal, syscall.EPERM, 0, ""},
-		{"a broadcast skips EPERM before EACCES", fault.ProcSignalEachError, fault.ProcSignal, errors.Join(syscall.EACCES, syscall.EPERM), 0, ""},
-		{"a broadcast passes over ESRCH before EPERM", fault.ProcSignalEachError, fault.ProcSignal, errors.Join(syscall.EPERM, syscall.ESRCH), fault.Gone, "ESRCH"},
-		{"a broadcast does not skip EACCES", fault.ProcSignalEachError, fault.ProcSignal, syscall.EACCES, fault.Permanent, "EACCES"},
-		{"a broadcast does not skip a handle error", fault.ProcSignalEachError, fault.ProcSignal, os.ErrProcessDone, fault.Transient, "unknown"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			err := fmt.Errorf("process: %w", row.err)

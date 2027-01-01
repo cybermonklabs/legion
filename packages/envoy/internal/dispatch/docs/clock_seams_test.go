@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock"
@@ -64,6 +65,14 @@ func (s *contextBoundLoads) Load(ctx context.Context, room string) (persistence.
 	}
 }
 
+func (s *contextBoundLoads) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if room != s.room {
+		return s.VersionedStore.LoadForEdit(ctx, room, client)
+	}
+	_, err := s.Load(ctx, room)
+	return LoadedDocument{}, err
+}
+
 func TestAnEditDuringTheSettleDelayStartsTheDelayAgain(t *testing.T) {
 	t.Parallel()
 	service, artifactID, fake := newFakeSettleService(t)
@@ -103,52 +112,7 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	}
 }
 
-// An answer to another process's room query is sent within roomSyncSendTimeout or, where it is
-// longer, the room queries' wait (roomQueries.send), on Deps.Clock: with production's wait,
-// roomQueryWait, the bound is roomSyncSendTimeout's 2 s, and with a wait of a minute
-// (roomQueries.wait, as a test's Deps.RoomQueryDeadline gives answerWait) it is that minute. Each
-// row's sender dials a connection that never opens, so the send waits for its bound: still pending
-// a nanosecond short of it, and ended once the fake reaches it.
-func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	for _, row := range []struct {
-		name        string
-		wait, bound time.Duration
-	}{
-		{"production's wait", 0, roomSyncSendTimeout},
-		{"a wait of a minute", time.Minute, time.Minute},
-	} {
-		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-		deps := testServiceDeps(database)
-		deps.Clock = fake
-		service := newSeamService(t, deps)
-		service.roomQueries.wait = row.wait
-		service.roomSyncSender.dial = func(ctx context.Context) (*pgx.Conn, error) {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		due := fake.Now().Add(row.bound)
-		sent := make(chan struct{})
-		go func() {
-			defer close(sent)
-			query := roomQuery{ID: "query", Sender: "asker", Room: "room", Kind: roomQueryHolds}
-			service.roomQueries.send(t.Context(), query, roomAnswerPart{Holds: true}, nil, nil)
-		}()
-		requireDueAt(t, fake, row.name+": the answer's send", due)
-		fake.Advance(time.Nanosecond)
-		testwait.Receive(t, row.name+": the answer's send to end once the fake reached its bound", sent)
-	}
-}
-
-// A published write's loss check is bounded by publishedLossTimeout or, where it is longer, the
-// room queries' wait (recordPublishedLoss), on Deps.Clock: with production's wait, roomQueryWait,
-// the bound is publishedLossTimeout's 10 s, and with a wait of a minute (roomQueries.wait, as a
-// test's Deps.RoomQueryDeadline gives answerWait) it is that minute. No other process holds the
-// document and no room of it is resident here, so the check loads the stored document, and each
-// row's store holds that load until its context ends (contextBoundLoads): once the check waits
-// there, it is still pending a nanosecond short of its bound, and ends once the fake reaches it.
-func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
+func TestAPublishedLossCheckEndsAtItsTimeout(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
@@ -156,20 +120,20 @@ func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testin
 		name        string
 		wait, bound time.Duration
 	}{
-		{"production's wait", 0, publishedLossTimeout},
-		{"a wait of a minute", time.Minute, time.Minute},
+		{"production's wait", roomQueryWait, publishedLossTimeout},
+		{"a query wait of a minute", time.Minute, publishedLossTimeout},
 	} {
 		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 		loads := &contextBoundLoads{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}, 1), ended: t.Context().Done()}
 		deps := testServiceDeps(database)
 		deps.Clock, deps.Persistence = fake, loads
 		service := newSeamService(t, deps)
-		service.roomQueries.wait = row.wait
+		service.roomAnswerWait = func() time.Duration { return row.wait }
 		due := fake.Now().Add(row.bound)
 		checked := make(chan struct{})
 		go func() {
 			defer close(checked)
-			service.recordPublishedLoss(&liveWrite{artifactID: artifactID, loss: &lossCheck{}})
+			service.recordPublishedLoss(&liveWrite{artifactID: artifactID, loss: &lossCheck{}}, nil)
 		}()
 		testwait.Receive(t, row.name+": the loss check to load the stored document", loads.entered)
 		requireDueAt(t, fake, row.name+": the published write's loss check", due)

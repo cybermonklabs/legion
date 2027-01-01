@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { CredentialCapabilities } from "@legion/contracts";
+import { type CredentialCapabilities, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -23,20 +23,28 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import * as loader from "../../components/panel-parts-loader";
+import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { inlineWarningText } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { NewTokenDialog } from "./AgentTokenDialogs";
+import { TokenList } from "./AgentTokenList";
 import { AgentTokensSection } from "./AgentTokensSection";
+import { MINT_SCOPES } from "./agent-token-scopes";
 
 type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
 
@@ -46,7 +54,7 @@ beforeAll(async () => {
 
 let capabilities: Mock<typeof api.getCredentialCapabilities>;
 
-const widths = { column: 1072, need: 986 };
+const widths = { column: 1072, line: 0, need: 986 };
 
 let lastCopy: Element | undefined;
 
@@ -60,6 +68,7 @@ beforeEach(() => {
     machine_code_page: false,
   });
   widths.column = 1072;
+  widths.line = 0;
   widths.need = 986;
   lastCopy = undefined;
   listRect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -70,6 +79,7 @@ beforeEach(() => {
       lastCopy = (this.parentElement ?? this).cloneNode(true) as Element;
       return new DOMRect(0, 0, widths.need, 0);
     }
+    if (this.matches("li > p")) return new DOMRect(0, 0, widths.line, 0);
     return drawnRect.call(this);
   });
 });
@@ -78,30 +88,6 @@ afterEach(() => {
   listRect.mockRestore();
   setSystemTime();
 });
-
-const HIDDEN_CSS = ".hidden{display:none}";
-const ROOMY_CARD_CSS = String.raw`.\@min-\[22\.25rem\]\/token-cards\:inline{display:inline}.\@min-\[22\.25rem\]\/token-cards\:hidden{display:none}`;
-
-function cardRules(roomy: boolean): () => void {
-  const sheet = document.createElement("style");
-  sheet.textContent = roomy ? HIDDEN_CSS + ROOMY_CARD_CSS : HIDDEN_CSS;
-  document.head.append(sheet);
-  return () => sheet.remove();
-}
-
-function drawnText(element: Element): string {
-  let text = "";
-  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    let shown = true;
-    for (let box = node.parentElement; box !== null && shown; box = box.parentElement) {
-      shown = getComputedStyle(box).display !== "none";
-      if (box === element) break;
-    }
-    if (shown) text += node.textContent ?? "";
-  }
-  return text;
-}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -114,6 +100,7 @@ const token: AgentToken = {
   prefix: "AbCdEf12",
   projects: [],
   revoked_at: null,
+  revoked_by: null,
   scopes: ["person", "approve"],
 };
 
@@ -122,13 +109,33 @@ function renderSection(listed: AgentToken[] = []): () => void {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <AgentTokensSection />
+      <KeymapProvider>
+        <AgentTokensSection />
+      </KeymapProvider>
     </QueryClientProvider>
   );
   return () => {
     cleanup();
     queryClient.clear();
     listAgentTokens.mockRestore();
+  };
+}
+
+function installFonts(): { arrive: (need: number) => void; restore: () => void } {
+  const fonts = new EventTarget();
+  const own = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  return {
+    arrive: (need) => {
+      widths.need = need;
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+    },
+    restore: () => {
+      if (own === undefined) Reflect.deleteProperty(document, "fonts");
+      else Object.defineProperty(document, "fonts", own);
+    },
   };
 }
 
@@ -147,11 +154,85 @@ async function writeLabel(user: UserEvent, label: string): Promise<void> {
   await user.paste(label);
 }
 
-function scopeLabels(name: string): (string | null)[] {
-  return within(screen.getByRole("list", { name: `Scopes of ${name}` }))
-    .getAllByRole("listitem")
+function scopeLabels(name: string, { hidden = false } = {}): (string | null)[] {
+  return within(screen.getByRole("list", { hidden, name: `Scopes of ${name}` }))
+    .getAllByRole("listitem", { hidden })
     .map((item) => item.textContent);
 }
+
+test("a revoke sent again after a lost answer and refused by a 404 draws its token as it was", async () => {
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);
+  const answers = [
+    new NetworkError("/api/v2/tokens/token-1", new TypeError("Failed to fetch")),
+    new ApiError(404, { code: "TOKEN_NOT_FOUND", error: "no such token" }),
+  ];
+  const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/tokens/${id}` });
+    throw answers.shift();
+  });
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Revoke architect" }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    expect(
+      await screen.findByText(`Not saved: Agent token ${token.id} revoked — no such token`)
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revoke architect" })).toBeInTheDocument();
+  } finally {
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    revoke.mockRestore();
+    confirm.mockRestore();
+  }
+});
+
+test("a revoke whose answer was lost and whose repeat is answered KEY_COMMITTED ends its token and reads the list again", async () => {
+  const ended = { ...token, revoked_at: "2026-12-30T00:00:00Z" };
+  const madeSince = { ...token, id: "33333333-3333-3333-3333-333333333333", name: "builder" };
+  const listAgentTokens = spyOn(api, "listAgentTokens")
+    .mockResolvedValueOnce([token])
+    .mockResolvedValue([madeSince, ended]);
+  const answers = [
+    new NetworkError("/api/v2/tokens/token-1", new TypeError("Failed to fetch")),
+    new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }),
+  ];
+  const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/tokens/${id}` });
+    throw answers.shift();
+  });
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Revoke architect" }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+    expect(await screen.findByRole("button", { name: "Revoke builder" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ended tokens (1)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Revoke architect" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Not (saved|confirmed)/)).not.toBeInTheDocument();
+    expect(new Set(revoke.mock.calls.map(([, bounds]) => bounds.key)).size).toBe(1);
+  } finally {
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    revoke.mockRestore();
+    confirm.mockRestore();
+  }
+});
 
 test("Settings exposes a new personal token once, copies it, and revokes an existing token", async () => {
   const user = userEvent.setup();
@@ -207,6 +288,10 @@ test("Settings exposes a new personal token once, copies it, and revokes an exis
     await user.click(screen.getByRole("button", { name: "Copy token" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(plaintext));
 
+    listAgentTokens.mockResolvedValue([
+      { ...token, id: "22222222-2222-2222-2222-222222222222", name: "reviewer" },
+      { ...token, revoked_at: "2026-09-13T00:00:00Z", revoked_by: "alice" },
+    ]);
     await user.click(screen.getByRole("button", { name: "Revoke architect" }));
     await waitFor(() => expect(revokeAgentToken).toHaveBeenCalledWith(token.id, keyedAttempt));
     const ended = await screen.findByRole("button", { name: "Ended tokens (1)" });
@@ -422,8 +507,9 @@ test("a new token's value takes the focus once the New token dialog closes, as a
 });
 
 function drawnList(): "table" | "cards" | null {
-  if (screen.queryByRole("table", { name: "Agent tokens" }) !== null) return "table";
-  return screen.queryByRole("list", { name: "Agent tokens" }) === null ? null : "cards";
+  const named = { hidden: true, name: "Agent tokens" };
+  if (screen.queryByRole("table", named) !== null) return "table";
+  return screen.queryByRole("list", named) === null ? null : "cards";
 }
 
 test("at one column the list whose table fits draws the table, and the list whose table is wider draws the cards", async () => {
@@ -470,6 +556,95 @@ test("a new token whose table the column cannot hold turns the list to cards, an
   }
 });
 
+test("a font that arrives after the list is drawn has the table's need read again, and the list turns to the form that fits", async () => {
+  const fonts = installFonts();
+  const restore = renderSection([token]);
+  try {
+    await screen.findByRole("table", { name: "Agent tokens" });
+    fonts.arrive(1073);
+    expect(drawnList(), "the table needs 1,073 px in the font that arrived").toBe("cards");
+    fonts.arrive(1072);
+    expect(drawnList(), "the table needs 1,072 px in the next font").toBe("table");
+    expect(document.querySelector("[data-token-table-need]")).toBeNull();
+  } finally {
+    restore();
+    fonts.restore();
+  }
+});
+
+const FORM_NEEDS = { cards: 1073, table: 1072 } as const;
+
+for (const [from, control, to] of [
+  ["table", "Edit architect", "cards"],
+  ["cards", "Edit architect", "table"],
+  ["cards", "architect", "table"],
+] as const) {
+  test(`Escape in the dialog that "${control}" opened from the ${from}, once the list behind it is the ${to}, puts the focus on that token's Edit`, async () => {
+    const user = userEvent.setup();
+    const fonts = installFonts();
+    widths.need = FORM_NEEDS[from];
+    const restore = renderSection([tokenNamed("first"), token, tokenNamed("last")]);
+    try {
+      await user.click(await screen.findByRole("button", { name: control }));
+      await screen.findByRole("dialog", { name: "Edit architect" });
+      expect(drawnList()).toBe(from);
+      fonts.arrive(FORM_NEEDS[to]);
+      expect(drawnList()).toBe(to);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit architect" }));
+    } finally {
+      restore();
+      fonts.restore();
+    }
+  });
+}
+
+test("Escape in a token's dialog puts the focus back on its name where the card that opened it still stands", async () => {
+  const user = userEvent.setup();
+  widths.need = FORM_NEEDS.cards;
+  const restore = renderSection([tokenNamed("first"), token]);
+  try {
+    const name = await screen.findByRole("button", { name: "architect" });
+    await user.click(name);
+    await screen.findByRole("dialog", { name: "Edit architect" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(name);
+  } finally {
+    restore();
+  }
+});
+
+for (const list of ["table", "cards"] as const) {
+  for (const [state, read, closes] of [
+    ["ended", [{ ...token, revoked_at: "2026-12-01T00:00:00Z" }], "on Escape"],
+    ["gone from the list", [], "by itself"],
+  ] as const) {
+    test(`a token's dialog that closes ${closes} once the token is ${state} behind it leaves the focus on New token, as ${list}`, async () => {
+      const user = userEvent.setup();
+      widths.need = FORM_NEEDS[list];
+      const others = [tokenNamed("first"), tokenNamed("last")];
+      const restore = renderSection([...others, token]);
+      try {
+        await openEdit(user, "architect");
+        spyOn(api, "listAgentTokens").mockResolvedValue([...others, ...read]);
+        act(() => {
+          window.dispatchEvent(new Event("visibilitychange"));
+        });
+        await waitFor(() =>
+          expect(screen.queryByRole("button", { hidden: true, name: "Edit architect" })).toBeNull()
+        );
+        if (closes === "on Escape") await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "New token" }));
+      } finally {
+        restore();
+      }
+    });
+  }
+}
+
 test("the table's need is read off a copy that holds every token's row, each name cut to 40 characters, and nothing a reader reaches", async () => {
   const long = "n".repeat(40).concat(" and the rest of a long name");
   const restore = renderSection([
@@ -490,7 +665,7 @@ test("the table's need is read off a copy that holds every token's row, each nam
     expect(rows).toEqual([
       ["n".repeat(40), "EditRevoke"],
       ["short", "EditRevoke"],
-      ["revoked", "Revoked"],
+      ["revoked", `Revoked ${dayMonthYear.format(new Date("2026-09-20T00:00:00Z"))}`],
     ]);
     expect(document.querySelector("[data-token-table-need]")).toBeNull();
   } finally {
@@ -537,38 +712,66 @@ test("the first list drawn is already the one that fits the column", async () =>
   }
 });
 
-test("a card writes the days left in full from 22.25rem of its own width, and in the narrow words below it", async () => {
-  const now = new Date(2026, 11, 2, 12, 0, 0);
+test("each card writes the days left in full where its own line holds them, else in the narrow words, and chooses again when its line changes at the same width", () => {
+  const now = new Date(2026, 11, 2, 12).getTime();
   setSystemTime(now);
   widths.need = 1100;
-  const restore = renderSection([
-    tokenNamed("six-days", { expires_at: new Date(2026, 11, 8, 12).toISOString() }),
-    tokenNamed("tomorrow", { expires_at: new Date(2026, 11, 3, 12).toISOString() }),
-  ]);
+  const wordWidth = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Range
+  ) {
+    return new DOMRect(0, 0, this.toString().length, 0);
+  });
+  const expires_at = new Date(2026, 11, 8, 12).toISOString();
+  const yearAgo = new Date(2025, 11, 8, 12).toISOString();
+  const short = tokenNamed("short", { expires_at });
+  const long = { created_at: yearAgo, last_used_at: yearAgo };
+  const listed = (first: AgentToken) => (
+    <TokenList
+      actions={{ edit: () => undefined, revoke: () => undefined, revoking: false }}
+      now={now}
+      person="alice@example.com"
+      tokens={[
+        first,
+        tokenNamed("long", { expires_at, ...long }),
+        tokenNamed("tomorrow", { expires_at: new Date(2026, 11, 3, 12).toISOString() }),
+      ]}
+    />
+  );
+  const lines = () =>
+    Array.from(screen.getByRole("list", { name: "Agent tokens" }).children, (card) => {
+      const facts = card.lastElementChild as HTMLElement;
+      return [facts.textContent, facts.classList.contains("tracking-tighter")];
+    });
+  const full = "Created 3mo ago · Used never · Expires in 6 days";
+  const narrow = "Created 12mo ago · Used 12mo ago · Expires in 6d";
+  const tomorrow = "Created 3mo ago · Used never · Expires tomorrow";
   try {
-    const cards = await screen.findByRole("list", { name: "Agent tokens" });
-    expect(cards.closest(".\\@container\\/token-cards")).not.toBeNull();
-    const [six, tomorrow] = Array.from(
-      cards.children,
-      (card) => card.lastElementChild as HTMLElement
-    );
-    if (six === undefined || tomorrow === undefined) throw new Error("the cards are not drawn");
-    for (const [roomy, sixWords] of [
-      [true, "in 6 days"],
-      [false, "in 6d"],
-    ] as const) {
-      const removeRules = cardRules(roomy);
-      try {
-        const width = roomy ? "a card of 22.25rem" : "a narrower card";
-        expect(drawnText(six), width).toBe(`Created 3mo ago · Used never · Expires ${sixWords}`);
-        expect(drawnText(tomorrow), width).toBe("Created 3mo ago · Used never · Expires tomorrow");
-      } finally {
-        removeRules();
-      }
+    widths.line = full.length;
+    const { rerender, unmount } = render(listed(short));
+    expect(lines(), "a line that holds the first card's full words alone").toEqual([
+      [full, false],
+      [narrow, false],
+      [tomorrow, false],
+    ]);
+    for (const words of ["in 6 days", "in 6d"]) {
+      expect(screen.getByText(words).closest("time")?.className, words).toBe(inlineWarningText);
     }
-    expect(within(six).getByText("in 6 days").closest("time")?.className).toBe(inlineWarningText);
+
+    rerender(listed({ ...short, ...long }));
+    expect(lines()[0], "the first card, once its own line is longer").toEqual([narrow, false]);
+    rerender(listed(short));
+    expect(lines()[0], "the first card, once its line is short again").toEqual([full, false]);
+    unmount();
+
+    widths.line = narrow.length - 1;
+    render(listed({ ...short, ...long }));
+    expect(lines()[0], "a line that holds neither form at its usual spacing").toEqual([
+      narrow,
+      true,
+    ]);
   } finally {
-    restore();
+    cleanup();
+    wordWidth.mockRestore();
   }
 });
 
@@ -712,9 +915,7 @@ test("the New token dialog starts with both scopes and 90 days, and sends the se
     const dialog = await openNewToken(user);
     expect(box("Act as you", "new token")).toBeChecked();
     expect(box("Approve and control credentials", "new token")).toBeChecked();
-    expect(within(dialog).getByRole<HTMLInputElement>("radio", { name: "90 days" }).checked).toBe(
-      true
-    );
+    expect(within(dialog).getByRole("radio", { name: "90 days" })).toBeChecked();
 
     await user.click(box("Approve and control credentials", "new token"));
     expect(box("Approve and control credentials", "new token")).not.toBeChecked();
@@ -813,7 +1014,13 @@ test("New token with a date mints to that date, and refuses one in the past or p
     }
     await user.clear(date);
     await user.type(date, dateValue(new Date(Date.now() + 367 * DAY_MS)));
+    expect(date.hasAttribute("aria-invalid"), "the words before the field is left").toBe(false);
+    await user.tab();
     expect(date.getAttribute("aria-invalid")).toBe("true");
+    const [first, last] = [date.min, date.max].map((day) =>
+      dayMonthYear.format(new Date(`${day}T12:00`))
+    );
+    expect(date).toHaveAccessibleDescription(`Choose a date from ${first} to ${last}.`);
     // form for submit, and a press of Create token is the browser's to refuse first.
     fireEvent.submit(submitted);
     await settle();
@@ -830,6 +1037,94 @@ test("New token with a date mints to that date, and refuses one in the past or p
   } finally {
     restore();
     createAgentToken.mockRestore();
+  }
+});
+
+test("New token opens before its expiry choices have come and holds Create token until they do", async () => {
+  const user = userEvent.setup();
+  const createAgentToken = answerMints();
+  const parts = await loader.importPanelParts();
+  const come = Promise.withResolvers<loader.PanelParts>();
+  const load = spyOn(loader, "importPanelParts").mockReturnValue(come.promise);
+  resetPanelParts();
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    expect(within(dialog).queryByRole("radio")).toBeNull();
+    await writeLabel(user, "early");
+    const create = within(dialog).getByRole("button", { name: "Create token" });
+    expect(create).toHaveAttribute("aria-disabled", "true");
+    expect(create).toHaveAccessibleDescription("The expiry choices have not loaded.");
+    await user.click(create);
+    await user.type(within(dialog).getByLabelText("Label"), "{Enter}");
+    expect(createAgentToken).not.toHaveBeenCalled();
+
+    await act(async () => come.resolve(parts));
+    expect(within(dialog).getByRole("radio", { name: "90 days" })).toBeChecked();
+    expect(within(dialog).getByLabelText("Label")).toHaveFocus();
+    await user.click(create);
+    await waitFor(() => expect(createAgentToken).toHaveBeenCalledTimes(1));
+  } finally {
+    restore();
+    load.mockRestore();
+    createAgentToken.mockRestore();
+    await loadPanelParts();
+  }
+});
+
+test("expiry choices that cannot load say so in their place, and Retry asks for them again", async () => {
+  const user = userEvent.setup();
+  const parts = await loader.importPanelParts();
+  let asked = Promise.withResolvers<loader.PanelParts>();
+  const load = spyOn(loader, "importPanelParts").mockImplementation(() => asked.promise);
+  resetPanelParts();
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await act(async () => asked.reject(new Error("404")));
+    const refusal = within(dialog).getByRole("alert");
+    expect(refusal).toHaveTextContent("Could not load the expiry choices.");
+    asked = Promise.withResolvers<loader.PanelParts>();
+    const retry = within(refusal).getByRole("button", { name: "Retry" });
+    await user.click(retry);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    await act(async () => asked.reject(new Error("404")));
+    expect(retry).not.toHaveAttribute("aria-disabled");
+    asked = Promise.withResolvers<loader.PanelParts>();
+    await user.click(retry);
+    await act(async () => asked.resolve(parts));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("radio", { name: "90 days" })).toBeChecked();
+    expect(dialog.contains(document.activeElement), "the focus left the dialog").toBe(true);
+  } finally {
+    restore();
+    load.mockRestore();
+    await loadPanelParts();
+  }
+});
+
+test("a correct year typed digit by digit in the expiry date draws no refusal, and a wrong date is refused once sent", async () => {
+  const user = userEvent.setup();
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await user.click(within(dialog).getByRole("radio", { name: "A date…" }));
+    const date = within(dialog).getByLabelText<HTMLInputElement>("Expiry date");
+    date.focus();
+    const picked = dateValue(new Date(Date.now() + 10 * DAY_MS));
+    const [year, rest] = [picked.slice(0, 4), picked.slice(4)];
+    for (let typed = 1; typed <= 4; typed += 1) {
+      fireEvent.change(date, {
+        target: { value: `${year.slice(0, typed).padStart(4, "0")}${rest}` },
+      });
+      expect(date.hasAttribute("aria-invalid"), `after ${typed} digits of ${year}`).toBe(false);
+    }
+    fireEvent.change(date, { target: { value: `0002${rest}` } });
+    fireEvent.invalid(date);
+    expect(date.getAttribute("aria-invalid")).toBe("true");
+  } finally {
+    restore();
   }
 });
 
@@ -1249,35 +1544,26 @@ function withoutExpiry(name: string): AgentToken {
 
 test("a token listed with no expires_at draws as live with no expiry, as a table and as cards", async () => {
   setSystemTime(new Date(2026, 11, 2, 12, 0, 0));
-  const removeRules = cardRules(true);
-  try {
-    for (const [list, need] of LISTS) {
-      widths.need = need;
-      const restore = renderSection([withoutExpiry("unexpiring")]);
-      try {
-        await screen.findByRole(list, { name: "Agent tokens" });
-        expect(screen.getByRole("button", { name: "Edit unexpiring" }), list).toBeDefined();
-        const section = screen.getByRole("region", { name: "Agent tokens" });
-        expect(section.innerHTML, `${list}: no warning`).not.toContain(inlineWarningText);
-        expect(section.textContent, `${list}: no date`).not.toMatch(/Invalid|Expired|\b20\d\d\b/);
-        if (list === "table") {
-          const row = screen
-            .getAllByRole("row")
-            .find((each) => each.textContent?.includes("unexp"));
-          if (row === undefined) throw new Error("the token's row is not drawn");
-          expect(row.children[5]?.textContent, "the Expires cell").toBe("");
-        } else {
-          const card = screen.getByRole("list", { name: "Agent tokens" }).firstElementChild;
-          expect(card === null ? null : drawnText(card.lastElementChild as Element)).toBe(
-            "Created 3mo ago · Used never"
-          );
-        }
-      } finally {
-        restore();
+  for (const [list, need] of LISTS) {
+    widths.need = need;
+    const restore = renderSection([withoutExpiry("unexpiring")]);
+    try {
+      await screen.findByRole(list, { name: "Agent tokens" });
+      expect(screen.getByRole("button", { name: "Edit unexpiring" }), list).toBeDefined();
+      const section = screen.getByRole("region", { name: "Agent tokens" });
+      expect(section.innerHTML, `${list}: no warning`).not.toContain(inlineWarningText);
+      expect(section.textContent, `${list}: no date`).not.toMatch(/Invalid|Expired|\b20\d\d\b/);
+      if (list === "table") {
+        const row = screen.getAllByRole("row").find((each) => each.textContent?.includes("unexp"));
+        if (row === undefined) throw new Error("the token's row is not drawn");
+        expect(row.children[5]?.textContent, "the Expires cell").toBe("");
+      } else {
+        const card = screen.getByRole("list", { name: "Agent tokens" }).firstElementChild;
+        expect(card?.lastElementChild?.textContent).toBe("Created 3mo ago · Used never");
       }
+    } finally {
+      restore();
     }
-  } finally {
-    removeRules();
   }
 });
 
@@ -1394,12 +1680,150 @@ test("within 7 days of its expiry a token shows the days left in the warning col
   }
 });
 
+const REVOKED_AT = new Date(2026, 11, 1, 12);
+
+function revokedTokens(): AgentToken[] {
+  const revoked = { expires_at: "2027-11-20T12:00:00Z", revoked_at: REVOKED_AT.toISOString() };
+  return [
+    tokenNamed("by-admin", { ...revoked, revoked_by: "admin@example.com" }),
+    tokenNamed("by-owner", { ...revoked, revoked_by: "alice" }),
+    tokenNamed("by-nobody-kept", revoked),
+    Object.fromEntries(
+      Object.entries(tokenNamed("older-build", revoked)).filter(([field]) => field !== "revoked_by")
+    ) as unknown as AgentToken,
+    tokenNamed("lapsed-by-admin", {
+      ...revoked,
+      expires_at: new Date(2026, 11, 2, 6).toISOString(),
+      revoked_by: "admin@example.com",
+    }),
+  ];
+}
+
+test("a revoked token's row keeps every cell of a live one, and says when it was revoked and which other person did it", async () => {
+  const user = userEvent.setup();
+  setSystemTime(new Date(2026, 11, 2, 12));
+  answerWhoami({ scopes: ["person", "approve"] });
+  const ended = revokedTokens();
+  const restore = renderSection([
+    tokenNamed("still-live", { expires_at: "2027-11-20T12:00:00Z" }),
+    ...ended,
+  ]);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Ended tokens (5)" }));
+    const cells = (name: string) =>
+      Array.from(screen.getByText(name).closest("tr")?.children ?? [], (cell) => cell.textContent);
+    const by = "admin@example.com";
+    const on = `Revoked ${dayMonthYear.format(REVOKED_AT)}`;
+    await waitFor(() =>
+      expect(ended.map(({ name }) => cells(name).slice(6))).toEqual([
+        [`${on} by ${by}`],
+        [on],
+        [on],
+        [on],
+        [`${on} by ${by}`],
+      ])
+    );
+    const kept = cells("still-live").slice(2, 6);
+    expect(kept[3]).toBe(dayMonthYear.format(new Date("2027-11-20T12:00:00Z")));
+    for (const { name } of ended) {
+      expect(cells(name).slice(2, 6), name).toEqual(
+        name === "lapsed-by-admin" ? [...kept.slice(0, 3), "Expired"] : kept
+      );
+    }
+    const at = `Revoked ${REVOKED_AT.toLocaleString()}`;
+    expect(
+      ended.map(({ name }) =>
+        screen
+          .getByText(name)
+          .closest("tr")
+          ?.querySelector('[title^="Revoked"]')
+          ?.getAttribute("title")
+      )
+    ).toEqual([`${at} by ${by}`, `${at} by you`, at, at, `${at} by ${by}`]);
+  } finally {
+    restore();
+  }
+});
+
+test("a revoked token's card says Revoked beside its name and, in place of its expiry, when it was revoked and which other person did it; its dialog says when and by whom in full", async () => {
+  const user = userEvent.setup();
+  setSystemTime(new Date(2026, 11, 2, 12));
+  widths.column = 358;
+  const whoami = answerWhoami({ scopes: ["person", "approve"] }, { held: true });
+  const restore = renderSection(revokedTokens());
+  try {
+    await user.click(await screen.findByRole("button", { name: "Ended tokens (5)" }));
+    const lines = () =>
+      Array.from(screen.getByRole("list", { name: "Ended tokens" }).children, (card) =>
+        Array.from(card.children, (line) => line.textContent)
+      );
+    const facts = `Created 3mo ago · Used never · Revoked ${dayMonth.format(REVOKED_AT)}`;
+    expect(lines()[0]?.[2], "before the page knows its reader").toBe(facts);
+
+    whoami.release();
+    const labels = "Act as youApprove";
+    await waitFor(() =>
+      expect(lines()).toEqual([
+        ["by-adminRevoked", `dsp_by-a0000${labels}`, `${facts} by admin@example.com`],
+        ["by-ownerRevoked", `dsp_by-o0000${labels}`, facts],
+        ["by-nobody-keptRevoked", `dsp_by-n0000${labels}`, facts],
+        ["older-buildRevoked", `dsp_olde0000${labels}`, facts],
+        ["lapsed-by-adminRevoked", `dsp_laps0000${labels}`, `${facts} by admin@example.com`],
+      ])
+    );
+
+    const at = REVOKED_AT.toLocaleString();
+    for (const [name, standing] of [
+      ["by-admin", `dsp_by-a0000 · revoked ${at} by admin@example.com`],
+      ["by-owner", `dsp_by-o0000 · revoked ${at} by you`],
+      ["by-nobody-kept", `dsp_by-n0000 · revoked ${at}`],
+      ["older-build", `dsp_olde0000 · revoked ${at}`],
+      ["lapsed-by-admin", `dsp_laps0000 · revoked ${at} by admin@example.com`],
+    ] as const) {
+      await user.click(screen.getByRole("button", { name }));
+      const dialog = await screen.findByRole("dialog", { name });
+      expect(within(dialog).getByText(/^dsp_/).textContent).toBe(standing);
+      expect(
+        within(within(dialog).getByRole("list", { name: `What ${name} may do` }))
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual(["Act as you", "Approve and control credentials"]);
+      await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    }
+  } finally {
+    whoami.release();
+    restore();
+  }
+});
+
+test("the table's need counts when each token was revoked, and a revoker's name once the page knows its reader", async () => {
+  const whoami = answerWhoami({ scopes: ["person", "approve"] }, { held: true });
+  const restore = renderSection([token, ...revokedTokens()]);
+  const revokedCells = () =>
+    Array.from(lastCopy?.querySelectorAll("tbody tr") ?? [], (row) => row.lastElementChild)
+      .map((cell) => cell?.textContent)
+      .slice(1);
+  try {
+    await screen.findByRole("table", { name: "Agent tokens" });
+    const on = `Revoked ${dayMonthYear.format(REVOKED_AT)}`;
+    expect(revokedCells()).toEqual([on, on, on, on, on]);
+
+    widths.need = 1073;
+    whoami.release();
+    await waitFor(() => expect(drawnList()).toBe("cards"));
+    const named = `${on} by admin@example.com`;
+    expect(revokedCells()).toEqual([named, on, on, on, named]);
+  } finally {
+    whoami.release();
+    restore();
+  }
+});
+
 test("below the table's width each token is a card of three lines, and its name opens its dialog", async () => {
   const user = userEvent.setup();
   const now = new Date(2026, 11, 2, 12, 0, 0);
   setSystemTime(now);
   widths.column = 358;
-  const removeRules = cardRules(false);
   const long = "a".repeat(40).concat(" token name that runs on far past the width of any phone");
   const restore = renderSection([
     tokenNamed(long, {
@@ -1410,7 +1834,7 @@ test("below the table's width each token is a card of three lines, and its name 
     }),
     tokenNamed("soon", { expires_at: new Date(2026, 11, 8, 12).toISOString() }),
     tokenNamed("revoked", {
-      expires_at: new Date(2027, 11, 1, 12).toISOString(),
+      expires_at: new Date(2027, 10, 20, 12).toISOString(),
       revoked_at: new Date(2026, 11, 1, 12).toISOString(),
     }),
     tokenNamed("expired", { expires_at: new Date(2026, 11, 1, 12).toISOString() }),
@@ -1435,8 +1859,10 @@ test("below the table's width each token is a card of three lines, and its name 
       `Created 3mo ago · Used 1d ago · Expires ${dayMonth.format(new Date(2027, 0, 11, 12))}`
     );
     const soonFacts = second.lastElementChild as HTMLElement;
-    expect(drawnText(soonFacts)).toBe("Created 3mo ago · Used never · Expires in 6d");
-    expect(within(soonFacts).getByText("in 6d").closest("time")?.className).toBe(inlineWarningText);
+    expect(soonFacts.textContent).toBe("Created 3mo ago · Used never · Expires in 6 days");
+    expect(within(soonFacts).getByText("in 6 days").closest("time")?.className).toBe(
+      inlineWarningText
+    );
 
     await user.click(screen.getByRole("button", { name: "Ended tokens (2)" }));
     const ended = screen.getByRole("list", { name: "Ended tokens" });
@@ -1446,10 +1872,13 @@ test("below the table's width each token is a card of three lines, and its name 
         card.lastElementChild?.textContent,
       ])
     ).toEqual([
-      ["revokedRevoked", "Created 3mo ago · Used never · Revoked"],
+      [
+        "revokedRevoked",
+        `Created 3mo ago · Used never · Revoked ${dayMonth.format(new Date(2026, 11, 1, 12))}`,
+      ],
       ["expired", "Created 3mo ago · Used never · Expired"],
     ]);
-    expect(ended.textContent).not.toContain(dayMonth.format(new Date(2027, 11, 1, 12)));
+    expect(ended.textContent).not.toContain(dayMonth.format(new Date(2027, 10, 20, 12)));
 
     await user.click(within(name).getByRole("button", { name: long }));
     const dialog = await screen.findByRole("dialog", { name: `Edit ${long}` });
@@ -1459,7 +1888,6 @@ test("below the table's width each token is a card of three lines, and its name 
     );
   } finally {
     restore();
-    removeRules();
   }
 });
 
@@ -1586,11 +2014,73 @@ test("a limited member must select projects and the dialog sends them with its e
   }
 });
 
-test("a mint project refusal leaves the dialog open without offering to retry the same input", async () => {
+test("a press on a project in New token's list, drawn outside the dialog, picks it and leaves the dialog open", async () => {
   const user = userEvent.setup();
-  const create = spyOn(api, "createAgentToken").mockRejectedValue(
-    new ApiError(400, { code: "TOKEN_PROJECTS_INPUT", error: "This project is no longer visible." })
+  answerRequests(
+    http.get("/api/v2/me", () => Response.json(meAnswer(["person", "approve"], "restricted"))),
+    http.get("/api/v1/projects", () => Response.json([coreProject]))
   );
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await user.click(await within(dialog).findByRole("button", { name: "Projects for new token" }));
+    const option = await screen.findByRole("option", { name: "CORE" });
+    expect(dialog.contains(option), "the list was drawn inside the dialog").toBe(false);
+    await user.click(option);
+    expect(screen.getByRole("option", { name: "CORE" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("dialog", { name: "New token" })).toBe(dialog);
+    await user.keyboard("{Escape}");
+    const backdrop = [...document.querySelectorAll<HTMLElement>("body *")].find((element) =>
+      element.classList.contains("bg-backdrop/50")
+    );
+    expect(backdrop, "the dialog drew no backdrop").toBeDefined();
+    await user.click(backdrop as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New token" })).toBeNull());
+  } finally {
+    restore();
+  }
+});
+
+test.each([
+  { said: "This project is no longer visible.", unseen: undefined },
+  {
+    said: "Dispatch has not confirmed the new agent token: it may have been made. This project is no longer visible.",
+    unseen: "elsewhere",
+  },
+] as const)(
+  "a mint project refusal leaves the dialog open without offering to retry the same input, and says: $said",
+  async ({ said, unseen }) => {
+    const user = userEvent.setup();
+    const refusal = new ApiError(400, {
+      code: "TOKEN_PROJECTS_INPUT",
+      error: "This project is no longer visible.",
+    });
+    const create = spyOn(api, "createAgentToken").mockRejectedValue(
+      unseen === undefined ? refusal : leftOpenBy(refusal, unseen)
+    );
+    const restore = renderSection();
+    try {
+      await openNewToken(user);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
+          "aria-disabled"
+        )
+      );
+      await pressNewToken(user, "reviewer");
+      const error = await screen.findByRole("alert");
+      expect(error.textContent).toBe(said);
+      expect(within(error).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      restore();
+      create.mockRestore();
+    }
+  }
+);
+
+test("a mint in doubt that Dispatch then refused keeps the doubt and the refusal once the form shows something else", async () => {
+  const user = userEvent.setup();
+  const refusal = leftOpenBy(refusedBeforeKey(), "under-key");
+  const create = spyOn(api, "createAgentToken").mockRejectedValue(refusal);
   const restore = renderSection();
   try {
     await openNewToken(user);
@@ -1600,9 +2090,21 @@ test("a mint project refusal leaves the dialog open without offering to retry th
       )
     );
     await pressNewToken(user, "reviewer");
-    const error = await screen.findByRole("alert");
-    expect(error).toHaveTextContent("This project is no longer visible.");
-    expect(within(error).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
+    expect(said()).toBe(
+      stoppedWriteNote("the new agent token", "made", { method: "POST", stopped: refusal })
+    );
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeVisible();
+
+    await writeLabel(user, " two");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(said()).toBe(
+      stoppedWriteNote("the new agent token", "made", {
+        anew: "Create token sends what the form shows now.",
+        stopped: refusal,
+      })
+    );
   } finally {
     restore();
     create.mockRestore();
@@ -2541,7 +3043,8 @@ test("a refused scope change says so in its Edit dialog and keeps the reader's b
     );
     expect(within(refusal).getByRole("button", { name: "Retry" })).toBeDefined();
     expect(box("Approve and control credentials", "architect")).toBeChecked();
-    expect(scopeLabels("architect")).toEqual(["Act as you"]);
+    expect(screen.queryByRole("list", { name: "Scopes of architect" })).toBeNull();
+    expect(scopeLabels("architect", { hidden: true })).toEqual(["Act as you"]);
   } finally {
     restore();
     setAgentTokenScopes.mockRestore();
@@ -2616,40 +3119,146 @@ test("an expiry choice of a new token keeps the focus while the token is made", 
   }
 });
 
-test("Retry with no expiry date, or with one out of range, says why the date box is refused, and the browser asks for no date while it runs", async () => {
-  for (const days of [undefined, 400]) {
-    const user = userEvent.setup();
-    const answer = Promise.withResolvers<CreatedAgentToken>();
-    const createAgentToken = spyOn(api, "createAgentToken")
-      .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "no" }))
-      .mockReturnValue(answer.promise);
-    const restore = renderSection();
-    try {
-      const dialog = await openNewToken(user);
-      await writeLabel(user, "dated");
-      await user.click(within(dialog).getByRole("button", { name: "Create token" }));
-      const retry = await within(dialog).findByRole("button", { name: "Retry" });
-      await user.click(within(dialog).getByRole("radio", { name: "A date…" }));
-      const date = within(dialog).getByLabelText<HTMLInputElement>("Expiry date");
-      if (days !== undefined) {
-        await user.type(date, dateValue(new Date(Date.now() + days * DAY_MS)));
-      }
-      const asks = () => fireEvent.invalid(date, { cancelable: true });
-      expect(date).toBeRequired();
-      expect(asks()).toBe(true);
+const REFUSED = new ApiError(403, { code: "FORBIDDEN", error: "no" });
 
-      await user.click(retry);
-      expect(date).toHaveAttribute("aria-disabled", "true");
-      expect(date).toHaveAccessibleDescription(
-        /The date cannot change while the token is being created\.$/
-      );
-      expect(date).not.toBeRequired();
-      expect(asks()).toBe(false);
-    } finally {
-      await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
-      restore();
-      createAgentToken.mockRestore();
-    }
+function invalidEvents(): { readonly end: () => void; readonly seen: EventTarget[] } {
+  const seen: EventTarget[] = [];
+  const see = ({ target }: Event) => {
+    if (target !== null) seen.push(target);
+  };
+  document.addEventListener("invalid", see, true);
+  return { end: () => document.removeEventListener("invalid", see, true), seen };
+}
+
+test("Retry of a refused creation stands only while the form shows what was sent, and Create token sends what it shows", async () => {
+  const user = userEvent.setup();
+  const createAgentToken = spyOn(api, "createAgentToken").mockRejectedValue(REFUSED);
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "dated");
+    const create = within(dialog).getByRole("button", { name: "Create token" });
+    const choose = (name: string) => user.click(within(dialog).getByRole("radio", { name }));
+    const retry = () => within(dialog).queryByRole("button", { name: "Retry" });
+    const sent = (call: number) => createAgentToken.mock.calls[call]?.[0];
+    await user.click(create);
+    await waitFor(() => expect(retry()).not.toBeNull());
+
+    await choose("7 days");
+    expect(retry(), "Retry over another expiry").toBeNull();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Couldn't create the agent token.");
+    await choose("90 days");
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createAgentToken).toHaveBeenCalledTimes(2));
+    expect(sent(1)).toEqual(sent(0));
+    await waitFor(() => expect(retry()).not.toBeNull());
+
+    await user.click(box("Approve and control credentials", "new token"));
+    expect(retry(), "Retry over other scopes").toBeNull();
+    await writeLabel(user, " again");
+    await choose("A date…");
+    expect(retry(), "Retry over an empty date").toBeNull();
+    const picked = dateValue(new Date(Date.now() + 10 * DAY_MS));
+    await user.type(within(dialog).getByLabelText("Expiry date"), picked);
+    await user.click(create);
+    await waitFor(() => expect(createAgentToken).toHaveBeenCalledTimes(3));
+    expect(sent(2)).toMatchObject({ name: "dated again", scopes: ["person"] });
+    expect(dateValue(new Date(sent(2)?.expires_at ?? ""))).toBe(picked);
+  } finally {
+    restore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("a New token form opened after a refused creation offers no Retry of values it does not show", async () => {
+  const user = userEvent.setup();
+  const createAgentToken = spyOn(api, "createAgentToken").mockRejectedValue(REFUSED);
+  const restore = renderSection();
+  try {
+    const first = await openNewToken(user);
+    await writeLabel(user, "first");
+    await user.click(within(first).getByRole("button", { name: "Create token" }));
+    await within(first).findByRole("button", { name: "Retry" });
+    await user.click(within(first).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+
+    const second = await openNewToken(user);
+    expect(within(second).getByLabelText("Label")).toHaveValue("");
+    expect(within(second).queryByRole("button", { name: "Retry" })).toBeNull();
+  } finally {
+    restore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("while a token is created, a press on Creating token… and Enter in a cleared Label ask for no name", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const restore = renderSection();
+  const asked = invalidEvents();
+  try {
+    const dialog = await openNewToken(user);
+    const label = within(dialog).getByLabelText("Label");
+    await user.click(within(dialog).getByRole("button", { name: "Create token" }));
+    expect(asked.seen, "the browser asks for a name before the creation").toEqual([label]);
+    asked.seen.length = 0;
+    await writeLabel(user, "named");
+    await user.click(within(dialog).getByRole("button", { name: "Create token" }));
+    const creating = await within(dialog).findByRole("button", { name: "Creating token…" });
+
+    await user.clear(label);
+    await user.keyboard("{Enter}");
+    expect(asked.seen.length, "requests after Enter").toBe(0);
+    expect(label).toHaveFocus();
+    await user.click(creating);
+    expect(asked.seen.length, "requests after a press on the button").toBe(0);
+    expect(createAgentToken).toHaveBeenCalledTimes(1);
+  } finally {
+    asked.end();
+    await act(async () => answer.reject(REFUSED));
+    restore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("an empty expiry date says why it takes none while a token is created, stays required, and a press on Creating token… asks for none", async () => {
+  const user = userEvent.setup();
+  const form = (minting: boolean) => (
+    <NewTokenDialog
+      callerPending={false}
+      limited={false}
+      minting={minting}
+      offered={MINT_SCOPES}
+      onCancel={() => {}}
+      onLabelChange={() => {}}
+      onMint={() => {}}
+      projectError={false}
+      projectKeys={[]}
+      refusal={() => undefined}
+    />
+  );
+  const drawn = render(form(false));
+  const asked = invalidEvents();
+  try {
+    await writeLabel(user, "dated");
+    await user.click(screen.getByRole("radio", { name: "A date…" }));
+    const date = screen.getByLabelText("Expiry date");
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    expect(asked.seen, "the browser asks for a date before the creation").toEqual([date]);
+    asked.seen.length = 0;
+
+    drawn.rerender(form(true));
+    expect(date).toHaveAttribute("aria-disabled", "true");
+    expect(date).toHaveAccessibleDescription(
+      "The date cannot change while the token is being created."
+    );
+    expect(date).toBeRequired();
+    await user.click(screen.getByRole("button", { name: "Creating token…" }));
+    expect(asked.seen.length, "requests while the token is created").toBe(0);
+  } finally {
+    asked.end();
+    drawn.unmount();
   }
 });
 
@@ -2791,6 +3400,14 @@ test.each([
       }
       expect(page.asked).toHaveLength(0);
 
+      answerMe(() => Response.json({ code: "FORBIDDEN", error: "no" }, { status: 403 }));
+      await act(() => page.queryClient.refetchQueries({ queryKey: ["me"] }));
+      await waitFor(() => expect(within(refusal).queryByRole("button")).toBeNull());
+      expect(refusal.querySelector("p")).toHaveTextContent(message);
+      answerMe(() => Response.json({ code: "INTERNAL", error: "not now" }, { status: 500 }));
+      await act(() => page.queryClient.refetchQueries({ queryKey: ["me"] }));
+      await within(refusal).findByRole("button", { name: "Retry" });
+
       answerMe(() => Response.json(meAnswer(["person", "approve"])));
       act(() => within(refusal).getByRole("button", { name: "Retry" }).focus());
       await page.user.keyboard("{Enter}");
@@ -2930,6 +3547,192 @@ test("a list read asked before a revoke answered does not show the revoked token
   }
 });
 
+test("a revoke pressed on a list read before an administrator's revoke shows the administrator and that first time", async () => {
+  const user = userEvent.setup();
+  const pressedOn = new Date(2026, 11, 2, 12);
+  setSystemTime(pressedOn);
+  answerWhoami({ scopes: ["person", "approve"] });
+  const reread = Promise.withResolvers<AgentToken[]>();
+  const listAgentTokens = spyOn(api, "listAgentTokens")
+    .mockResolvedValueOnce([token])
+    .mockReturnValueOnce(reread.promise);
+  const revokeAgentToken = spyOn(api, "revokeAgentToken").mockResolvedValue();
+  const originalConfirm = window.confirm;
+  window.confirm = () => true;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+      </QueryClientProvider>
+    );
+    await user.click(await screen.findByRole("button", { name: "Revoke architect" }));
+    await user.click(await screen.findByRole("button", { name: "Ended tokens (1)" }));
+    expect(revokeAgentToken).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Revoke architect" })).toBeNull();
+    const revoked = () => {
+      const cell = screen.getByText("architect").closest("tr")?.lastElementChild;
+      return [cell?.textContent, cell?.querySelector("[title]")?.getAttribute("title")];
+    };
+    expect(revoked()).toEqual([
+      `Revoked ${dayMonthYear.format(pressedOn)}`,
+      `Revoked ${pressedOn.toLocaleString()}`,
+    ]);
+
+    reread.resolve([
+      { ...token, revoked_at: REVOKED_AT.toISOString(), revoked_by: "admin@example.com" },
+    ]);
+    await waitFor(() =>
+      expect(revoked()).toEqual([
+        `Revoked ${dayMonthYear.format(REVOKED_AT)} by admin@example.com`,
+        `Revoked ${REVOKED_AT.toLocaleString()} by admin@example.com`,
+      ])
+    );
+    expect(listAgentTokens).toHaveBeenCalledTimes(2);
+  } finally {
+    cleanup();
+    queryClient.clear();
+    window.confirm = originalConfirm;
+    listAgentTokens.mockRestore();
+    revokeAgentToken.mockRestore();
+  }
+});
+
+async function revokeAnswered(
+  listed: () => AgentToken[],
+  answer: (key: string, request: number) => Response
+) {
+  jest.useFakeTimers();
+  const keys: string[] = [];
+  answerRequests(
+    http.get("/api/v2/me/agent-tokens", () => {
+      const items = listed();
+      return Response.json({ items, limit: 200, offset: 0, total: items.length });
+    }),
+    http.delete(`/api/v2/tokens/${token.id}`, ({ request }) => {
+      const key = request.headers.get("Idempotency-Key") ?? "";
+      keys.push(key);
+      return answer(key, keys.length);
+    })
+  );
+  const originalConfirm = window.confirm;
+  window.confirm = () => true;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AgentTokensSection />
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  await userOnFakeClock().click(
+    await screen.findByRole("button", { name: `Revoke ${token.name}` })
+  );
+  await tick(12_000);
+  return {
+    keys,
+    restore: () => {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      window.confirm = originalConfirm;
+    },
+  };
+}
+
+test("a revoke whose first answer is lost and whose repeat finds no such token is not confirmed, and the token stays listed", async () => {
+  const missing = `you can revoke no agent token ${token.id} here`;
+  const page = await revokeAnswered(
+    () => [token],
+    (_key, request) =>
+      request === 1
+        ? Response.error()
+        : Response.json(
+            {
+              code: "AGENT_TOKEN_NOT_FOUND",
+              detail: missing,
+              error: missing,
+              status: 404,
+              title: "Not Found",
+              type: "about:blank",
+            },
+            {
+              headers: { "Content-Type": "application/problem+json" },
+              status: 404,
+            }
+          )
+  );
+  try {
+    expect(
+      await screen.findByText(
+        `Not confirmed: Agent token ${token.id} revoked — it may have been saved. Dispatch's last answer: "${missing}".`,
+        { exact: false }
+      )
+    ).toBeVisible();
+    expect(page.keys).toEqual([expect.stringMatching(/./), page.keys[0] ?? ""]);
+    expect(screen.getByRole("button", { name: `Revoke ${token.name}` })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Ended tokens (1)" })).toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a revoke whose first answer is lost ends the token once its repeat gets the answer kept under its key", async () => {
+  let revoked = false;
+  const page = await revokeAnswered(
+    () => [{ ...token, revoked_at: revoked ? "2026-09-13T00:00:00Z" : null }],
+    (key, request) => {
+      if (request === 1) return Response.error();
+      revoked = true;
+      return new Response(null, {
+        headers: { "Idempotency-Key": key, "Idempotency-Replayed": "?1" },
+        status: 204,
+      });
+    }
+  );
+  try {
+    expect(await screen.findByRole("button", { name: "Ended tokens (1)" })).toBeVisible();
+    expect(page.keys).toEqual([expect.stringMatching(/./), page.keys[0] ?? ""]);
+    expect(screen.queryByRole("button", { name: `Revoke ${token.name}` })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+test("a revoke that reaches a server of the release before is sent four times, then says that a release is in progress, and the token stays live", async () => {
+  const noRoute = `no route for DELETE /api/v2/tokens/${token.id}`;
+  const page = await revokeAnswered(
+    () => [token],
+    () =>
+      Response.json(
+        {
+          code: "NO_ROUTE",
+          detail: noRoute,
+          error: noRoute,
+          hint: "GET /api/v2 lists every route",
+          status: 404,
+          title: "Not Found",
+          type: "about:blank",
+        },
+        { headers: { "Content-Type": "application/problem+json" }, status: 404 }
+      )
+  );
+  try {
+    expect(
+      await screen.findByText(
+        `Not saved: Agent token ${token.id} revoked — ${NO_ROUTE_ROLLING_RELEASE_MESSAGE}`
+      )
+    ).toBeVisible();
+    expect(page.keys).toEqual(Array(4).fill(expect.stringMatching(/./)));
+    expect(new Set(page.keys).size).toBe(1);
+    expect(screen.getByRole("button", { name: `Revoke ${token.name}` })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Ended tokens (1)" })).toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
 test("a list read asked before a scope change answered does not put back the scopes it replaced", async () => {
   const user = userEvent.setup();
   const personOnly: AgentToken = { ...token, scopes: ["person"] };
@@ -2967,10 +3770,10 @@ test("a list read asked before a scope change answered does not put back the sco
   }
 });
 
-test("a mint the reader stopped says Retry asks again under its key", async () => {
+test("a mint the reader stopped says Retry asks again under its key, until the form shows something else", async () => {
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
   const createAgentToken = spyOn(api, "createAgentToken").mockRejectedValue(
-    new NetworkError("/api/v1/me/agent-tokens", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/agent-tokens", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
@@ -2996,6 +3799,13 @@ test("a mint the reader stopped says Retry asks again under its key", async () =
         method: "POST",
         stopped: new SendStoppedError(),
       })
+    );
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeVisible();
+
+    await writeLabel(user, " two");
+    expect(within(dialog).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Dispatch has not confirmed the new agent token: it may have been made. Create token sends what the form shows now."
     );
   } finally {
     realClock();

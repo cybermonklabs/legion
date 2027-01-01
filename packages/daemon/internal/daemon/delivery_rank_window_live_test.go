@@ -123,10 +123,12 @@ func (w *rankWindow) startWorker() string {
 }
 
 type rankWindowPull struct {
+	ID                            int64
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
 	Body                          string
 	ApprovedAt                    time.Time
+	fields                        map[string]any
 }
 
 type rankCheckRun struct {
@@ -144,6 +146,8 @@ type rankWindowGitHub struct {
 	base          string
 	requiredCheck string
 	pulls         map[int]rankWindowPull
+	reviewNodes   map[string]map[string]any
+	dismissalRead func(string)
 	runs          []rankCheckRun
 	nextRun       int64
 	unserved      []string
@@ -315,11 +319,12 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 	case tail == "commits":
 		g.encode(w, http.StatusOK, []any{})
 	default:
+		repository := map[string]any{"id": g.repoID, "full_name": g.repo}
 		g.encode(w, http.StatusOK, map[string]any{
-			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, n),
+			"id": p.ID, "number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, n),
 			"state": "open", "merged": false, "updated_at": p.ApprovedAt.Format(time.RFC3339),
-			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": g.repo}},
-			"base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": g.repo}},
+			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": repository},
+			"base": map[string]any{"ref": p.BaseRef, "repo": repository},
 		})
 	}
 }
@@ -329,13 +334,15 @@ func (p rankWindowPull) node() map[string]any {
 		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": p.Head}}
 	history := maps.Clone(review)
 	history["authorCanPushToRepository"] = true
-	return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": p.ApprovedAt.Format(time.RFC3339Nano),
+	node := map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": p.ApprovedAt.Format(time.RFC3339Nano),
 		"headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
 		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE",
 		"reviewDecision": "APPROVED", "stack": nil, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
 		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{review}},
 		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{history}}}
+	maps.Copy(node, p.fields)
+	return node
 }
 
 type rankWindowQuery struct {
@@ -368,9 +375,11 @@ func (g *rankWindowGitHub) answerGraphQL(w http.ResponseWriter, body rankWindowQ
 		numbers = append(numbers, n)
 	}
 	slices.Sort(numbers)
-	nodes := make([]any, len(numbers))
-	for i, n := range numbers {
-		nodes[i] = g.pulls[n].node()
+	nodes := make([]any, 0, len(numbers))
+	for _, n := range numbers {
+		if node := g.pulls[n].node(); node["state"] == "OPEN" {
+			nodes = append(nodes, node)
+		}
 	}
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 	var errs []any
@@ -380,9 +389,16 @@ func (g *rankWindowGitHub) answerGraphQL(w http.ResponseWriter, body rankWindowQ
 			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 		data["repository"] = map[string]any{"nameWithOwner": g.repo,
-			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": strconv.Itoa(len(nodes))}, "nodes": nodes}}
+			"pullRequests": map[string]any{"totalCount": len(nodes), "pageInfo": map[string]any{"hasNextPage": false, "endCursor": strconv.Itoa(len(nodes))}, "nodes": nodes}}
 	case strings.Contains(body.Query, "search("):
 		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
+	case strings.Contains(body.Query, "node(id:$id)"):
+		id, _ := body.Variables["id"].(string)
+		node := g.reviewNodes[id]
+		data["node"] = node
+		if g.dismissalRead != nil && node["state"] == "DISMISSED" {
+			g.dismissalRead(id)
+		}
 	default:
 		repository := map[string]any{"nameWithOwner": g.repo}
 		for i := 0; ; i++ {

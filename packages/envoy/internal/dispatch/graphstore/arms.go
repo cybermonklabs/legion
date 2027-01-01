@@ -14,7 +14,7 @@ import (
 
 type Claim struct {
 	FromKind, FromID string
-	Kind             string
+	Kind             LinkKind
 	ToKind, ToID     string
 	At               time.Time
 	Who              model.Actor
@@ -48,6 +48,9 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		return "", nil, Uncaused{}, err
 	}
 	if err := refusePointersInArms(stated, claims); err != nil {
+		return "", nil, Uncaused{}, err
+	}
+	if err := refuseConversationInArms(nodes, tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
 	relations, values := splitTuples(tuples)
@@ -91,7 +94,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		}
 		add(func(at int) string {
 			return `graph_relations_appended as (
-	` + tupleInsert(at, after) + relationRepeatKey + `
+	` + tupleInsert(at, after) + repeatKey + `
 )`
 		}, args)
 	}
@@ -106,7 +109,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		}
 		add(func(at int) string {
 			return `graph_conditional_relations_appended as (
-	` + tupleInsert(at, where) + relationRepeatKey + `
+	` + tupleInsert(at, where) + repeatKey + `
 )`
 		}, args)
 	}
@@ -117,7 +120,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		}
 		add(func(at int) string {
 			return `graph_values_appended as (
-	` + tupleInsert(at, after) + valueRepeatKey + `
+	` + tupleInsert(at, after) + repeatKey + `
 )`
 		}, args)
 	}
@@ -129,6 +132,26 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		add(func(at int) string { return claimArms(at, after) }, args)
 	}
 	return strings.Join(arms, ",\n"), params, held, nil
+}
+
+func refuseConversationInArms(nodes []Node, tuples []Tuple, claims []Claim) error {
+	const how = "the arms of a caller's statement"
+	for index := range nodes {
+		if node := &nodes[index]; IsConversationKind(node.Type.Kind()) {
+			return conversationOutsideWrite(node.Type.Kind(), node.ID, how)
+		}
+	}
+	for index := range tuples {
+		if tuple := &tuples[index]; IsConversationKind(tuple.FromKind) {
+			return conversationOutsideWrite(tuple.FromKind, tuple.FromID, how)
+		}
+	}
+	for index := range claims {
+		if claim := &claims[index]; IsConversationKind(claim.FromKind) {
+			return conversationOutsideWrite(claim.FromKind, claim.FromID, how)
+		}
+	}
+	return nil
 }
 
 const nodesWrittenFirst = `(select count(*) from graph_nodes_written) >= 0`
@@ -161,7 +184,7 @@ graph_node_attributes as (
 		('` + AttributeProject + `', written.project_key), ('` + AttributeParties + `', array_to_string(written.parties, ' ')))
 		as attribute(kind, value)
 	where attribute.value is not null
-	order by written.kind, written.id, attribute.kind` + valueRepeatKey + `
+	order by written.kind, written.id, attribute.kind` + repeatKey + `
 )`
 }
 
@@ -212,28 +235,41 @@ graph_claims_written as (
 			where once.from_kind = stated.from_kind and once.from_id = stated.from_id
 				and once.kind = stated.kind and once.to_kind = stated.to_kind and once.to_id = stated.to_id
 				and once.source_event = stated.source_event and once.asserted = stated.asserted
+				and ` + repeatDigest("once.") + ` = ` + repeatDigest("stated.") + `
 				and once.to_kind <> '` + KindValue + `' and once.source_event <> 0
 			offset 0
 		)) over (partition by stated.position) as restated
 		from graph_claims_stated stated
 	) stated
 	where not stated.restated` + where + `
-	order by position, step` + relationRepeatKey + `
+	order by position, step` + repeatKey + `
 )`
 }
 
 const tupleWriteColumns = `from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted`
 
-const (
-	relationRepeatKey = `
-	on conflict (from_kind, from_id, kind, to_kind, to_id, source_event, asserted)
-		where to_kind <> '` + KindValue + `' and source_event <> 0
-	do nothing`
-	valueRepeatKey = `
-	on conflict (from_kind, from_id, kind, md5(to_id), source_event, asserted)
-		where to_kind = '` + KindValue + `' and source_event <> 0
-	do nothing`
-)
+const repeatKey = `
+	on conflict do nothing`
+
+// RepeatIndex is the unique index that stores a fact of an event once.
+const RepeatIndex = "graph_tuples_repeat_key"
+
+// RepeatIndexSQL builds RepeatIndex, on the event and a digest of the fact's other columns. The
+// digest reads the columns' lengths before their texts: without them, two facts that differ only in
+// where one column ends and the next begins would be one, and the second would be dropped unseen.
+var RepeatIndexSQL = `create unique index concurrently if not exists ` + RepeatIndex + ` on graph_tuples (source_event, ` + repeatDigest("") + `) where source_event <> 0`
+
+func repeatDigest(row string) string {
+	texts := []string{"from_kind", "from_id", "kind", "to_kind", "to_id"}
+	lengths := make([]string, len(texts)-1)
+	for index := range texts {
+		texts[index] = row + texts[index]
+		if index < len(lengths) {
+			lengths[index] = `octet_length(` + texts[index] + `)::text || ' ' || `
+		}
+	}
+	return `(md5(` + strings.Join(lengths, "") + row + `asserted::text || ' ' || ` + strings.Join(texts, " || ") + `)::uuid)`
+}
 
 var nodeArrayTypes = []string{"text", "text", "text", "text", "text", "jsonb", "timestamptz", "jsonb", "bigint", "text", "text"}
 
@@ -301,20 +337,20 @@ func nodeParams(nodes []Node) ([]any, error) {
 	parties := make([]*string, len(nodes))
 	var writers writerEncoder
 	for index, node := range nodes {
-		encoded, err := encodeAttributes(node.Supertag, node.Attributes)
+		encoded, err := encodeAttributes(node.Type.Supertag(), node.Attributes)
 		if err != nil {
-			return nil, fmt.Errorf("encode attributes of node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("encode attributes of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
 		madeBy, err := writers.encode(node.MadeBy)
 		if err != nil {
-			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
-		kinds[index], ids[index] = node.Kind, node.ID
-		supertags[index], visibilities[index], states[index] = node.Supertag, node.Visibility, node.State
+		kinds[index], ids[index] = node.Type.Kind(), node.ID
+		supertags[index], visibilities[index], states[index] = node.Type.Supertag(), node.Visibility, node.State
 		attributes[index], madeAts[index], madeBys[index] = encoded, node.MadeAt, madeBy
 		sourceEvents[index] = node.SourceEvent
 		if projects[index], parties[index], err = scopeColumns(&nodes[index].Project, node.Parties); err != nil {
-			return nil, fmt.Errorf("node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
 	}
 	return []any{kinds, ids, supertags, visibilities, states, attributes, madeAts, madeBys, sourceEvents, projects, parties}, nil
@@ -340,9 +376,9 @@ func tupleParamsOf(count int, nth func(index int) Tuple) ([]any, error) {
 		tuple := nth(index)
 		who, err := writers.encode(tuple.Who)
 		if err != nil {
-			return nil, fmt.Errorf("encode writer of %s %s: %w", tuple.Kind, tuple.FromID, err)
+			return nil, fmt.Errorf("encode writer of %s %s: %w", tuple.Name(), tuple.FromID, err)
 		}
-		fromKinds[index], fromIDs[index], kinds[index] = tuple.FromKind, tuple.FromID, tuple.Kind
+		fromKinds[index], fromIDs[index], kinds[index] = tuple.FromKind, tuple.FromID, tuple.Name()
 		toKinds[index], toIDs[index], ats[index] = tuple.ToKind, tuple.ToID, tuple.At
 		whos[index], sourceEvents[index] = who, tuple.SourceEvent
 		legacySeqs[index], asserted[index] = tuple.LegacySourceSeq, tuple.Asserted
@@ -363,9 +399,9 @@ func claimParams(claims []Claim) ([]any, error) {
 	for index, claim := range claims {
 		who, err := writers.encode(claim.Who)
 		if err != nil {
-			return nil, fmt.Errorf("encode writer of %s %s: %w", claim.Kind, claim.FromID, err)
+			return nil, fmt.Errorf("encode writer of %s %s: %w", claim.Kind.String(), claim.FromID, err)
 		}
-		fromKinds[index], fromIDs[index], kinds[index] = claim.FromKind, claim.FromID, claim.Kind
+		fromKinds[index], fromIDs[index], kinds[index] = claim.FromKind, claim.FromID, claim.Kind.String()
 		toKinds[index], toIDs[index], ats[index] = claim.ToKind, claim.ToID, claim.At
 		whos[index], sourceEvents[index] = who, claim.SourceEvent
 	}

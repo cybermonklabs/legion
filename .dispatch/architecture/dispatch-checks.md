@@ -5,6 +5,7 @@ depends_on:
   clock: build
   contracts: build
   daemon: runtime
+  dispatch-api: build
   dispatch-delivery: build
   dispatch-docs: build
   dispatch-documents: build
@@ -35,14 +36,30 @@ paths:
   - packages/envoy/internal/cistore/read_watch_test.go
   - packages/envoy/internal/cistore/verify_watch.go
   - packages/envoy/internal/cistore/verify_watch_test.go
+  - packages/envoy/internal/cistore/verify_watch_hooks_test.go
   - packages/envoy/internal/cistore/verify_watch_listing_test.go
   - packages/envoy/internal/cistore/verify_watch_stall_test.go
   - packages/envoy/internal/cistore/verify_window_test.go
   - packages/envoy/internal/cistore/marks.go
   - packages/envoy/internal/cistore/marks_test.go
-  - packages/envoy/internal/dispatch/api/deps_checks.go
+  - packages/envoy/internal/dispatch/api/checks/deps_checks.go
   - packages/envoy/internal/dispatch/api/core/deps_checks.go
-  - packages/envoy/internal/dispatch/api/server_results_state.go
+  - packages/envoy/internal/dispatch/api/checks/server_results_state.go
+  - packages/envoy/internal/dispatch/api/core/checkkit/server_results_state.go
+  - packages/envoy/internal/dispatch/api/delivery/server_results_state.go
+  - packages/envoy/internal/dispatch/api/core/server_results_nohooks.go
   - packages/envoy/internal/dispatch/api/core/server_results_state.go
+  - packages/envoy/internal/dispatch/api/core/server_results_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_checks.go
+  - packages/envoy/cmd/dispatch/boot_config_checks.go
+  - packages/envoy/cmd/dispatch/settings_checks.go
+  - packages/envoy/cmd/dispatch/settings_checks_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_checks.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/checks.txt
+  - packages/envoy/internal/dispatch/api/tests/access/module_checks_test.go
+  - packages/envoy/internal/dispatch/api/tests/documents/module_checks_test.go
+  - packages/envoy/internal/dispatch/api/tests/issues/module_checks_test.go
+  - packages/envoy/internal/dispatch/api/tests/legion/module_checks_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_checks_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_checks.go
 ---

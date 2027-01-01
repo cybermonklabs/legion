@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 94,
+    "event_types": 98,
     "production_recordings": 249,
-    "additional_recordings": 171,
-    "total_recordings": 420
+    "additional_recordings": 189,
+    "total_recordings": 438
   },
   "copied_recordings": [
     {
@@ -1518,7 +1518,7 @@
       "source_symbol": "ArtifactCreatedEventPayload",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "server.storeArtifact"
         },
         {
@@ -1543,7 +1543,7 @@
       "source_symbol": "ArtifactCreatedEventPayload",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "server.storeArtifact"
         },
         {
@@ -1568,7 +1568,7 @@
       "source_symbol": "ArtifactCreatedEventPayload",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "server.storeArtifact"
         },
         {
@@ -1594,7 +1594,7 @@
       "source_symbol": "ArtifactCreatedEventPayload",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "server.storeArtifact"
         },
         {
@@ -1646,7 +1646,7 @@
       "notes": "loadArtifactRowByID leaves versions nil; the writer stores versions:null.",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "loadArtifactRowByID"
         },
         {
@@ -1808,6 +1808,21 @@
       "source_symbol": "Service.anchorRefreshEvent"
     },
     {
+      "file": "ask.anchor_refreshed-writer-cleared.json",
+      "event_type": "ask.anchor_refreshed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/asks/anchors.go",
+      "source_symbol": "Unsent.handRefresh",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "AskEventPayload"
+        }
+      ],
+      "notes": "ask.anchor_refreshed-writer.json after an edit deleted the block that held the quoted words: the anchor names no block, cleared_block_id names the one it lost, and orphaned_before says that the quote was not orphaned until then. It carries no referenced_by_count and no revision, which only a read of the ask fills. The source path and symbol refer to source_commit.",
+      "source_commit": "be1e387d316"
+    },
+    {
       "file": "ask.anchor_refreshed-writer.json",
       "event_type": "ask.anchor_refreshed",
       "construction": "manually_constructed_from_writer",
@@ -1847,9 +1862,7 @@
         {
           "path": "packages/envoy/internal/dispatch/events/broker.go",
           "symbol": "Broker.QueueAppendWithLogins",
-          "members": [
-            "thread_logins"
-          ]
+          "members": ["thread_logins"]
         }
       ]
     },
@@ -1915,6 +1928,21 @@
       "source_symbol": "Service.reconcileAskBlocks"
     },
     {
+      "file": "ask.opened-writer-under.json",
+      "event_type": "ask.opened",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/asks/open.go",
+      "source_symbol": "Open",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "AskEventPayload"
+        }
+      ],
+      "notes": "ask.opened-writer.json with under, which the writer sets for an ask written under a node of the issue's conversation tree. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
+      "source_commit": "c4bfd9386e6"
+    },
+    {
       "file": "ask.opened-writer.json",
       "event_type": "ask.opened",
       "construction": "manually_constructed_from_writer",
@@ -1933,7 +1961,7 @@
       "construction": "manually_constructed_from_struct",
       "source_path": "packages/envoy/internal/dispatch/model/model.go",
       "source_symbol": "AskEventPayload",
-      "notes": "quiet is declared and read by events.quietAskResolution, but no current production writer assigns AskEventPayload.Quiet at base. This required optional-member example is not claimed as observed writer output."
+      "notes": "quiet is declared and read by events.Quiet, but no current production writer assigns AskEventPayload.Quiet at base. This required optional-member example is not claimed as observed writer output."
     },
     {
       "file": "ask.resolved-writer-reference-changes.json",
@@ -1956,9 +1984,7 @@
         {
           "path": "packages/envoy/internal/dispatch/events/broker.go",
           "symbol": "Broker.QueueAppendWithLogins",
-          "members": [
-            "thread_logins"
-          ]
+          "members": ["thread_logins"]
         }
       ]
     },
@@ -1966,14 +1992,14 @@
       "file": "ask.rewrite_failed-writer.json",
       "event_type": "ask.rewrite_failed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/ask_rewrite.go",
+      "source_path": "packages/envoy/internal/dispatch/api/asks/ask_rewrite.go",
       "source_symbol": "server.writeAskRewriteFailure"
     },
     {
       "file": "ask.rewriting-writer.json",
       "event_type": "ask.rewriting",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/ask_rewrite.go",
+      "source_path": "packages/envoy/internal/dispatch/api/asks/ask_rewrite.go",
       "source_symbol": "server.startAskRewrite"
     },
     {
@@ -2012,6 +2038,21 @@
         {
           "path": "packages/envoy/internal/dispatch/docs/ask_blocks.go",
           "symbol": "settlementReconciliation.nameVersion"
+        }
+      ]
+    },
+    {
+      "file": "check.state_changed-struct-result-sources.json",
+      "event_type": "check.state_changed",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "CheckStateChangedEventPayload",
+      "source_commit": "760162c64a2dc3c885d8b8cb15b1735891b20265",
+      "notes": "result_sources is declared, and the listener reads it, but no production writer sets it at source_commit. This required optional-member example is not claimed as observed writer output.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/contracts/dispatch_check_state.go",
+          "symbol": "DispatchCheckResultSource"
         }
       ]
     },
@@ -2067,6 +2108,46 @@
       ]
     },
     {
+      "file": "check_in.changed-writer.json",
+      "event_type": "check_in.changed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/check_ins.go",
+      "source_symbol": "server.appendCheckInChanges",
+      "notes": "The writers and their struct came after base_commit, with this fixture. Dispatch writes the event where a person turns a check-in on, moves it to another thread of its issue, changes its agent, prompt or interval, pauses, resumes or removes it (server.appendCheckInChanges), where a takeover moves the check-in of the claim's former session (server.moveCheckInsOnTakeover), where a reopen restarts it (Server.PrepareIssueWrite), and where a delete of its thread's first comment removes it (server.removeDeletedThreadCheckIn). This recording is a move that also changes the agent, so it holds both previous members. Values are manually constructed from the writers, not observed writer output.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/api/issue_claim.go",
+          "symbol": "server.moveCheckInsOnTakeover"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/api/core/issue_patch.go",
+          "symbol": "Server.PrepareIssueWrite"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/api/check_ins.go",
+          "symbol": "server.removeDeletedThreadCheckIn"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
+          "symbol": "CheckInChangedPayload"
+        }
+      ]
+    },
+    {
+      "file": "check_in.reminded-writer.json",
+      "event_type": "check_in.reminded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/check_ins.go",
+      "source_symbol": "server.recordCheckInReminder",
+      "notes": "The writer and its struct came after base_commit, with this fixture. Values are manually constructed from the writer, not observed writer output.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
+          "symbol": "CheckInRemindedPayload"
+        }
+      ]
+    },
+    {
       "file": "child.added-writer.json",
       "event_type": "child.added",
       "construction": "manually_constructed_from_writer",
@@ -2086,6 +2167,25 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/issue_event_fields.go",
       "source_symbol": "server.queueChildStatusEvent"
+    },
+    {
+      "file": "comment.anchor_refreshed-writer-cleared.json",
+      "event_type": "comment.anchor_refreshed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/docs/anchor_refresh.go",
+      "source_symbol": "changedAnchor.commentEvent",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/docs/anchor_refresh.go",
+          "symbol": "loadAnchorRefreshedCommentPayloads"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "CommentEventPayload"
+        }
+      ],
+      "notes": "comment.anchor_refreshed-writer.json after an edit deleted the block that held the quoted words: the anchor names no block, cleared_block_id names the one it lost, and orphaned_before says that the quote was not orphaned until then. This writer sets artifact_slug and project_key too. The source path and symbol refer to source_commit.",
+      "source_commit": "be1e387d316"
     },
     {
       "file": "comment.anchor_refreshed-writer-deliveries.json",
@@ -2156,6 +2256,21 @@
       ]
     },
     {
+      "file": "comment.created-writer-under.json",
+      "event_type": "comment.created",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/comment_row.go",
+      "source_symbol": "Server.QueueCommentCreated",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "CommentEventPayload"
+        }
+      ],
+      "notes": "comment.created-writer.json with under, which the writer sets for a comment written at the top of the issue's conversation tree. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
+      "source_commit": "c4bfd9386e6"
+    },
+    {
       "file": "comment.created-writer.json",
       "event_type": "comment.created",
       "construction": "manually_constructed_from_writer",
@@ -2207,7 +2322,7 @@
       "file": "comment.edited-writer-artifact.json",
       "event_type": "comment.edited",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.editCommentAs",
       "additional_sources": [
         {
@@ -2224,7 +2339,7 @@
       "file": "comment.edited-writer-truncated.json",
       "event_type": "comment.edited",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.editCommentAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -2238,7 +2353,7 @@
       "file": "comment.edited-writer.json",
       "event_type": "comment.edited",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.editCommentAs",
       "additional_sources": [
         {
@@ -2255,7 +2370,7 @@
       "file": "comment.reopened-writer-truncated.json",
       "event_type": "comment.reopened",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.reopenCommentAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -2269,7 +2384,7 @@
       "file": "comment.reopened-writer.json",
       "event_type": "comment.reopened",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.reopenCommentAs",
       "additional_sources": [
         {
@@ -2286,7 +2401,7 @@
       "file": "comment.resolved-writer-truncated.json",
       "event_type": "comment.resolved",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -2300,7 +2415,7 @@
       "file": "comment.resolved-writer.json",
       "event_type": "comment.resolved",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs",
       "additional_sources": [
         {
@@ -2426,13 +2541,7 @@
       "event_type": "decision.kept",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/decisions.go",
-      "source_symbol": "server.keepDecisionNode",
-      "additional_sources": [
-        {
-          "path": "packages/envoy/internal/dispatch/api/decisions.go",
-          "symbol": "server.keepDecisionHeading"
-        }
-      ]
+      "source_symbol": "server.keepDecisionNode"
     },
     {
       "file": "deploy.recorded-writer.json",
@@ -2448,6 +2557,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/delivery/deploys.go",
       "source_symbol": "RecordProductionDeploys",
+      "notes": "The member current, whether the pair's current build is this row after the write, is the selection fact INFRA-9371 added after base_commit (model.DeployWrittenEventPayload). Every other member is as at base_commit.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/delivery/deploys.go",
@@ -2465,6 +2575,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/delivery/deploys.go",
       "source_symbol": "RecordDeploy",
+      "notes": "The member current, whether the pair's current build is this row after the write, is the selection fact INFRA-9371 added after base_commit (model.DeployWrittenEventPayload). Every other member is as at base_commit.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/delivery/deploys.go",
@@ -2486,6 +2597,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/delivery/deploys.go",
       "source_symbol": "RecordDeploy",
+      "notes": "The member current, whether the pair's current build is this row after the write, is the selection fact INFRA-9371 added after base_commit (model.DeployWrittenEventPayload). Every other member is as at base_commit.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/delivery/deploys.go",
@@ -2673,12 +2785,7 @@
         {
           "path": "packages/envoy/internal/dispatch/events/broker.go",
           "symbol": "Broker.QueueAppendWithLogins",
-          "members": [
-            "last_seq",
-            "rank_revision",
-            "eligible",
-            "unmet_blockers"
-          ]
+          "members": ["last_seq", "rank_revision", "eligible", "unmet_blockers"]
         }
       ]
     },
@@ -2705,10 +2812,7 @@
         {
           "path": "packages/envoy/internal/dispatch/events/broker.go",
           "symbol": "Broker.QueueAppendWithLogins",
-          "members": [
-            "eligible",
-            "unmet_blockers"
-          ]
+          "members": ["eligible", "unmet_blockers"]
         }
       ]
     },
@@ -2772,6 +2876,14 @@
       "source_symbol": "claimEvent"
     },
     {
+      "file": "issue.role_failed-writer.json",
+      "event_type": "issue.role_failed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/issue_role_failures.go",
+      "source_symbol": "recordRoleFailure",
+      "notes": "The writer came after base_commit, with the route that records an issue's agent failures; source_path names it in that change's tree."
+    },
+    {
       "file": "issue.role_holders_changed-writer.json",
       "event_type": "issue.role_holders_changed",
       "construction": "manually_constructed_from_writer",
@@ -2794,9 +2906,7 @@
         {
           "path": "packages/envoy/internal/dispatch/events/broker.go",
           "symbol": "Broker.QueueAppendWithLogins",
-          "members": [
-            "by_seq"
-          ]
+          "members": ["by_seq"]
         }
       ]
     },
@@ -2829,6 +2939,13 @@
       "source_symbol": "server.appendRankRunEvents"
     },
     {
+      "file": "issue.updated-writer-status-reason.json",
+      "event_type": "issue.updated",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_scope.go",
+      "source_symbol": "IssueWriteTransaction.explain"
+    },
+    {
       "file": "issue.updated-writer.json",
       "event_type": "issue.updated",
       "construction": "manually_constructed_from_writer",
@@ -2842,13 +2959,7 @@
         {
           "path": "packages/envoy/internal/dispatch/events/broker.go",
           "symbol": "Broker.QueueAppendWithLogins",
-          "members": [
-            "last_seq",
-            "rank_revision",
-            "eligible",
-            "unmet_blockers",
-            "thread_logins"
-          ]
+          "members": ["last_seq", "rank_revision", "eligible", "unmet_blockers", "thread_logins"]
         }
       ]
     },
@@ -3052,6 +3163,33 @@
       "source_symbol": "server.recordWithdrawals"
     },
     {
+      "file": "node.changed-writer.json",
+      "event_type": "node.changed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/node_changed.go",
+      "source_symbol": "server.queueNodeChanged",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/conversation_model.go",
+          "symbol": "NodeChangedEventPayload"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/model/node_changed_payload_test.go",
+          "symbol": "TestNodeChangedEventPayloadGolden"
+        }
+      ],
+      "notes": "The payload of packages/contracts/fixtures/dispatch-events/node-changed.json, which a model test writes from the Go payload: a proposal with state_before null, an edited check with cut text, fields and serves, an ask a move gave a new place at the top of the tree, and a supersession of an answer a person agreed to, with the field of. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
+      "source_commit": "f38974e0a60"
+    },
+    {
+      "file": "plan.recorded-struct-attempts.json",
+      "event_type": "plan.recorded",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/dispatchwire/report/workflow_records.go",
+      "source_symbol": "PlanRecord",
+      "notes": "PlanRecord.Attempts is read-only HTTP reply metadata that no production writer of this event sets. This optional-member example is not claimed as observed writer output."
+    },
+    {
       "file": "plan.recorded-writer-cancelled.json",
       "event_type": "plan.recorded",
       "construction": "manually_constructed_from_writer",
@@ -3178,9 +3316,7 @@
         {
           "path": "packages/envoy/internal/dispatch/events/broker.go",
           "symbol": "Broker.QueueAppendWithLogins",
-          "members": [
-            "rank_revision"
-          ]
+          "members": ["rank_revision"]
         }
       ]
     },
@@ -3233,11 +3369,18 @@
         {
           "path": "packages/envoy/internal/dispatch/events/broker.go",
           "symbol": "Broker.QueueAppendWithLogins",
-          "members": [
-            "rank_revision"
-          ]
+          "members": ["rank_revision"]
         }
       ]
+    },
+    {
+      "file": "project.updated-retired-shape.json",
+      "event_type": "project.updated",
+      "construction": "retired_shape",
+      "source_path": "packages/envoy/internal/dispatch/model/projects_model.go",
+      "source_symbol": "Project.RankOrder",
+      "notes": "No production writer remains at base. 47a8e01774c wrote the project's rank setting, a string, under rank_order; 889f9038870 removed it.",
+      "source_commit": "47a8e01774c"
     },
     {
       "file": "project.updated-writer.json",
@@ -3253,9 +3396,7 @@
         {
           "path": "packages/envoy/internal/dispatch/events/broker.go",
           "symbol": "Broker.QueueAppendWithLogins",
-          "members": [
-            "rank_revision"
-          ]
+          "members": ["rank_revision"]
         }
       ]
     },
@@ -3298,14 +3439,27 @@
       "event_type": "references.published",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/docs/block_index.go",
-      "source_symbol": "Service.indexStoredVersion"
+      "source_symbol": "Service.statePass"
     },
     {
       "file": "references.published-writer.json",
       "event_type": "references.published",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/docs/block_index.go",
-      "source_symbol": "Service.indexStoredVersion"
+      "source_symbol": "Service.statePass"
+    },
+    {
+      "file": "result.recorded-writer-request.json",
+      "event_type": "result.recorded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/results.go",
+      "source_symbol": "server.recordResultUnderOwnerLocks",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/checks_model.go",
+          "symbol": "CheckResultEventPayload"
+        }
+      ]
     },
     {
       "file": "result.recorded-writer.json",
@@ -3334,12 +3488,21 @@
       ]
     },
     {
+      "file": "result.superseded-retired-shape.json",
+      "event_type": "result.superseded",
+      "construction": "retired_shape",
+      "source_path": "packages/envoy/internal/dispatch/api/checks/results_supersession.go",
+      "source_symbol": "Server.recordResultSupersession",
+      "notes": "The writer of this source commit also stored commit_sha.",
+      "source_commit": "b44cc3dd716"
+    },
+    {
       "file": "result.superseded-writer.json",
       "event_type": "result.superseded",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/results_supersession.go",
-      "source_symbol": "server.recordResultSupersession",
-      "notes": "Current writer stores result_id, supersedes, check_block_id and commit_sha only, not the annotation reason/contexts."
+      "source_path": "packages/envoy/internal/dispatch/api/checks/results_supersession.go",
+      "source_symbol": "Server.recordResultSupersession",
+      "notes": "Current writer stores result_id, supersedes and check_block_id only, not the commit or the annotation reason/contexts."
     },
     {
       "file": "role.undelivered-writer-copy-gone.json",
@@ -3482,6 +3645,14 @@
       "notes": "The event writer does not read a plan document; plan_document remains null. answers preserves null versus []."
     },
     {
+      "file": "subscription.remove_requested-struct-pending.json",
+      "event_type": "subscription.remove_requested",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/ask_event_payloads.go",
+      "source_symbol": "SubscriptionRemovedEventPayload",
+      "notes": "pending is declared and read by outbox.asPublished, but no writer sets it. This optional-member example is not claimed as observed writer output."
+    },
+    {
       "file": "subscription.remove_requested-writer.json",
       "event_type": "subscription.remove_requested",
       "construction": "manually_constructed_from_writer",
@@ -3540,14 +3711,14 @@
       "file": "suggestion.accepted-writer-artifact.json",
       "event_type": "suggestion.accepted",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs"
     },
     {
       "file": "suggestion.accepted-writer-truncated.json",
       "event_type": "suggestion.accepted",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -3561,21 +3732,21 @@
       "file": "suggestion.accepted-writer.json",
       "event_type": "suggestion.accepted",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs"
     },
     {
       "file": "suggestion.rejected-writer-artifact.json",
       "event_type": "suggestion.rejected",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs"
     },
     {
       "file": "suggestion.rejected-writer-truncated.json",
       "event_type": "suggestion.rejected",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -3589,21 +3760,21 @@
       "file": "suggestion.rejected-writer.json",
       "event_type": "suggestion.rejected",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs"
     },
     {
       "file": "thread.follower_added-writer.json",
       "event_type": "thread.follower_added",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/thread_followers.go",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/thread_followers.go",
       "source_symbol": "server.changeThreadFollower"
     },
     {
       "file": "thread.follower_removed-writer.json",
       "event_type": "thread.follower_removed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/thread_followers.go",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/thread_followers.go",
       "source_symbol": "server.changeThreadFollower"
     },
     {
@@ -3708,41 +3879,63 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/workflow_people.go",
       "source_symbol": "server.declareWorkflowWait"
+    },
+    {
+      "file": "ask.answered-struct-read-members.json",
+      "event_type": "ask.answered",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "AskAnsweredEventPayload",
+      "notes": "The declared type holds members that no production writer stores in this event: a read of the post fills them in, or an event of another type carries them. This example shows that each of them survives a decode."
+    },
+    {
+      "file": "ask.edited-struct-read-members.json",
+      "event_type": "ask.edited",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "AskEditEventPayload",
+      "notes": "The declared type holds members that a read of the post fills in and no production writer stores in the event. This example shows that each of them survives a decode."
+    },
+    {
+      "file": "ask.opened-struct-read-members.json",
+      "event_type": "ask.opened",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "AskEventPayload",
+      "notes": "The declared type holds members that a read of the post fills in and no production writer stores in the event. This example shows that each of them survives a decode."
+    },
+    {
+      "file": "comment.created-struct-read-members.json",
+      "event_type": "comment.created",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "CommentEventPayload",
+      "notes": "The declared type holds members that a read of the post fills in and no production writer stores in the event. This example shows that each of them survives a decode."
+    },
+    {
+      "file": "role.undelivered-struct-read-members.json",
+      "event_type": "role.undelivered",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/posts_model.go",
+      "source_symbol": "RoleUndeliveredEventPayload",
+      "notes": "event_projects is a listener field (contracts.ListenerFields) that the listener reads from the published event. No production writer stores it in the payload."
     }
   ],
   "event_type_recordings": [
     {
       "event_type": "access_group.changed",
-      "files": [
-        "access_group.changed-writer.json"
-      ],
-      "payload_members": [
-        "change",
-        "name"
-      ]
+      "files": ["access_group.changed-writer.json"],
+      "payload_members": ["change", "name"]
     },
     {
       "event_type": "architecture.sync_failed",
-      "files": [
-        "architecture.sync_failed-writer.json"
-      ],
-      "payload_members": [
-        "branch",
-        "error",
-        "repo"
-      ]
+      "files": ["architecture.sync_failed-writer.json"],
+      "payload_members": ["branch", "error", "repo"]
     },
     {
       "event_type": "architecture.synced",
-      "files": [
-        "architecture.synced-writer.json"
-      ],
-      "payload_members": [
-        "branch",
-        "commit",
-        "components",
-        "repo"
-      ]
+      "files": ["architecture.synced-writer.json"],
+      "payload_members": ["branch", "commit", "components", "repo"]
     },
     {
       "event_type": "artifact.approved",
@@ -3803,10 +3996,7 @@
     },
     {
       "event_type": "artifact.human_edited",
-      "files": [
-        "artifact.human_edited-writer-truncated.json",
-        "artifact.human_edited-writer.json"
-      ],
+      "files": ["artifact.human_edited-writer-truncated.json", "artifact.human_edited-writer.json"],
       "payload_members": [
         "artifact_id",
         "diff",
@@ -3819,12 +4009,8 @@
     },
     {
       "event_type": "artifact.removed",
-      "files": [
-        "artifact.removed-writer.json"
-      ],
-      "payload_members": [
-        "artifact"
-      ]
+      "files": ["artifact.removed-writer.json"],
+      "payload_members": ["artifact"]
     },
     {
       "event_type": "artifact.renamed",
@@ -3833,19 +4019,12 @@
         "artifact.renamed-writer-project.json",
         "artifact.renamed-writer.json"
       ],
-      "payload_members": [
-        "artifact",
-        "previous_name"
-      ]
+      "payload_members": ["artifact", "previous_name"]
     },
     {
       "event_type": "artifact.restored",
-      "files": [
-        "artifact.restored-retired-shape.json"
-      ],
-      "payload_members": [
-        "artifact"
-      ]
+      "files": ["artifact.restored-retired-shape.json"],
+      "payload_members": ["artifact"]
     },
     {
       "event_type": "artifact.version",
@@ -3870,6 +4049,7 @@
       "files": [
         "ask.anchor_refreshed-11094.json",
         "ask.anchor_refreshed-writer-block.json",
+        "ask.anchor_refreshed-writer-cleared.json",
         "ask.anchor_refreshed-writer.json"
       ],
       "payload_members": [
@@ -3883,6 +4063,7 @@
         "author",
         "block_artifact",
         "block_id",
+        "cleared_block_id",
         "created_at",
         "edited_at",
         "id",
@@ -3891,6 +4072,7 @@
         "multiple",
         "opened_event_id",
         "options",
+        "orphaned_before",
         "question",
         "referenced_by_count",
         "revision",
@@ -4062,29 +4244,13 @@
     },
     {
       "event_type": "ask.follower_added",
-      "files": [
-        "ask.follower_added-4759.json",
-        "ask.follower_added-writer.json"
-      ],
-      "payload_members": [
-        "ask_id",
-        "by",
-        "scope_artifact_id",
-        "session_id"
-      ]
+      "files": ["ask.follower_added-4759.json", "ask.follower_added-writer.json"],
+      "payload_members": ["ask_id", "by", "scope_artifact_id", "session_id"]
     },
     {
       "event_type": "ask.follower_removed",
-      "files": [
-        "ask.follower_removed-11851.json",
-        "ask.follower_removed-writer.json"
-      ],
-      "payload_members": [
-        "ask_id",
-        "by",
-        "scope_artifact_id",
-        "session_id"
-      ]
+      "files": ["ask.follower_removed-11851.json", "ask.follower_removed-writer.json"],
+      "payload_members": ["ask_id", "by", "scope_artifact_id", "session_id"]
     },
     {
       "event_type": "ask.handed_back",
@@ -4143,6 +4309,7 @@
         "ask.opened-630415.json",
         "ask.opened-987.json",
         "ask.opened-writer-restored.json",
+        "ask.opened-writer-under.json",
         "ask.opened-writer.json"
       ],
       "payload_members": [
@@ -4176,6 +4343,7 @@
         "scope_artifact_id",
         "state",
         "thread_logins",
+        "under",
         "urgency"
       ]
     },
@@ -4235,58 +4403,28 @@
     },
     {
       "event_type": "ask.rewrite_failed",
-      "files": [
-        "ask.rewrite_failed-writer.json"
-      ],
-      "payload_members": [
-        "artifact_id",
-        "id",
-        "issue_key",
-        "rewrite",
-        "scope_artifact_id"
-      ]
+      "files": ["ask.rewrite_failed-writer.json"],
+      "payload_members": ["artifact_id", "id", "issue_key", "rewrite", "scope_artifact_id"]
     },
     {
       "event_type": "ask.rewriting",
-      "files": [
-        "ask.rewriting-writer.json"
-      ],
-      "payload_members": [
-        "artifact_id",
-        "id",
-        "issue_key",
-        "rewrite",
-        "scope_artifact_id"
-      ]
+      "files": ["ask.rewriting-writer.json"],
+      "payload_members": ["artifact_id", "id", "issue_key", "rewrite", "scope_artifact_id"]
     },
     {
       "event_type": "block.invalid",
-      "files": [
-        "block.invalid-writer-check.json",
-        "block.invalid-writer.json"
-      ],
-      "payload_members": [
-        "block_id",
-        "block_type",
-        "disturbed_by",
-        "reason",
-        "version"
-      ]
+      "files": ["block.invalid-writer-check.json", "block.invalid-writer.json"],
+      "payload_members": ["block_id", "block_type", "disturbed_by", "reason", "version"]
     },
     {
       "event_type": "block.repaired",
-      "files": [
-        "block.repaired-writer.json"
-      ],
-      "payload_members": [
-        "block_id",
-        "disturbed_by",
-        "version"
-      ]
+      "files": ["block.repaired-writer.json"],
+      "payload_members": ["block_id", "disturbed_by", "version"]
     },
     {
       "event_type": "check.state_changed",
       "files": [
+        "check.state_changed-struct-result-sources.json",
         "check.state_changed-writer-no-document.json",
         "check.state_changed-writer-set.json",
         "check.state_changed-writer.json"
@@ -4304,6 +4442,7 @@
         "quiet",
         "reason",
         "repo",
+        "result_sources",
         "results",
         "roles",
         "serial",
@@ -4311,33 +4450,50 @@
       ]
     },
     {
-      "event_type": "child.added",
+      "event_type": "check_in.changed",
       "files": [
-        "child.added-writer.json"
+        "check_in.changed-writer.json"
       ],
       "payload_members": [
-        "child_key"
+        "change",
+        "check_in_id",
+        "previous_session_id",
+        "previous_thread_id",
+        "session_id",
+        "state",
+        "thread_id"
       ]
+    },
+    {
+      "event_type": "check_in.reminded",
+      "files": [
+        "check_in.reminded-writer.json"
+      ],
+      "payload_members": [
+        "check_in_id",
+        "due_at",
+        "inserted_at",
+        "issue",
+        "recorded_at",
+        "session_id",
+        "text",
+        "thread_id"
+      ]
+    },
+    {
+      "event_type": "child.added",
+      "files": ["child.added-writer.json"],
+      "payload_members": ["child_key"]
     },
     {
       "event_type": "child.removed",
-      "files": [
-        "child.removed-writer.json"
-      ],
-      "payload_members": [
-        "child_key"
-      ]
+      "files": ["child.removed-writer.json"],
+      "payload_members": ["child_key"]
     },
     {
       "event_type": "child.status",
-      "files": [
-        "child.status-writer.json"
-      ],
-      "payload_members": [
-        "child_key",
-        "from",
-        "to"
-      ]
+      "files": ["child.status-writer.json"],
+      "payload_members": ["child_key", "from", "to"]
     },
     {
       "event_type": "comment.anchor_refreshed",
@@ -4346,6 +4502,7 @@
         "comment.anchor_refreshed-125837.json",
         "comment.anchor_refreshed-322664.json",
         "comment.anchor_refreshed-624.json",
+        "comment.anchor_refreshed-writer-cleared.json",
         "comment.anchor_refreshed-writer-deliveries.json",
         "comment.anchor_refreshed-writer.json"
       ],
@@ -4358,6 +4515,7 @@
         "ask_id",
         "author",
         "body",
+        "cleared_block_id",
         "created_at",
         "deleted_at",
         "deleted_by",
@@ -4366,6 +4524,7 @@
         "id",
         "issue_key",
         "mentions",
+        "orphaned_before",
         "project_key",
         "reply_block",
         "reply_to",
@@ -4501,6 +4660,7 @@
         "comment.created-778.json",
         "comment.created-78700.json",
         "comment.created-79508.json",
+        "comment.created-writer-under.json",
         "comment.created-writer.json"
       ],
       "payload_members": [
@@ -4542,15 +4702,13 @@
         "suppressed_route_session_id",
         "thread_logins",
         "thread_root_id",
-        "turn"
+        "turn",
+        "under"
       ]
     },
     {
       "event_type": "comment.deleted",
-      "files": [
-        "comment.deleted-writer-artifact.json",
-        "comment.deleted-writer.json"
-      ],
+      "files": ["comment.deleted-writer-artifact.json", "comment.deleted-writer.json"],
       "payload_members": [
         "anchor",
         "answers",
@@ -4742,36 +4900,17 @@
         "controller.feed-writer-priority.json",
         "controller.feed-writer.json"
       ],
-      "payload_members": [
-        "changes",
-        "project",
-        "text",
-        "write"
-      ]
+      "payload_members": ["changes", "project", "text", "write"]
     },
     {
       "event_type": "decision.kept",
-      "files": [
-        "decision.kept-writer.json"
-      ],
-      "payload_members": [
-        "artifact_id",
-        "block_id",
-        "changed_version"
-      ]
+      "files": ["decision.kept-writer.json"],
+      "payload_members": ["artifact_id", "block_id", "changed_version"]
     },
     {
       "event_type": "deploy.recorded",
-      "files": [
-        "deploy.recorded-writer.json"
-      ],
-      "payload_members": [
-        "commit",
-        "deployed_at",
-        "program",
-        "repo",
-        "source"
-      ]
+      "files": ["deploy.recorded-writer.json"],
+      "payload_members": ["commit", "deployed_at", "program", "repo", "source"]
     },
     {
       "event_type": "deploy.written",
@@ -4783,6 +4922,7 @@
       "payload_members": [
         "commit",
         "config_fingerprint",
+        "current",
         "deployed_at",
         "generation",
         "id",
@@ -4820,23 +4960,12 @@
         "github_repository.invalidated-writer-every-repository.json",
         "github_repository.invalidated-writer.json"
       ],
-      "payload_members": [
-        "every_repository",
-        "repository_ids"
-      ]
+      "payload_members": ["every_repository", "repository_ids"]
     },
     {
       "event_type": "handoff.recorded",
-      "files": [
-        "handoff.recorded-writer-no-waits.json",
-        "handoff.recorded-writer.json"
-      ],
-      "payload_members": [
-        "handoff_id",
-        "phase",
-        "version",
-        "waits_for"
-      ]
+      "files": ["handoff.recorded-writer-no-waits.json", "handoff.recorded-writer.json"],
+      "payload_members": ["handoff_id", "phase", "version", "waits_for"]
     },
     {
       "event_type": "issue.claimed",
@@ -4995,26 +5124,13 @@
     },
     {
       "event_type": "issue.deployed",
-      "files": [
-        "issue.deployed-writer.json"
-      ],
-      "payload_members": [
-        "completed_at",
-        "number",
-        "repo",
-        "run_id"
-      ]
+      "files": ["issue.deployed-writer.json"],
+      "payload_members": ["completed_at", "number", "repo", "run_id"]
     },
     {
       "event_type": "issue.eligibility_changed",
-      "files": [
-        "issue.eligibility_changed-writer.json"
-      ],
-      "payload_members": [
-        "eligible",
-        "key",
-        "unmet_blockers"
-      ]
+      "files": ["issue.eligibility_changed-writer.json"],
+      "payload_members": ["eligible", "key", "unmet_blockers"]
     },
     {
       "event_type": "issue.pull_request_attribution_changed",
@@ -5023,21 +5139,11 @@
         "issue.pull_request_attribution_changed-writer-unattributed.json",
         "issue.pull_request_attribution_changed-writer.json"
       ],
-      "payload_members": [
-        "from",
-        "number",
-        "reason",
-        "repo",
-        "source",
-        "to",
-        "url"
-      ]
+      "payload_members": ["from", "number", "reason", "repo", "source", "to", "url"]
     },
     {
       "event_type": "issue.pull_request_closed",
-      "files": [
-        "issue.pull_request_closed-writer.json"
-      ],
+      "files": ["issue.pull_request_closed-writer.json"],
       "payload_members": [
         "comment_id",
         "comment_url",
@@ -5051,11 +5157,7 @@
     },
     {
       "event_type": "issue.released",
-      "files": [
-        "issue.released-42.json",
-        "issue.released-4325.json",
-        "issue.released-writer.json"
-      ],
+      "files": ["issue.released-42.json", "issue.released-4325.json", "issue.released-writer.json"],
       "payload_members": [
         "ancestors",
         "claim",
@@ -5068,26 +5170,29 @@
       ]
     },
     {
-      "event_type": "issue.role_holders_changed",
-      "files": [
-        "issue.role_holders_changed-writer.json"
-      ],
+      "event_type": "issue.role_failed",
+      "files": ["issue.role_failed-writer.json"],
       "payload_members": [
-        "holders",
+        "at",
+        "cause",
+        "detail",
         "key",
-        "previous_holders"
+        "kind",
+        "launch",
+        "role",
+        "session",
+        "task"
       ]
     },
     {
+      "event_type": "issue.role_holders_changed",
+      "files": ["issue.role_holders_changed-writer.json"],
+      "payload_members": ["holders", "key", "previous_holders"]
+    },
+    {
       "event_type": "issue.stopped",
-      "files": [
-        "issue.stopped-writer.json"
-      ],
-      "payload_members": [
-        "by",
-        "by_seq",
-        "cause"
-      ]
+      "files": ["issue.stopped-writer.json"],
+      "payload_members": ["by", "by_seq", "cause"]
     },
     {
       "event_type": "issue.updated",
@@ -5113,6 +5218,7 @@
         "issue.updated-writer-cancelled-history.json",
         "issue.updated-writer-import-reference.json",
         "issue.updated-writer-rank-cause.json",
+        "issue.updated-writer-status-reason.json",
         "issue.updated-writer.json"
       ],
       "payload_members": [
@@ -5149,6 +5255,7 @@
         "project",
         "rank",
         "rank_revision",
+        "reason",
         "references_changed",
         "references_changed_truncated",
         "references_changed_truncated_kinds",
@@ -5174,15 +5281,7 @@
         "merge_bot.group_recorded-writer-no-waits.json",
         "merge_bot.group_recorded-writer.json"
       ],
-      "payload_members": [
-        "group",
-        "judgement",
-        "members",
-        "mode",
-        "pass_at",
-        "repo",
-        "waits"
-      ]
+      "payload_members": ["group", "judgement", "members", "mode", "pass_at", "repo", "waits"]
     },
     {
       "event_type": "merge_window.stack_lending_changed",
@@ -5190,25 +5289,12 @@
         "merge_window.stack_lending_changed-writer-empty.json",
         "merge_window.stack_lending_changed-writer.json"
       ],
-      "payload_members": [
-        "lending",
-        "pass",
-        "pass_at",
-        "repo"
-      ]
+      "payload_members": ["lending", "pass", "pass_at", "repo"]
     },
     {
       "event_type": "message.accepted",
-      "files": [
-        "message.accepted-writer.json"
-      ],
-      "payload_members": [
-        "accepted_as",
-        "attempt",
-        "message_id",
-        "session_id",
-        "target"
-      ]
+      "files": ["message.accepted-writer.json"],
+      "payload_members": ["accepted_as", "attempt", "message_id", "session_id", "target"]
     },
     {
       "event_type": "message.answered",
@@ -5287,9 +5373,7 @@
     },
     {
       "event_type": "message.deleted",
-      "files": [
-        "message.deleted-writer.json"
-      ],
+      "files": ["message.deleted-writer.json"],
       "payload_members": [
         "author",
         "body",
@@ -5363,20 +5447,18 @@
     },
     {
       "event_type": "message.withdrawn",
-      "files": [
-        "message.withdrawn-writer.json"
-      ],
-      "payload_members": [
-        "attempt",
-        "message_id",
-        "session_id",
-        "target",
-        "turn_id"
-      ]
+      "files": ["message.withdrawn-writer.json"],
+      "payload_members": ["attempt", "message_id", "session_id", "target", "turn_id"]
+    },
+    {
+      "event_type": "node.changed",
+      "files": ["node.changed-writer.json"],
+      "payload_members": ["by_person", "nodes"]
     },
     {
       "event_type": "plan.recorded",
       "files": [
+        "plan.recorded-struct-attempts.json",
         "plan.recorded-writer-cancelled.json",
         "plan.recorded-writer-default.json",
         "plan.recorded-writer-imported-text.json",
@@ -5385,12 +5467,12 @@
       ],
       "payload_members": [
         "artifact_id",
+        "attempts",
         "changed",
         "generation",
         "id",
         "issue",
         "plan_group",
-        "production_check_role",
         "source",
         "tasks",
         "text_edit_base_version",
@@ -5399,25 +5481,13 @@
     },
     {
       "event_type": "priority.updated",
-      "files": [
-        "priority.updated-writer.json"
-      ],
-      "payload_members": [
-        "change",
-        "id"
-      ]
+      "files": ["priority.updated-writer.json"],
+      "payload_members": ["change", "id"]
     },
     {
       "event_type": "project.access_changed",
-      "files": [
-        "project.access_changed-writer.json"
-      ],
-      "payload_members": [
-        "change",
-        "project",
-        "rank_revision",
-        "visibility"
-      ]
+      "files": ["project.access_changed-writer.json"],
+      "payload_members": ["change", "project", "rank_revision", "visibility"]
     },
     {
       "event_type": "project.controller_changed",
@@ -5426,11 +5496,7 @@
         "project.controller_changed-writer-first-controller.json",
         "project.controller_changed-writer.json"
       ],
-      "payload_members": [
-        "previous_session",
-        "session",
-        "written_at"
-      ]
+      "payload_members": ["previous_session", "session", "written_at"]
     },
     {
       "event_type": "project.created",
@@ -5455,6 +5521,7 @@
       "event_type": "project.updated",
       "files": [
         "project.updated-318415.json",
+        "project.updated-retired-shape.json",
         "project.updated-writer.json"
       ],
       "payload_members": [
@@ -5472,44 +5539,27 @@
     },
     {
       "event_type": "pull_request.finalized",
-      "files": [
-        "pull_request.finalized-writer-closed.json",
-        "pull_request.finalized-writer.json"
-      ],
-      "payload_members": [
-        "base",
-        "head",
-        "merge",
-        "number",
-        "protected",
-        "repository",
-        "state"
-      ]
+      "files": ["pull_request.finalized-writer-closed.json", "pull_request.finalized-writer.json"],
+      "payload_members": ["base", "head", "merge", "number", "protected", "repository", "state"]
     },
     {
       "event_type": "references.published",
-      "files": [
-        "references.published-writer-no-event.json",
-        "references.published-writer.json"
-      ],
-      "payload_members": [
-        "artifact_id",
-        "version",
-        "version_event_id"
-      ]
+      "files": ["references.published-writer-no-event.json", "references.published-writer.json"],
+      "payload_members": ["artifact_id", "version", "version_event_id"]
     },
     {
       "event_type": "result.recorded",
-      "files": [
-        "result.recorded-writer.json"
-      ],
+      "files": ["result.recorded-writer-request.json", "result.recorded-writer.json"],
       "payload_members": [
+        "attempt_id",
         "check_artifact_id",
         "check_block_id",
         "check_issue",
         "check_version",
         "commit_sha",
         "issue",
+        "ran",
+        "request_id",
         "result_id",
         "role",
         "verdict",
@@ -5518,9 +5568,7 @@
     },
     {
       "event_type": "result.retracted",
-      "files": [
-        "result.retracted-writer.json"
-      ],
+      "files": ["result.retracted-writer.json"],
       "payload_members": [
         "check_block_id",
         "check_issue",
@@ -5532,22 +5580,12 @@
     },
     {
       "event_type": "result.superseded",
-      "files": [
-        "result.superseded-writer.json"
-      ],
-      "payload_members": [
-        "check_block_id",
-        "commit_sha",
-        "result_id",
-        "supersedes"
-      ]
+      "files": ["result.superseded-retired-shape.json", "result.superseded-writer.json"],
+      "payload_members": ["check_block_id", "commit_sha", "result_id", "supersedes"]
     },
     {
       "event_type": "role.undelivered",
-      "files": [
-        "role.undelivered-writer-copy-gone.json",
-        "role.undelivered-writer.json"
-      ],
+      "files": ["role.undelivered-writer-copy-gone.json", "role.undelivered-writer.json"],
       "payload_members": [
         "dropped_at",
         "event_id",
@@ -5564,10 +5602,7 @@
         "settings.architecture_source.updated-writer-delete.json",
         "settings.architecture_source.updated-writer.json"
       ],
-      "payload_members": [
-        "deleted",
-        "source"
-      ]
+      "payload_members": ["deleted", "source"]
     },
     {
       "event_type": "settings.project_default_assignee.updated",
@@ -5575,31 +5610,17 @@
         "settings.project_default_assignee.updated-563436.json",
         "settings.project_default_assignee.updated-writer.json"
       ],
-      "payload_members": [
-        "assignee",
-        "project",
-        "thread_logins"
-      ]
+      "payload_members": ["assignee", "project", "thread_logins"]
     },
     {
       "event_type": "settings.repo_project.updated",
-      "files": [
-        "settings.repo_project.updated-retired-shape.json"
-      ],
-      "payload_members": [
-        "deleted",
-        "mapping"
-      ]
+      "files": ["settings.repo_project.updated-retired-shape.json"],
+      "payload_members": ["deleted", "mapping"]
     },
     {
       "event_type": "settings.spec_source.updated",
-      "files": [
-        "settings.spec_source.updated-writer.json"
-      ],
-      "payload_members": [
-        "deleted",
-        "source"
-      ]
+      "files": ["settings.spec_source.updated-writer.json"],
+      "payload_members": ["deleted", "source"]
     },
     {
       "event_type": "step.recorded",
@@ -5645,13 +5666,10 @@
     {
       "event_type": "subscription.remove_requested",
       "files": [
+        "subscription.remove_requested-struct-pending.json",
         "subscription.remove_requested-writer.json"
       ],
-      "payload_members": [
-        "by",
-        "session_id",
-        "topics"
-      ]
+      "payload_members": ["by", "pending", "session_id", "topics"]
     },
     {
       "event_type": "subscription.removed",
@@ -5660,13 +5678,7 @@
         "subscription.removed-writer-null-topics.json",
         "subscription.removed-writer.json"
       ],
-      "payload_members": [
-        "by",
-        "reported",
-        "request_event_id",
-        "session_id",
-        "topics"
-      ]
+      "payload_members": ["by", "reported", "request_event_id", "session_id", "topics"]
     },
     {
       "event_type": "suggestion.accepted",
@@ -5742,87 +5754,43 @@
     },
     {
       "event_type": "thread.follower_added",
-      "files": [
-        "thread.follower_added-writer.json"
-      ],
-      "payload_members": [
-        "by",
-        "comment_id",
-        "session_id"
-      ]
+      "files": ["thread.follower_added-writer.json"],
+      "payload_members": ["by", "comment_id", "session_id"]
     },
     {
       "event_type": "thread.follower_removed",
-      "files": [
-        "thread.follower_removed-writer.json"
-      ],
-      "payload_members": [
-        "by",
-        "comment_id",
-        "session_id"
-      ]
+      "files": ["thread.follower_removed-writer.json"],
+      "payload_members": ["by", "comment_id", "session_id"]
     },
     {
       "event_type": "user_agent_state.updated",
-      "files": [
-        "user_agent_state.updated-writer.json"
-      ],
-      "payload_members": [
-        "login",
-        "session_id"
-      ]
+      "files": ["user_agent_state.updated-writer.json"],
+      "payload_members": ["login", "session_id"]
     },
     {
       "event_type": "user_state.updated",
-      "files": [
-        "user_state.updated-writer-snooze.json",
-        "user_state.updated-writer.json"
-      ],
-      "payload_members": [
-        "changed",
-        "login",
-        "state"
-      ]
+      "files": ["user_state.updated-writer-snooze.json", "user_state.updated-writer.json"],
+      "payload_members": ["changed", "login", "state"]
     },
     {
       "event_type": "user_thread_state.updated",
-      "files": [
-        "user_thread_state.updated-writer.json"
-      ],
-      "payload_members": [
-        "login",
-        "thread_id"
-      ]
+      "files": ["user_thread_state.updated-writer.json"],
+      "payload_members": ["login", "thread_id"]
     },
     {
       "event_type": "workflow.report.accepted",
-      "files": [
-        "workflow.report.accepted-writer.json"
-      ],
-      "payload_members": [
-        "receipt",
-        "run"
-      ]
+      "files": ["workflow.report.accepted-writer.json"],
+      "payload_members": ["receipt", "run"]
     },
     {
       "event_type": "workflow.task.changed",
-      "files": [
-        "workflow.task.changed-writer.json"
-      ],
-      "payload_members": [
-        "task"
-      ]
+      "files": ["workflow.task.changed-writer.json"],
+      "payload_members": ["task"]
     },
     {
       "event_type": "workflow.task.github_readiness.changed",
-      "files": [
-        "workflow.task.github_readiness.changed-writer.json"
-      ],
-      "payload_members": [
-        "head",
-        "number",
-        "repository"
-      ]
+      "files": ["workflow.task.github_readiness.changed-writer.json"],
+      "payload_members": ["head", "number", "repository"]
     },
     {
       "event_type": "workflow.wait.acknowledged",
@@ -5830,25 +5798,12 @@
         "workflow.wait.acknowledged-writer-deadline.json",
         "workflow.wait.acknowledged-writer.json"
       ],
-      "payload_members": [
-        "answer_event_id",
-        "deadline_event_id",
-        "disposition",
-        "wait_id"
-      ]
+      "payload_members": ["answer_event_id", "deadline_event_id", "disposition", "wait_id"]
     },
     {
       "event_type": "workflow.wait.declared",
-      "files": [
-        "workflow.wait.declared-writer-import.json",
-        "workflow.wait.declared-writer.json"
-      ],
-      "payload_members": [
-        "ask_id",
-        "ask_revision",
-        "deadline",
-        "wait_id"
-      ]
+      "files": ["workflow.wait.declared-writer-import.json", "workflow.wait.declared-writer.json"],
+      "payload_members": ["ask_id", "ask_revision", "deadline", "wait_id"]
     }
   ],
   "known_limitations": [
@@ -5856,13 +5811,20 @@
       "event_type": "ask.resolved",
       "source_path": "packages/envoy/internal/dispatch/model/model.go",
       "source_symbol": "AskEventPayload",
-      "detail": "quiet=true is explicitly constructed from the declared struct. No current production writer sets AskEventPayload.Quiet at the base. The reader events.quietAskResolution still reads it."
+      "detail": "quiet=true is explicitly constructed from the declared struct. No current production writer sets AskEventPayload.Quiet at the base. The reader events.Quiet still reads it."
+    },
+    {
+      "event_type": "check.state_changed",
+      "source_path": "packages/envoy/internal/dispatch/model/model.go",
+      "source_symbol": "CheckStateChangedEventPayload",
+      "source_commit": "760162c64a2dc3c885d8b8cb15b1735891b20265",
+      "detail": "result_sources is explicitly constructed from the declared struct. No production writer sets it at source_commit. The reader contracts.KeepDispatchCheckResults takes it out of the frames that it lets through."
     },
     {
       "event_type": "controller.feed",
       "source_path": "packages/envoy/internal/dispatch/model/posts_model.go",
       "source_symbol": "ControllerFeedEventPayload",
-      "detail": "No current production constructor was found at base. Six fixtures use ControllerFeedEventPayload, ControllerFeedWrite and ControllerFeedChange; null/empty changes are struct serialization states, not observed writes."
+      "detail": "The production writer is the SQL trigger public.events_controller_feed (store migration 20261231044551_controller_feeds), not a Go constructor. Six fixtures use ControllerFeedEventPayload, ControllerFeedWrite and ControllerFeedChange; null/empty changes are struct serialization states, not observed writes."
     },
     {
       "event_type": "role.undelivered",
@@ -5927,8 +5889,8 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 160,
-    "retired_shape": 4,
-    "manually_constructed_from_struct": 7
+    "manually_constructed_from_writer": 169,
+    "retired_shape": 5,
+    "manually_constructed_from_struct": 15
   }
 }

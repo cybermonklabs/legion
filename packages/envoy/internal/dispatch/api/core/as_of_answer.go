@@ -16,11 +16,11 @@ import (
 
 type PastAnswer struct {
 	http.ResponseWriter
-	Route    string `json:"-" dispatch:"private"`
-	version  ApiVersion
+	Route    string                      `json:"-" dispatch:"private"`
 	Absent   []asof.AbsentField          `json:"-" dispatch:"private"`
 	Cut      asof.Cut                    `json:"-" dispatch:"private"`
 	Misnamed func(route, problem string) `json:"-" dispatch:"private"`
+	req      *http.Request
 
 	mu               sync.Mutex
 	members          []string
@@ -32,7 +32,7 @@ type PastAnswer struct {
 }
 
 func (a *PastAnswer) Serve(r *http.Request, next http.HandlerFunc) {
-	a.version = RequestAPIVersion(r)
+	a.req = r
 	ctx := asof.WithLeaver(asof.WithCut(r.Context(), a.Cut), a.leave)
 	NoteReadShape(ctx, ReadShape{})
 	next(a, r.WithContext(ctx))
@@ -68,7 +68,7 @@ func (a *PastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	WriteVersionedError(a.ResponseWriter, a.version, apicode.InternalError, 0, "internal server error")
+	WriteError(a.ResponseWriter, a.req, apicode.InternalError, "internal server error")
 }
 
 func (a *PastAnswer) isRefused() bool {
@@ -157,7 +157,7 @@ func (a *PastAnswer) ReadFrom(body io.Reader) (int64, error) {
 	if from, ok := a.ResponseWriter.(io.ReaderFrom); ok {
 		return from.ReadFrom(body)
 	}
-	return io.Copy(WriteOnly{a.ResponseWriter}, body)
+	return io.Copy(WriteOnly{Writer: a.ResponseWriter}, body)
 }
 
 // FlushError sends what the answer has so far and returns the inner writer's error, unless it is

@@ -1,12 +1,12 @@
 import { expect, spyOn } from "bun:test";
+import type { Agent, AskFollower, Subscriber } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { Agent, AskFollower, Subscriber } from "../../api/types";
 import { AskRecipients, type AskRecipientsProps } from "./AskRecipients";
 
 export const followers: AskFollower[] = [
@@ -81,8 +81,9 @@ export async function renderRecipients({
       </MemoryRouter>
     );
   };
-  const view = render(recipients(props));
+  let view = render(recipients(props));
   const user = userEvent.setup();
+  await afterFrameAndTasks();
   await waitFor(() => expect(queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0));
   return {
     getArtifactSubscribers,
@@ -90,6 +91,10 @@ export async function renderRecipients({
     queryClient,
     rerender: (next: Partial<AskRecipientsProps>) =>
       view.rerender(recipients({ ...props, ...next })),
+    reopen: () => {
+      view.unmount();
+      view = render(recipients(props));
+    },
     unmount: () => {
       view.unmount();
       listAgentStates.mockRestore();

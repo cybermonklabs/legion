@@ -1,6 +1,6 @@
+import type { HandoffSummary } from "@legion/contracts";
+import { Sign } from "@legion/design/forms";
 import type { MouseEvent, ReactNode } from "react";
-
-import type { HandoffSummary } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { badgeMed, textMutedOnCanvas } from "../../theme/classes";
 import { issuePriority } from "../issue/issue-priority";
@@ -53,7 +53,9 @@ export function HandoffShortRow({
                 data-inbox-kind="handoff"
                 role="img"
               >
-                <span aria-hidden="true">⇥</span>
+                <span aria-hidden="true">
+                  <Sign sign="handoff" />
+                </span>
               </span>
             );
           case "title":
