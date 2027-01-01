@@ -2328,6 +2328,40 @@ test("a card behind another card's append is taken back before Claude Code has i
   expect(appends).toEqual(["in the append"])
 })
 
+test("a repeat is asked for while another write is under way, and only the message in that write is let go", async () => {
+  const { appends, holdAppends, recordedCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const askBack = (eventId: string) =>
+    writer.takeBack({ eventId, recordName: `mark-of-${eventId}`, forRepeat: true })
+  writer.turnStarted("turn")
+  holdAppends()
+  const first = recordedCard("evt-1", "never answered")
+  const second = recordedCard("evt-2", "behind it")
+  await settled()
+  const answerLaterWrites = holdAppends()
+  answerLaterWrites()
+
+  expect(askBack("evt-2")).toBe("seen")
+  expect(askBack("evt-1")).toBe("not-known")
+  await expect(first).rejects.toThrow("no answer")
+  expect(await second).toMatchObject({ as: "row", uuid: "row-1" })
+  expect(askBack("evt-2")).toBe("seen")
+  expect(appends).toEqual(["behind it"])
+})
+
+test("a recorded card whose prompt leaves no line may have been seen, and a second such prompt of it counts as carried", async () => {
+  const { pass, recordedCard, submits } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const answers: unknown[] = []
+  for (const at of [0, 1]) {
+    const written = recordedCard("evt-1", "no line of it")
+    await settled()
+    submits[at]?.answer({ text: "no line of it" })
+    await pass()
+    answers.push(await written)
+  }
+  expect(answers).toEqual([{ as: "prompt", mayBeSeen: true }, { as: "prompt" }])
+  expect(submits).toHaveLength(2)
+})
+
 test("a card whose row stands was seen, before a request reads it and after", async () => {
   const { recordedCard, takeBackCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   writer.turnStarted("turn")
