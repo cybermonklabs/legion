@@ -1,8 +1,10 @@
-import type { ReactNode } from "react";
+import { Button } from "@legion/design/ui";
+import { type ReactNode, useRef, useState } from "react";
 
 import type { GoingBlockData } from "../../../api/types";
 import { clockWords } from "../../../lib/clock-words";
-import { textSecondaryOnSurface } from "../../../theme/shell-classes";
+import { borderDefault, card, textSecondaryOnSurface } from "../../../theme/shell-classes";
+import { useDialog } from "../../shell/useDialog";
 import { AgentStatusBlock } from "./AgentStatusBlock";
 import { ChartBlock } from "./ChartBlock";
 import { IssueListBlock } from "./IssueListBlock";
@@ -70,5 +72,69 @@ export function AnswerBlock({
       )}
       {body}
     </figure>
+  );
+}
+
+function WholeBlock({
+  asOf,
+  block,
+  onClose,
+}: {
+  readonly asOf: number | undefined;
+  readonly block: GoingBlockData;
+  readonly onClose: () => void;
+}): ReactNode {
+  const close = useRef<HTMLButtonElement>(null);
+  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: close, onClose, open: true });
+  const caption = blockCaption(block.title, asOf);
+  return (
+    <div className="pointer-events-none fixed inset-x-0 top-12 bottom-0 z-[60] flex items-start justify-center xl:top-20 xl:bottom-4 xl:px-4">
+      <div
+        aria-label={caption === "" ? "Table" : caption}
+        aria-modal="true"
+        className={`pointer-events-auto flex h-full max-h-full w-full flex-col overflow-hidden border shadow-2xl md:h-[80dvh] md:max-w-180 md:rounded-lg ${card} ${borderDefault}`}
+        ref={dialog.containerRef}
+        role="dialog"
+      >
+        <div
+          className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 ${borderDefault}`}
+        >
+          <span className={`min-w-0 truncate text-xs font-medium ${textSecondaryOnSurface}`}>
+            {caption}
+          </span>
+          <Button onClick={onClose} ref={close} variant="secondary-compact">
+            Close
+          </Button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto p-3">{blockBody(block, undefined, true)}</div>
+      </div>
+    </div>
+  );
+}
+
+export function AnswerBlocks({
+  asOf,
+  blocks,
+}: {
+  readonly asOf: number | undefined;
+  readonly blocks: readonly GoingBlockData[];
+}): ReactNode {
+  const [whole, setWhole] = useState<number | undefined>(undefined);
+  const shown = whole === undefined ? undefined : blocks[whole];
+  return (
+    <>
+      {blocks.map((block, at) => (
+        <AnswerBlock
+          asOf={asOf}
+          block={block}
+          // biome-ignore lint/suspicious/noArrayIndexKey: an answer's blocks carry no id and never reorder.
+          key={`${at}-${block.kind}`}
+          onShowAll={() => setWhole(at)}
+        />
+      ))}
+      {shown === undefined ? null : (
+        <WholeBlock asOf={asOf} block={shown} onClose={() => setWhole(undefined)} />
+      )}
+    </>
   );
 }
