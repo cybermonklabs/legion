@@ -108,8 +108,18 @@ Of the launch probes, the boot run makes only the contract probe and the plugin 
 It does not make the `pi.agents` probe, the session-storage probe or the Claude lane: their results depend only on what the image carries, and the build of the image that the daemon runs made all three.
 For a derived image ([Per-deployment toolchains layer on top](per-deployment-toolchains-layer-on-top.md#per-deployment-toolchains-layer-on-top)), that build is the derived image's own build, not the published image's.
 Every check after the launch probes runs as in the image build: the capability table with its `claude-code` row, the read of `retry.modelFallback`, the reads of `omp --version` and `omp --help`, and the roles' overlays.
-Its OK line says `session-storage=skipped`:
+An ordinary boot probe's OK line says `session-storage=skipped`:
 `probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=<state> omp-version=<version> omp-session-id=<state> omp-resume-in-cwd=<state> daemon-api-version=<N>`.
+After the probe container succeeds, the daemon requires exactly one `probe-image: OK` record in the log stream Kubernetes returns for that container.
+The record contains the ordered check results and ends with the numeric daemon contract.
+The worker escapes control characters in the Oh My Pi path so the path stays on that one line.
+If the worker reports a NATS user, its single `probe-image: nats-nkey-user` line must precede the result and match the daemon's user when configured.
+The daemon retries if it cannot finish reading the returned stream within 1 MiB.
+It keeps a separate, redacted tail for diagnostics.
+A [virtual workspace image](a-virtual-workspace.md#the-pod) must report `vwsd=runnable` between `omp-resume-in-cwd=<state>` and the final `daemon-api-version=<N>` in that record.
+The boot probe runs as user ID 1000.
+For virtual workspaces it must be able to execute `/opt/lattice/bin/vwsd`, the same path the root sidecar runs.
+If the probe cannot execute the file because of a permissions error, it reports the path, file mode, owner and user ID.
 Any other value of `LEGION_IMAGE_PROBE_RUN` makes the command exit 2 before any check runs, with `legion probe-image: LEGION_IMAGE_PROBE_RUN is "<value>": it takes only boot, which the daemon's probe Sandbox sets, or no value`.
 The variable is the daemon's alone: `CheckPod` refuses the name in `runtime.kubernetes.pod.env` and as a `provider_keys` variable (`packages/daemon/internal/runtime/sandbox/operatorpod.go`).
 A daemon whose build predates the variable sets none, and an image whose `legion` predates it ignores it.
@@ -141,12 +151,13 @@ Every deployment has one, since the architect runs on Oh My Pi alone.
 It refuses `absent`, `unread`, or no `omp-resume-in-cwd` mark, and names the Oh My Pi version where the line carries one.
 Every Oh My Pi resume carries `--resume-in-cwd`, and an Oh My Pi without the flag stops at it, so no resumed role would start.
 The first cybermonklabs/oh-my-pi release that takes the flag is `v18.18.6-sami.20261203-024609`, and the Oh My Pi that this release's `.omp-pin` names takes it.
-A daemon built before the mark reads a line that carries it as before: each mark reader looks only at the line's end.
-The pass log names the version and both flag marks: `sandbox runtime: the worker image passed its probe`.
+An older daemon can read a record with the extra virtual workspace mark because the existing fields keep their order and the numeric contract stays last.
+The pass log names the accepted contract, check results and Oh My Pi version and flag states.
 A probe pod whose container exits 75 (`bootprobe.NoVerdictExit`) is a transient attempt, not a refusal: the daemon logs `boot probe failed transiently; waiting to run it again` with the detail `pod <name> exited 75 with no verdict: …`, and runs a new probe pod after the retry's wait, 10 s doubling, within the six attempts.
 After the sixth such attempt the boot exits with `the worker image probe never completed within its retry budget (6 attempts): pod <name> exited 75 with no verdict: …`, which names each step with no verdict.
-Any other exit of the probe container, exit 1 included, is the image's refusal.
-A daemon of an earlier release reads exit 75 as a refusal, as it reads exit 1, and the `legion` of an earlier worker image exits 1 where this one exits 75, so a slow first run is waited out only where both the daemon and the worker image carry this release.
+With a complete log, a failed probe container with any other exit code, including 1, is the image's refusal.
+A daemon built before exit 75 handling treats it as an image refusal.
+An older worker that reports a timeout with exit 1 is also refused.
 An image the kubelet cannot use refuses the boot at once, from the probe pod's status: a container waiting `InvalidImageName` or `ErrImageNeverPull`.
 A pull the registry refused because it does not have the image refuses it once the kubelet has met that answer on two pulls:
 a container waiting `ErrImagePull` or `ImagePullBackOff` whose whole message, after the back-off's `Back-off pulling image "<ref>":
