@@ -322,17 +322,19 @@ func TestARefusedReadOfPushedWordsHidesAndAFailedOneDoesNot(t *testing.T) {
 // TestAnEventWithoutAReaderAddsItsKeysAndTakesNone: where Dispatch has no GitHub reader, it stores a pull request from its
 // event alone. A key in the event's body counts from then on, and the keys that a reader found before stay. That also holds
 // where a repository was made again under its name, and its new pull request has the number of the older one. An event whose
-// commits are read shows the pull request again.
+// commits are read shows the pull request again. So does one without a reader where the row holds the keys of every commit of
+// the same head and base, since the words are all known then.
 func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 	t.Parallel()
 	const named = "The work follows " + hiddenIssue + "."
 	for _, tc := range []struct {
-		name         string
-		read, stated string
-		madeAgain    bool
+		name             string
+		read, stated     string
+		madeAgain, whole bool
 	}{
 		{name: "the event names the issue", stated: named},
 		{name: "a reader found the issue", read: named},
+		{name: "a reader found the issue and stored the keys of every commit", read: named, whole: true},
 		{name: "the event names the issue in a repository made again", stated: named, madeAgain: true},
 		{name: "a reader found the issue before the repository was made again", read: named, madeAgain: true},
 	} {
@@ -341,6 +343,9 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 			p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", body: tc.read, commits: []string{"feat: work"}})
 			p.event(t, "opened")
 			p.recordRun(t, unreadRemovalNumber)
+			if tc.whole {
+				p.pass(t, true)
+			}
 			p.requireHidden(t, "once a reader read it", tc.read != "")
 
 			repositoryID, pullID := testRepositoryID(gadgetsRepo), testPullRequestID(gadgetsRepo, unreadRemovalNumber)
@@ -367,7 +372,7 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 			if reads := p.reads.Load(); reads != asked {
 				t.Errorf("the event without a reader asked GitHub %d times", reads-asked)
 			}
-			p.requireHidden(t, "after an event without a reader", true)
+			p.requireHidden(t, "after an event without a reader", !tc.whole)
 
 			later(p.intake, "edited", "", 2*time.Hour)
 			p.requireHidden(t, "once every word was read without the issue", false)

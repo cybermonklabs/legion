@@ -624,26 +624,44 @@ begin
     return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses;
 end $$;
 
--- A transaction that settles several pull requests takes these locks for all of them first. One by one, it would take a link
--- of the first before an issue of the second, and a new issue with a link takes its own two the other way round.
-create or replace function public.lock_unfound_item_sources(p_repos text[], p_numbers bigint[]) returns void
+-- A transaction that settles more than once takes the locks of all its settlements before its first write. One by one, it
+-- would take a link of the first before an issue of the second, and a new issue with a link takes its own two the other way
+-- round. p_keys and p_addresses are what it is about to store.
+create or replace function public.lock_unfound_item_sources(p_repos text[], p_numbers bigint[], p_keys text[], p_addresses text[]) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
     v_unstored text[];
     v_uncited text[];
 begin
-    with claimed as materialized (
-        select item.repo, item.number, c.unfound_issue_keys, c.cited_addresses
-        from (select distinct regexp_replace(lower(given.repo), '\.git$', '') as repo, given.number::integer as number
-            from unnest(p_repos, p_numbers) given(repo, number)) item
-        cross join lateral public.pull_request_item_claims(item.repo, item.number) c
+    with pulls as materialized (
+        select distinct regexp_replace(lower(given.repo), '\.git$', '') as repo, given.number::integer as number
+        from unnest(p_repos, p_numbers) given(repo, number)
+    ), marked as materialized (
+        select m.repo, m.number, m.own_issue_keys, m.own_cited_issues
+        from pulls join public.pull_request_item_claim_marks m on m.repo = pulls.repo and m.number = pulls.number
+    ), claimed as materialized (
+        -- An item without a mark stores what its claims name.
+        select c.unfound_issue_keys, c.cited_addresses
+        from pulls cross join lateral public.pull_request_item_claims(pulls.repo, pulls.number) c
+        where not exists (select from public.pull_request_items i where i.repo = pulls.repo and i.number = pulls.number)
+            or exists (select from marked m where m.repo = pulls.repo and m.number = pulls.number)
+    ), named(key) as (
+        select unnest(claimed.unfound_issue_keys) from claimed
+        union
+        select given.key from (select unnest(p_keys) union all select unnest(marked.own_issue_keys) from marked) given(key)
+        where not exists (select from public.issues i where i.key = given.key)
+    ), cited(address) as (
+        select unnest(claimed.cited_addresses) from claimed
+        union
+        select unnest(p_addresses)
+        union
+        select regexp_replace(substring(lower(own.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') from marked cross join lateral unnest(marked.own_cited_issues) own(url)
+        where substring(lower(own.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null
     )
-    select array(select key from claimed cross join lateral unnest(claimed.unfound_issue_keys) key
-            where not exists (select from public.pull_request_items i
-                where i.repo = claimed.repo and i.number = claimed.number and key = any(i.unfound_issue_keys))),
-        array(select url from claimed cross join lateral unnest(claimed.cited_addresses) url
-            where not exists (select from public.pull_request_items i
-                where i.repo = claimed.repo and i.number = claimed.number and url = any(i.cited_addresses)))
+    select array(select named.key from named where exists (select from pulls where not exists (select from public.pull_request_items i
+            where i.repo = pulls.repo and i.number = pulls.number and named.key = any(i.unfound_issue_keys)))),
+        array(select cited.address from cited where exists (select from pulls where not exists (select from public.pull_request_items i
+            where i.repo = pulls.repo and i.number = pulls.number and cited.address = any(i.cited_addresses))))
     into v_unstored, v_uncited;
     perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct ((hashtext('issues') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_unstored) value order by key) named;
     perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct ((hashtext('issue_external_links') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_uncited) value order by key) named;
@@ -974,6 +992,24 @@ begin
         ) l;
     end if;
     v_cited := array(select distinct regexp_replace(substring(lower(u.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') from unnest(v_urls) u(url) where substring(lower(u.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null);
+    -- Every row of the statement is in before the first lock, so the order in which a server stores its links makes no difference.
+    if tg_op = 'INSERT' then
+        declare
+            v_limit constant integer := nullif(current_setting('dispatch.value_lock_limit', true), '');
+            v_before constant text := current_setting('lock_timeout');
+            v_key integer;
+        begin
+            for v_key in select distinct ((hashtext('issue_external_links') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_cited) value order by key loop
+                if v_limit is not null then
+                    perform set_config('lock_timeout', greatest(1, v_limit - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
+                end if;
+                perform pg_advisory_xact_lock(1397052244, v_key);
+            end loop;
+            if v_limit is not null then
+                perform set_config('lock_timeout', v_before, true);
+            end if;
+        end;
+    end if;
     with urls as materialized (
         select u.url, regexp_match(u.url, '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$') as part from unnest(v_urls) u(url)
     ), direct (repo, number) as (
@@ -1095,40 +1131,27 @@ end $$;
 
 create or replace function public.issues_value_lock() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    v_limit constant integer := nullif(current_setting('dispatch.value_lock_limit', true), '');
-    v_before constant text := current_setting('lock_timeout');
 begin
     if not exists (select from public.issues held where held.key = new.key) then
-        if v_limit is not null then
-            perform set_config('lock_timeout', greatest(1, v_limit - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
-        end if;
-        perform pg_advisory_xact_lock(1397052244, ((hashtext('issues') & -1024) | (hashtext(nullif(new.key, '')) & 1023)));
-        if v_limit is not null then
-            perform set_config('lock_timeout', v_before, true);
-        end if;
+        declare
+            v_limit constant integer := nullif(current_setting('dispatch.value_lock_limit', true), '');
+            v_before constant text := current_setting('lock_timeout');
+            v_key integer;
+        begin
+            for v_key in select distinct ((hashtext('issues') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(array[new.key]) value order by key loop
+                if v_limit is not null then
+                    perform set_config('lock_timeout', greatest(1, v_limit - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
+                end if;
+                perform pg_advisory_xact_lock(1397052244, v_key);
+            end loop;
+            if v_limit is not null then
+                perform set_config('lock_timeout', v_before, true);
+            end if;
+        end;
     end if;
     return new;
 end $$;
 revoke all on function public.issues_value_lock() from public, dispatch_app, dispatch_row_limited;
-create or replace function public.issue_external_links_value_lock() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    v_limit constant integer := nullif(current_setting('dispatch.value_lock_limit', true), '');
-    v_before constant text := current_setting('lock_timeout');
-begin
-    if not exists (select from public.issue_external_links held where held.url = new.url) then
-        if v_limit is not null then
-            perform set_config('lock_timeout', greatest(1, v_limit - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
-        end if;
-        perform pg_advisory_xact_lock(1397052244, ((hashtext('issue_external_links') & -1024) | (hashtext(nullif(regexp_replace(substring(lower(new.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1'), '')) & 1023)));
-        if v_limit is not null then
-            perform set_config('lock_timeout', v_before, true);
-        end if;
-    end if;
-    return new;
-end $$;
-revoke all on function public.issue_external_links_value_lock() from public, dispatch_app, dispatch_row_limited;
 
 
 revoke all on function
@@ -1136,7 +1159,7 @@ revoke all on function
     public.pull_request_item_cited_keys(text, text[]),
     public.pull_request_item_claims(text, integer),
     public.settled_pull_request_item_claims(text, integer),
-    public.lock_unfound_item_sources(text[], bigint[]),
+    public.lock_unfound_item_sources(text[], bigint[], text[], text[]),
     public.refresh_pull_request_item_claims(text, integer),
     public.fill_pull_request_item_claims(text, integer),
     public.pull_request_heads_item_claims(),

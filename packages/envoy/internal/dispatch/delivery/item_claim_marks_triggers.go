@@ -265,6 +265,10 @@ begin
         ) l;
     end if;
     v_cited := array(select distinct ` + store.GitHubItemNamed("u.url") + ` from unnest(v_urls) u(url) where ` + store.GitHubItemOfLink("u.url") + ` is not null);
+    -- Every row of the statement is in before the first lock, so the order in which a server stores its links makes no difference.
+    if tg_op = 'INSERT' then
+        ` + strings.ReplaceAll(store.SaveValueLocksSQL("issue_external_links", "v_cited"), "\n", "\n        ") + `
+    end if;
     with urls as materialized (
         select u.url, regexp_match(u.url, '` + refs.GitHubItemLinkPattern + `') as part from unnest(v_urls) u(url)
     ), direct (repo, number) as (
@@ -415,7 +419,6 @@ func itemClaimMarksTriggerDDL() string {
 		}
 	}
 	b.WriteString(store.ValueLockTriggerSQL("issues", "new.key", "key"))
-	b.WriteString(store.ValueLockTriggerSQL("issue_external_links", store.GitHubItemNamed("new.url"), "url"))
 	b.WriteString("create trigger pull_request_items_first_unread_at\n" +
 		"    before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items\n" +
 		"    for each row execute function public.pull_request_items_first_unread_at();\n")

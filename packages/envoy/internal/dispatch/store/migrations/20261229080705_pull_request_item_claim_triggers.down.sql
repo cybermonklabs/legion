@@ -11,7 +11,6 @@ lock table "public"."delivery_pull_requests",
   in access exclusive mode nowait;
 drop trigger if exists pull_request_items_item_heads on public.pull_request_items;
 drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;
-drop trigger if exists issue_external_links_value_lock on public.issue_external_links;
 drop trigger if exists issues_value_lock on public.issues;
 drop trigger if exists projects_item_claims_update on public.projects;
 drop trigger if exists issues_item_claims_insert on public.issues;

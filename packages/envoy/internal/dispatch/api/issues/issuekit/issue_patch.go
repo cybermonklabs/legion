@@ -1780,10 +1780,6 @@ func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, e
 	return nil
 }
 
-// externalLinkLock is the lock by which a new link and the pull requests that cite its address wait for each other.
-// Whoever takes several takes them in its order.
-var externalLinkLock = store.ValueLockKey("issue_external_links", store.GitHubItemNamed("link.url"))
-
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links []model.ExternalLink) error {
 	gone := make(map[string]string, len(held))
 	for _, link := range held {
@@ -1800,7 +1796,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links 
 	}
 	if len(gone) > 0 {
 		if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = any($2)`, key, slices.Sorted(maps.Keys(gone))); err != nil {
-			return valueLockRefusal(err)
+			return err
 		}
 	}
 	if len(urls) == 0 {
@@ -1812,7 +1808,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links 
 	batch.Queue(`
 		insert into issue_external_links (issue_key, url, kind)
 		select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-		order by `+externalLinkLock+`, lower(link.url)
+		order by link.url
 		on conflict (url) do nothing
 		returning url
 	`, key, urls, kinds).Query(func(rows pgx.Rows) (err error) {

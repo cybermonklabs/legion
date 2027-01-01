@@ -102,6 +102,64 @@ func TestAPassOverSeveralPullRequestsAndANewIssueWithALinkDoNotDeadlock(t *testi
 	}
 }
 
+// TestTheLocksTakenFirstAreThoseThatTheSettlementsTake settles two pull requests after one call took their locks. A
+// settlement that took a further one could take a key after an address.
+func TestTheLocksTakenFirstAreThoseThatTheSettlementsTake(t *testing.T) {
+	t.Parallel()
+	const first, second = 711, 712
+	repos, numbers := []string{gadgetsRepo, gadgetsRepo}, []int{first, second}
+	const stored = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
+			attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys)
+		select $1, number, 'Work', 'https://github.com/' || $1 || '/pull/' || number, 'octocat', array['GDGT-' || number],
+			array['https://github.com/' || $1 || '/issues/' || number], '{}', '{}', '{}', '{}', '{}' from unnest($2::integer[]) number`
+	const removed = `delete from delivery_pull_requests where repo = $1 and number = any($2::integer[])`
+	for _, tc := range []struct {
+		name    string
+		before  []string
+		settled bool
+		want    int
+	}{
+		{name: "rows that no item holds", before: []string{stored}, want: 4},
+		{name: "rows that went before their marks were settled", before: []string{stored, removed}, want: 4},
+		{name: "rows whose items are settled", before: []string{stored}, settled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedGadgetsIssue(t, ctx, pool, 1)
+			claimMarkExec(t, pool, `insert into pull_request_items (repo, number) select $1, unnest($2::integer[])`, gadgetsRepo, numbers)
+			for _, statement := range tc.before {
+				claimMarkExec(t, pool, statement, gadgetsRepo, numbers)
+			}
+			if tc.settled {
+				if err := (&store.Store{Pool: pool}).SettleItemClaimMarks(ctx, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
+				t.Fatal(err)
+			}
+			if err := lockUnfoundItemSources(ctx, tx, repos, numbers); err != nil {
+				t.Fatal(err)
+			}
+			if held := sharedValueLocksHeld(t, tx); held != tc.want {
+				t.Errorf("the call takes %d locks, want %d", held, tc.want)
+			}
+			for _, number := range numbers {
+				claimMarkExec(t, tx, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
+			}
+			if held := sharedValueLocksHeld(t, tx); held != tc.want {
+				t.Errorf("after both settlements the transaction holds %d locks, want the %d that it took first", held, tc.want)
+			}
+		})
+	}
+}
+
 // TestAPassCreditsManyPullRequestsInShortTransactions stores one of them under two spellings of its repository, at the place
 // where the first transaction ends.
 func TestAPassCreditsManyPullRequestsInShortTransactions(t *testing.T) {

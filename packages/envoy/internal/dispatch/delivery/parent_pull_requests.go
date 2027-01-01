@@ -364,6 +364,9 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	}
 	var moves []model.Event
 	if survivor == "" {
+		if err := lockMovedItemSources(ctx, tx, row.repo, row.urlRepo, row.number); err != nil {
+			return false, failed(err)
+		}
 		if _, err := tx.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
 			row.repo, row.number, row.urlRepo); err != nil {
 			return false, failed(err)
@@ -409,12 +412,24 @@ const moveCommitReadMark = `
 	select lower($3), number from moved
 	on conflict do nothing`
 
+func lockMovedItemSources(ctx context.Context, tx pgx.Tx, from, to string, number int) error {
+	if _, err := tx.Exec(ctx, `
+		select public.lock_unfound_item_sources(array[$1::text, $2::text], array[$3::bigint, $3::bigint], moved.unfound_issue_keys, moved.cited_addresses)
+		from public.pull_request_item_claims(regexp_replace(lower($1::text), '\.git$', ''), $3::integer) moved`, from, to, number); err != nil {
+		return fmt.Errorf("lock the issues and links that it names: %w", err)
+	}
+	return nil
+}
+
 func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
 	if err := lockHeadLinkReadOf(ctx, tx, survivingRepo, number); err != nil {
 		return nil, err
 	}
 	moved, err := dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number)
 	if err != nil {
+		return nil, err
+	}
+	if err := lockMovedItemSources(ctx, tx, dropped, survivingRepo, number); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `select check_states_rekey_former_heads($1, $2, $3)`, dropped, survivingRepo, number); err != nil {

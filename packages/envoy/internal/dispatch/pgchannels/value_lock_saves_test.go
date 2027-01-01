@@ -8,11 +8,11 @@ import (
 
 var storesAnIssueOrALink = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:public\.)?(?:issues|issue_external_links)\b`)
 
-// TestEachSaveOfAnIssueOrALinkAsksForItsLimit counts the statements that store an issue or a link. Each one of the server
+// TestOnlyKnownStatementsStoreAnIssueOrALink counts the statements that store an issue or a link. Each one of the server
 // runs after store.LimitSaveLocks in its transaction, and a test in api/tests/issues holds its lock. A statement that this
 // test finds beside them needs both. The other two files fill the database of a test and of an evaluation, where no other
 // write holds a lock.
-func TestEachSaveOfAnIssueOrALinkAsksForItsLimit(t *testing.T) {
+func TestOnlyKnownStatementsStoreAnIssueOrALink(t *testing.T) {
 	t.Parallel()
 	const saves, seed = "packages/envoy/internal/dispatch/api/issues/issuekit/", "packages/envoy/internal/dispatch/delivery/deliveryseed/deliveryseed.go"
 	want := map[string]int{saves + "issue_create.go": 2, saves + "issue_patch.go": 1, seed: 1, "packages/envoy/going/eval/write.go": 1}

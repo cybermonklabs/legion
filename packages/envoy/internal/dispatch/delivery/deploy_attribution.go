@@ -303,6 +303,9 @@ func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
 	}
 	for _, pr := range listed {
 		if err := duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
+				return err
+			}
 			if err := lockPullRequestRows(ctx, tx, pr); err != nil {
 				return err
 			}
@@ -317,6 +320,9 @@ func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
 
 func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) (stored bool, err error) {
 	err = duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockHeadLinkReadOf(ctx, tx, pr.repo, pr.number); err != nil {
+			return err
+		}
 		if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: pr.repo, Number: pr.number}); err != nil {
 			return err
 		}

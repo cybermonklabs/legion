@@ -49,7 +49,6 @@ create trigger issues_item_claims_update after update on public.issues referenci
 create trigger projects_item_claims_update after update on public.projects referencing old table as old_rows new table as new_rows
     for each statement execute function public.projects_item_claims();
 create trigger issues_value_lock before insert on public.issues for each row execute function public.issues_value_lock();
-create trigger issue_external_links_value_lock before insert on public.issue_external_links for each row execute function public.issue_external_links_value_lock();
 create trigger pull_request_items_first_unread_at
     before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items
     for each row execute function public.pull_request_items_first_unread_at();

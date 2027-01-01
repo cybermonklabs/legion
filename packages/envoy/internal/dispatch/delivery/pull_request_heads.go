@@ -633,10 +633,8 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	if (completes || prepared.clears) && !sameText(left, prepared.credited) {
 		return headWritten{}, headIssueChanged(head.Repo, head.Number)
 	}
-	if !stored {
-		if err := lockNamedKeys(ctx, tx, head); err != nil {
-			return headWritten{}, err
-		}
+	if err := lockUnfoundItemSources(ctx, tx, []string{head.Repo}, []int{head.Number}, head); err != nil {
+		return headWritten{}, err
 	}
 	if !stored && head.attributionCheck != nil {
 		credited, uncredited := head.attributionRules()
@@ -740,27 +738,22 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	return written, nil
 }
 
-// lockNamedKeys takes the lock on each key that a head without a row names. The settlement of its first row can take one
-// on an address that a delivery row cites, and every writer takes those on addresses last.
-func lockNamedKeys(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+func (h PullRequestHead) itemSources() (keys, cited []string) {
+	keys = attributiontext.Keys(h.Title, strings.ToUpper(h.HeadRef))
+	if h.commitKeys != nil {
+		keys = slices.Concat(keys, h.commitKeys.keys, h.commitKeys.trailerKeys)
+	}
 	var read []AttributionInputs
-	if head.attributionCheck != nil {
-		read = append(read, attributionInputsFrom(head.attributionCheck.facts))
+	if h.attributionCheck != nil {
+		read = append(read, attributionInputsFrom(h.attributionCheck.facts))
 	}
-	if head.itemEvidence != nil {
-		read = append(read, head.itemEvidence.inputs)
+	if h.itemEvidence != nil {
+		read = append(read, h.itemEvidence.inputs)
 	}
-	var keys []string
 	for _, words := range read {
-		keys = slices.Concat(keys, words.BranchKeys, words.wordKeys())
+		keys, cited = slices.Concat(keys, words.BranchKeys, words.wordKeys()), append(cited, words.CitedIssues...)
 	}
-	if len(keys) == 0 {
-		return nil
-	}
-	if err := store.ExecLockWait(ctx, tx, sharedKeyLocks, keys); err != nil {
-		return fmt.Errorf("lock the keys that %s#%d names: %w", head.Repo, head.Number, err)
-	}
-	return nil
+	return keys, cited
 }
 
 const endCommitReadMark = `delete from pull_request_commit_read_heads where repo = lower($1) and number = $2`
@@ -803,9 +796,6 @@ func writeCommitReadMark(ctx context.Context, tx pgx.Tx, head PullRequestHead, a
 	}
 	return nil
 }
-
-var sharedKeyLocks = fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, named.key) from (select distinct %s as key from unnest($1::text[]) value order by key) named`,
-	store.ValueLockNamespace, store.ValueLockKey("issues", "value"))
 
 type storedCredit struct {
 	repo      string

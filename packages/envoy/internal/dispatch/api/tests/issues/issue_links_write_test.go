@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -76,11 +78,12 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 	t.Parallel()
 	repo := "acme/cited"
 	for _, save := range []struct {
-		name, order string
-		deadlocks   bool
+		name         string
+		before, held bool
 	}{
 		{name: "by request"},
-		{name: "control: in the order of the addresses, as the release before stores them", order: "url", deadlocks: true},
+		{name: "as the release before stores them", before: true},
+		{name: "as the release before stores them again", before: true, held: true},
 	} {
 		t.Run(save.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,6 +100,21 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 				select later.url, earlier.url from linked earlier join linked later on earlier.url < later.url and earlier.key > later.key
 				order by earlier.url, later.url limit 1`, repo).Scan(&second, &first); err != nil {
 				t.Fatal(err)
+			}
+			storeBefore := func() error {
+				return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind)
+						select $1, link.url, 'url' from unnest($2::text[]) as link(url) order by link.url on conflict (url) do nothing`, key, []string{second, first})
+					return err
+				})
+			}
+			if save.held {
+				if err := storeBefore(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -129,10 +147,8 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 			}()
 			awaitWaiting(1)
 			go func() {
-				if save.order != "" {
-					_, err := database.Pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind)
-						select $1, url, 'url' from unnest($2::text[]) url order by `+save.order, key, []string{second, first})
-					saved <- err
+				if save.before {
+					saved <- storeBefore()
 					return
 				}
 				response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
@@ -150,11 +166,8 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 			}
 			citedErr := testwait.Receive(t, "the pull request that cites both links", cited)
 			savedErr := testwait.Receive(t, "the save of both links", saved)
-			if stopped := citedErr != nil || savedErr != nil; stopped != save.deadlocks {
-				t.Fatalf("the pull request ends with %v and the save with %v; want one of them stopped: %t", citedErr, savedErr, save.deadlocks)
-			}
-			if save.deadlocks {
-				return
+			if citedErr != nil || savedErr != nil {
+				t.Fatalf("the pull request ends with %v and the save with %v, want neither stopped", citedErr, savedErr)
 			}
 			if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 				t.Fatal(err)

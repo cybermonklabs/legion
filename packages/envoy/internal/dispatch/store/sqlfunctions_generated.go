@@ -375,7 +375,6 @@ var lockingSQLFunctions = map[string]struct{}{
 	"going_run_steps_row_security_stamp":            {},
 	"going_runs_row_security_stamp":                 {},
 	"handoffs_row_security_stamp":                   {},
-	"issue_external_links_value_lock":               {},
 	"issue_facts_row_security_stamp":                {},
 	"issue_filings_row_security_stamp":              {},
 	"issue_sessions_row_security_stamp":             {},

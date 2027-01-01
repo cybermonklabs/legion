@@ -668,11 +668,20 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 	return repo, nil
 }
 
-func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	if len(numbers) < 2 {
+var lockItemSources = `
+	select public.lock_unfound_item_sources($1::text[], $2::bigint[], $3::text[],
+		array(select ` + store.GitHubItemNamed("cited.url") + ` from unnest($4::text[]) cited(url) where ` + store.GitHubItemOfLink("cited.url") + ` is not null))`
+
+func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numbers []int, storing ...PullRequestHead) error {
+	keys, cited := []string{}, []string{}
+	for _, head := range storing {
+		named, addresses := head.itemSources()
+		keys, cited = append(keys, named...), append(cited, addresses...)
+	}
+	if len(numbers) < 2 && len(keys) == 0 && len(cited) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, `select public.lock_unfound_item_sources($1::text[], $2::bigint[])`, repos, numbers); err != nil {
+	if _, err := tx.Exec(ctx, lockItemSources, repos, numbers, keys, cited); err != nil {
 		return fmt.Errorf("lock the issues and links that %d pull requests name before they are stored: %w", len(numbers), err)
 	}
 	return nil

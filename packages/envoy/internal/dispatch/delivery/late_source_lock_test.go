@@ -229,8 +229,18 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 					}
 					if locked {
 						want = append([]string{"HIDE"}, want...)
-					} else if _, err := database.Pool.Exec(ctx, `drop trigger issue_external_links_value_lock on issue_external_links`); err != nil {
-						t.Fatal(err)
+					} else {
+						const lock = `perform pg_advisory_xact_lock(1397052244, v_key);`
+						var linked string
+						if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.issue_external_links_item_claims()'::regprocedure)`).Scan(&linked); err != nil {
+							t.Fatal(err)
+						}
+						if strings.Count(linked, lock) != 1 {
+							t.Fatalf("the trigger of a new link holds %q %d times, want once", lock, strings.Count(linked, lock))
+						}
+						if _, err := database.Pool.Exec(ctx, strings.Replace(linked, lock, "null;", 1)); err != nil {
+							t.Fatal(err)
+						}
 					}
 					runCrossing(t, database.Pool, order[0], committing, order[1])
 					if targets := targetsOfNewPullRequest(t, ctx, database, "pull_request_heads"); !slices.Equal(targets, want) {
