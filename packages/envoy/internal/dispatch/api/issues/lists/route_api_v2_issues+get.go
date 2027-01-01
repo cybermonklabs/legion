@@ -24,6 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        issueListV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: IssueListPageV2{}},
 		List:         V2IssueList,
+		Orders:       V2IssueOrders,
+		OwnPage:      V2IssueOwnPage,
 		Authorities:  []routing.AuthorityRule{IssuePinnedAuthority, IssueUnreadAuthority},
 		AbsentFields: IssueListAbsentFields(),
 		Refusals:     IssueListRefusals(apiissues.IssueRefInvalidRefusal, core.FormNotServedAtACutRefusal),
