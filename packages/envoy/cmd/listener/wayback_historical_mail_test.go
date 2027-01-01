@@ -268,6 +268,74 @@ func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t
 	}
 }
 
+// An inventory-only copy that Dispatch replaced at the forward step, while this build's listener
+// showed its original pending for an offline session, reaches the session once on the way back:
+// this build's listener stopped before the session came back, so it never dropped the original,
+// and the released listener must not relay both the original and the replacement.
+// ENVOY_LISTENER_OLD_BINARY and ENVOY_LISTENER_OLD_CLEARS_ATOMIC are read as
+// TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce reads them.
+func TestAnInventoryOnlyCopyReplacedAtTheForwardStepReachesTheSessionOnceOnTheWayBack(t *testing.T) {
+	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
+	if old == "" {
+		t.Skip("ENVOY_LISTENER_OLD_BINARY names no released listener to go back to")
+	}
+	clearsAtomic, err := strconv.ParseBool(os.Getenv("ENVOY_LISTENER_OLD_CLEARS_ATOMIC"))
+	require.NoError(t, err, "ENVOY_LISTENER_OLD_CLEARS_ATOMIC must say whether %s clears allow_atomic", old)
+	released := waybackReleasedEnv(t)
+	rig := startWaybackRig(t)
+	if len(released) > 0 {
+		rig.applyTopology(t)
+	}
+	first := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build")
+	mpWaitActive(t, first, 30*time.Second)
+	rig.enableAtomicPublish(t)
+	first.registerNATS(t, nil, waybackSession)
+	rig.requireTaken(t, rig.publishPlain(t, "this-build"))
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
+
+	seen := rig.relayed.count()
+	original := rig.plantAside(t, "ACME-77")
+	report := rig.inventory(t)
+	rig.requireCustodyRow(t, report.StreamID, original)
+	forward := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build-forward")
+	mpWaitActive(t, forward, 30*time.Second)
+	rig.requireCustodyRow(t, report.StreamID, original)
+	require.Less(t, rig.floor(t).AckFloor.Stream, original, "the original must be pending while the session is offline")
+	result, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(report.StreamID, original))
+	t.Logf("WAYBACK-STEP7 the forward delivery of the inventory-only copy %d, whose original is pending, gave %+v, %v", original, result, err)
+	var replacement uint64
+	if err == nil {
+		replacement = result.Sequence
+	}
+	forward.Terminate(t)
+	forward.WaitExit(t, "SIGTERM")
+	rig.startFloorOnly(t)
+	previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released", released...)
+	mpWaitActive(t, previous, 30*time.Second)
+	if clearsAtomic {
+		rig.setAtomicAgain(t)
+	}
+	previous.registerNATS(t, nil, waybackSession)
+	plain := rig.publishPlain(t, "released")
+	rig.requireTaken(t, plain)
+	var reached []uint64
+	for _, seq := range rig.relayed.since(seen) {
+		if (seq == original || seq == replacement) && !slices.Contains(reached, seq) {
+			reached = append(reached, seq)
+		}
+	}
+	t.Logf("WAYBACK-STEP7 the session got %v for the inventory-only copy %d and its replacement %d", reached, original, replacement)
+	switch {
+	case len(reached) > 1:
+		t.Errorf("the released listener relayed the inventory-only copy %d and its replacement %d: the session got the message twice", original, replacement)
+	case len(reached) == 0:
+		t.Errorf("the session got neither the inventory-only copy %d nor a replacement: the message was lost", original)
+	}
+	previous.Terminate(t)
+	previous.WaitExit(t, "SIGTERM")
+}
+
 func waybackReleasedEnv(t *testing.T) []string {
 	t.Helper()
 	value := os.Getenv("ENVOY_LISTENER_OLD_OPERATOR_MADE")
