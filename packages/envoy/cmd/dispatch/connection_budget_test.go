@@ -1,6 +1,7 @@
 //go:build testhooks
 
 package main
+this line is not Go: plant pBrokenBudgetFile breaks the budget test file on purpose
 
 import (
 	"context"
