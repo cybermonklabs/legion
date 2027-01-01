@@ -509,7 +509,7 @@ func trustsNoIssuerOfTheHostDirectory(t *testing.T, namespace string) {
 	if namespace == "" {
 		for _, r := range rows {
 			t.Run(r.name, func(t *testing.T) {
-				requests.Store(0)
+				t.Parallel()
 				got := w.runInput(t, r.env, r.stdin, r.args...)
 				if got.code != 60 || !slices.Equal(trusted(got.stderr), r.trust) {
 					t.Fatalf("curl exited %d trusting %q, want 60 trusting %q:\n%s", got.code, trusted(got.stderr), r.trust, got.stderr)
@@ -521,7 +521,7 @@ func trustsNoIssuerOfTheHostDirectory(t *testing.T, namespace string) {
 		}
 		for _, r := range refused {
 			t.Run("refused: "+r.name, func(t *testing.T) {
-				requests.Store(0)
+				t.Parallel()
 				got := w.runInput(t, nil, r.stdin, r.args...)
 				if got.code != 2 || !strings.Contains(got.stderr, "curl wrapper: ") || !strings.Contains(got.stderr, r.message) {
 					t.Fatalf("curl exited %d, want 2 from the wrapper with %q:\n%s", got.code, r.message, got.stderr)
@@ -532,7 +532,7 @@ func trustsNoIssuerOfTheHostDirectory(t *testing.T, namespace string) {
 			})
 		}
 		t.Run(hiddenName, func(t *testing.T) {
-			requests.Store(0)
+			t.Parallel()
 			if got := w.run(t, nil, hidden...); got.code == 0 || requests.Load() != 0 {
 				t.Fatalf("curl exited %d and the server answered %d requests, want a failure and none:\n%s", got.code, requests.Load(), got.stderr)
 			}
@@ -553,25 +553,32 @@ func trustsNoIssuerOfTheHostDirectory(t *testing.T, namespace string) {
 			if named.code != 0 || named.stdout != body {
 				t.Fatalf("curl exited %d where its caller names %s, which holds the issuer, want 0:\n%s", named.code, place.path, named.stderr)
 			}
+			base := requests.Load()
 			for _, r := range rows {
-				requests.Store(0)
-				if got := w.namespaced(t, a, place.target, r.env, r.stdin, r.args...); got.code != 60 || requests.Load() != 0 {
-					t.Errorf("%s: curl exited %d and the server answered %d requests for an issuer that only %s holds, want 60 (peer verification failed) and none:\n%s",
-						r.name, got.code, requests.Load(), place.path, got.stderr)
-				}
+				t.Run(r.name, func(t *testing.T) {
+					t.Parallel()
+					if got := w.namespaced(t, a, place.target, r.env, r.stdin, r.args...); got.code != 60 || requests.Load() != base {
+						t.Fatalf("curl exited %d and the server answered %d requests for an issuer that only %s holds, want 60 (peer verification failed) and %d:\n%s",
+							got.code, requests.Load(), place.path, base, got.stderr)
+					}
+				})
 			}
 			for _, r := range refused {
-				requests.Store(0)
-				if got := w.namespaced(t, a, place.target, nil, r.stdin, r.args...); got.code != 2 || requests.Load() != 0 {
-					t.Errorf("%s: curl exited %d and the server answered %d requests for an issuer that only %s holds, want the wrapper's 2 and none:\n%s",
-						r.name, got.code, requests.Load(), place.path, got.stderr)
+				t.Run("refused: "+r.name, func(t *testing.T) {
+					t.Parallel()
+					if got := w.namespaced(t, a, place.target, nil, r.stdin, r.args...); got.code != 2 || requests.Load() != base {
+						t.Fatalf("curl exited %d and the server answered %d requests for an issuer that only %s holds, want the wrapper's 2 and %d:\n%s",
+							got.code, requests.Load(), place.path, base, got.stderr)
+					}
+				})
+			}
+			t.Run(hiddenName, func(t *testing.T) {
+				t.Parallel()
+				if got := w.namespaced(t, a, place.target, nil, "", hidden...); got.code == 0 || requests.Load() != base {
+					t.Fatalf("curl exited %d and the server answered %d requests for an issuer that only %s holds, want a failure and %d:\n%s",
+						got.code, requests.Load(), place.path, base, got.stderr)
 				}
-			}
-			requests.Store(0)
-			if got := w.namespaced(t, a, place.target, nil, "", hidden...); got.code == 0 || requests.Load() != 0 {
-				t.Errorf("%s: curl exited %d and the server answered %d requests for an issuer that only %s holds, want a failure and none:\n%s",
-					hiddenName, got.code, requests.Load(), place.path, got.stderr)
-			}
+			})
 		})
 	}
 }
@@ -753,6 +760,7 @@ func TestCurlPassesThePinnedRootsWhereEachOperationStarts(t *testing.T) {
 		{[]string{"U", "it's", "a'b'"}, []string{"U", "it's", "a'b'"}},
 	} {
 		t.Run(strings.Join(c.args, " "), func(t *testing.T) {
+			t.Parallel()
 			got := w.run(t, []string{"SSL_CERT_FILE=F", "SSL_CERT_DIR=D"}, c.args...)
 			passed := strings.Split(strings.TrimSuffix(got.stdout, "\x00"), "\x00")
 			if want := pinnedArguments(c.want...); got.code != 0 || !slices.Equal(passed, want) {
@@ -801,6 +809,7 @@ func TestCurlWrapperPassesCurlTheConfigLinesItRead(t *testing.T) {
 		{name: "-K, whose value is -:", args: []string{"U", "-K", "-:", "U"}, refused: "-:: the pinned curl cannot read it"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			cmd := exec.Command(w.path, c.args...)
 			if c.stdin != "" {
 				cmd.Stdin = strings.NewReader(c.stdin)
