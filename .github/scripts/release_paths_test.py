@@ -100,28 +100,51 @@ def tracked_directories():
     return frozenset(path.rsplit("/", i)[0] for path in tracked_paths() for i in range(1, path.count("/") + 1))
 
 
+def workspace_manifests():
+    """Each workspace package of the root package.json's workspaces, by its name: (directory, manifest)."""
+    manifests = {}
+    for directory in json.loads((ROOT / "package.json").read_text())["workspaces"]:
+        if any(character in directory for character in "*?[{!"):
+            raise AssertionError(f"the root package.json's workspaces hold the pattern {directory}, which this walk does not expand")
+        manifest = json.loads((ROOT / directory / "package.json").read_text())
+        manifests[manifest["name"]] = (directory, manifest)
+    return manifests
+
+
 def plugin_packages(family):
     """The family's own package and each workspace package it depends on, through the others too.
-    The walk reads dependencies and devDependencies; a workspace dependency of any other kind fails it."""
-    manifests = {}
-    for file in ROOT.glob("packages/*/package.json"):
-        manifest = json.loads(file.read_text())
-        manifests[manifest["name"]] = (file.parent.relative_to(ROOT).as_posix(), manifest)
+
+    Bun links a workspace package for every specifier it accepts for one (workspace:, a range or an exact
+    version the package's version meets, file: and link: paths), so the walk follows each dependency of every
+    kind whose name is a workspace package's, whatever its specifier, and each file:, link: or portal: path
+    that is a workspace's directory. A local path outside the workspaces, an npm: alias and a bundled
+    dependency list that names a workspace package fail it: it does not read them."""
+    manifests = workspace_manifests()
+    directories = {directory: name for name, (directory, _) in manifests.items()}
     found, waiting = {}, ["@sjawhar/" + family.replace("_", "-")]
     while waiting:
         name = waiting.pop()
         if name in found:
             continue
         found[name], manifest = manifests[name]
-        for kind in ("optionalDependencies", "peerDependencies"):
-            unread = [dependency for dependency, version in manifest.get(kind, {}).items() if version.startswith("workspace:")]
+        for kind in ("bundleDependencies", "bundledDependencies"):
+            bundled = manifest.get(kind) or []
+            unread = [dependency for dependency in (bundled if isinstance(bundled, list) else manifest.get("dependencies", {}))
+                      if dependency in manifests]
             if unread:
-                raise AssertionError(f"{name} names workspace packages under {kind}, which this walk does not read: {unread}")
-        for kind in ("dependencies", "devDependencies"):
-            waiting += [
-                dependency for dependency, version in manifest.get(kind, {}).items()
-                if version.startswith("workspace:") and dependency not in UNSHIPPED
-            ]
+                raise AssertionError(f"{name} bundles workspace packages under {kind}, which this walk does not read: {unread}")
+        for kind in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+            for dependency, specifier in manifest.get(kind, {}).items():
+                local = re.match(r"(?:file|link|portal):(.*)", specifier)
+                if local:
+                    directory = os.path.normpath(os.path.join(found[name], local[1]))
+                    if directory not in directories:
+                        raise AssertionError(f"{name} {kind} {dependency} is the local path {specifier}, no workspace's directory")
+                    dependency = directories[directory]
+                elif specifier.startswith("npm:") and re.match(r"npm:(@?[^@]+)", specifier)[1] in manifests:
+                    raise AssertionError(f"{name} {kind} {dependency} is the npm: alias {specifier}, which this walk does not read")
+                if dependency in manifests and dependency not in UNSHIPPED:
+                    waiting.append(dependency)
     return set(found.values())
 
 
