@@ -336,7 +336,7 @@ func TestAStoppedChildArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testin
 		{name: "no worker, and the architect above is told nothing either"},
 		{name: "a worker whose report was accepted", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateIdle, launchOf: 2, settled: true}}},
 		{name: "the architect runs again before the fact is applied", state: supervise.StateReady, workers: live},
-		{name: "a tree that the operator closes, which stops its workers too", closing: true, workers: live},
+		{name: "a tree whose cleanup runs, which stops its workers too", closing: true, workers: live},
 		{name: "a child that left the workflow", at: phase.Done, status: "done", workers: live},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -366,8 +366,8 @@ func TestAStoppedChildArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testin
 			}
 			if tc.closing {
 				if _, err := pool.Exec(t.Context(), `insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started)
-					values ('legion', $1, 1, 'operator', true)`, root); err != nil {
-					t.Fatalf("close the tree: %v", err)
+					values ('legion', $1, 1, 'workflow', true)`, root); err != nil {
+					t.Fatalf("begin the tree's cleanup: %v", err)
 				}
 			}
 			stopped := intake.ChildArchitectStopped{Issue: child, Claim: architect, Generation: 1}

@@ -13,8 +13,8 @@ import (
 )
 
 // childArchitectStopped tells the workers that asked a stopped child architect who answers now. The architect above is
-// told nothing: whoever asked for the stop knows of it, and it asks no act of that architect. A tree that the operator
-// closes stops its workers too, so nobody is told there.
+// told nothing: whoever asked for the stop knows of it, and it asks no act of that architect. The cleanup of a tree
+// stops its workers too, so nobody is told there, also where the root came back to work while the cleanup runs.
 func (e *Engine) childArchitectStopped(ctx context.Context, tx pgx.Tx, fact intake.ChildArchitectStopped) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || claim.IsTreeRoot(issue.Key, issue.Tree) || !record.InWorkflow(*issue) {
