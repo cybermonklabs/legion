@@ -756,7 +756,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 					t.Errorf("the unsent post left %+v with %d answered tries, want no first try or retry counted", stored, answered)
 				}
 				if row.hours == 0 {
-					if err != nil || !outcome.Retry || !outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" ||
+					if err != nil || !outcome.Retry || !outcome.SendWindowPassed || outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" ||
 						stored.State != model.IntentPending || stored.LastError != nil {
 						t.Errorf("the never-tried post answered %+v (%v), storing %+v, want it pending in its 72-hour window", outcome, err, stored)
 					}
@@ -853,7 +853,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 				t.Errorf("the relay answered %+v (%v), want it to say that it made no send", got.outcome, got.err)
 			}
 			stored := testserver.IntentOfPost(t, rig.database, post)
-			if got.err != nil || !got.outcome.Retry || !got.outcome.AwaitsRoleService || got.outcome.Settled ||
+			if got.err != nil || !got.outcome.Retry || !got.outcome.SendWindowPassed || got.outcome.AwaitsRoleService || got.outcome.Settled ||
 				stored.State != model.IntentPending || stored.LastError != nil {
 				t.Errorf("the unsent post answered %+v (%v), storing %+v; want it pending in its 72-hour window",
 					got.outcome, got.err, stored)

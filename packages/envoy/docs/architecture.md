@@ -4409,10 +4409,10 @@ A pass sends its copies in the order in which their notices were recorded. A cop
 goes once more with its payload left out ("Dispatch's stand-in", below), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
 place, before the next event (`refusedAtOnce`).
-When the three-try bound (`maxRoleKeeps`) is used up, the outbox stops and writes one comment that names the event, the role, when the event was first kept, when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`).
+When the three-try bound (`maxRoleKeeps`) is used up, the outbox stops and writes one comment that names the event, the role, when the event was first tried, when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`).
 During mixed clear and keyed writes, each stored copy's expiry can use a try, including both forms of the same keep, so an unclaimed role message can end after two hours rather than three.
 The sender's explanation says that the message was kept for the role until its three tries were used up.
-Where the last notice carries `forward_unconfirmed`, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
+Where any notice carries `forward_unconfirmed`, or any try may have arrived, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
 The comment is on the event's issue, on the issue of the document the event is about, or on the project document.
 Its author is a system actor, so it wakes no route and reaches no role.
 The outbox stops the same way, with fewer keeps, when NATS refused the stand-in of a keep or a forward for good too, and the comment then gives the refusal.
@@ -4449,6 +4449,27 @@ The event's actor and the post's author stand in it without their `origin` (sess
 The frame rules read there the actor's project and the session it acts through, and a host shows on whose behalf it acted.
 Each name or list that it keeps whole is held to 32 KiB (`model.StandInWholeFieldBytes`): past that a name is cut, ending in `…`, and a list is left out.
 An actor or an author past that size stays, with each of its long texts cut the same way.
+
+An event's copy for a role ends `model.RoleEventMaxTryAge` after its first try, whichever way Dispatch sends to roles.
+The outbox judges that before each send, in the batch and in the keep-again, and ends the copy in its place (`errPastRoleLimit`, `pastRoleLimit`).
+A later send could show the event twice, since the stream drops a repeat for that time only.
+The event's other destinations go on, and an event of the controller feed has no retry limit.
+The role service's own mailbox keeps an unread copy for up to 72 hours from its first store, rather than the listener's one-hour keep.
+Dispatch's retry limit is separate: it prevents another send after the copy's first try is too old, even when Envoy has not answered.
+A first try is the first send that ended with no outcome (`roleForward.failedTry`): a publish that failed, a role service that was unavailable, or a holder that could not be read.
+A send that the batch never made is none, such as one that the hold's deadline or a lost connection kept back, and neither is a wait for a silent holder, a mention or a controller, so the event's count of attempts says nothing about it.
+`recordBatch` writes the first try once, and the reason of the last one, on the role's row of `event_recipients`.
+A reason of `maybe_stored` stays whatever a later try hears, since a session that has gone may have the copy.
+At `listener` only a forward leaves that doubt, a kept copy's handover among them: no session reads the outbox's own keep.
+The first expiry notice takes the first try and the doubt over into `outbox_role_copy_expiries`, and each keep-again leaves its reason on its own row there.
+The deletion pass keeps a role's row until a day after the event was published, so that the first notice finds it (`store.DeleteUnlistedRecipients`).
+The comment gives the first try, or the first keep where no try failed before it, and says that the time is not known where an older build may have tried the copy (`first_try_unknown`).
+The commit's recipient writer sets `first_try_unknown` to false.
+With recipient recording at commit off, the outbox sets it when it inserts the role's row, from the event as its batch read it: a counted attempt or any reached or refused destination means an older build may have tried.
+The event's `owed_keys` is no such sign, since a record writes it for an event that its batch only read too.
+It inserts that row at the event's first record for each role that the batch lists, tried or not, since its own wait for a silent holder or behind an earlier event leaves the same traces.
+So a role's row says that a batch listed the role, its `first_tried_at` that the copy was tried, and neither that it arrived.
+Nothing changes that value later.
 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
 that ends its attempt. Three ends count: the relay's limit with no final answer
@@ -4534,12 +4555,13 @@ The answer decides:
 | `delivered`, `stored` | The send is settled. |
 | `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
 | `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
-| `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
+| `unavailable` | The send is tried again: a post on the relay's back-off, and an event's copy on the outbox's, counted under `role_service`, each until its limit. |
+| A post's send limit passes before its request starts | Nothing is sent. The post's window is decided again, counted under `send_window`, with the INFO line `dispatch outbox: event waits for its post's send window`, not as a wait for the role service. |
 
-An event stores only how many of its tries failed (`events.attempt_count`, and that of each keep), so
-the comment on an event with a failed try says that Dispatch does not know whether it arrived. An
-event that is released at once counts a try all the same where the role service's answer was lost, as
-when Dispatch stops while the copy is on its way.
+An event's role-recipient row records its first failed try and the reason of each later one.
+Once `last_try_reason` is `maybe_stored`, no later try clears it, so a comment after a lost answer says that Dispatch does not know whether the copy arrived.
+Expiry records keep the first try after recipient retention ends, and every end except an `ended` answer reads any row's doubt.
+An `ended` answer keeps Envoy's own account of how the copy ended.
 
 Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event back.
 The role sender measures each send before it leaves, with 8 KiB free for the origin header (`RoleSender.encode`), and answers `too_large` for one that does not fit, as the role service does for one that is too large for it.

@@ -4,7 +4,9 @@
 package rolesend
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -23,7 +25,9 @@ type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
 
-// Request is one try of a send.
+// Request is one try of a send. Deadline returns the end of the caller's right to send on the
+// process's clock, or is nil where it has no end. A sender reads it after any wait before sending,
+// since another process may have sent meanwhile.
 type Request struct {
 	// Role is the role as the envelope's topic names it. contracts.RoleClaimOf gives its bare name and
 	// its own project, which can differ from the item's.
@@ -38,9 +42,7 @@ type Request struct {
 	// ConnectedOnly asks for a running session. Without one Envoy stores nothing and answers
 	// SessionStopped.
 	ConnectedOnly bool
-	// Deadline is when the caller's right to send ends, or nil where it has no end. A sender that
-	// waits before it sends reads it after the wait: another process may send by then.
-	Deadline func() time.Time
+	Deadline      func() time.Time
 }
 
 // Projects lists the project of an item and the project of the second issue that it tells of, for
@@ -122,6 +124,8 @@ const (
 	keyTaken          = "key_taken"
 	expired           = "expired"
 	recipientRefused  = "recipient_refused"
+
+	holdExpired = "hold_expired"
 )
 
 // Decision is what Dispatch does after an answer. It knows no age limit: whoever sends a message
@@ -190,6 +194,7 @@ var plainWords = map[string]string{
 	MaybeStored:           "Envoy did not confirm it, so it may have arrived",
 	expired:               "no session took it in time",
 	recipientRefused:      "the session that held the role could not take it",
+	holdExpired:           fmt.Sprintf("no session took it within %d hours of its first try", contracts.DeliveryDuplicateWindow/time.Hour),
 }
 
 const unexplained = "Envoy could not take it"
@@ -249,14 +254,12 @@ type Account struct {
 // End is a send that ended undelivered, for the comment that tells of it. It names an event's copy by
 // EventID, or the Attempts of Post that ended together.
 type End struct {
-	Role    string
-	Known   Account
-	EventID int64
-	// FirstKept is when the event's first copy was kept for the role. It is zero for a copy that ended
-	// in another way, and the comment then gives the time of the event, which is no time of a try.
-	FirstKept time.Time
-	Post      listenerwire.DispatchPost
-	Attempts  []int
+	Role       string
+	Known      Account
+	EventID    int64
+	FirstTried time.Time
+	Post       listenerwire.DispatchPost
+	Attempts   []int
 }
 
 // TellAnswer is Tell for a try that got an answer. An EndedByEnvoy answer says how the message ended,
@@ -312,6 +315,34 @@ func LastingCause(kept string) string {
 	}
 	return ""
 }
+
+// TellCopyAnswer is TellAnswer for an event's copy, whose earlier tries left no text but whether one of
+// them may have arrived (doubt).
+func TellCopyAnswer(doubt bool, answer Answer) Account {
+	if answer.Outcome == EndedByEnvoy {
+		return TellAnswer("", answer)
+	}
+	return TellCopy(doubt, Words(answer.Reason))
+}
+
+// TellCopyPastLimit tells of an event's copy that ended for its age. reason is that of its last try, or
+// empty where none left one.
+func TellCopyPastLimit(doubt bool, reason string) Account {
+	if doubt {
+		return Account{Arrival: MayHaveArrived, Why: withReason(unconfirmedCopy, MaybeStored), Own: true}
+	}
+	return TellCopy(false, Words(cmp.Or(reason, holdExpired)))
+}
+
+// TellCopy tells of an event's copy that ended for why.
+func TellCopy(doubt bool, why string) Account {
+	if doubt {
+		return Account{Arrival: MayHaveArrived, Why: why + ", and " + unconfirmedCopy, Own: ownSentences[why]}
+	}
+	return Account{Arrival: NotDelivered, Why: why, Own: ownSentences[why]}
+}
+
+const unconfirmedCopy = "Envoy did not confirm whether a copy arrived"
 
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
 // a failure of the listener, or the kept Failure itself where a send ends without a new try. A later
