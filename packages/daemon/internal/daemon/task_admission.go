@@ -382,9 +382,6 @@ func (w *workflowRuntime) readStandingStatus(ctx context.Context, before record.
 		return intake.DispatchIssue{}, false, err
 	}
 	sameIssue := snapshot.Issue == read.Key && snapshot.Project == w.dispatchProject
-	if sameIssue && snapshot.Revision > read.Seq {
-		return read, false, nil
-	}
 	if !sameIssue || !snapshot.Open || !snapshot.Labeled ||
 		snapshot.Revision != read.Seq || snapshot.Status != read.Status ||
 		(snapshot.Parent != nil && snapshot.Parent.Issue != read.Parent) {
