@@ -78,7 +78,8 @@ type OpenTableCopyItem struct {
 }
 
 // MarkTableCopyOpen stores items in table_copy_open for the copy name, all for the reason why. An item
-// that stands there takes the new reason and detail.
+// that stands there for the same reason takes the new detail. One that stands there for another reason
+// stays as it is.
 func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string, items []OpenTableCopyItem) error {
 	kinds, ids, details := make([]string, len(items)), make([]string, len(items)), make([]string, len(items))
 	for index, item := range items {
@@ -87,7 +88,7 @@ func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string, items [
 	if _, err := tx.Exec(ctx, `
 		insert into public.table_copy_open as held (copy, kind, id, why, detail)
 		select $1, item.kind, item.id, $2, item.detail from unnest($3::text[], $4::text[], $5::text[]) as item(kind, id, detail)
-		on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at`,
+		on conflict (copy, kind, id) do update set detail = excluded.detail, at = excluded.at where held.why = excluded.why`,
 		name, why, kinds, ids, details); err != nil {
 		return fmt.Errorf("mark items of the copy %s as open: %w", name, err)
 	}
