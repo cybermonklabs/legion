@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -358,6 +359,7 @@ func (k *keptServers) requireNewStorage(kept string, since time.Time, when strin
 func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	k := newKeptServers(t)
+	defer profileKeptCount(t, k.database)()
 	handler := k.handlers[0]
 	apitest.CreateReferenceAPIProject(t, handler, "KEEP")
 	issue := apitest.CreateSpecIssue(t, handler, "KEEP", ":::ask{#stored}\nWhich store?\n:::\n\n:::ask{#marked}\nWhich name?\n:::\n\n"+
@@ -562,4 +564,60 @@ func TestTwoServersAnswerAnAsksKeptCountAfterARestore(t *testing.T) {
 	k.Settle()
 	k.requireAsLive(asks, lists, "after the workers count one more write after the second restore")
 	k.requireStored(ask, "after the workers count one more write after the second restore")
+}
+
+// profileKeptCount records the complete top-level statement counters for the
+// fixture database across the original case. Other parallel cases use other databases.
+func profileKeptCount(t *testing.T, database *store.Store) func() {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `create extension if not exists pg_stat_statements`); err != nil {
+		t.Fatalf("create statement statistics extension: %v", err)
+	}
+	where := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if where == "" {
+		t.Fatal("statement statistics output directory is missing")
+	}
+	var controlled int
+	if err := database.Pool.QueryRow(ctx, `select 7492 as kept_count_profile_control from pg_sleep(0.05)`).Scan(&controlled); err != nil || controlled != 7492 {
+		t.Fatalf("statement statistics control returned %d, error=%v", controlled, err)
+	}
+	var calls, plans int64
+	var plan, exec float64
+	if err := database.Pool.QueryRow(ctx, `
+		select calls, plans, total_plan_time, total_exec_time
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database())
+		  and toplevel and query like 'select % as kept_count_profile_control from pg_sleep(%)'
+	`).Scan(&calls, &plans, &plan, &exec); err != nil || calls != 1 || plans != 1 || plan <= 0 || exec < 45 {
+		t.Fatalf("statement statistics control: calls=%d plans=%d planning=%.3fms execution=%.3fms error=%v", calls, plans, plan, exec, err)
+	}
+	t.Logf("kept count profile control: calls=%d plans=%d planning=%.3fms execution=%.3fms", calls, plans, plan, exec)
+	snapshotKeptCountStats(t, database, filepath.Join(where, "kept-stats-before.json"))
+	return func() {
+		snapshotKeptCountStats(t, database, filepath.Join(where, "kept-stats-after.json"))
+	}
+}
+
+func snapshotKeptCountStats(t *testing.T, database *store.Store, path string) {
+	t.Helper()
+	var raw []byte
+	if err := database.Pool.QueryRow(t.Context(), `
+		select json_build_object('dealloc', (select dealloc from pg_stat_statements_info),
+		    'statements', json_agg(s order by s.queryid))
+		from (
+		    select queryid::text, sum(calls)::bigint as calls, sum(plans)::bigint as plans,
+		           sum(total_plan_time)::float8 as plan_ms, sum(total_exec_time)::float8 as exec_ms,
+		           sum(shared_blks_hit)::bigint as hits, sum(shared_blks_read)::bigint as reads,
+		           min(query) as query
+		    from pg_stat_statements
+		    where dbid = (select oid from pg_database where datname = current_database()) and toplevel
+		    group by queryid
+		) s
+	`).Scan(&raw); err != nil {
+		t.Fatalf("capture statement statistics: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatalf("write statement statistics: %v", err)
+	}
 }
