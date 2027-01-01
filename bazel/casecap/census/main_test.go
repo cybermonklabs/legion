@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -115,6 +117,71 @@ func TestCollectExactTagWithTesthooks(t *testing.T) {
 			}
 			if !slices.Equal(left, want) {
 				t.Errorf("collect() left out %+v, want %+v", left, want)
+			}
+		})
+	}
+}
+
+// A case is a declaration the parser reads, whatever the file's build constraint, as the pinned
+// rules_go test main or go test reads it: any qualifier of T, whatever the import (the census also
+// keeps *T under a dot import of testing). A line of a string or a comment that looks like one is no
+// case, nor is TestMain, nor a func that returns a value. A func with an empty result list is one
+// that go test runs and the pinned rules_go test main does not, so -declared lists it and
+// -declared-rules-go does not.
+func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
+	dir := t.TempDir()
+	var input, want, wantRulesGo strings.Builder
+	for _, fixture := range []struct{ name, text, cases, goTest string }{
+		{"a_test.go", "package a\n\nimport \"testing\"\n\nfunc /* note */ TestLive(t *testing.T) {}\n\n" +
+			"func TestMain(m *testing.M) {}\n\nconst source = `\nfunc TestGone(t *testing.T) {}\n`\n\n" +
+			"/*\nfunc TestCommented(t *testing.T) {}\n*/\n\nfunc TestResult(t *testing.T) int { return 0 }\n\n" +
+			"func TestEmptyResults(t *testing.T) () {}\n", "TestLive", "TestEmptyResults"},
+		{"b_test.go", "//go:build never\n\npackage a\n\nimport \"testing\"\n\nfunc TestTagged(t *testing.T) {}\n\n" +
+			"func FuzzTagged(f *testing.F) {}\n\nfunc ExampleTagged() {\n\t// Output:\n}\n\nfunc ExampleNoOutput() {}\n",
+			"TestTagged FuzzTagged ExampleTagged", ""},
+		{"c_test.go", "package a\n\nimport tt `testing`\n\nfunc TestRaw(t *tt.T) {}\n", "TestRaw", ""},
+		{"d_test.go", "package a\n\nimport . `testing`\n\nfunc TestDotted(t *T) {}\n", "TestDotted", ""},
+		{"e_test.go", "package a\n\nfunc TestNoImport(t *testing.T) {}\n", "TestNoImport", ""},
+	} {
+		file := filepath.Join(dir, fixture.name)
+		if err := os.WriteFile(file, []byte(fixture.text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		input.WriteString(file + "\x00")
+		for _, name := range strings.Fields(fixture.cases) {
+			want.WriteString(file + "\t" + name + "\n")
+			wantRulesGo.WriteString(file + "\t" + name + "\n")
+		}
+		for _, name := range strings.Fields(fixture.goTest) {
+			want.WriteString(file + "\t" + name + "\n")
+		}
+	}
+	for _, mode := range []struct {
+		goTest bool
+		want   string
+	}{{true, want.String()}, {false, wantRulesGo.String()}} {
+		var out bytes.Buffer
+		if err := declared(strings.NewReader(input.String()), &out, mode.goTest); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); got != mode.want {
+			t.Errorf("declared(goTest=%v) wrote %q, want %q", mode.goTest, got, mode.want)
+		}
+	}
+
+	broken := filepath.Join(dir, "broken_test.go")
+	if err := os.WriteFile(broken, []byte("package a\n\nfunc TestBroken(t *testing.T) {\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, input, want string }{
+		{"a file that does not parse", input.String() + broken + "\x00", "broken_test.go"},
+		{"a missing file", filepath.Join(dir, "gone_test.go") + "\x00", "gone_test.go"},
+		{"a path with no NUL byte after it", filepath.Join(dir, "a_test.go"), "NUL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := declared(strings.NewReader(tc.input), &bytes.Buffer{}, true)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("declared() = %v, want an error naming %q", err, tc.want)
 			}
 		})
 	}

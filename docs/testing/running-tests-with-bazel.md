@@ -191,6 +191,14 @@ Name both in one target of their own, so that the fixture is made once whatever 
 To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 Remove stale rows when deleting statically enumerated cases.
+A Go row of a changed test whose case no tracked `*_test.go` declares fails the inventory check, and `python3 bazel/casecap/prune_stale.py` removes each such row and its cap fragment line.
+The Go census (`bazel/casecap/census/main.go -declared`) parses each tracked test file of the working tree for those cases, whatever its build constraint, and takes a case as the pinned rules_go test main or `go test` does: a name in a string or a comment is no case, and neither is a func that returns a value.
+A func with an empty result list is a case, because `go test` runs it and some capped targets build their test binary with `go test -c`, though the pinned rules_go test main does not run it.
+The check that a reused name cannot keep a stale row's cap reads the change base with the same parser, but takes a case as the pinned rules_go test main does (`-declared-rules-go`), because rules_go builds each target that the check reads.
+The command reads the table with the inventory's parser and changes nothing when that parser rejects the table.
+It also changes nothing when a path to the table or a fragment passes through a symbolic link, when a fragment of a target with a stale row is neither exactly the lines of that target's rows in the table nor those lines without the stale rows, or when a file it must write is not writable.
+It changes nothing, too, when removing the rows would leave a fragment empty; then remove the fragment and its cap from the target by hand.
+It writes each new file beside its path before it replaces any, and replaces the table last, so a run that stops leaves the stale rows for the next run to remove.
 Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
 The actual build tags and skip filter still apply.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.

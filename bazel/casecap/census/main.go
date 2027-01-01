@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -13,7 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 type request struct {
@@ -49,7 +53,10 @@ type absent struct {
 
 type parsed struct {
 	tests, fuzz, examples []string
-	constraint            string
+	// goTest holds each Test and Fuzz func with an empty result list. go test runs it, but the pinned
+	// rules_go test main does not; a target that builds its binary with go test -c runs it.
+	goTest     []string
+	constraint string
 }
 
 func source(file string) (parsed, error) {
@@ -68,19 +75,19 @@ func source(file string) (parsed, error) {
 			}
 		}
 	}
-	aliases := map[string]bool{}
+	dotted := false
 	for _, imp := range f.Imports {
-		if imp.Path.Value == `"testing"` {
-			alias := "testing"
-			if imp.Name != nil {
-				alias = imp.Name.Name
-			}
-			aliases[alias] = true
+		if path, err := strconv.Unquote(imp.Path.Value); err == nil && path == "testing" && imp.Name != nil && imp.Name.Name == "." {
+			dotted = true
 		}
 	}
+	// The pinned rules_go test main (go/tools/builders/generate_test_main.go) takes a func with no
+	// receiver, one parameter of the type *<qualifier>.T and no result list as a test, and reads no
+	// import: it names no qualifier, since an import can rename testing. A result list, even an empty
+	// one, makes it no test there. go test takes a func with an empty result list too: see goTest.
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Type.Results != nil || fn.Type.TypeParams != nil || len(fn.Type.Params.List) != 1 {
+		if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || len(fn.Type.Params.List) != 1 {
 			continue
 		}
 		param := fn.Type.Params.List[0]
@@ -94,19 +101,28 @@ func source(file string) (parsed, error) {
 		var typeName string
 		switch typ := ptr.X.(type) {
 		case *ast.SelectorExpr:
-			if id, ok := typ.X.(*ast.Ident); ok && aliases[id.Name] {
+			if _, ok := typ.X.(*ast.Ident); ok {
 				typeName = typ.Sel.Name
 			}
 		case *ast.Ident:
-			if aliases["."] {
+			if dotted {
 				typeName = typ.Name
 			}
 		}
+		var list *[]string
 		switch {
 		case strings.HasPrefix(fn.Name.Name, "Test") && typeName == "T":
-			p.tests = append(p.tests, fn.Name.Name)
+			list = &p.tests
 		case strings.HasPrefix(fn.Name.Name, "Fuzz") && typeName == "F":
-			p.fuzz = append(p.fuzz, fn.Name.Name)
+			list = &p.fuzz
+		default:
+			continue
+		}
+		switch {
+		case fn.Type.Results == nil:
+			*list = append(*list, fn.Name.Name)
+		case len(fn.Type.Results.List) == 0:
+			p.goTest = append(p.goTest, fn.Name.Name)
 		}
 	}
 	for _, ex := range doc.Examples(f) {
@@ -257,7 +273,69 @@ func collect(req request, cache map[string]parsed, matched map[string]bool) ([]s
 	return found, left, nil
 }
 
+// declared reads file paths, each ended by a NUL byte, and writes a line "<file>\t<case>" for each
+// case that each file declares, whatever its build constraint, in the order of the input: the Go
+// cases a repository, or a commit of it, still has. With goTest, a case is one that the pinned
+// rules_go test main or go test runs, since some targets build their binary with go test -c:
+// bazel/casecap/prune_stale.py and the stale row check read that. Without it, a case is one that the
+// pinned rules_go test main runs: the check that a reused name cannot keep a stale row's cap reads
+// that at the change base for a target that rules_go builds. A file that does not parse stops it,
+// since a case it holds would then be missed.
+func declared(in io.Reader, out io.Writer, goTest bool) error {
+	data, err := io.ReadAll(in)
+	if err != nil {
+		return err
+	}
+	files := strings.Split(string(data), "\x00")
+	if files[len(files)-1] != "" {
+		return fmt.Errorf("the input does not end with a NUL byte")
+	}
+	files = files[:len(files)-1]
+	found := make([]parsed, len(files))
+	failed := make([]error, len(files))
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for i := range next {
+				found[i], failed[i] = source(files[i])
+			}
+		})
+	}
+	for i := range files {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	w := bufio.NewWriter(out)
+	for i, p := range found {
+		if failed[i] != nil {
+			return failed[i]
+		}
+		if strings.ContainsAny(files[i], "\t\n") {
+			return fmt.Errorf("%q: a path with a tab or a line break cannot be written", files[i])
+		}
+		groups := [][]string{p.tests, p.fuzz, p.examples}
+		if goTest {
+			groups = append(groups, p.goTest)
+		}
+		for _, group := range groups {
+			for _, name := range group {
+				fmt.Fprintf(w, "%s\t%s\n", files[i], name)
+			}
+		}
+	}
+	return w.Flush()
+}
+
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "-declared" || os.Args[1] == "-declared-rules-go") {
+		if err := declared(os.Stdin, os.Stdout, os.Args[1] == "-declared"); err != nil {
+			fmt.Fprintf(os.Stderr, "census %s: %v\n", os.Args[1], err)
+			os.Exit(1)
+		}
+		return
+	}
 	d := json.NewDecoder(os.Stdin)
 	e := json.NewEncoder(os.Stdout)
 	cache := map[string]parsed{}

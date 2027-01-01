@@ -4,13 +4,14 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The Go name lists harness reads the export resolver of bun_timeouts, which reads graph, stale
-# and go_census, so each one it imports is named here.
+# and go_census, so each one it imports is named here (stale reads prune_stale).
 exports_files(
     [
         "bun-timeout-ast.cjs",
         "bun_timeouts.py",
         "go_census.py",
         "graph.py",
+        "prune_stale.py",
         "stale.py",
     ],
     visibility = [
@@ -55,6 +56,7 @@ harness_test(
         "go_census.py",
         "graph.py",
         "graph_test.py",
+        "prune_stale.py",
         "stale.py",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
@@ -77,6 +79,7 @@ harness_test(
     ],
     data = [
         "graph.py",
+        "prune_stale.py",
         "prune_stale_test.py",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
@@ -201,6 +204,7 @@ tool_harness_test(
         "bun_timeouts.py",
         "graph.py",
         "inventory_unjudged_test.py",
+        "prune_stale.py",
         "stale.py",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
