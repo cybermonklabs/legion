@@ -235,7 +235,8 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	wildcard := testserver.TargetWildcard(route)
-	byID := api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
+	// The marks route hides its document through withinSeenTarget, which hands the handler the same hidden read.
+	byID := api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) || strings.Contains(route.Pattern, "/marks/{kind}/{id}")
 	var outcome chainOutcome
 	route.Handler = func(w http.ResponseWriter, r *http.Request) {
 		outcome.ran++
