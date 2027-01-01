@@ -27,6 +27,7 @@ import {
   keptChoices,
   keptRuns,
   markGone,
+  runIsGone,
   subscribeKeptRuns,
 } from "../plan-card/run-store";
 import { useRun, useRunRead } from "../plan-card/useRun";
@@ -114,9 +115,9 @@ function useRanked(
   };
 }
 
-function titleOf(run: ChangeRun | undefined, typed: string): string {
+function titleOf(run: ChangeRun | undefined, typed: string, first: string | undefined): string {
   const rows = run?.plan?.rows ?? [];
-  const words = rows.length > 0 ? planTitle(rows) : (run?.words ?? typed);
+  const words = rows.length > 0 ? planTitle(rows) : (first ?? run?.words ?? typed);
   return words.length > 60 ? `${words.slice(0, 59)}…` : words;
 }
 
@@ -194,6 +195,12 @@ function RunOnPage({
   const read = useRunRead(hidden ? id : undefined);
   const run = live.run ?? read.run;
   const plan = run?.plan ?? undefined;
+  const firstTurn = mine?.earlier?.find((one) => !runIsGone(one));
+  const firstRun = useRunRead(firstTurn).run;
+  const first =
+    firstTurn === undefined
+      ? undefined
+      : (mine?.facts?.runs.get(firstTurn)?.said[0] ?? firstRun?.words);
   useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
   const seen = useSyncExternalStore(subscribeKeptRuns, () => endSeen(id));
   const panelOpen = useSyncExternalStore(subscribePanel, () => panelState().open);
@@ -266,7 +273,7 @@ function RunOnPage({
         askOpenRun(id, "bar");
         onOpen();
       }}
-      title={titleOf(run, mine?.typed ?? "")}
+      title={titleOf(run, mine?.typed ?? "", first)}
       word={word}
     />
   );

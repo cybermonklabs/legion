@@ -183,6 +183,23 @@ func GoingWriteCheck(ctx context.Context) (atCommit store.BeforeCommit, sent boo
 	return held.atCommit, sent
 }
 
+// GoingWriteStands takes the check of a write the command bar sends (GoingWriteCheck) on a
+// transaction of its own, for a write that acts outside the database before its commit: a run that
+// was stopped, or whose credential ended, refuses the act before it goes out. A write of no run
+// passes.
+func (s *Server) GoingWriteStands(ctx context.Context) error {
+	atCommit, sent := GoingWriteCheck(ctx)
+	if !sent || atCommit == nil {
+		return nil
+	}
+	tx, err := s.Begin(store.AsideFromRequest(ctx))
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	return atCommit(ctx, tx)
+}
+
 // Withdrew keeps the ids of the open questions the close of the row's issue withdrew, for the
 // row's landing. A close of another issue in the same write is no change of the row's.
 func (m *GoingRouteMutation) Withdrew(key string, withdrawn []string) {

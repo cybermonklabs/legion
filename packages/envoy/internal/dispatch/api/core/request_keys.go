@@ -657,6 +657,9 @@ func OutsideWriteMayStand(ctx context.Context) {
 const PointOutside = "outside"
 
 func (s *Server) BeforeOutsideWrite(ctx context.Context) error {
+	if err := s.GoingWriteStands(ctx); err != nil {
+		return err
+	}
 	if err := s.storePointOutside(ctx); err != nil {
 		return err
 	}

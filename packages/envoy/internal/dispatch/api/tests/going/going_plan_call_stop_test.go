@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const commandCallWords = "Comment on the issue"
@@ -260,5 +262,79 @@ func TestAStopDuringACallsWriteKeepsWhatTheWriteMadeAndItsUndo(t *testing.T) {
 				t.Fatalf("the Undo of the stopped run left the comment in place (deleted %t, %v)", deleted, err)
 			}
 		})
+	}
+}
+
+func TestAStopBeforeAnArchitectureSyncLeavesTheSourceUnsynced(t *testing.T) {
+	t.Parallel()
+	fake := apitest.TwoSourceFake()
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+		app := testserver.ArchitectureAppOptions(t, fake)
+		options.App, options.GithubAPIBase = app.App, app.GithubAPIBase
+	})
+	project := apitest.CommandWitnessProject
+	apitest.CreateTestProject(t, w.Alice, project)
+	apitest.RequireCommandStatus(t, "save the architecture source", apitest.DispatchRequest(t, w.Alice, http.MethodPut,
+		"/api/v2/projects/"+project+"/architecture-sources/legion/arch", map[string]string{"branch": "main"}, ""), http.StatusOK)
+	synced := func() string {
+		t.Helper()
+		var at string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(last_sync_at::text, '') || ' ' || coalesce(last_commit, '')
+			from architecture_sources where project_key = $1 and repo = 'legion/arch'`, project).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	before := synced()
+	fake.Repos["legion/arch"].Commit = apitest.ShaOne
+	path, client := w.Propose(t, "sync the architecture of "+project, apitest.CommandCall(t, http.MethodPost,
+		"/api/v2/projects/"+project+"/architecture-syncs", map[string]any{"repos": []string{"legion/arch"}}))
+	callStoppedBeforeItsRoute(t, w, path, client)
+	if after, row := synced(), w.ReadPlan(t, path).Rows[0]; after != before || row.State == "done" {
+		t.Fatalf("the sync stopped before its route left the source at %q (before %q) and reads its row %s (%q), want the source unsynced and the row not done",
+			after, before, row.State, row.Reason)
+	}
+}
+
+func TestAStopBeforeAnInterruptOfAnAgentSendsItNoStop(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+		options.AgentStream = stream
+	})
+	interrupts, turn := "/api/v2"+apitest.InterruptTestPath, map[string]any{"turn_id": "turn"}
+	apitest.RequireCommandStatus(t, "interrupt the agent at once", apitest.DispatchRequest(t, w.Alice, http.MethodPost, interrupts, turn, ""), http.StatusOK)
+	sent := len(stream.Interrupts(apitest.InterruptTestSession))
+	if sent != 1 {
+		t.Fatalf("control: an interrupt of the agent sent it %d stops, want one", sent)
+	}
+	path, client := w.Propose(t, "interrupt the agent", apitest.CommandCall(t, http.MethodPost, interrupts, turn))
+	callStoppedBeforeItsRoute(t, w, path, client)
+	if after, row := len(stream.Interrupts(apitest.InterruptTestSession)), w.ReadPlan(t, path).Rows[0]; after != sent || row.State == "done" {
+		t.Fatalf("the interrupt stopped before its route sent the agent %d stops (before %d) and reads its row %s (%q), want no stop sent and the row not done",
+			after, sent, row.State, row.Reason)
+	}
+}
+
+func callStoppedBeforeItsRoute(t *testing.T, w testserver.CommandWitness, path string, client agentwire.Client) {
+	t.Helper()
+	apitest.RequireCommandStatus(t, "approve the call", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+	canonical, stops := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32)
+	stopping := http.NewServeMux()
+	stopping.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		if stops.Add(1) == 1 {
+			w.Stop(t, path)
+		}
+		canonical.ServeHTTP(rw, r)
+	})
+	testserver.GoingWritesOf(w.Server).Put(stopping)
+	row := run.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	t.Logf("the call stopped before its route answered %d %s, error %v", answer.Status, answer.Body, err)
+	if stops.Load() == 0 {
+		t.Fatal("control: the call reached no write route, so the run was never stopped before it")
 	}
 }
