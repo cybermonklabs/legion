@@ -3,12 +3,14 @@
 package step3_test
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"net/http"
@@ -43,9 +45,28 @@ type step3Form struct {
 // step3Forms are today's form, then the likeliest one, then the others: an early end keeps the first two.
 var step3Forms = []step3Form{
 	{"today", nil},
-	{"places 2 kB", &searchkit.Step3Form{Cut: 2000, PiecesFrom: 20, RowsFrom: 3, Places: true}},
-	{"places 0.5 kB", &searchkit.Step3Form{Cut: 500, PiecesFrom: 20, RowsFrom: 3, Places: true}},
-	{"P 2 kB", &searchkit.Step3Form{Cut: 2000, PiecesFrom: 20, RowsFrom: 3}},
+	{"folded 2 kB", &searchkit.Step3Form{Cut: 2000}},
+	{"folded 0.5 kB", &searchkit.Step3Form{Cut: 500}},
+	{"P 2 kB", &searchkit.Step3Form{Cut: 2000, PiecesFrom: step3PiecesFrom, RowsFrom: step3RowsFrom}},
+}
+
+// step3Chosen keeps today's form and the named ones, and plans the rows that they read.
+func step3Chosen(names string, fold int) (plan step3Plan) {
+	step3Forms = slices.DeleteFunc(step3Forms, func(f step3Form) bool {
+		return f.form != nil && names != "" && !slices.Contains(strings.Split(names, ","), f.name)
+	})
+	plan.fold, plan.into = fold, "proof."
+	for _, one := range step3Forms {
+		switch {
+		case one.form == nil:
+		case one.form.PiecesFrom > 0:
+			plan.pieces = append(plan.pieces, one.form.Cut)
+		default:
+			one.form.Fold = fold
+			plan.folded = append(plan.folded, one.form.Cut)
+		}
+	}
+	return plan
 }
 
 type step3Search struct {
@@ -79,6 +100,7 @@ type step3Run struct {
 type step3Bench struct {
 	t        *testing.T
 	pool     *pgxpool.Pool
+	plan     step3Plan
 	handler  http.Handler
 	quick    bool
 	slow     bool
@@ -123,10 +145,9 @@ func step3List[V any](b *step3Bench, what, sql string, args ...any) []V {
 	return values
 }
 
-const step3Tables = `
+const step3PieceTables = `
 	create unlogged table proof.piece_@ (artifact_id uuid not null, piece int not null, span smallint not null, body tsvector not null);
 	create unlogged table proof.list_@ (artifact_id uuid not null, number int not null, pieces int[] not null, starts smallint[] not null);
-	create unlogged table proof.placed_@ (lexeme text collate "C" not null, artifact_id uuid not null, first int not null, last int not null, at bigint[] not null);
 	create function proof.rebuilt_@(p_artifact uuid, p_number int) returns tsvector language plpgsql stable parallel safe as $$
 	declare acc tsvector := ''; reached int := 0; gap int; r record;
 	begin
@@ -138,6 +159,10 @@ const step3Tables = `
 	  end loop;
 	  return acc;
 	end $$`
+
+const step3SectionTables = `
+	create unlogged table proof.sect_@ (artifact_id uuid not null, section int not null, lexeme text collate "C" not null, first smallint not null, last smallint not null, at int[] not null);
+	create unlogged table proof.lists_@ (artifact_id uuid not null, number int not null, pieces smallint[] not null, starts smallint[] not null)`
 
 const step3Words = `
 	create unlogged table proof.words (lexeme text collate "C" not null, artifact_id uuid not null, first int not null, last int not null);
@@ -153,11 +178,14 @@ func (b *step3Bench) build(workers int) {
 	b.t.Logf("documents with a gap in their version numbers: %d; with a search row that isn't the newest version: %d", gaps, behind)
 	b.exec("the schema", `drop schema if exists proof cascade; create schema proof`)
 	b.exec("the words' table", step3Words)
-	for _, form := range step3Cuts {
-		b.exec("the pieces' tables", strings.ReplaceAll(step3Tables, "@", strconv.Itoa(form.cut)))
+	for _, cut := range b.plan.pieces {
+		b.exec("the pieces' tables", strings.ReplaceAll(step3PieceTables, "@", strconv.Itoa(cut)))
+	}
+	for _, cut := range b.plan.folded {
+		b.exec("the sections' tables", strings.ReplaceAll(step3SectionTables, "@", strconv.Itoa(cut)))
 	}
 	started := time.Now()
-	count, err := step3Build(b.t.Context(), b.pool, workers, 20, 3)
+	count, err := step3Build(b.t.Context(), b.pool, workers, b.plan)
 	if err != nil {
 		b.t.Fatalf("cut the stored vectors: %v", err)
 	}
@@ -166,9 +194,11 @@ func (b *step3Bench) build(workers int) {
 	b.t.Logf("cut in %.1f s by %d workers: %+v; this process holds %d MB from the system", time.Since(started).Seconds(), workers, count, memory.Sys>>20)
 	started = time.Now()
 	keys := []string{`alter table proof.words add primary key (lexeme, artifact_id)`}
-	for _, form := range step3Cuts {
-		keys = append(keys, fmt.Sprintf(`alter table proof.piece_%d add primary key (artifact_id, piece)`, form.cut), fmt.Sprintf(`alter table proof.list_%d add primary key (artifact_id, number)`, form.cut),
-			fmt.Sprintf(`alter table proof.placed_%d add primary key (lexeme, artifact_id)`, form.cut))
+	for _, cut := range b.plan.pieces {
+		keys = append(keys, fmt.Sprintf(`alter table proof.piece_%d add primary key (artifact_id, piece)`, cut), fmt.Sprintf(`alter table proof.list_%d add primary key (artifact_id, number)`, cut))
+	}
+	for _, cut := range b.plan.folded {
+		keys = append(keys, fmt.Sprintf(`alter table proof.sect_%d add primary key (artifact_id, section, lexeme)`, cut), fmt.Sprintf(`alter table proof.lists_%d add primary key (artifact_id, number)`, cut))
 	}
 	for _, key := range keys {
 		b.exec(key, `set maintenance_work_mem = '1GB'; `+key+`; reset maintenance_work_mem`)
@@ -191,29 +221,22 @@ func (b *step3Bench) wrong(cut, most int) []string {
 		join public.artifact_versions v using (artifact_id, number) where proof.rebuilt_%[1]d(l.artifact_id, l.number) is distinct from v.search`, cut, most))
 }
 
-// misread names the versions that don't come back from the rows that a search with places reads: of most versions drawn
-// at random, by their own words, and of some documents, by every row of the document.
-func (b *step3Bench) misread(cut, most, documents int) []string {
+// misread names the folded versions, of most drawn at random, that don't come back from every row of their section.
+func (b *step3Bench) misread(cut, most int) []string {
 	b.t.Helper()
-	with := func(sql string) string { return strings.ReplaceAll(sql, "@", strconv.Itoa(cut)) }
-	wrong := step3List[string](b, "compare versions with the rows of their words", with(`select v.artifact_id || ' ' || v.number from (select artifact_id, number from proof.list_@ order by random() limit $1) l
-		join public.artifact_versions v using (artifact_id, number) cross join lateral (`+step3Reread+` from unnest(v.search) h join proof.placed_@ w on w.lexeme = h.lexeme collate "C" and w.artifact_id = v.artifact_id`+step3RereadPlaces+`) r
-		where r.search is distinct from v.search`), most)
-	b.exec("the rows of some documents", with(fmt.Sprintf(`drop table if exists public.step3_whole; create unlogged table public.step3_whole as
-		select w.* from proof.placed_@ w where w.artifact_id in (select artifact_id from (select distinct artifact_id from proof.list_@) d order by random() limit %d);
-		create index on public.step3_whole (artifact_id); analyze public.step3_whole`, documents)))
-	wrong = append(wrong, step3List[string](b, "compare versions with every row of their document", with(`select v.artifact_id || ' ' || v.number || ' by every row'
-		from (select artifact_id, number from (select l.artifact_id, l.number, row_number() over (partition by l.artifact_id order by random()) as turn from proof.list_@ l where l.artifact_id in (select artifact_id from public.step3_whole)) t where turn <= 20) l
-		join public.artifact_versions v using (artifact_id, number) cross join lateral (`+step3Reread+` from public.step3_whole w`+step3RereadPlaces+` where w.artifact_id = v.artifact_id) r
-		where r.search is distinct from v.search`))...)
-	b.exec("drop the rows of some documents", `drop table public.step3_whole`)
-	return wrong
+	return step3List[string](b, "compare versions with the rows of their section", step3Filled(`select v.artifact_id || ' ' || v.number from (select artifact_id, number from proof.lists_@ order by random() limit $1) l
+		join public.artifact_versions v using (artifact_id, number) where `+step3Reread+` is distinct from v.search`, "proof.", cut, b.plan.fold), most)
 }
 
-const step3Reread = `select coalesce(string_agg('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || ''':' || t.at, ' ') filter (where t.at is not null), '')::tsvector as search`
+func step3Filled(sql, into string, cut, fold int) string {
+	return strings.NewReplacer("#", into, "@", strconv.Itoa(cut), "%", strconv.Itoa(fold)).Replace(sql)
+}
 
-const step3RereadPlaces = ` cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
-			from unnest(w.at) e(at) join (select unnest(pieces) as piece, unnest(starts) as start from proof.list_@ where artifact_id = v.artifact_id and number = v.number) u on u.piece = (e.at >> 16)) t`
+// step3Reread makes version v again from every word row of its section and from its list.
+const step3Reread = `(select coalesce(string_agg('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || ''':' || t.at, ' ') filter (where t.at is not null), '')::tsvector
+			from #sect_@ w cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
+			  from unnest(w.at) e(at) join (select unnest(pieces) as piece, unnest(starts) as start from #lists_@ where artifact_id = v.artifact_id and number = v.number) u on u.piece = (e.at >> 16)) t
+			where w.artifact_id = v.artifact_id and w.section = (v.number - 1) / % * % + 1 and v.number - w.section between w.first and w.last)`
 
 func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
 	b.t.Helper()
@@ -487,36 +510,6 @@ func step3Apart(path string, one, other any) []string {
 	return nil
 }
 
-// standing logs which made-up documents a search returns, by their versions and by the version that stood at its moment.
-func (b *step3Bench) standing(search step3Search) {
-	b.t.Helper()
-	target, err := url.Parse(search.target)
-	if err != nil {
-		b.t.Fatal(err)
-	}
-	values := target.Query()
-	values.Set("limit", "100")
-	target.RawQuery = values.Encode()
-	search.target = target.String()
-	moment := values.Get("as_of")
-	b.t.Logf("search %d at %s: %s", search.n, moment, step3One[string](b, "the documents of the moment", `select format('%s documents have a version by then, %s don''t; %s search rows are of a later version', count(*) filter (where v.first <= $1::timestamptz), count(*) filter (where v.first > $1::timestamptz), count(*) filter (where d.created_at > $1::timestamptz))
-		from public.step3_plan p join lateral (select min(created_at) as first from public.artifact_versions where artifact_id = p.id) v on true join public.document_search d on d.artifact_id = p.id where $2 = '' or p.project = $2`, moment, values.Get("project")))
-	for _, form := range step3Forms {
-		searchkit.UseStep3Form(form.form)
-		run := b.ask(search, form)
-		ids := []string{}
-		results, _ := run.members["results"].([]any)
-		for _, result := range results {
-			if result, is := result.(map[string]any); is {
-				ids = append(ids, fmt.Sprint(result["id"]))
-			}
-		}
-		b.t.Logf("search %d in %s: %d results; %v", search.n, form.name, len(ids), step3List[string](b, "the documents returned", `select format('%s of %s versions, number %s then', count(*), p.versions, v.number) from unnest($1::text[]) r(id) left join public.step3_plan p on p.id::text = r.id
-			left join lateral (select max(number) as number from public.artifact_versions where artifact_id = p.id and created_at <= $2::timestamptz) v on true group by p.versions, v.number order by p.versions, v.number`, ids, moment))
-	}
-	searchkit.UseStep3Form(nil)
-}
-
 func (b *step3Bench) differing(searches []step3Search, forms []step3Form) (different []int, answered int) {
 	b.t.Helper()
 	for _, search := range searches {
@@ -645,7 +638,7 @@ func (b *step3Bench) judge() {
 
 const step3Grow = `
 	create schema grown;
-	create unlogged table grown.piece (like proof.piece_@ including all); create unlogged table grown.list (like proof.list_@ including all); create unlogged table grown.words (like proof.words including all); create unlogged table grown.placed (like proof.placed_@ including all);
+	create unlogged table grown.piece (like proof.piece_@ including all); create unlogged table grown.list (like proof.list_@ including all); create unlogged table grown.words (like proof.words including all);
 	create table grown.drawn as select l.artifact_id, l.number, v.created_at from proof.list_@ l join public.artifact_versions v using (artifact_id, number)
 	 where l.artifact_id in (select artifact_id from (select artifact_id, sum(count(*)) over (order by md5(artifact_id::text)) as so_far from proof.list_@ group by 1) d where so_far <= $1 or so_far = (select min(so_far) from (select sum(count(*)) over (order by md5(artifact_id::text)) as so_far from proof.list_@ group by artifact_id) m));
 	create table grown.born as select d.artifact_id, u.piece, min(d.number) as number from grown.drawn d join proof.list_@ l using (artifact_id, number) cross join lateral unnest(l.pieces) u(piece) group by 1, 2;
@@ -660,10 +653,6 @@ const step3Grow = `
 	    insert into grown.list select * from proof.list_@ where artifact_id = v.artifact_id and number = v.number;
 	    insert into grown.words select lexeme, artifact_id, first, 2147483647 from grown.held where artifact_id = v.artifact_id and first = v.number;
 	    update grown.words g set last = h.last from grown.held h where h.artifact_id = v.artifact_id and h.last = v.number - 1 and g.artifact_id = h.artifact_id and g.lexeme = h.lexeme;
-	    insert into grown.placed as g select w.lexeme, p.artifact_id, v.number, 2147483647, array_agg((p.piece::bigint << 16) | (strpos('DCBA', x.weight) - 1 << 14) | x.at order by p.piece, x.at)
-	      from grown.born b join proof.piece_@ p using (artifact_id, piece) cross join lateral unnest(p.body) w cross join lateral unnest(w.positions, w.weights) x(at, weight)
-	     where b.artifact_id = v.artifact_id and b.number = v.number group by 1, 2 on conflict (lexeme, artifact_id) do update set at = g.at || excluded.at, last = 2147483647;
-	    update grown.placed g set last = h.last from grown.held h where h.artifact_id = v.artifact_id and h.last = v.number - 1 and g.artifact_id = h.artifact_id and g.lexeme = h.lexeme;
 	    commit;
 	  end loop;
 	end $$`
@@ -671,12 +660,9 @@ const step3Grow = `
 // grow writes the forms of some documents version by version, and compares their size with the same rows written at once.
 func (b *step3Bench) grow(versions int) {
 	b.t.Helper()
-	for _, form := range step3Cuts {
-		if !form.pieces {
-			continue
-		}
+	for _, cut := range b.plan.pieces {
 		b.exec("the growing tables' schema", `drop schema if exists grown cascade`)
-		for _, statement := range strings.SplitAfter(strings.ReplaceAll(step3Grow, "@", strconv.Itoa(form.cut)), ";\n") {
+		for _, statement := range strings.SplitAfter(strings.ReplaceAll(step3Grow, "@", strconv.Itoa(cut)), ";\n") {
 			if strings.Contains(statement, "$1") {
 				statement = strings.ReplaceAll(statement, "$1", strconv.Itoa(versions))
 			}
@@ -685,20 +671,178 @@ func (b *step3Bench) grow(versions int) {
 			}
 			b.exec("the growing tables", statement)
 		}
-		whole := strings.ReplaceAll(step3Grow, "@", strconv.Itoa(form.cut))
+		whole := strings.ReplaceAll(step3Grow, "@", strconv.Itoa(cut))
 		b.exec("the saving procedure", whole[strings.Index(whole, "create procedure"):])
 		started := time.Now()
 		b.exec("save version by version", `call grown.save()`)
 		took := time.Since(started)
-		for _, table := range []string{"piece", "list", "words", "placed"} {
+		for _, table := range []string{"piece", "list", "words"} {
 			b.exec("the same rows at once", fmt.Sprintf(`create unlogged table grown.fresh_%[1]s (like grown.%[1]s including all); insert into grown.fresh_%[1]s select * from grown.%[1]s order by 1, 2`, table))
 			b.exec("vacuum", `vacuum grown.`+table)
-			b.t.Logf("grown, %d bytes aimed at, %s: %s", form.cut, table, step3One[string](b, "its size", fmt.Sprintf(`select format('%%s versions; table %%s kB, at once %%s kB; indexes %%s kB, at once %%s kB', (select count(*) from grown.drawn),
+			b.t.Logf("grown, %d bytes aimed at, %s: %s", cut, table, step3One[string](b, "its size", fmt.Sprintf(`select format('%%s versions; table %%s kB, at once %%s kB; indexes %%s kB, at once %%s kB', (select count(*) from grown.drawn),
 				pg_table_size('grown.%[1]s') >> 10, pg_table_size('grown.fresh_%[1]s') >> 10, pg_indexes_size('grown.%[1]s') >> 10, pg_indexes_size('grown.fresh_%[1]s') >> 10)`, table)))
 		}
-		b.t.Logf("grown, %d bytes aimed at: saved in %.1f s", form.cut, took.Seconds())
+		b.t.Logf("grown, %d bytes aimed at: saved in %.1f s", cut, took.Seconds())
 	}
-	b.exec("drop the growing tables", `drop schema grown cascade`)
+	b.exec("drop the growing tables", `drop schema if exists grown cascade`)
+}
+
+const step3Live = `
+	drop schema if exists live cascade; create schema live;
+	create table live.sect_@ (like proof.sect_@ including all); create table live.lists_@ (like proof.lists_@ including all);
+	create table live.whole (artifact_id uuid not null, number int not null, search tsvector, primary key (artifact_id, number));
+	create table live.drawn as select artifact_id, section, row_number() over (order by md5(artifact_id::text || section)) as turn
+	  from (select artifact_id, (number - 1) / % * % + 1 as section from proof.lists_@ group by 1, 2 having count(*) = %) s order by turn limit $1;
+	insert into live.whole select v.artifact_id, v.number, v.search from live.drawn d join public.artifact_versions v on v.artifact_id = d.artifact_id and v.number between d.section and d.section + % - 1;
+	analyze live.whole`
+
+const step3LiveRead = `select count(*), count(*) filter (where v.search is null), count(*) filter (where (case when v.search is null then ` + step3Reread + ` else v.search end) is distinct from a.search)
+	from live.whole v join public.artifact_versions a using (artifact_id, number) where mod(v.number - 1, 10) = 0`
+
+type step3Seen struct{ versions, folded, wrong int }
+
+func (b *step3Bench) seen(cut int) (seen step3Seen) {
+	b.t.Helper()
+	if err := b.pool.QueryRow(b.t.Context(), step3Filled(step3LiveRead, "live.", cut, b.plan.fold)).Scan(&seen.versions, &seen.folded, &seen.wrong); err != nil {
+		b.t.Errorf("read while versions are folded: %v", err)
+	}
+	return seen
+}
+
+// folds makes sections from whole versions, each in one transaction that writes the section and sets the versions free, and
+// reads all of them over and over meanwhile: each read finds every version as it was, whole or folded. Then it folds one
+// section in two transactions, where a read between them must miss its versions.
+func (b *step3Bench) folds(cut, sections int) {
+	b.t.Helper()
+	for _, statement := range strings.Split(step3Filled(step3Live, "live.", cut, b.plan.fold), ";") {
+		b.exec("the versions to fold", strings.ReplaceAll(statement, "$1", strconv.Itoa(sections)))
+	}
+	type section struct {
+		ID    string
+		Raw   [16]byte
+		First int
+	}
+	rows, err := b.pool.Query(b.t.Context(), `select artifact_id::text, artifact_id, section from live.drawn order by turn`)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	drawn, err := pgx.CollectRows(rows, pgx.RowToStructByPos[section])
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if len(drawn) < 2 {
+		b.t.Errorf("%d sections to fold", len(drawn))
+		return
+	}
+	conn, err := b.pool.Acquire(b.t.Context())
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer conn.Release()
+	ctx, plan := b.t.Context(), step3Plan{folded: []int{cut}, fold: b.plan.fold, into: "live."}
+	log := func() (at int64) {
+		if err := conn.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint`).Scan(&at); err != nil {
+			b.t.Fatal(err)
+		}
+		return at
+	}
+	free := func(tx pgx.Tx, one section) {
+		if _, err := tx.Exec(ctx, `update live.whole set search = null where artifact_id = $1 and number between $2 and $3`, one.ID, one.First, one.First+plan.fold-1); err != nil {
+			b.t.Fatalf("set the whole versions free: %v", err)
+		}
+	}
+	write := func(tx pgx.Tx, one section) (cutting time.Duration) {
+		var copied bytes.Buffer
+		if _, err := tx.Conn().PgConn().CopyTo(ctx, &copied, fmt.Sprintf(`copy (select number, search from public.artifact_versions where artifact_id = '%s' and number between %d and %d order by number) to stdout (format binary)`, one.ID, one.First, one.First+plan.fold-1)); err != nil {
+			b.t.Fatalf("read the whole versions: %v", err)
+		}
+		started, cutter := time.Now(), newStep3Cutter(plan)
+		type version struct {
+			number int
+			raw    []byte
+		}
+		versions := []version{}
+		if err := step3Rows(bufio.NewReader(&copied), func(number int, raw []byte) error {
+			versions = append(versions, version{number, raw})
+			return nil
+		}); err != nil {
+			b.t.Fatal(err)
+		}
+		if err := cutter.document(ctx, tx.Conn(), one.Raw[:], one.First+plan.fold, func() (int, []byte, error) {
+			if len(versions) == 0 {
+				cutting = time.Since(started)
+				return 0, nil, io.EOF
+			}
+			next := versions[0]
+			versions = versions[1:]
+			return next.number, next.raw, nil
+		}); err != nil {
+			b.t.Fatalf("fold: %v", err)
+		}
+		if err := cutter.flush(ctx, tx.Conn(), 0); err != nil {
+			b.t.Fatal(err)
+		}
+		return cutting
+	}
+	within := func(do func(tx pgx.Tx)) {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		do(tx)
+		if err := tx.Commit(ctx); err != nil {
+			b.t.Fatal(err)
+		}
+	}
+	done, reads, group := make(chan struct{}), []step3Seen{}, sync.WaitGroup{}
+	group.Go(func() {
+		for {
+			reads = append(reads, b.seen(cut))
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+	})
+	took, cutting, logged := []float64{}, []float64{}, []float64{}
+	for _, one := range drawn[1:] {
+		before, started := log(), time.Now()
+		within(func(tx pgx.Tx) {
+			cutting = append(cutting, float64(write(tx, one).Microseconds())/1000)
+			free(tx, one)
+		})
+		took = append(took, float64(time.Since(started).Microseconds())/1000)
+		logged = append(logged, float64(log()-before)/1024)
+	}
+	close(done)
+	group.Wait()
+	at := func(values []float64, share float64) float64 {
+		return slices.Sorted(slices.Values(values))[min(len(values)-1, int(share*float64(len(values))))]
+	}
+	b.t.Logf("%d folds of %d versions, %d bytes aimed at: ms, middle %.1f, slowest 5%% from %.1f, most %.1f; of them cutting %.1f, %.1f, %.1f; kB of log %.0f, %.0f, %.0f", len(took), plan.fold, cut,
+		at(took, 0.5), at(took, 0.95), slices.Max(took), at(cutting, 0.5), at(cutting, 0.95), slices.Max(cutting), at(logged, 0.5), at(logged, 0.95), slices.Max(logged))
+	wrong, between := 0, 0
+	for _, read := range reads {
+		wrong += read.wrong
+		if read.folded > 0 && read.folded < read.versions-read.versions/len(drawn) {
+			between++
+		}
+	}
+	b.t.Logf("meanwhile every tenth of these versions was read %d times, %d times while some were folded and others not; versions read otherwise than they were: %d", len(reads), between, wrong)
+	if wrong > 0 || between == 0 {
+		b.t.Errorf("reads while versions are folded: %d of them in between, %d versions read otherwise", between, wrong)
+	}
+	within(func(tx pgx.Tx) { free(tx, drawn[0]) })
+	torn := b.seen(cut)
+	within(func(tx pgx.Tx) { write(tx, drawn[0]) })
+	after := b.seen(cut)
+	if torn.wrong != torn.versions/len(drawn) || after.wrong != 0 || after.folded != after.versions {
+		b.t.Errorf("control 4: a fold in two transactions: %+v between them and %+v after", torn, after)
+	} else {
+		b.t.Logf("control 4: in a fold of two transactions, a read between them misses the %d versions; after it, none", torn.wrong)
+	}
+	b.exec("drop the folded versions", `drop schema live cascade`)
 }
 
 const step3Text = `
@@ -872,6 +1016,13 @@ func (b *step3Bench) bound(database *store.Store, searches []step3Search) {
 	b.t.Log("a read at the earliest moment sees no version made after it")
 }
 
+// standingRows counts the tables that a search at a past time reads and this program never writes: a change between the
+// start and the end means that somebody else wrote.
+func (b *step3Bench) standingRows() string {
+	b.t.Helper()
+	return step3One[string](b, "the rows of the tables searched", `select format('document_search %s, search_text_versions %s, artifact_versions %s', (select count(*) from public.document_search), (select count(*) from public.search_text_versions), (select count(*) from public.artifact_versions))`)
+}
+
 func step3Moments(searches []step3Search) (moments []string) {
 	for _, search := range searches {
 		if target, err := url.Parse(search.target); err == nil {
@@ -910,10 +1061,7 @@ func TestStep3(t *testing.T) {
 		t.Fatal(err)
 	}
 	workers := setting("STEP3_WORKERS", 2)
-	if os.Getenv("STEP3_PIECES") == "none" {
-		step3Cuts[1].pieces = false
-		step3Forms = slices.DeleteFunc(step3Forms, func(f step3Form) bool { return f.form != nil && !f.form.Places })
-	}
+	b.plan = step3Chosen(os.Getenv("STEP3_FORMS"), setting("STEP3_FOLD", 20))
 	config.MaxConns = int32(2*workers + 2)
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, `create temp table dropped (line text)`)
@@ -947,6 +1095,8 @@ func TestStep3(t *testing.T) {
 		searches = step3Recorded(b)
 	}
 	b.bound(database, searches)
+	before := b.standingRows()
+	t.Log("rows at the start: " + before)
 	directory := cmp.Or(os.Getenv("STEP3_OUT"), t.TempDir())
 	if b.out, err = os.Create(filepath.Join(directory, "runs.csv")); err != nil {
 		t.Fatal(err)
@@ -959,22 +1109,17 @@ func TestStep3(t *testing.T) {
 	if os.Getenv("STEP3_BUILT") == "" {
 		b.build(workers)
 	}
-	for _, form := range step3Cuts {
-		if form.pieces {
-			if wrong := b.wrong(form.cut, setting("STEP3_REBUILT", 2000)); len(wrong) > 0 {
-				t.Errorf("%d versions don't come back from pieces of %d bytes, among them %v", len(wrong), form.cut, wrong[:min(5, len(wrong))])
-			}
+	for _, cut := range b.plan.pieces {
+		if wrong := b.wrong(cut, setting("STEP3_REBUILT", 2000)); len(wrong) > 0 {
+			t.Errorf("%d versions don't come back from pieces of %d bytes, among them %v", len(wrong), cut, wrong[:min(5, len(wrong))])
 		}
-		started := time.Now()
-		if wrong := b.misread(form.cut, setting("STEP3_REREAD", 500), setting("STEP3_WHOLE", 50)); len(wrong) > 0 {
-			t.Errorf("%d versions don't come back from the word rows with %d bytes, among them %v", len(wrong), form.cut, wrong[:min(5, len(wrong))])
-		}
-		t.Logf("versions compared with the word rows of %d bytes in %.1f s", form.cut, time.Since(started).Seconds())
 	}
-	if address := os.Getenv("STEP3_DSN"); address == "" {
-		for _, n := range []int{1, 2, 49, 50} {
-			b.standing(searches[n-1])
+	for _, cut := range b.plan.folded {
+		started := time.Now()
+		if wrong := b.misread(cut, setting("STEP3_REREAD", 2000)); len(wrong) > 0 {
+			t.Errorf("%d versions don't come back from the rows of their section with %d bytes, among them %v", len(wrong), cut, wrong[:min(5, len(wrong))])
 		}
+		t.Logf("versions compared with the rows of their section, %d bytes aimed at, in %.1f s", cut, time.Since(started).Seconds())
 	}
 	if os.Getenv("STEP3_DSN") == "" {
 		different, answered := b.differing(searches, step3Forms[1:])
@@ -1032,6 +1177,14 @@ func TestStep3(t *testing.T) {
 	t.Logf("all searches in %.0f s", time.Since(started).Seconds())
 	b.judge()
 	b.others()
+	if after := b.standingRows(); after != before {
+		t.Errorf("somebody wrote during the runs: %s at the start, %s at the end", before, after)
+	} else {
+		t.Log("rows at the end: the same")
+	}
+	for _, cut := range b.plan.folded {
+		b.folds(cut, setting("STEP3_FOLDS", 200))
+	}
 	b.grow(setting("STEP3_GROW", 2000))
 }
 
@@ -1071,26 +1224,29 @@ func (b *step3Bench) warmThenCold(searches []step3Search) {
 // controls breaks each form once, and fails where no search and no check notices it.
 func (b *step3Bench) controls(searches []step3Search) {
 	b.t.Helper()
-	b.exec("keep the lists", `create table proof.kept as select * from proof.list_2000`)
-	moved := step3One[string](b, "move one piece by one", `with one as (select artifact_id, number from proof.list_2000 where cardinality(starts) > 3 order by random() limit 1)
-		update proof.list_2000 l set starts[2] = starts[2] + 1::smallint from one where l.artifact_id = one.artifact_id and l.number = one.number returning l.artifact_id || ' ' || l.number`)
-	if wrong := b.misread(2000, math.MaxInt32, 0); !slices.Equal(wrong, []string{moved}) {
+	cut := b.plan.folded[0]
+	with := func(sql string) string { return step3Filled(sql, "proof.", cut, b.plan.fold) }
+	b.exec("keep the lists", with(`create table proof.kept as select * from proof.lists_@`))
+	moved := step3One[string](b, "move one piece by one", with(`with one as (select artifact_id, number from proof.lists_@ where cardinality(starts) > 3 order by random() limit 1)
+		update proof.lists_@ l set starts[2] = starts[2] + 1::smallint from one where l.artifact_id = one.artifact_id and l.number = one.number returning l.artifact_id || ' ' || l.number`))
+	if wrong := b.misread(cut, math.MaxInt32); !slices.Equal(wrong, []string{moved}) {
 		b.t.Errorf("control 1: the piece of version %s was moved by one, and the check names %v", moved, wrong)
 	} else {
-		b.t.Log("control 1: the check of the word rows names the one version whose piece was moved")
+		b.t.Log("control 1: the check of the sections names the one version whose piece was moved")
 	}
-	b.exec("put the lists back", `truncate proof.list_2000; insert into proof.list_2000 select * from proof.kept; drop table proof.kept`)
-	for _, places := range []bool{false, true} {
-		joined := step3Form{"joined without their true starts", &searchkit.Step3Form{Cut: 2000, PiecesFrom: 20, RowsFrom: 3, Places: places, Control: "joined without their true starts"}}
-		if different, _ := b.differing(searches, []step3Form{joined}); len(different) == 0 {
-			b.t.Errorf("control 2, word rows with places %t: pieces joined without their true starts give no search another answer", places)
+	b.exec("put the lists back", with(`truncate proof.lists_@; insert into proof.lists_@ select * from proof.kept; drop table proof.kept`))
+	for _, form := range step3Forms[1:] {
+		broken := *form.form
+		broken.Control = searchkit.Step3WithoutStarts
+		if different, _ := b.differing(searches, []step3Form{{form.name + ", " + broken.Control, &broken}}); len(different) == 0 {
+			b.t.Errorf("control 2, %s: pieces %s give no search another answer", form.name, broken.Control)
 		} else {
-			b.t.Logf("control 2, word rows with places %t: pieces joined without their true starts change the answers of %d searches", places, len(different))
+			b.t.Logf("control 2, %s: pieces %s change the answers of %d searches", form.name, broken.Control, len(different))
 		}
 	}
 	lost := step3Vocabulary()[200]
-	b.exec("keep the word's rows", fmt.Sprintf(`create table proof.kept as select * from proof.words where lexeme = '%[1]s'; create table proof.kept_placed as select * from proof.placed_2000 where lexeme = '%[1]s'`, lost))
-	b.exec("lose one word", fmt.Sprintf(`delete from proof.words where lexeme = '%[1]s'; delete from proof.placed_2000 where lexeme = '%[1]s'`, lost))
+	b.exec("keep the word's rows", with(fmt.Sprintf(`create table proof.kept as select * from proof.sect_@ where lexeme = '%s'`, lost)))
+	b.exec("lose one word", strings.ReplaceAll(`delete from proof.sect_@ where lexeme = '`+lost+`'`, "@", strconv.Itoa(cut)))
 	different, _ := b.differing(searches, step3Forms[1:2])
 	asked := []int{}
 	for _, search := range searches {
@@ -1099,11 +1255,11 @@ func (b *step3Bench) controls(searches []step3Search) {
 		}
 	}
 	if len(different) == 0 || slices.ContainsFunc(different, func(n int) bool { return !slices.Contains(asked, n) }) {
-		b.t.Errorf("control 3: one word was taken from the word rows, searches %v ask for it, and %v answer otherwise", asked, different)
+		b.t.Errorf("control 3: one word was taken from the sections, searches %v ask for it, and %v answer otherwise", asked, different)
 	} else {
 		b.t.Logf("control 3: without one word's rows, %d of the %d searches for it answer otherwise, and no other search", len(different), len(asked))
 	}
-	b.exec("put the word back", `insert into proof.words select * from proof.kept; drop table proof.kept; insert into proof.placed_2000 select * from proof.kept_placed; drop table proof.kept_placed`)
+	b.exec("put the word back", with(`insert into proof.sect_@ select * from proof.kept; drop table proof.kept`))
 	if different, _ := b.differing(searches, step3Forms[1:]); len(different) > 0 {
 		b.t.Errorf("after the controls, searches %v answer otherwise", different)
 	}

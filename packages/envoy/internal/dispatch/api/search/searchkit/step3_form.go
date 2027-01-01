@@ -8,15 +8,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Step3Form is how the search at a cut reads the words of a document that changed after the cut: empty is today's
-// way, and a number is the size of the pieces in proof.piece_<number>.
+// Step3Form is how the search at a cut reads the words of a document that changed after the cut: empty is today's way.
+// With Fold, each Fold old versions that have come together stand in a section of word rows, written once, and the
+// newest old ones stay whole. Without it, the pieces of proof.piece_<Cut> are put together.
 type Step3Form struct {
 	Cut        int
+	Fold       int
 	PiecesFrom int
 	RowsFrom   int
-	Places     bool
 	Control    string
 }
+
+// Step3WithoutStarts is the control that joins the pieces as if each began at the document's first place.
+const Step3WithoutStarts = "joined without their starts"
 
 var step3Form atomic.Pointer[Step3Form]
 
@@ -36,43 +40,47 @@ const step3Read = `(select (select coalesce(string_agg('''' || replace(replace(t
                                              from unnest(p.body) w where w.lexeme = any (@LEX@)) t)
                       from proof.list_@CUT@ l where l.artifact_id = a.id and l.number = o.number)`
 
-const step3Placed = `(select (select coalesce(string_agg('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || ''':' || t.at, ' '), '')::tsvector
-                       from proof.placed_@CUT@ w
-                       cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
-                                             from unnest(w.at) e(at) join @LISTED@ on u.piece = (e.at >> 16)) t
-                      where w.lexeme = any (@LEX@) and w.artifact_id = l.artifact_id and t.at is not null)
-                      from proof.list_@CUT@ l where l.artifact_id = a.id and l.number = o.number)`
-
-const step3Held = `coalesce(coalesce((select array_to_tsvector(array_agg(w.lexeme::text)) from proof.@ROWS@ w
+const step3Held = `coalesce(coalesce((select array_to_tsvector(array_agg(w.lexeme::text)) from proof.words w
                                        where w.lexeme = any (@LEX@) and w.artifact_id = a.id and o.number between w.first and w.last), '') @@ @LOOSE@, true)`
 
+const step3SectionRows = `proof.sect_@CUT@ w where w.artifact_id = a.id and w.section = (o.number - 1) / @FOLD@ * @FOLD@ + 1 and w.lexeme = any (@LEX@)
+                         and o.number - w.section between w.first and w.last`
+
+const step3SectionHeld = `coalesce(coalesce((select array_to_tsvector(array_agg(w.lexeme::text)) from ` + step3SectionRows + `), '') @@ @LOOSE@, true)`
+
+const step3SectionRead = `(select (select coalesce(string_agg('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || ''':' || w.places, ' '), '')::tsvector
+                       from (select w.lexeme, (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',')
+                                                 from unnest(w.at) e(at) join @LISTED@ on u.piece = (e.at >> 16)) as places
+                               from ` + step3SectionRows + ` offset 0) w where w.places is not null)
+                      from proof.lists_@CUT@ l where l.artifact_id = a.id and l.number = o.number)`
+
+const step3Stored = `artifact_version_search(o.stored)`
+
 func step3ChangedVersion() string {
-	today := `(select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
-                         where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
-                         order by n.number desc limit 1)`
 	form := step3Form.Load()
 	if form == nil || form.Cut == 0 {
-		return today
+		return `(select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
+                         where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
+                         order by n.number desc limit 1)`
 	}
-	listed, read, held := `unnest(l.pieces, l.starts) u(piece, start)`, step3Read, "words"
-	if form.Places {
-		read, held = step3Placed, fmt.Sprintf("placed_%d", form.Cut)
+	listed := `unnest(l.pieces, l.starts) u(piece, start)`
+	if form.Control == Step3WithoutStarts {
+		listed = `(select e.piece, 0 as start from unnest(l.pieces) e(piece)) u`
 	}
-	if form.Control == "joined without their true starts" {
-		listed = `(select e.piece, (sum(s.span) over (order by e.turn) - s.span)::int as start
-                          from unnest(l.pieces) with ordinality e(piece, turn) join proof.piece_@CUT@ s on s.artifact_id = l.artifact_id and s.piece = e.piece) u`
+	filled := func(sql string) string {
+		return strings.NewReplacer("@LISTED@", listed, "@CUT@", fmt.Sprint(form.Cut), "@FOLD@", fmt.Sprint(form.Fold), "@LEX@", step3Lexemes, "@ANY@", step3AnyWord, "@LOOSE@", step3Loose).Replace(sql)
 	}
-	read = strings.NewReplacer("@LISTED@", strings.ReplaceAll(listed, "@CUT@", fmt.Sprint(form.Cut)), "@CUT@", fmt.Sprint(form.Cut), "@LEX@", step3Lexemes, "@ANY@", step3AnyWord).Replace(read)
-	holds := func(rows string) string {
-		return strings.NewReplacer("@ROWS@", rows, "@LEX@", step3Lexemes, "@LOOSE@", step3Loose).Replace(step3Held)
+	search := fmt.Sprintf(`case when d.number > %d then case when %s then coalesce(%s, %[5]s) end
+                  when d.number > %[4]d and not %[2]s then null
+                  else %[5]s end`, form.PiecesFrom, filled(step3Held), filled(step3Read), form.RowsFrom, step3Stored)
+	if form.Fold > 0 {
+		search = fmt.Sprintf(`case when o.number <= (d.number - 1) / %[1]d * %[1]d then case when %[2]s then coalesce(%[3]s, %[4]s) end
+                  else %[4]s end`, form.Fold, filled(step3SectionHeld), filled(step3SectionRead), step3Stored)
 	}
 	return fmt.Sprintf(`(
-      select o.number, o.created_at,
-             case when d.number > %[2]d then case when %[3]s then coalesce(%[5]s, %[6]s) end
-                  when d.number > %[1]d then case when %[4]s then %[6]s end
-                  else %[6]s end as search
+      select o.number, o.created_at, %s as search
         from (select n.number, n.created_at, n.search as stored from artifact_versions n
-               where n.artifact_id = a.id and %[7]s
+               where n.artifact_id = a.id and %s
                order by n.number desc limit 1) o
-      offset 0)`, form.RowsFrom, form.PiecesFrom, holds(held), holds("words"), read, "artifact_version_search(o.stored)", versions.IsDocument("n"))
+      offset 0)`, search, versions.IsDocument("n"))
 }
