@@ -159,6 +159,7 @@ type workflowRuntime struct {
 	recoveryReclaimOwed                                     bool
 	issueReconcileWake                                      chan struct{}
 	issueReconcileMu                                        sync.Mutex
+	stoppedFirstTodos                                       map[string]int64
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
 	issueRepairs                                            atomic.Uint64

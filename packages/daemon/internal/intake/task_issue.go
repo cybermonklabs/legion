@@ -1000,6 +1000,32 @@ func TaskParentSuperseded(ctx context.Context, read func(context.Context, string
 // the hold of a verified close, which the daemon reopens only at the event of that todo. Every other
 // change leaves the readmission standing, whoever made it.
 func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (string, error) {
+	return taskStartHold(ctx, read, issue, after, through, func(event dispatchEvent, payload taskLifecyclePayload, stopped, verified bool) bool {
+		return movedToTodo(event, payload) && (personOf(event.Actor.Actor) != "" || !verified && (!stopped || event.daemonActor()))
+	})
+}
+
+// FirstTodoHeldBy names the first stored change that holds the first start of an issue the daemon has no
+// record of, or nothing. The same changes hold it as hold a root, and every later todo or added legion
+// label ends the hold, whoever made it: the daemon keeps no stop of that issue that only a person ends.
+func FirstTodoHeldBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, through int64) (string, error) {
+	return taskStartHold(ctx, read, issue, 0, through, func(event dispatchEvent, payload taskLifecyclePayload, _, _ bool) bool {
+		return movedToTodo(event, payload) || payload.LegionLabelChange == "added"
+	})
+}
+
+// TaskRootEndedBy names the first stored change in the range that ends the run of a root of its own tree, or
+// nothing. The same changes end a run as hold a start, and a later todo begins another run.
+func TaskRootEndedBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (string, error) {
+	return taskStartHold(ctx, read, issue, after, through, func(dispatchEvent, taskLifecyclePayload, bool, bool) bool { return false })
+}
+
+func movedToTodo(event dispatchEvent, payload taskLifecyclePayload) bool {
+	return statusChanged(event.Type, payload.Changed) && payload.Status == "todo"
+}
+
+func taskStartHold(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64,
+	frees func(event dispatchEvent, payload taskLifecyclePayload, stopped, verified bool) bool) (string, error) {
 	var by string
 	stopped, verified := false, false
 	hold := func(stops bool, reason string, args ...any) {
@@ -1028,13 +1054,12 @@ func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
-			moved := statusChanged(event.Type, payload.Changed)
 			switch {
 			case payload.LegionLabelChange == "removed":
 				hold(true, "the removal of its legion label at revision %d", event.Seq)
-			case moved && TaskIssueParked(payload.Status):
+			case statusChanged(event.Type, payload.Changed) && TaskIssueParked(payload.Status):
 				hold(true, "its move to %s at revision %d", payload.Status, event.Seq)
-			case moved && payload.Status == "todo" && (personOf(event.Actor.Actor) != "" || !verified && (!stopped || event.daemonActor())):
+			case frees(event, payload, stopped, verified):
 				by, stopped, verified = "", false, false
 			}
 		}
