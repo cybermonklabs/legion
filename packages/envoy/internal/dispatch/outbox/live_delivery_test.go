@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -263,8 +264,8 @@ func TestAnEventIsTimedToTheBusesReadOfItsLastAcknowledgement(t *testing.T) {
 			t.Cleanup(settled)
 			go func() {
 				defer close(done)
-				sendChains(context.Background(), rig.deps, nil, uuid.Nil, sender, chains, func(owner string) {
-					if owner == "T-2" {
+				sendChains(context.Background(), rig.deps, nil, uuid.Nil, sender, chains, func(owners []string) {
+					if slices.Contains(owners, "T-2") {
 						close(settling)
 						<-release
 					}

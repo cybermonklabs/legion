@@ -125,7 +125,7 @@ func (p *timedLanePass) start(t *testing.T, sender bus.Sender) laneStateBatch {
 	ctx, p.stop = context.WithCancel(t.Context())
 	go func() {
 		defer close(p.done)
-		sendChains(ctx, p.rig.deps, unfenced{}, uuid.Nil, sender, []*chain{p.chain}, func(string) {})
+		sendChains(ctx, p.rig.deps, unfenced{}, uuid.Nil, sender, []*chain{p.chain}, func([]string) {})
 	}()
 	synctest.Wait()
 	select {
