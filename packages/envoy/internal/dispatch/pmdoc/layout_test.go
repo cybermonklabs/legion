@@ -22,6 +22,7 @@ type spliceTally struct {
 	documents, trials, spliced int
 	textTrials, textSpliced    int
 	byKind                     map[string][2]int
+	probe                      spliceProbe
 }
 
 func newSpliceTally() *spliceTally { return &spliceTally{byKind: map[string][2]int{}} }
@@ -119,17 +120,87 @@ func blocksOf(doc *Node) func(index int) (*Node, error) {
 	return func(index int) (*Node, error) { return doc.Children[index], nil }
 }
 
+const (
+	phaseFixtureRead = iota
+	phaseFixtureDecode
+	phaseInitialRender
+	phasePrepareEdits
+	phasePrepareTrial
+	phaseSnapshot
+	phaseSpliceWithoutPrevious
+	phaseFirstInputChecks
+	phaseSpliceWithPrevious
+	phaseSecondChecks
+	phaseWholeRender
+	phaseWholeChecks
+	spliceProbePhaseCount
+)
+
+var spliceProbeNames = [spliceProbePhaseCount]string{
+	"fixture_read", "fixture_decode", "initial_render", "prepare_edits", "prepare_trial",
+	"snapshot", "splice_without_previous", "first_input_checks", "splice_with_previous",
+	"second_checks", "whole_render", "whole_checks",
+}
+
+type spliceProbe struct {
+	counts  [spliceProbePhaseCount]int
+	elapsed [spliceProbePhaseCount]time.Duration
+}
+
+func (p *spliceProbe) started() time.Time {
+	if p == nil {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
+func (p *spliceProbe) mark(phase int, start time.Time) time.Time {
+	if p == nil {
+		return time.Time{}
+	}
+	end := time.Now()
+	p.counts[phase]++
+	p.elapsed[phase] += end.Sub(start)
+	return end
+}
+
+func (tally *spliceTally) addProbe(p *spliceProbe) {
+	tally.mu.Lock()
+	defer tally.mu.Unlock()
+	for i := range spliceProbePhaseCount {
+		tally.probe.counts[i] += p.counts[i]
+		tally.probe.elapsed[i] += p.elapsed[i]
+	}
+}
+
+func (p *spliceProbe) log(t *testing.T) {
+	t.Helper()
+	for i, name := range spliceProbeNames {
+		t.Logf("pmdoc phases %s count=%d elapsed_ns=%d", name, p.counts[i], p.elapsed[i].Nanoseconds())
+	}
+}
+
 func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, doc, next *Node, runs []BlockRun) bool {
 	t.Helper()
+	return assertSpliceIsWholeTimed(t, name, markdown, offsets, layout, doc, next, runs, nil)
+}
+
+func assertSpliceIsWholeTimed(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, doc, next *Node, runs []BlockRun, probe *spliceProbe) bool {
+	t.Helper()
+	phase := probe.started()
 	before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
+	phase = probe.mark(phaseSnapshot, phase)
 	got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, blocksOf(next), nil)
+	phase = probe.mark(phaseSpliceWithoutPrevious, phase)
 	if !layoutsEqual(layout, before) {
 		t.Fatalf("%s: Splice without the old blocks modified the layout it was called on", name)
 	}
 	if !offsetsEqual(offsets, offsetsBefore) {
 		t.Fatalf("%s: Splice without the old blocks modified the offsets it was called with", name)
 	}
+	phase = probe.mark(phaseFirstInputChecks, phase)
 	byRows, byRowsOffsets, byRowsLayout, byRowsOK := layout.Splice(markdown, offsets, runs, blocksOf(next), blocksOf(doc))
+	phase = probe.mark(phaseSpliceWithPrevious, phase)
 	if byRowsOK != ok || byRows != got || !reflect.DeepEqual(byRowsOffsets, gotOffsets) || !reflect.DeepEqual(byRowsLayout, gotLayout) {
 		t.Errorf("%s: Splice of %v given the blocks as they were answers %q, %+v, %+v, %v; without them %q, %+v, %+v, %v",
 			name, runs, byRows, byRowsOffsets, byRowsLayout, byRowsOK, got, gotOffsets, gotLayout, ok)
@@ -140,10 +211,13 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 	if !offsetsEqual(offsets, offsetsBefore) {
 		t.Fatalf("%s: Splice modified the offsets it was called with", name)
 	}
+	phase = probe.mark(phaseSecondChecks, phase)
 	if !ok {
 		return false
 	}
 	want, wantOffsets, wantLayout, err := RenderWithLayout(next)
+	phase = probe.mark(phaseWholeRender, phase)
+	defer probe.mark(phaseWholeChecks, phase)
 	if err != nil {
 		t.Errorf("%s: Splice of %v answered, but the whole render fails: %v", name, runs, err)
 		return true
@@ -445,7 +519,7 @@ func isTextEdit(kind string, block *Node) bool {
 	return (kind == "insert" || kind == "delete") && (block.Type == "paragraph" || block.Type == "heading" || isList(block))
 }
 
-func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally *spliceTally) {
+func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally *spliceTally, probe *spliceProbe) {
 	t.Helper()
 	perBlock, rounds := 2*len(mutationKinds), 20
 	switch {
@@ -454,24 +528,30 @@ func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally
 	case testing.Short():
 		perBlock, rounds = len(mutationKinds), 10
 	}
+	phase := probe.started()
 	markdown, offsets, layout, err := RenderWithLayout(doc)
+	phase = probe.mark(phaseInitialRender, phase)
 	if err != nil {
 		return
 	}
 	tally.countDocument()
 	rng := rand.New(rand.NewPCG(seed, uint64(len(markdown))))
 	texts := insertionsFor(doc)
+	probe.mark(phasePrepareEdits, phase)
 	for index, block := range doc.Children {
 		for trial := range perBlock {
+			phase := probe.started()
 			kind := mutationKinds[(index+trial)%len(mutationKinds)]
 			changed := cloneNode(block)
 			mutate(changed, kind, rng, texts)
 			next := replaceBlocks(doc, map[int]*Node{index: changed})
-			ok := assertSpliceIsWhole(t, fmt.Sprintf("%s block %d %s #%d", name, index, kind, trial), markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
+			probe.mark(phasePrepareTrial, phase)
+			ok := assertSpliceIsWholeTimed(t, fmt.Sprintf("%s block %d %s #%d", name, index, kind, trial), markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}), probe)
 			tally.count(kind, isTextEdit(kind, block), ok)
 		}
 	}
 	for round := range rounds {
+		phase := probe.started()
 		changes := map[int]*Node{}
 		for range 1 + rng.IntN(4) {
 			index := rng.IntN(len(doc.Children))
@@ -480,7 +560,8 @@ func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally
 			changes[index] = changed
 		}
 		touched := slices.Sorted(maps.Keys(changes))
-		ok := assertSpliceIsWhole(t, fmt.Sprintf("%s round %d", name, round), markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+		probe.mark(phasePrepareTrial, phase)
+		ok := assertSpliceIsWholeTimed(t, fmt.Sprintf("%s round %d", name, round), markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched), probe)
 		tally.count("several", false, ok)
 	}
 }
@@ -488,16 +569,24 @@ func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally
 func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	t.Parallel()
 	tally := newSpliceTally()
+	var parentProbe spliceProbe
 	t.Run("documents", func(t *testing.T) {
-		for index, fx := range loadFixtures(t) {
+		phase := parentProbe.started()
+		fixtures := loadFixtures(t)
+		parentProbe.mark(phaseFixtureRead, phase)
+		for index, fx := range fixtures {
 			name := "fixture " + fx.Name
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
+				var probe spliceProbe
+				defer tally.addProbe(&probe)
+				phase := probe.started()
 				doc, err := FromJSON(fx.PMJSON)
+				probe.mark(phaseFixtureDecode, phase)
 				if err != nil {
 					t.Fatal(err)
 				}
-				spliceDifferential(t, name, doc, uint64(index), tally)
+				spliceDifferential(t, name, doc, uint64(index), tally, &probe)
 			})
 		}
 		paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
@@ -505,21 +594,28 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 			t.Fatalf("corpus: %d files, %v", len(paths), err)
 		}
 		for index, path := range paths {
+			phase := parentProbe.started()
 			source, err := os.ReadFile(path)
+			phase = parentProbe.mark(phaseFixtureRead, phase)
 			if err != nil {
 				t.Fatal(err)
 			}
 			doc, err := Parse(string(source))
+			parentProbe.mark(phaseFixtureDecode, phase)
 			if err != nil {
 				continue
 			}
 			name := "corpus " + filepath.Base(path)
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				spliceDifferential(t, name, doc, uint64(1000+index), tally)
+				var probe spliceProbe
+				defer tally.addProbe(&probe)
+				spliceDifferential(t, name, doc, uint64(1000+index), tally, &probe)
 			})
 		}
 	})
+	tally.addProbe(&parentProbe)
+	tally.probe.log(t)
 	tally.log(t, "testdata")
 	assertMostTextEditsSplice(t, tally)
 }
@@ -597,8 +693,12 @@ func generatedDocument(t *testing.T, minBytes int) *Node {
 
 func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	t.Parallel()
+	var parentProbe spliceProbe
+	phase := parentProbe.started()
 	doc := generatedDocument(t, 400<<10)
+	phase = parentProbe.mark(phaseFixtureDecode, phase)
 	markdown, offsets, layout, err := RenderWithLayout(doc)
+	phase = parentProbe.mark(phaseInitialRender, phase)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,23 +723,32 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(644, 390))
 	texts := insertionsFor(doc)
+	parentProbe.mark(phasePrepareEdits, phase)
 	tried := map[string]int{}
 	t.Run("trials", func(t *testing.T) {
 		for index := 0; index < len(doc.Children); index += stride {
+			phase := parentProbe.started()
 			block := doc.Children[index]
 			kind := mutationKinds[tried[block.Type]%len(mutationKinds)]
 			tried[block.Type]++
 			changed := cloneNode(block)
 			mutate(changed, kind, rng, texts)
 			name := fmt.Sprintf("large block %d %s", index, kind)
+			parentProbe.mark(phasePrepareTrial, phase)
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
+				var probe spliceProbe
+				defer tally.addProbe(&probe)
+				phase := probe.started()
 				next := replaceBlocks(doc, map[int]*Node{index: changed})
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
+				runs := changedRuns(len(doc.Children), []int{index})
+				probe.mark(phasePrepareTrial, phase)
+				ok := assertSpliceIsWholeTimed(t, name, markdown, offsets, layout, doc, next, runs, &probe)
 				tally.count(kind, isTextEdit(kind, block), ok)
 			})
 		}
 		for round := range rounds {
+			phase := parentProbe.started()
 			changes := map[int]*Node{}
 			for range 2 + rng.IntN(6) {
 				index := rng.IntN(len(doc.Children))
@@ -648,14 +757,23 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 				changes[index] = changed
 			}
 			name := fmt.Sprintf("large round %d", round)
+			parentProbe.mark(phasePrepareTrial, phase)
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
+				var probe spliceProbe
+				defer tally.addProbe(&probe)
+				phase := probe.started()
 				touched := slices.Sorted(maps.Keys(changes))
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+				next := replaceBlocks(doc, changes)
+				runs := changedRuns(len(doc.Children), touched)
+				probe.mark(phasePrepareTrial, phase)
+				ok := assertSpliceIsWholeTimed(t, name, markdown, offsets, layout, doc, next, runs, &probe)
 				tally.count("several", false, ok)
 			})
 		}
 	})
+	tally.addProbe(&parentProbe)
+	tally.probe.log(t)
 	tally.countDocument()
 	tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), len(layout.ends), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
 	assertMostTextEditsSplice(t, tally)
