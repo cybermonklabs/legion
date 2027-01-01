@@ -5,6 +5,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { tick } from "../../../__tests__/fake-clock";
 import { type HeldStream, holdStreams } from "../../../__tests__/held-streams";
+import { standInLine } from "../../../__tests__/line-stand-in";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
@@ -178,7 +179,7 @@ export function openBar({
   const lineAnswer: {
     current: (words: string) => Promise<{ line: string; decided: boolean; file_second?: boolean }>;
   } = {
-    current: () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" })),
+    current: (words) => Promise.resolve(standInLine(words)),
   };
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([...hits]));
   const spies = [
