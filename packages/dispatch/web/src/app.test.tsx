@@ -18,6 +18,7 @@ import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { githubAccountQuery } from "./api/github-account";
 import { liveSocketFor } from "./api/live-socket";
+import { readContext } from "./api/read-purpose";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
@@ -190,7 +191,13 @@ function aliceWrite(
 test("a sign-in from another tab drops every write of the person before, stops it and sends nothing", async () => {
   jest.useFakeTimers();
   let login = "alice";
-  const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
+  const purposes: string[] = [];
+  const app = renderApp({
+    whoAmI: async () => {
+      purposes.push(readContext().purpose);
+      return { event_head: "0", kind: "user", login };
+    },
+  });
   const otherTab = new BroadcastChannel("dispatch-sign-in");
   try {
     await screen.findByText(wholeText("Signed in as alice"));
@@ -208,9 +215,11 @@ test("a sign-in from another tab drops every write of the person before, stops i
     expect(await refused).toBeInstanceOf(ApiError);
 
     login = "bob";
+    purposes.splice(0);
     act(() => otherTab.postMessage("bob"));
     await pageLoadedAgainFor("bob");
     expect(app.reload).toHaveBeenCalledTimes(1);
+    expect(purposes[0]).toBe("background");
     expect(writesOf(app.queryClient).rows()).toEqual([]);
     expect(await out).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([]);
@@ -218,6 +227,13 @@ test("a sign-in from another tab drops every write of the person before, stops i
     await tick(2_500);
     expect(attempts).toHaveLength(made);
     expect(attempts.every((attempted) => attempted === "alice")).toBe(true);
+
+    purposes.splice(0);
+    act(() => {
+      otherTab.postMessage({ signingOut: "alice", tab: "closing" });
+      otherTab.postMessage({ gone: true, tab: "closing" });
+    });
+    await waitFor(() => expect(purposes).toEqual(["background"]));
   } finally {
     realClock();
     otherTab.close();
@@ -825,7 +841,7 @@ test("the credentials alias renders and times the Inbox, but not machine login",
       )
     ).toBeTruthy();
     expect(startView).toHaveBeenLastCalledWith(INBOX_PATH);
-    expect(listMyAnswers).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    expect(listMyAnswers).toHaveBeenCalledWith({ limit: 50, offset: 0 }, expect.any(AbortSignal));
     answers.unmount();
 
     const machinePath = "/credentials/machine";

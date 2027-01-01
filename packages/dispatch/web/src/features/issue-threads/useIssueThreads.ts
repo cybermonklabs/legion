@@ -21,6 +21,7 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
+import { backgroundRead, readingAs } from "../../api/read-purpose";
 import type {
   AskRead,
   CommentRead,
@@ -744,7 +745,7 @@ function useRefill(
       reached.current = { at: reach, view };
       return;
     }
-    if (pushedPast(held) && !busy) fetchNext();
+    if (pushedPast(held) && !busy) readingAs(backgroundRead(), fetchNext);
   });
   return pushedPast(reached.current?.view === view ? reached.current : undefined);
 }

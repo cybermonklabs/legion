@@ -4,6 +4,7 @@ import { queryOptions } from "@tanstack/react-query";
 
 import { ApiError, api } from "../../api/client";
 import { readWhoAmI } from "../../api/queries";
+import { sameRead } from "../../api/read-purpose";
 import { KEYED_SEND_ATTEMPT_MS } from "../writes/keyed-write";
 
 const labelModule = "/push-label.js";
@@ -140,6 +141,7 @@ export const pushDeviceQuery = (login: string) =>
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
     queryFn: async ({ client }): Promise<PushDevice> => {
+      const same = sameRead();
       if (pushUnsupportedReason() || Notification.permission !== "granted") return off;
       let registration: ServiceWorkerRegistration | undefined;
       let subscription: PushSubscription | null = null;
@@ -149,7 +151,7 @@ export const pushDeviceQuery = (login: string) =>
           const enrollment = await (await enrollmentStorage()).read();
           if (!enrollment && !registration) return off;
           if (enrollment?.login !== login) return ofAnother(enrollment);
-          const { public_key: key } = await client.fetchQuery(pushConfigQuery());
+          const { public_key: key } = await same(() => client.fetchQuery(pushConfigQuery()));
           if (key === null) return { ...off, registration };
           registration = await registerPushWorker();
           subscription = await subscribeForKey(
@@ -165,7 +167,7 @@ export const pushDeviceQuery = (login: string) =>
         const first = await check(async (enrollment) => ({ enrollment }));
         if (!("enrollment" in first)) return first;
         const asked = first.enrollment;
-        const [identity] = await Promise.allSettled([readWhoAmI(client)]);
+        const [identity] = await Promise.allSettled([same(() => readWhoAmI(client))]);
         return await check(async (enrollment): Promise<PushDevice> => {
           if (identity.status === "rejected") throw identity.reason;
           const unchanged =

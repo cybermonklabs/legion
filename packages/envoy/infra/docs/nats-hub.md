@@ -327,6 +327,8 @@ It refuses:
   hub renders for that kind too, and copies them again when `protectedConsumers` or the
   `envoy-infra` release changes. On a clustered hub `staticPublishDeny` can still add publish denies
   to every static user, this kind included ([A reload, not a replacement](#a-reload-not-a-replacement)).
+  A hub with a layout step refuses a user whose rules lack a deny of what fan-out keeps
+  ([The account layout](#the-account-layout)).
 
 `daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
 `nats:Rules` is the one rules type for a NATS component on either cloud.
@@ -339,13 +341,10 @@ Amazon Elastic Container Service (ECS) counts the rendered NATS configuration to
 can make ECS refuse the task definition before updating the service. A listener that uses the
 broker's NATS callout needs no generated static listener grant.
 
-The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
-stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
-service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user
-for it. On a hub with no auth callout it is a `permissions` user whose rules are a copy of
-`natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates
-the declared streams and their declared consumers by name, and a create or update carries a
-configuration of its holder's choosing.
+The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the stores of the public `topology` table, is no kind of `users`.
+On a hub with `authCallout` it is a service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user for it.
+On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, and a create or update carries a configuration of its holder's choosing.
+A hub with a layout step refuses a user with these rules: such a hub has `authCallout`, so its topology identity is the auth service's.
 On AWS, `authorization.heldRender` removes a static topology user's JetStream access.
 For a topology job on a held hub, configure `authorization.callout` and use `topology.natsAudience` with `topology.taskRoleArn`.
 
@@ -581,6 +580,13 @@ own `listener` or a `tailnet.listener` with `clientNamespaces`; a `tailnet.liste
 project's sessions and messages, a private project's among them, to every caller the tailnet hosts
 forward.
 
+The fan-out service has two logins under one Kubernetes ServiceAccount: the entries `fanout/-/*=system:serviceaccount:<namespace>:<name>` and `fanout-answer/-/*=` with the same account.
+A connection names its kind as its CONNECT user.
+The broker does not start with a second entry of either kind, or with two entries that differ in the account or its issuers.
+`fanout` gets `natsgrant.Fanout()`, which stores mail and the service's own keys and answers nobody.
+`fanout-answer` gets `natsgrant.FanoutAnswer()`, which hears `envoy.fanout.ask`, answers under `_INBOX_envoy._dispatch.fanout` and reaches no store.
+Each of the two logins ends at the latest ten minutes after the hub's request (`natsgrant.MailLoginLife`).
+
 The provisioning Job that runs `envoy-infra topology apply` is admitted the same way, by its
 service identity: the broker's entry `topology/-/*=system:serviceaccount:<namespace>:<name>`
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
@@ -642,6 +648,10 @@ The service is not ready until each store is there in the right form: its `/read
 is missing or wrong ([Connections and stores](../../cmd/role-service/README.md#connections-and-stores)).
 The buckets of the leases, the succession and the groups must keep 3 values of a key, and a bucket
 keeps 1 unless you say otherwise.
+
+After the stores of the topology table, the Job makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS`, `fanout-log-<slice>` and `fanout-oldlog-<slice>`, each by its name.
+The grant holds no other create on that stream, and the Job never writes the stream's configuration.
+On a hub that has no such stream yet, run the Job again once the stream stands.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -770,8 +780,8 @@ The preview also refuses these, as a `core.InputError`:
   The comparison takes the rights of the release that renders, so a release that takes a right from `DaemonPermissions()` refuses a login that still holds it.
 
 The user may be one of `daemon: true` or one of `permissions`.
-The component does not judge here which denies a `permissions` user lacks, and a missing one lets this login pull another program's messages.
-So the stack that writes its list has to give them.
+The component adds no deny to a `permissions` user, and a missing one lets this login pull another program's messages.
+It judges only the denies of what fan-out keeps, and those on a hub with a layout step, which refuses a user that lacks one ([The account layout](#the-account-layout)).
 
 The input changes no byte of `auth.conf` by itself: the file is that of the same hub without `privateProjects`, with the server tag added.
 On a hub with a `loginLevel` or an account layout, the entry `envoy-file` changes with the tag, since it holds a digest of the file.
@@ -910,11 +920,6 @@ alone does not count here: where the entry names the listener, the session gets 
 first row, since the listener is the only one that serves it. For the same reason such a token is never
 told `native` for a session without a path, whatever the setting for new sessions says. If the entry
 names `nats` later, the session is on `legacy` at the hub too, until someone moves it.
-
-The hub also refuses a token whose rights say `full` when Dispatch says that its person is limited now,
-or gives no answer. A listener's word does not ask Dispatch for that, so the session gets `legacy` as in
-the first row. It needs that path all the same: the hub takes its next token, which says `limited`, and
-takes the same token again once Dispatch says that the person is a full member.
 
 Only a caller with the name `listener` in `BROKER_API_ACCOUNTS` may say it. The name `token-reader` is
 for every other service that reads tokens back.
@@ -1056,6 +1061,24 @@ and for secrets.
 programs: then nothing is lost. If the auth service goes back first, each token with the word fails in
 its calls until its program has a new one, after at most one token's life. No new token has the word, so
 each session counts as limited until the auth service is forward again.
+
+**On each stack, the auth service goes last.** It takes the word `member` as the token has it, so until
+the token expires only Dispatch's message about a person who became a restricted member
+(`POST /v1/access-losses`) ends a `full` that is no longer true. Before the auth service runs this
+release:
+
+- Dispatch and each copy of the broker that gives out tokens have run a release with that message. None of
+  them goes back below it afterwards.
+- Dispatch has `DISPATCH_AGENT_SECRETS_URL` set. Without it, Dispatch tells the broker nothing, and deletes
+  each such loss after a day.
+- `cipherd` and `envoy-broker` have the same `BROKER_PROJECT_ACCESS_URL`, or neither has it. One without it
+  goes by the address alone, and gives `full` to a colleague whom Dispatch restricts.
+
+A `full` that an older copy of the broker gave out, or whose person became restricted before Dispatch ran
+that release, stands until its token expires, `BROKER_ACCESS_TOKEN_SECONDS` at most.
+
+Dispatch's gauge `envoy_dispatch_access_loss_oldest_seconds` rises while there is a loss that the broker has
+not taken, also where the setting is missing.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
@@ -2483,6 +2506,16 @@ A step needs `authCallout`, since it places every client the callout admits.
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
 So before the first hold, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires; a hub with no step asks for no such deny.
+A step also refuses a static user whose publish rules, less their denies, admit a call that changes what fan-out keeps or takes a message from it.
+What fan-out keeps is its two stores, `envoy_fanout` and `envoy_fanout_liveness`, and its 24 readers: `fanout-rows-<slice>` on `KV_envoy_fanout`, and `fanout-log-<slice>` and `fanout-oldlog-<slice>` on `ENVOY_NOTIFICATIONS`, with the slices 0 to 7.
+The calls are the write of a key, each `$JS.API.STREAM` call that changes a store, each `$JS.API.CONSUMER` call that changes a reader, the pull of a reader, and an acknowledgement for it (`natsgrant.FanoutCalls`).
+The create of a consumer that names only the stream is one of them, since its body can name a reader.
+A call that only reads, or that moves a leader, is none of them.
+The refusal names the user, the stores and readers, and the calls.
+Deny those calls in the user's own publish rules, or for every static user in `staticPublishDeny`.
+`$JS.API.CONSUMER.>` and `$JS.ACK.>` deny every call on a reader, for a user that reads through no consumer.
+A user of a set that the component builds carries the denies of the readers where the hub sets `protectedConsumers`.
+A hub with no step asks for no such deny.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
@@ -2512,7 +2545,10 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` or `notifications.envoy.notice.>`.
 
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
-Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`; no call of the four crosses into `CLIENTS`.
+Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
+At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
+Those four streams do not exist yet: `MAILBOXES` answers so, and a listener on a hub without a role service needs that answer.
+A listener that reads who serves a role needs these imports on every server before it starts: [Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back) has the order.
 
 `MOVETOOL` is the account of the tool that moves a session between message paths, and it holds that tool's login alone.
 It has no JetStream: each call of the login (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds the call's store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
@@ -2532,6 +2568,12 @@ At the containment cut nothing but the tool's login, and the operator while the 
 The first two hold at the first hold too, but a client of `CLIENTS` that may create or update a stream in `JETSTREAM` can still aim the stream's republish at a record's key, and one that may create a consumer there can aim its deliveries, which start once somebody in that account subscribes to exactly that key.
 The role service's storage login, in `ROLE`, can aim deliveries the same way, since it may create consumers on the role leases, which sit in `JETSTREAM` until the containment cut gives them the account `ROLELEASES`.
 With no step every client sits in one account, where the grants alone keep the records, and an aimed answer can land in them.
+
+`FANOUT`, the account of fan-out's storing login, has no JetStream: each call of `natsgrant.Fanout` that a store answers is a same-name service import from the account that holds the store.
+Its stores `KV_envoy_fanout` and `KV_envoy_fanout_liveness` sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
+At the first hold `CLIENTS` imports `$JS.API.>`, `$JS.ACK.>` and `$JS.FC.>` from `JETSTREAM`, so each call on the two stores crosses, and the grants and denies alone hold a client back.
+At the containment cut only the flow-control replies of the two cross into `CLIENTS`.
+The answering login sits in `CLIENTS`, where Dispatch asks it.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
 The notification stream's acknowledgement returns through that service response to the brokers' `_INBOX_envoy._broker_wake` prefix.
@@ -2907,11 +2949,11 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-5`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
-also names the broker setting that a level needs. An image without the label offers level 0 alone.
-An auth service follows the hub without a restart of its own. On each new connection it asks for the
-queue of each level that it offers, and keeps the one that the hub accepts.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-6`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+The label also names the broker setting that a level needs.
+An image without the label offers level 0 alone.
+An auth service follows the hub without a restart of its own.
+On each new connection it asks for the queue of each level that it offers, and keeps the one that the hub accepts.
 
 **Before you raise the level,** check these:
 
@@ -2922,9 +2964,9 @@ queue of each level that it offers, and keeps the one that the hub accepts.
   A stack without the census or that line cannot pass the deployed-grant check.
 
 - You can stay at the new level.
-  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, or from any level to 0.**
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, 5 or 6 to a level below 4, or from any level to 0.**
   That stream already captures subject families whose deny the lower level does not promise.
-  From level 3 to 2, and from either to 1, the check below decides.
+  From level 6 to 5, from 6 or 5 to 4, from 3 to 2, and from 3 or 2 to 1, the check below decides.
 
 **To raise the level:**
 
@@ -2942,14 +2984,16 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step down from level 4 and for a
-step from any level to 0. Never take one there. From level 3 to 2 it passes, since both deny the same
-subjects. From level 3 or 2 to 1 it fails once the hub holds
-`envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four
-stores whose keys level 2 denies and level 1 does not.
-Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
-file with no level lets in every auth service, those from before the levels included, and the component
-cannot see that the hub had a level.
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5 or 6 to a level below 4 and for a step from any level to 0.
+Never take one there.
+From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
+From level 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.
+Take a step down from level 6 only while no fan-out service runs, since a client that signs in at a lower level may pull a reader's messages.
+From level 3 to 2 it passes, since both deny the same subjects.
+From level 3 or 2 to 1 it fails once the hub holds `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four stores whose keys level 2 denies and level 1 does not.
+Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply.
+Never unset it.
+A file with no level lets in every auth service, those from before the levels included, and the component cannot see that the hub had a level.
 
 **What is normal in the servers' logs.** Neither of these lines is a fault:
 
@@ -2975,7 +3019,7 @@ refuses. Take the first of these ways that applies:
 2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
    auth service back to a release that offers the lower level. Apply the hub first and then the auth
    service. Sign-ins fail until the second apply. On a hub that has ENVOY_NOTIFICATIONS, this
-   way can apply from level 3 to 2, and from either to 1: from the other levels only ways 1 and 3 remain.
+   way can apply from level 6 to 5, from 6 or 5 to 4, from 3 to 2, and from 3 or 2 to 1: for every other step only ways 1 and 3 remain.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose

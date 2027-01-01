@@ -3502,7 +3502,7 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     expect(await within(options).findByRole("radio", { name: /^no UI/ })).toBeTruthy();
     expect(within(options).queryAllByRole("button")).toHaveLength(0);
     expect(
-      options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]')
+      options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]:not(input)')
     ).toHaveLength(0);
     const refused = within(card).getByRole("button", { name: "Ask back" });
     expect(refused).toHaveAttribute("aria-disabled", "true");

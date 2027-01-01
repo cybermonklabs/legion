@@ -1493,6 +1493,70 @@ test("a wider typeface that arrives after the token table is drawn turns the tab
   expect(Math.round(section?.width ?? 0), "the column's width").toBe(1072);
 });
 
+for (const [from, to] of [
+  [1072, 600],
+  [600, 1072],
+] as const) {
+  const form = (width: number) => (width === 1072 ? "table" : "list");
+  test(`Escape in a token's dialog opened from the ${form(from)}, once the column behind it is ${to} px wide and draws the ${form(to)}, puts the focus on the same token's Edit`, async ({
+    page,
+  }) => {
+    for (const name of ["first token", "edited token", "last token"]) await mintAsAlice({ name });
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/settings");
+    await expect(tokenList(page)).toBeVisible();
+    await setSettingsColumn(page, from);
+    const drawn = (width: number) =>
+      page.getByRole(form(width), {
+        exact: true,
+        includeHidden: true,
+        name: "Agent tokens",
+      });
+    await expect(drawn(from)).toHaveCount(1);
+    await expect(drawn(to)).toHaveCount(0);
+    await page.getByRole("button", { exact: true, name: "Edit edited token" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit edited token" });
+    await expect(dialog).toBeVisible();
+    await page
+      .locator("section[aria-labelledby=agent-tokens-heading]")
+      .locator("xpath=../..")
+      .evaluate((column, px) => {
+        (column as HTMLElement).style.maxWidth = `${px}px`;
+      }, to);
+    await expect(drawn(to)).toHaveCount(1);
+    await expect(drawn(from)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { exact: true, name: "Edit edited token" })
+    ).toBeFocused();
+  });
+}
+
+const LIST_FRESH_MS = 30_000;
+
+test("Escape in the dialog of a token revoked elsewhere since it opened puts the focus on New token", async ({
+  page,
+}) => {
+  await mintAsAlice({ name: "first token" });
+  const edited = await mintAsAlice({ name: "edited token" });
+  await mintAsAlice({ name: "last token" });
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  await page.getByRole("button", { exact: true, name: "Edit edited token" }).click();
+  await expect(page.getByRole("dialog", { name: "Edit edited token" })).toBeVisible();
+  await revokeAsAlice(edited.id);
+  await page.clock.setFixedTime(now + LIST_FRESH_MS + 1_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  const dialog = page.getByRole("dialog", { exact: true, name: "edited token" });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { exact: true, name: "New token" })).toBeFocused();
+});
+
 test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole", async ({
   page,
 }, testInfo) => {

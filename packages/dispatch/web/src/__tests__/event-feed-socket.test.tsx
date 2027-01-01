@@ -1312,6 +1312,57 @@ test("a gap with a complete replay forgets no read, and one that is not complete
   }
 });
 
+test.each([
+  ["failed", 3],
+  ["hung", 3],
+  ["answered", 2],
+] as const)(
+  "a list whose read %s in an outage keeps its rows, and has sent %i reads in all once the feed is back",
+  async (outage, sent) => {
+    jest.useFakeTimers();
+    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+    const hung = Promise.withResolvers<string>();
+    hung.promise.catch(() => undefined);
+    const unavailable = new ApiError(503, { code: "UNAVAILABLE" });
+    let away = false;
+    let reads = 0;
+    const read = async () => {
+      reads += 1;
+      if (!away || outage === "answered") return `read ${reads}`;
+      if (outage === "hung") return hung.promise;
+      throw unavailable;
+    };
+    const hook = renderHook(
+      () => {
+        useEventFeed();
+        return useQuery({ queryFn: read, queryKey: ["handoffs", "CORE-1"] }).data;
+      },
+      { wrapper: wrapperFor(queryClient) }
+    );
+    try {
+      openFeed("4", true);
+      await advance(MIN_REFETCH_INTERVAL_MS * 2);
+      expect(hook.result.current).toBe("read 1");
+
+      away = true;
+      act(() => sockets.latest().restart());
+      await advance(RESTART_RECONNECT_MS);
+      expect(reads).toBe(2);
+      expect(hook.result.current).toBe(outage === "answered" ? "read 2" : "read 1");
+
+      away = false;
+      openFeed("4", true);
+      hung.reject(unavailable);
+      await advance(MIN_REFETCH_INTERVAL_MS * 2);
+      expect(reads).toBe(sent);
+      expect(hook.result.current).toBe(`read ${sent}`);
+    } finally {
+      hook.unmount();
+      realClock();
+    }
+  }
+);
+
 test("a backwards system-clock step does not park the whole-cache throttle", async () => {
   const originalNow = Date.now;
   jest.useFakeTimers();

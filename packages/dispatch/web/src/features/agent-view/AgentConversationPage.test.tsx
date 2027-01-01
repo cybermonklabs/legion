@@ -118,6 +118,7 @@ import {
   NOT_ANSWERING_EMPTY_TEXT,
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
+  WAITING_TEXT,
 } from "./AgentConversationPage";
 import * as activity from "./activity";
 import { useAgentWorkspace } from "./agent-workspace";
@@ -6924,7 +6925,7 @@ test("a listed session the registry next leaves out reads not in the session lis
     responding: true,
   });
   await screen.findByTestId("agent-footer-machine");
-  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(WAITING_TEXT);
   expect(connectionStatus()).toEqual(["Live"]);
 
   await nextRegistryRead(view, []);
@@ -6956,9 +6957,45 @@ test("a session the registry never listed whose relay answers reads live", async
   });
   await screen.findByTestId("agent-not-listed");
   expect(connectionStatus()).toEqual(["Live"]);
-  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(WAITING_TEXT);
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
 });
+
+test.each([
+  ["no replay", false],
+  ["a replay that holds nothing and names no place in its transcript", true],
+])(
+  "a session whose relay answers with %s reads as waited for, and as one with nothing yet only once it replays an empty transcript",
+  async (_answer, unready) => {
+    const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+      new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
+    );
+    spies.push(read);
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const socket = sockets.latest();
+    const replayNothing = (place: { earlier?: null }) =>
+      act(() =>
+        socket.receive({
+          type: "agent",
+          sub: agentSubscription(socket),
+          event: "replay",
+          data: { ...place, frames: [], session_id: SESSION, v: 1 },
+        })
+      );
+    if (unready) replayNothing({});
+    const empty = await screen.findByTestId("agent-thread-empty");
+    expect(empty.textContent).toBe(WAITING_TEXT);
+    expect(read).not.toHaveBeenCalled();
+
+    replayNothing({ earlier: null });
+    expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  }
+);
 
 test("a failed read of the registry list leaves its last word standing: no Live beside Unresponsive, and the line stays", async () => {
   const view = renderLiveView({

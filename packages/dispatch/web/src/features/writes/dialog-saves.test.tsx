@@ -179,6 +179,7 @@ const DIALOGS: Record<string, DialogRow> = {
         onSave={save}
         person={undefined}
         refusal={null}
+        restoreFocusTo={() => undefined}
         saving={saving}
         token={{
           created_at: "2026-11-01T00:00:00Z",

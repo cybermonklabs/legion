@@ -1,5 +1,10 @@
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
-import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  focusManager,
+  type QueryClient,
+  type QueryState,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { reaskHeldCredentialList } from "../features/credentials/pending";
@@ -28,6 +33,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import { backgroundRead, readingAs } from "./read-purpose";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
@@ -109,6 +115,10 @@ function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[
     seen.add(key);
     return true;
   });
+}
+
+function awaitsAnswer(read: QueryState | undefined): boolean {
+  return read?.data === undefined || read.status === "error" || read.fetchStatus !== "idle";
 }
 
 function eventPosition(id: string): bigint | null {
@@ -198,6 +208,17 @@ export function useEventFeed({
           forgetUndrawnReads(queryClient, accessSensitiveReads);
           refreshQueries(queryClient, accessSensitiveReads);
           refreshEverything();
+        } else if (afterGap) {
+          // `onGap` read these again while Dispatch may have been out of reach. A read that failed
+          // or is still out is sent again, whether or not it kept its earlier answer.
+          refreshQueries(
+            queryClient,
+            accessSensitiveReads.map((target) => ({
+              ...target,
+              matchesKey: (key) =>
+                target.matchesKey?.(key) !== false && awaitsAnswer(queryClient.getQueryState(key)),
+            }))
+          );
         }
         if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);
@@ -246,7 +267,7 @@ export function useEventFeed({
           ) {
             queryClient.recordAskAnswer(["asks", event.issue_key], event.payload.id);
           }
-          markCorrectedPost(queryClient, event, viewer);
+          readingAs(backgroundRead(), () => markCorrectedPost(queryClient, event, viewer));
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
           console.error("event feed: an event this page could not apply", raw, error);
