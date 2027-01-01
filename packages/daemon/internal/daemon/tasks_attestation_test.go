@@ -434,7 +434,7 @@ Review the exact tested joined head.
 
 	// The tester's named finding takes effect only when the recorded check settles.
 	failed.Verdict = "pass"
-	failed.FailedTasks = []string{"a"}
+	failed.FailedTasks = []string{"b"}
 	if control == "failed-input-swapped" {
 		failed.FailedTasks = []string{"b"}
 	}
