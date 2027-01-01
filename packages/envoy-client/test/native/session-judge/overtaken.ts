@@ -2,7 +2,7 @@ import type { SessionListResult } from "@legion/contracts/envoy-native";
 import type { Facts } from "./facts";
 import type { Host } from "./host";
 import type { Seen } from "./judge";
-import { restoredTopics, startOwed } from "./restoration";
+import { holdsSignIn, startOwed } from "./restoration";
 import type { ListRequest } from "./types";
 import { longestUntil } from "./waits";
 
@@ -185,7 +185,7 @@ function isFree(facts: Facts, { host, now }: Seen): boolean {
     !bad.has("list") &&
     (wait === undefined || longestUntil(wait) <= now) &&
     !isListOut(facts) &&
-    !listObservations.some((one) => restoredTopics(one).length > 0) &&
+    !listObservations.some(holdsSignIn) &&
     (startOwed(facts) || isWished)
   );
 }
@@ -275,7 +275,7 @@ const isHeldBack = ({ listObservations, question, removals, waitingList }: Facts
   question === "open" ||
   waitingList !== undefined ||
   removals.due.length > 0 ||
-  listObservations.some((one) => restoredTopics(one).length > 0);
+  listObservations.some(holdsSignIn);
 
 /** @internal An answer after which nothing is left to send, but for what a save still has to bring, may end the row, however soon that
  * save comes. */

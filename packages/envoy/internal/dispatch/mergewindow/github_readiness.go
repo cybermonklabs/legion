@@ -10,6 +10,9 @@ import (
 // BaseRef and Base name the immediate GitHub merge target; Rules.Ref names the trunk for a
 // native stack. An empty Review is unread; NONE means GitHub explicitly returned null.
 // UNKNOWN is not affirmative conflict evidence. Nil rules or check sets were not read whole.
+// BaseBehindRead marks a Base that is the first parent of GitHub's test merge, a commit in the
+// history of the default branch older than the tip that the read saw: such a result counts only
+// where a result read before a push counts (PullRequest.ReadinessBeforePush), never for a landing.
 type GitHubReadiness struct {
 	Head                string                 `json:"head"`
 	BaseRef             string                 `json:"base_ref"`
@@ -26,6 +29,7 @@ type GitHubReadiness struct {
 	OpenReviewRequests  *int                   `json:"open_review_requests,omitempty"`
 	HeadChecks          *GitHubReadinessChecks `json:"head_checks"`
 	MergeCommit         string                 `json:"merge_commit,omitempty"`
+	BaseBehindRead      bool                   `json:"base_behind_read,omitempty"`
 	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`
 	ReadAt              time.Time              `json:"read_at"`
 }

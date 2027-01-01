@@ -909,7 +909,6 @@ Each migrates the database before it runs, so its shared pool of 42 (`store.shar
 
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
 `lens-kind-add` can open only the shared pool and the lanes and migrates nothing, so declare it with `connections: 50`, though it holds one connection for its one transaction.
-`graph-copies` opens one connection and migrates nothing, so declare it with `connections: 1`.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 171 less 3, 626.

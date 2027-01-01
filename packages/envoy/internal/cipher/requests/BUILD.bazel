@@ -144,6 +144,7 @@ go_test(
         "leftout_stop_test.go",
         "lifetime_test.go",
         "list_clock_test.go",
+        "list_kept_reads_test.go",
         "list_rows_test.go",
         "live_grants_snapshot_test.go",
         "login_alias_test.go",
