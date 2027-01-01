@@ -852,26 +852,31 @@ func requireLiveAndStarting(t *testing.T, listener *listenerProcess, while strin
 // its leader changes) stays up past the start's hang guard, logs that the open failed and tries
 // it again (openSpentProofBucket), and answers /healthz 503 "starting" and /livez 204 throughout.
 // Once the relay passes the lookup, a later try opens the bucket and the listener is ready.
-// It catches a start that exits 1 at the guard, which ends the open after 36 s.
+// The test build shortens the hang guard and keeps the lookup's normal read limits.
 func TestAListenerWhoseSpentProofBucketDoesNotAnswerWaitsForItThenServes(t *testing.T) {
 	t.Parallel()
 	const (
 		machineID = "box-dpop-unanswered"
-		openGuard = 36 * time.Second
+		openGuard = "22s"
 	)
 	stream := "KV_" + bus.DPoPProofBucket
 	_, uri := testnats.Start(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.INFO."+stream)
 	relay.Arm(1 << 30)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), relay.URL(), machineID,
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.startHangGuardBuild=" + openGuard},
+	})
+	listener := startListenerProcess(t, binary, relay.URL(), machineID,
 		append(brokerProcessEnv(t, ciphertokentest.NewStubBroker(t)), "ENVOY_INSTANCE_ID=pod-dpop-unanswered")...)
 
 	const while = "its spent-proof bucket's open drew no answer"
 	failedOpen := func(record map[string]any) bool {
+		failure := fmt.Sprint(record["error"])
 		return record["level"] == "WARN" && record["bucket"] == bus.DPoPProofBucket && record["retry_in"] == startRetry.String() &&
-			strings.Contains(fmt.Sprint(record["error"]), stream+" STREAM.INFO")
+			strings.Contains(failure, stream+" STREAM.INFO") && strings.Contains(failure, "hang guard passed after "+openGuard)
 	}
-	const openWindow = openGuard + 30*time.Second
+	const openWindow = 66 * time.Second
 	if !testwait.Holds(openWindow, 500*time.Millisecond, func() bool {
 		if countRecords(listener, "spent-proof bucket open failed; retrying", failedOpen) > 0 {
 			return true
@@ -879,8 +884,8 @@ func TestAListenerWhoseSpentProofBucketDoesNotAnswerWaitsForItThenServes(t *test
 		requireLiveAndStarting(t, listener, while)
 		return false
 	}) {
-		t.Fatalf("the listener logged no failed open of %s naming its unanswered lookup within %s:\n%s",
-			bus.DPoPProofBucket, openWindow, listener.Output.String())
+		t.Fatalf("the listener logged no failed open of %s naming its unanswered lookup and %s guard within %s:\n%s",
+			stream, openGuard, openWindow, listener.Output.String())
 	}
 	requireLiveAndStarting(t, listener, while)
 	if dropped := relay.Sent(); dropped == 0 {
