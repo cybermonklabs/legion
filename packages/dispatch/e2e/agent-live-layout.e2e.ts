@@ -1,8 +1,12 @@
 /** @stack real the live agent composer displays the refusal from a Send press, and draws Stop for
  *  the running turn that the live relay carries. */
 import { type FakeSession, setLiveSessions } from "./agents";
-import { acceptAgentDelivery, createAgentMessage, publishAgentStreamFrame } from "./api";
-import { PICTURE_LINE } from "./ask-card";
+import {
+  acceptAgentDelivery,
+  createAgentMessage,
+  publishAgentStreamFrame,
+  uploadAgentPicture,
+} from "./api";
 import { LARGE_FONT, setDefaultFont } from "./default-font";
 import { nextFrames } from "./frames";
 import { frontLiveView } from "./live-views";
@@ -241,9 +245,11 @@ test("by touch the press of Send again stays off the picture that ends the messa
   const conversation = { id: `session:${HINT_ID}`, kind: "conversation", seq: 0, v: 1 };
   await setLiveSessions([session(HINT_ID, "Scribe")]);
   await publishAgentStreamFrame(HINT_ID, { ...replayOf(HINT_ID), conversation }, "replay");
+  const slug = await uploadAgentPicture(HINT_ID, "fixed-page.png");
+  const picture = `![The fixed page](dispatch://agent/${HINT_ID}/artifact/${slug})`;
   const stored = await createAgentMessage(
     HINT_ID,
-    { body: `The page after the fix:\n\n${PICTURE_LINE}`, delivery: "steer" },
+    { body: `The page after the fix:\n\n${picture}`, delivery: "steer" },
     { login: "alice" }
   );
   await acceptAgentDelivery(stored.id, 1, { id: HINT_ID, kind: "session" });
@@ -258,21 +264,23 @@ test("by touch the press of Send again stays off the picture that ends the messa
       .filter({ hasText: "The page after the fix:" });
     const sendAgain = message.getByRole("button", { exact: true, name: "Send again" });
     await expect(sendAgain).toBeVisible();
+    const shown = message.locator("[data-dispatch-picture]").getByRole("img");
+    await expect(shown).toBeVisible();
     for (const width of [390, 1280]) {
       await page.setViewportSize({ height: 900, width });
       await nextFrames(page);
       const where = `at ${width} px`;
       const [read] = await readPresses(sendAgain);
       const face = await sendAgain.boundingBox();
-      const picture = await message.getByRole("img").boundingBox();
-      if (read === undefined || face === null || picture === null) {
+      const above = await shown.boundingBox();
+      if (read === undefined || face === null || above === null) {
         throw new Error("Send again or the picture is not drawn");
       }
       expect.soft(read.press.height, `the press of Send again ${where}`).toBeGreaterThanOrEqual(44);
       expect.soft(read.faults, `what the press of Send again lies over ${where}`).toEqual([]);
       expect
         .soft(face.y + face.height / 2 - read.press.height / 2, `the top of the press ${where}`)
-        .toBeGreaterThanOrEqual(Math.floor(picture.y + picture.height));
+        .toBeGreaterThanOrEqual(Math.floor(above.y + above.height));
     }
   } finally {
     await context.close();
