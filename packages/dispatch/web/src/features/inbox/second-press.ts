@@ -36,35 +36,9 @@ const NAMES_THE_VERSION: Record<PressAction, boolean> = {
   retry: false,
 };
 
-type Act = { readonly on?: Element | undefined } & (
+type Act =
   | { readonly ctrl: boolean; readonly key: string }
-  | { readonly touch: boolean; readonly x: number; readonly y: number }
-);
-
-interface Spot {
-  readonly x: number;
-  readonly y: number;
-}
-
-const CONTROLS = "a[href], button, input, select, summary, textarea, [role='button']";
-
-function boxOf(on: Element | undefined): DOMRect | undefined {
-  const box = (on?.closest(CONTROLS) ?? on)?.getBoundingClientRect();
-  return box !== undefined && box.width > 0 && box.height > 0 ? box : undefined;
-}
-
-function spotOf(act: Act | undefined): Spot | undefined {
-  if (act === undefined) return undefined;
-  if ("x" in act) return { x: act.x, y: act.y };
-  const box = boxOf(act.on);
-  return box && { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-}
-
-function standsOn(act: Act | undefined, spot: Spot | undefined): boolean {
-  const box = boxOf(act?.on);
-  if (box === undefined || spot === undefined) return false;
-  return spot.x >= box.left && spot.x <= box.right && spot.y >= box.top && spot.y <= box.bottom;
-}
+  | { readonly touch: boolean; readonly x: number; readonly y: number };
 
 interface Run {
   acts: readonly [Act, ...Act[]];
@@ -89,7 +63,6 @@ interface Presses {
         heldFrom?: Act | undefined;
         readonly item: string;
         left?: Act | undefined;
-        readonly spot?: Spot | undefined;
         startedBy: "draw" | "press";
         readonly version?: string | null | undefined;
       }
@@ -145,19 +118,18 @@ function pressesIn(queryClient: QueryClient): Presses {
   window.addEventListener("keydown", settle);
   window.addEventListener(
     "pointerdown",
-    ({ clientX, clientY, isPrimary, pointerType, target }) => {
-      const on = target instanceof Element ? target : undefined;
-      if (isPrimary) note({ on, touch: pointerType === "touch", x: clientX, y: clientY });
+    ({ clientX, clientY, isPrimary, pointerType }) => {
+      if (isPrimary) note({ touch: pointerType === "touch", x: clientX, y: clientY });
     },
     true
   );
   window.addEventListener(
     "keydown",
-    ({ ctrlKey, key, metaKey, repeat, target }) => {
+    ({ ctrlKey, key, metaKey, repeat }) => {
       if (MODIFIER_KEYS[key] === true) return;
       const { run, sent } = presses;
       if (!repeat) {
-        note({ ctrl: ctrlKey || metaKey, key, on: target instanceof Element ? target : undefined });
+        note({ ctrl: ctrlKey || metaKey, key });
         return;
       }
       const last = run?.acts[0];
@@ -244,7 +216,6 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         at: performance.now(),
         documents: drawn.current,
         item,
-        spot: spotOf(run?.acts[0]),
         startedBy: "press",
         version: named.current,
       };
@@ -271,8 +242,7 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
       if (within(came.current) || within(freed.current)) return "came";
       if (sent === undefined || now - sent.at >= SECOND_PRESS_MS) return undefined;
       if (sent.startedBy === "draw") return "came";
-      if (sent.item !== item) return standsOn(run?.acts[0], sent.spot) ? "came" : "own";
-      if (action !== undefined && sent.action === action) {
+      if (sent.item === item && action !== undefined && sent.action === action) {
         return sent.documents === drawn.current ? "edited" : "version";
       }
       return "own";
@@ -298,7 +268,6 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         const { sent } = presses;
         came.current = seen(sent?.heldFrom ?? sent?.left);
         if (sent?.item !== item) return;
-        if (sent.left !== undefined) sent.startedBy = "draw";
         sent.heldFrom = undefined;
         sent.left = undefined;
       },
@@ -319,9 +288,8 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         if (presses.held?.item === item) showHeld(presses, undefined);
         const { run, sent } = presses;
         if (sent?.item !== item) return;
-        const now = performance.now();
-        if (now - sent.at >= SECOND_PRESS_MS) sent.startedBy = "draw";
-        sent.at = now;
+        sent.at = performance.now();
+        sent.startedBy = "draw";
         sent.left = run?.acts[0];
         if (heldBefore.current) sent.heldFrom = heldFrom.current;
       },
