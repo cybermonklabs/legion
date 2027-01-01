@@ -246,35 +246,21 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
-		sent := map[string]bool{}
-		for _, step := range testserver.TourSteps() {
-			for _, missing := range step.Missing {
-				route := tour.StepRoute(t, step)
-				if !testserver.JudgesItsWriterByBody(route.Caller.Kind) || missing.Param != "key" {
-					continue
-				}
-				request := step.Setup(t, tour)
-				if request.As != testserver.TourBearer("agent-token") {
-					continue
-				}
-				request.Path = maps.Clone(request.Path)
-				request.Path[missing.Param] = missing.Value
-				answer := tour.Send(t, route, request, "")
-				sent[route.Method+" "+route.Pattern] = true
-				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != core.CallerRuleRefusalCodeForTest(route.Caller).Name() {
-					t.Errorf("%s: a writer the rule refuses, on a key of no issue %q: answered %d %s, want 403 %s", step.NameMethod(), missing.Value,
-						answer.Code, answer.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller).Name())
-				}
-			}
-		}
+		sent, steps := map[string]bool{}, testserver.TourSteps()
 		var daemonWrites []string
-		for served, row := range testserver.ServedWithRows(apptest.ReadOnlyTable()) {
-			if testserver.Toured(served) && testserver.JudgesItsWriterByBody(row.Caller.Kind) && core.PatternNames(row.Pattern, "key") {
-				daemonWrites = append(daemonWrites, served.Method+" "+served.Pattern)
+		for _, mount := range writesOfADaemon(apptest.ReadOnlyTable()) {
+			daemonWrites = append(daemonWrites, mount.Name())
+			refusal := core.CallerRuleRefusalCodeForTest(mount.route.Caller).Name()
+			for _, write := range writesOnNoIssue(t, tour, steps, mount) {
+				answer := write.tour.Send(t, write.route, write.request, "")
+				sent[mount.Name()] = true
+				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != refusal {
+					t.Errorf("%s, for %s: a writer the rule refuses, on a key of no issue: answered %d %s, want 403 %s", write.step, mount.Name(),
+						answer.Code, answer.Body.String(), refusal)
+				}
 			}
 		}
 		slices.Sort(daemonWrites)
-		daemonWrites = slices.Compact(daemonWrites)
 		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
 			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every toured write of a Legion daemon's rule, %d:\n\t%s",
 				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))

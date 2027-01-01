@@ -129,8 +129,6 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 	return asked
 }
 
-// namingCase is asked with the name of entry in a field that the choice of served reads and asked
-// leaves out, where that name makes the request choose entry. A word that asked holds itself stays.
 func namingCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) Asked {
 	t.Helper()
 	if caseFault(served, entry, asked) == "" {
@@ -168,23 +166,41 @@ func membersOf(t testing.TB, body any) map[string]any {
 	return members
 }
 
+// AddressValues makes the path values of an address with cases, named as in
+// "PATCH /api/v2/deliveries/{id}", from those of a case's entry. An address needs a row, in the
+// module's file of this package, where the Path of a case gives no value for one of its wildcards.
+var AddressValues = map[string]func(entry map[string]string) map[string]string{}
+
 // AtCase is the method and the target at which a client asks served for entry in the place of
 // target, an address of the entry, and the members that its body then has too. Where a parameter of
 // the entry's own chooses the case and target leaves it out, it names an id that nothing has.
 func AtCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, target string) (asked Asked, members map[string]any) {
 	t.Helper()
 	name := entry.Route.Method + " " + entry.Route.Pattern
-	fields := map[string]string{}
+	fields, held := map[string]string{}, map[string]string{}
 	mux, matched := http.NewServeMux(), false
 	mux.HandleFunc(name, func(_ http.ResponseWriter, r *http.Request) {
 		matched = true
 		for wildcard, field := range entry.Path {
-			fields[field] = r.PathValue(wildcard)
+			held[wildcard] = r.PathValue(wildcard)
+			if !slices.Contains(served.By.Finds, field) {
+				fields[field] = held[wildcard]
+			}
 		}
 	})
 	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(entry.Route.Method, target, nil))
 	if !matched {
 		t.Fatalf("the target %s is none of the entry %s", target, name)
+	}
+	address := served.Method + " " + served.Pattern
+	if values, stated := AddressValues[address]; stated {
+		maps.Copy(fields, values(held))
+	}
+	for _, wildcard := range core.PatternWildcards(served.Pattern) {
+		if _, given := fields[wildcard]; !given {
+			t.Fatal(fmt.Sprintf("the Path of the case %s gives no {%s} of %s: state it in a row of testserver.AddressValues", entry.Name, wildcard, address))
+			return Asked{}, nil
+		}
 	}
 	if served.By.Value != "" {
 		fields[served.By.Value] = entry.Name
@@ -206,6 +222,9 @@ func AtCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, tar
 			added.Set(field, value)
 		default:
 			members[field] = value
+			if whole, _ := api.WholeNumberForTest(served.Body, field); whole && api.DigitsAsTextForTest(json.RawMessage(value)) != nil {
+				members[field] = json.Number(value)
+			}
 		}
 	}
 	_, query, _ := strings.Cut(target, "?")
@@ -268,6 +287,35 @@ func RequireCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry
 	}
 }
 
+// Chooses says that request, of a tour's step at the address of served, is for entry by its words. No
+// walk judges a choice that reads the store, and it says so there too.
+func (request TourRequest) Chooses(t *testing.T, tour *RouteTour, served core.ApiRouteForTest, entry core.CaseEntry) bool {
+	t.Helper()
+	sent := tour.Request(t, served, request, "").URL
+	return (sent.Query().Get("dry_run") == "true") == entry.DryRun && caseFault(served, entry, Asked{served.Method, sent.String(), request.Body}) == ""
+}
+
+// With is request with value in field, where served reads it: in the path, the query or the body.
+func (request TourRequest) With(t *testing.T, served core.ApiRouteForTest, field, value string) TourRequest {
+	t.Helper()
+	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(served.Query))
+	if err != nil {
+		t.Fatalf("read the query of %s %s: %v", served.Method, served.Pattern, err)
+	}
+	if _, parameter := declared.Field(field); core.PatternNames(served.Pattern, field) {
+		request.Path = maps.Clone(request.Path)
+		request.Path[field] = value
+	} else if parameter {
+		query := url.Values{}
+		maps.Copy(query, request.Query)
+		query.Set(field, value)
+		request.Query = query
+	} else {
+		request.Body = withMembers(t, served.Method+" "+served.Pattern, request.Body, map[string]any{field: value})
+	}
+	return request
+}
+
 func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) string {
 	if served.By.Pick == nil || len(served.By.Finds) > 0 {
 		return ""
@@ -285,6 +333,13 @@ func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) s
 	}
 	if encoded, err := json.Marshal(asked.Body); err != nil || json.Unmarshal(encoded, &values) != nil {
 		values = nil
+	}
+	for field, value := range values {
+		if whole, _ := api.WholeNumberForTest(served.Body, field); whole {
+			if digits := api.DigitsAsTextForTest(value); digits != nil {
+				values[field] = digits
+			}
+		}
 	}
 	looked := false
 	sent := core.NewCaseFields(len(values) > 0, values, texts)
