@@ -50,16 +50,9 @@ import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { useNodesWithSentAnswers } from "./sent-answers";
-import type { BulletAct, BulletItem } from "./TreeBulletMenu";
-
-interface MovePlaces {
-  readonly address: string;
-  readonly to: NodePlace;
-  readonly back: NodePlace;
-}
-
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
+import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
@@ -89,17 +82,17 @@ import {
   siblingPlaces,
   storedAddress,
   storedRowId,
-  underAddress,
   unsaved,
   wordsOf,
 } from "./tree-lines";
+import { movePlaces as placesOfMove } from "./tree-move-places";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
-import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
+import { type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
@@ -683,62 +676,8 @@ function ReadersTree({
   );
 
   const movePlaces = useCallback(
-    (row: TreeRow, way: "indent" | "outdent"): MovePlaces | string => {
-      const kind = row.kind;
-      const writes = kind === "requirement" || kind === "check";
-      if (!writes && kind !== "post" && kind !== "question") {
-        return TREE_WORDS.reports.writeMoveHeld;
-      }
-      const address = underAddress(issueKey, row.id, tree);
-      if (!mayWrite || isRemoved(row.state) || address === undefined) {
-        return TREE_WORDS.reports.notYours;
-      }
-      if (!writes && !wroteBy(row, reader)) return TREE_WORDS.reports.notYours;
-      const nodeAbove = (id: string | null): string | null => {
-        const found = id === null ? null : tree.rows.get(id);
-        return found?.kind === "answer" ? found.parent : id;
-      };
-      const takes = (parent: TreeRow | undefined): boolean => {
-        if (kind !== "post") return kindsUnder(parent).includes(kind);
-        if (parent === undefined) return true;
-        const held = parent.node.kind;
-        if (held !== "ask" && held !== "comment" && held !== "requirement" && held !== "check") {
-          return false;
-        }
-        return parent.state !== "deleted";
-      };
-      const siblingsOf = (parent: string | null): readonly string[] =>
-        parent === null ? tree.roots : (tree.rows.get(parent)?.children ?? []);
-      const placeIn = (parent: string | null, above: string | null): NodePlace | undefined =>
-        placeAmong(issueKey, tree, parent, above);
-      const standing = nodeAbove(row.parent);
-      if (!takes(standing === null ? undefined : tree.rows.get(standing))) {
-        return TREE_WORDS.reports.standsNowhere;
-      }
-      const siblings = siblingsOf(row.parent);
-      const at = siblings.indexOf(row.id);
-      const above = at > 0 ? (siblings[at - 1] ?? null) : null;
-      const back = placeIn(row.parent, above);
-      if (back === undefined) return TREE_WORDS.reports.standsNowhere;
-      if (way === "indent") {
-        if (above === null) return TREE_WORDS.reports.firstUnderIt;
-        const target = tree.rows.get(above);
-        if (target === undefined || !takes(target)) return TREE_WORDS.reports.standsNowhere;
-        const last = target.children.at(-1) ?? null;
-        const to = placeIn(above, last);
-        return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
-      }
-      const held = standing;
-      if (held === null || held === nodeAbove(zoom)) return TREE_WORDS.reports.topLevel;
-      const parent = tree.rows.get(held);
-      if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
-      const out = nodeAbove(parent.parent);
-      const over = out === null ? undefined : tree.rows.get(out);
-      if (out !== null && over === undefined) return TREE_WORDS.reports.standsNowhere;
-      if (!takes(over)) return TREE_WORDS.reports.standsNowhere;
-      const to = placeIn(out, parent.id);
-      return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
-    },
+    (row: TreeRow, way: "indent" | "outdent") =>
+      placesOfMove({ issueKey, mayWrite, reader, tree, zoom }, row, way),
     [issueKey, mayWrite, reader, tree, zoom]
   );
 
