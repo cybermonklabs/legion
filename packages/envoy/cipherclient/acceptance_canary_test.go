@@ -217,6 +217,7 @@ func TestCredentialCanaryCoversEveryRoute(t *testing.T) {
 				subject, tokenType = marker, oauthwire.SubjectTokenTypeGoogle
 				if route == "github-actions" {
 					tokenType = oauthwire.SubjectTokenTypeGitHub
+					secrets["GitHub Actions request token"] = env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
 				}
 			case "pane":
 				subject, tokenType = "account:system:serviceaccount:example:"+marker, oauthwire.SubjectTokenTypePaneSession
@@ -230,6 +231,9 @@ func TestCredentialCanaryCoversEveryRoute(t *testing.T) {
 			expected.Store(&exchangeInput{subject, actor, tokenType})
 			for _, reject := range []bool{false, true} {
 				refusing.Store(reject)
+				if route == "github-actions" {
+					env["XDG_RUNTIME_DIR"] = cacheRigRuntimeDir(t)
+				}
 				if reject && credentialPath != "" {
 					if err := os.Remove(credentialPath); err != nil {
 						t.Fatal("could not remove the fixture credential")
@@ -246,6 +250,9 @@ func TestCredentialCanaryCoversEveryRoute(t *testing.T) {
 				}
 				if sends, trades := presentations.Load()-beforeSends, exchanges.Load()-beforeTrades; sends != wantSends || trades != wantTrades {
 					t.Errorf("reject=%t: got %d valid origin requests and %d accepted exchange inputs, want %d and %d", reject, sends, trades, wantSends, wantTrades)
+				}
+				if route == "github-actions" && !reject {
+					requireCanaryCacheEntry(t, env["XDG_RUNTIME_DIR"], marker+"-session-access", secrets)
 				}
 			}
 			if route == "device-login" {
@@ -280,6 +287,40 @@ func checkCredentialCanaryProcess(t *testing.T, executable string, env environme
 		}
 	} else if capture.Error != "" || capture.Status != http.StatusOK || !strings.Contains(run.stdout, "HTTP 200\n") || trades && capture.Logs == "" {
 		t.Error("the successful subprocess did not record its request result and exchange diagnostics")
+	}
+}
+
+func requireCanaryCacheEntry(t *testing.T, runtime, accessToken string, secrets map[string]string) {
+	t.Helper()
+	dir := filepath.Join(runtime, "legion", "tokens")
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal("could not list the session cache directory")
+	}
+	var entries [][]byte
+	for _, file := range files {
+		if !file.Type().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		if err != nil {
+			t.Fatal("could not read a session cache file")
+		}
+		requireNoSecret(t, "the session cache file "+file.Name(), strings.ReplaceAll(string(data), accessToken, ""), secrets)
+		if !strings.HasSuffix(file.Name(), ".lock") {
+			entries = append(entries, data)
+		}
+	}
+	if len(entries) != 1 {
+		t.Fatalf("the session cache held %d entries after one trade, want one", len(entries))
+	}
+	var entry struct {
+		Token struct {
+			AccessToken string `json:"access_token"`
+		} `json:"token"`
+	}
+	if json.Unmarshal(entries[0], &entry) != nil || entry.Token.AccessToken != accessToken {
+		t.Fatal("the session cache entry does not hold the traded session token")
 	}
 }
 
