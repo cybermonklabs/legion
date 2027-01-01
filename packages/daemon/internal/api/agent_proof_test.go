@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,6 +91,8 @@ func newProofHarness(t *testing.T) (h *harness, opts *Options, taken *int, durin
 	taken, during = new(int), new(func())
 	h, _, _ = newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
 		o.DaemonURL = testDaemonURL
+		read := stateOptions(State{Issues: map[string]Issue{"LEGION-209": {Key: "LEGION-209"}}}, nil)
+		o.State, o.StateTransactions = read.State, read.StateTransactions
 		o.TakeTask = func(_ context.Context, _ supervise.Claim, issue, task string, current func() error) (TaskTakeResponse, error) {
 			if *during != nil {
 				(*during)()
@@ -124,9 +127,6 @@ func TestAnArchitectActsWithTheKeyOfItsProcessAndHoldsNoGrant(t *testing.T) {
 		t.Fatalf("take = %d %s, want 200", answer.Code, answer.Body)
 	}
 	wantTakes(t, taken, 1)
-	if answer := agent.ask(http.MethodGet, "/legion/v1/state", nil); answer.Code == http.StatusForbidden || answer.Code == http.StatusUnauthorized {
-		t.Fatalf("state = %d %s, want it readable", answer.Code, answer.Body)
-	}
 
 	used := agent.sign(http.MethodPost, taskTakePath)
 	if answer := h.request(http.MethodPost, taskTakePath, takeBuild, used); answer.Code != http.StatusOK {
@@ -137,6 +137,32 @@ func TestAnArchitectActsWithTheKeyOfItsProcessAndHoldsNoGrant(t *testing.T) {
 	refused(t, h.request(http.MethodPost, taskTakePath, takeBuild, agent.sign(http.MethodGet, taskTakePath)), http.StatusForbidden, "AGENT_PROOF_REFUSED")
 	refused(t, h.request(http.MethodPost, taskTakePath, takeBuild, nil), http.StatusBadRequest, "MISSING_FIELD")
 	wantTakes(t, taken, 2)
+}
+
+func TestAnArchitectReadsTheStateAndTheRecordWithTheKeyOfItsProcess(t *testing.T) {
+	t.Parallel()
+	h, _, _, _ := newProofHarness(t)
+	architect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
+	agent, stranger := newProvingAgent(t, h), newProvingAgent(t, h)
+	agent.hello(architect.token)
+	for _, path := range []string{"/legion/v1/state", "/legion/v1/issues/LEGION-209/record"} {
+		answer := agent.ask(http.MethodGet, path, nil)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s, want 200", path, answer.Code, answer.Body)
+		}
+		if !strings.Contains(answer.Body.String(), `"key":"LEGION-209"`) {
+			t.Errorf("%s = %s, want the issue LEGION-209", path, answer.Body)
+		}
+		used := agent.sign(http.MethodGet, path)
+		if answer := h.request(http.MethodGet, path, nil, used); answer.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s, want 200", path, answer.Code, answer.Body)
+		}
+		refused(t, h.request(http.MethodGet, path, nil, used), http.StatusForbidden, "AGENT_PROOF_REFUSED")
+		refused(t, stranger.ask(http.MethodGet, path, nil), http.StatusForbidden, "AGENT_KEY_UNKNOWN")
+		if answer := h.request(http.MethodGet, path, nil, nil); answer.Code != http.StatusForbidden {
+			t.Errorf("%s without a proof or a bearer = %d %s, want 403", path, answer.Code, answer.Body)
+		}
+	}
 }
 
 func TestARouteThatTakesNoProofStillWantsItsGrant(t *testing.T) {
