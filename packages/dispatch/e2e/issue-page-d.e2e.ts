@@ -1,19 +1,12 @@
 /** @stack real each row signs in for real and turns the new page on through that login's stored
  *  preference, and the view row's counts are the server's coverage, results and block reads of the
  *  seeded issue */
-import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
-import {
-  createAsk,
-  createComment,
-  createIssue,
-  createIssueArtifact,
-  createProject,
-  createProjectDocument,
-} from "./api";
+import { createAsk, createComment, createIssue, createIssueArtifact, createProject } from "./api";
 import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
+import { holdRouteCode } from "./held-route-code";
 import {
   closeDetails,
   contentsPane,
@@ -43,12 +36,10 @@ import {
 import { expectOpeningLanded, expectViewTookFocus, focusThePage, tree } from "./issue-page-g";
 import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
-import { withIssuePage } from "./issue-page-option";
 import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
 import { settingsDrawn } from "./settings-drawn";
-import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
-import { asUser } from "./users";
 
 const SPEC = `:::requirement{#r1}
 The frame keeps the page's width.
@@ -349,63 +340,6 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     }
   });
 });
-
-const INBOX_CODE = "**/assets/inbox-surface-*.js";
-
-async function holdRouteCode(page: Page, pattern = INBOX_CODE, name = "Inbox") {
-  const code = Promise.withResolvers<void>();
-  const calls: Promise<void>[] = [];
-  let request: Request | undefined;
-  let continueFailure: { error: unknown } | undefined;
-  const hold = (route: Route) => {
-    request ??= route.request();
-    const call = code.promise
-      .then(() => route.continue())
-      .catch((error: unknown) => {
-        continueFailure ??= { error };
-      });
-    calls.push(call);
-    return call;
-  };
-  async function release(): Promise<void> {
-    code.resolve();
-    await Promise.all(calls);
-    await page.unrouteAll({ behavior: "wait" });
-    if (continueFailure !== undefined) throw continueFailure.error;
-  }
-
-  await page.route(pattern, hold);
-  return {
-    async expectFallback() {
-      await expect
-        .poll(() => request !== undefined, { message: `${name} code was not held` })
-        .toBe(true);
-      await expect(
-        page.getByTestId("main-content").locator('[aria-busy="true"]'),
-        `the shell did not show its fallback while the ${name} code was held`
-      ).toBeVisible();
-    },
-    async whileHeld(assertions: () => Promise<void>) {
-      try {
-        await assertions();
-      } catch (error) {
-        await release().catch(() => {});
-        throw error;
-      }
-      await release();
-    },
-    async expectLoaded() {
-      const response = await request?.response();
-      expect(response?.ok(), `the released ${name} code did not respond`).toBe(true);
-      expect(await response?.finished(), `the released ${name} response did not finish`).toBeNull();
-      const url = request?.url();
-      if (url === undefined) throw new Error(`${name} code was not held`);
-      await page.evaluate(async (module) => {
-        await import(module);
-      }, url);
-    },
-  };
-}
 
 // SLOW(>=2s): a signed-in page on a real stack, two navigations and the held Inbox code's release.
 test("Back from the loading Inbox refocuses the addressed comment @phone", async ({
@@ -935,54 +869,6 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
   });
 });
 
-const MANY_ROWS = 5000;
-
-const RECALCULATED_FOR_ONE_ROW = 100;
-
-// If this test fails because it is brittle, delete it.
-test("adding one row to a page of many rows recalculates the style of that row alone, not of the whole page", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    for (const width of [390, 1440]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
-      const elements = await issuePage(page).evaluate((root, many) => {
-        const list = document.createElement("ol");
-        list.id = "e2e-many-rows";
-        for (let at = 0; at < many; at += 1) {
-          const row = document.createElement("li");
-          row.textContent = `row ${at}`;
-          list.append(row);
-        }
-        root.append(list);
-        getComputedStyle(list.lastElementChild ?? list).color;
-        return document.getElementsByTagName("*").length;
-      }, MANY_ROWS);
-      await browser.startTracing(page, { categories: ["devtools.timeline"] });
-      await page.evaluate(() => {
-        const row = document.createElement("li");
-        row.setAttribute("data-added", "");
-        document.getElementById("e2e-many-rows")?.append(row);
-        getComputedStyle(row).color;
-      });
-      const trace = JSON.parse((await browser.stopTracing()).toString()) as {
-        traceEvents: { args?: { elementCount?: number }; name: string }[];
-      };
-      const recalculations = trace.traceEvents.filter((event) => event.name === "UpdateLayoutTree");
-      expect(recalculations.length, "the trace read no style recalculation").toBeGreaterThan(0);
-      const recalculated = recalculations.reduce(
-        (sum, event) => sum + (event.args?.elementCount ?? 0),
-        0
-      );
-      expect(
-        recalculated,
-        `adding one row recalculated the style of ${recalculated} elements of the page's ${elements} at ${width} px`
-      ).toBeLessThan(RECALCULATED_FOR_ONE_ROW);
-    }
-  });
-});
-
 // SLOW(>=2s): a seeded frame, a load waited on until the outline puts the focus on the
 // If this test fails because it is brittle, delete it.
 test("from an address that names a node, a press on Spec, on Decisions and on Verification's count moves to each view's address, one history entry each, and leaves the focus where it was", async ({
@@ -1047,167 +933,6 @@ test("at 390 px a press on Details' text keeps the focus in the sheet, and Shift
   });
 });
 
-async function seedTodaysPage(): Promise<{ key: string }> {
-  await createProject({ key: "OFF", name: "Today" });
-  const target = await createIssue({ project: "OFF", title: "The issue the spec links" });
-  const issue = await createIssue({
-    project: "OFF",
-    spec: `See [the other issue](dispatch://${target.key}) for context.\n`,
-    title: "A reader with the preference off",
-  });
-  return { key: issue.key };
-}
-
-// If this test fails because it is brittle, delete it.
-test("a reader with the preference off keeps today's shell on the issue page", async ({
-  browser,
-}) => {
-  const { key } = await seedTodaysPage();
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(`/issues/${key}/spec`);
-    await expect(page.getByTestId("main-content")).toBeVisible();
-    await expect(iconRail(page), "today's issue page draws the rail").toHaveCount(0);
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "today's issue page lost its sidebar"
-    ).toBeVisible();
-    await expect(marginShell(page), "today's issue page lost its margin column").toBeVisible();
-    await expect(marginShell(page).getByRole("tab", { name: "Comments" })).toBeVisible();
-    await expect(marginResizeHandle(page)).toHaveCount(1);
-    await focusThePage(page);
-    await page.keyboard.press("Shift+M");
-    await expect(page.getByTestId("margin-rail"), "Shift+M did not fold the margin").toBeVisible();
-    await page.keyboard.press("Shift+M");
-    await expect(page.getByTestId("margin-rail")).toHaveCount(0);
-    const reference = page.locator("[data-dispatch-href]").first();
-    await expect(reference).toBeVisible();
-    await reference.hover();
-    await expect(page.getByRole("tooltip"), "a hover opened no card on today's page").toBeVisible();
-
-    const held = Promise.withResolvers<void>();
-    await page.route("**/assets/IssuePage-*.js", async (route) => {
-      await held.promise;
-      await route.continue();
-    });
-    const arrival = page.goto(`/issues/${key}`).catch(() => undefined);
-    const tabs = page.locator('[aria-busy="true"] [role="tablist"]');
-    await expect(tabs).toBeVisible();
-    expect(
-      (await tabs.innerText())
-        .split("\n")
-        .map((word) => word.trim())
-        .filter((word) => word !== ""),
-      "today's skeleton does not name the page's tabs"
-    ).toEqual([...ISSUE_TAB_LABELS]);
-    held.resolve();
-    await arrival;
-  } finally {
-    await alice.close();
-  }
-});
-
-const ISSUE_PANEL = "[data-details]";
-
-// If this test fails because it is brittle, delete it.
-test("a project document page draws its margin, and none of the issue page's panel", async ({
-  browser,
-}) => {
-  await createProject({ key: "DOC", name: "Documents" });
-  const document = await createProjectDocument("DOC", {
-    content: "# The handbook\n\nIts margin is the margin every document page has.\n",
-    name: "handbook.md",
-  });
-  const alice = await asUser(browser, "alice");
-  try {
-    await withIssuePage(alice, "alice");
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(`/projects/DOC/documents/${document.artifact.slug}`);
-    await expect(page.getByRole("heading", { level: 1, name: "The handbook" })).toBeVisible();
-    await expect(iconRail(page), "a project document page draws the rail").toHaveCount(0);
-    await expect(page.getByTestId("desktop-margin-shell")).toHaveCount(1);
-    await expect(page.getByTestId("margin-sheet")).toBeVisible();
-    await expect(page.getByRole("tab", { name: "Comments" })).toBeVisible();
-    await expect(page.getByLabel("Resize margin")).toHaveCount(1);
-    await expect(page.locator(ISSUE_PANEL)).toHaveCount(0);
-  } finally {
-    await alice.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("the Inbox keeps its margin-less layout", async ({ browser }) => {
-  await createProject({ key: "INB", name: "Inbox" });
-  await createIssue({ project: "INB", spec: SPEC, title: "An issue to list" });
-  const alice = await asUser(browser, "alice");
-  try {
-    await withIssuePage(alice, "alice");
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto("/");
-    await expect(page.getByTestId("main-content")).toBeVisible();
-    await expect(iconRail(page), "the Inbox draws the rail").toHaveCount(0);
-    await expect(page.getByTestId("desktop-margin-shell")).toHaveCount(0);
-    await expect(page.locator(ISSUE_PANEL)).toHaveCount(0);
-  } finally {
-    await alice.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("an Agents page keeps its margin-less layout", async ({ browser }) => {
-  const alice = await asUser(browser, "alice");
-  try {
-    await withIssuePage(alice, "alice");
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto("/agents");
-    await expect(page.getByTestId("main-content")).toBeVisible();
-    await expect(iconRail(page), "the Agents page draws the rail").toHaveCount(0);
-    await expect(page.getByTestId("desktop-margin-shell")).toHaveCount(0);
-    await expect(page.locator(ISSUE_PANEL)).toHaveCount(0);
-  } finally {
-    await alice.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("the issue page's skeleton fits a phone and names no tab @phone", async ({ browser }) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    for (const width of PHONE_FIRST) {
-      await page.setViewportSize(viewportAt(width));
-      const held = Promise.withResolvers<void>();
-      const hold = async (route: Route) => {
-        await held.promise;
-        await route.continue();
-      };
-      await page.route("**/assets/IssuePage-*.js", hold);
-      const arrival = page.goto(`/issues/${key}`).catch(() => undefined);
-      const skeleton = page.getByTestId("main-content").locator('[aria-busy="true"]');
-      await expect(skeleton).toBeVisible();
-      expect(
-        (await skeleton.innerText()).trim(),
-        `the frame's skeleton names a tab at ${width} px`
-      ).toBe("");
-      await expect(skeleton.locator('[role="toolbar"] > *')).toHaveCount(5);
-      const layout = await page.evaluate(() => ({
-        client: document.documentElement.clientWidth,
-        scroll: document.documentElement.scrollWidth,
-      }));
-      expect(
-        layout.scroll,
-        `the skeleton made the page ${layout.scroll}px wide in a ${layout.client}px viewport`
-      ).toBeLessThanOrEqual(layout.client);
-      held.resolve();
-      await arrival;
-      await page.unroute("**/assets/IssuePage-*.js", hold);
-    }
-  });
-});
-
 // SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
 // If this test fails because it is brittle, delete it.
 test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({
@@ -1264,80 +989,6 @@ test("another tab's issue.page choice closes phone Details on the body without s
       offsets,
       before,
       "another tab replaced the open phone margin host"
-    );
-  });
-});
-
-// SLOW(>=2s): signed-in visits on a real stack with the destination code held for Back.
-test("Back restores Open navigation when it was the only control focused @phone", async ({
-  browser,
-}, info) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "FRM", name: "Frame" });
-      return createIssue({ project: "FRM", title: "An empty issue" });
-    },
-    async (page, { key }) => {
-      await page.setViewportSize(viewportAt(390));
-      const inbox = await holdRouteCode(page);
-      await inbox.whileHeld(async () => {
-        await gotoIssue(page, presetPath(key, "conversation"));
-        const issueUrl = page.url();
-        const opener = page
-          .locator("[data-issue-header]")
-          .getByRole("button", { exact: true, name: "Open navigation" });
-        const drawer = page.getByRole("dialog", { exact: true, name: "Navigation" });
-        for (const activation of ["pointer", "keyboard"]) {
-          await test.step(`empty issue, ${activation}`, async () => {
-            if (activation === "keyboard") {
-              await opener.press("Enter");
-            } else if (info.project.name === "iphone") {
-              await opener.tap();
-            } else {
-              await opener.click();
-            }
-            await drawer.getByRole("link", { name: /^Inbox/ }).click();
-            await expect(page).toHaveURL((url) => url.pathname === "/");
-            await inbox.expectFallback();
-            await page.goBack();
-            await expect(page).toHaveURL(issueUrl);
-            await expect
-              .soft(opener, "Back to the empty issue did not refocus Open navigation")
-              .toBeFocused({ timeout: 5_000 });
-          });
-        }
-      });
-    }
-  );
-  await test.step("phone Inbox", async () => {
-    await phase(
-      browser,
-      async () => undefined,
-      async (page) => {
-        await page.setViewportSize(viewportAt(390));
-        const settings = await holdRouteCode(page, "**/assets/SettingsPage-*.js", "Settings");
-        await settings.whileHeld(async () => {
-          await page.goto("/");
-          const inboxUrl = page.url();
-          const opener = page
-            .getByTestId("main-content")
-            .getByRole("button", { exact: true, name: "Open navigation" });
-          await opener.click();
-          await page
-            .getByRole("dialog", { exact: true, name: "Navigation" })
-            .getByRole("link", { exact: true, name: "Settings" })
-            .click();
-          await expect(page).toHaveURL((url) => url.pathname === "/settings");
-          await settings.expectFallback();
-          await page.goBack();
-          await expect(page).toHaveURL(inboxUrl);
-          await expect(
-            opener,
-            "Back to the phone Inbox did not refocus Open navigation"
-          ).toBeFocused({ timeout: 5_000 });
-        });
-      }
     );
   });
 });
