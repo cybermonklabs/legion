@@ -131,13 +131,9 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	// every trade that the locks waited for.
 	var batch pgx.Batch
 	batch.Queue(lossPlans)
-	if len(limited) > 0 {
-		batch.Queue(limitMembers, limited, limitedAt)
-	}
 	for _, statement := range endLost {
 		batch.Queue(statement, ids, persons, projects)
 	}
-	batch.Queue(hideLostProjects, persons, projects)
 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 		return fmt.Errorf("end what a loss names: %w", err)
 	}
