@@ -358,7 +358,7 @@ func (g *nativeSlotGrantTrace) of(issue string) []string {
 
 func (g *nativeSlotGrantTrace) observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if issue, ok := strings.CutPrefix(r.URL.Path, "/api/v1/issues/"); ok && r.Method == http.MethodPatch && !strings.Contains(issue, "/") {
+		if issue, ok := strings.CutPrefix(r.URL.Path, "/api/v2/issues/"); ok && r.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 			body, err := io.ReadAll(r.Body)
 			r.Body.Close()
 			if err != nil {
