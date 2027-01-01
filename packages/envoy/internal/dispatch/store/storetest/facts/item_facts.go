@@ -109,6 +109,8 @@ func LetRowsDiffer(t testing.TB, database itemExecer) {
 		drop trigger if exists item_guard_update on public.asks;
 		drop trigger if exists item_guard_insert on public.comments;
 		drop trigger if exists item_guard_update on public.comments;
+		drop trigger if exists item_guard_update on public.artifacts;
+		drop trigger if exists item_guard_delete on public.artifacts;
 		drop trigger if exists item_guard_update on public.graph_nodes;
 		drop trigger if exists item_guard_delete on public.graph_nodes;
 		drop trigger if exists item_guard_insert on public.graph_tuples;

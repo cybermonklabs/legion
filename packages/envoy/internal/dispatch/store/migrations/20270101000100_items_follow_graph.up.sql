@@ -1,5 +1,5 @@
--- 20270101000100_items_follow_graph.up.sql - each write of a comment, of a question or of what the graph says
--- of one starts the fill and the guard of 20270101000050.
+-- 20270101000100_items_follow_graph.up.sql - each write of a comment, of a question, of what the graph says
+-- of one or of the id or the address of a document starts the fill and the guard of 20270101000050.
 --
 -- created_at has a default, which stands before the fill. So a statement that leaves the time to the
 -- fill names created_at and gives null.
@@ -16,8 +16,8 @@
 -- repeat the graph need no such trigger: without a row nothing differs.
 --
 -- A trigger takes no lock that stops a read. The locks are taken together and never waited for,
--- because every save writes the two tables of the graph.
-lock table public.asks, public.comments, public.graph_nodes, public.graph_tuples
+-- because every save writes artifacts and the two tables of the graph.
+lock table public.artifacts, public.asks, public.comments, public.graph_nodes, public.graph_tuples
   in share row exclusive mode nowait;
 
 create trigger item_fill before insert on public.comments
@@ -71,6 +71,14 @@ create constraint trigger item_guard_delete after delete on public.graph_tuples
   when (old.from_kind in ('ask', 'comment') and old.to_kind = 'artifact'
     and old.kind in ('anchored_to', 'owned_by', 'part_of'))
   execute function public.graph_tuples_item_guard();
+
+create constraint trigger item_guard_update after update on public.artifacts
+  deferrable initially deferred for each row
+  when ((old.id, old.ref_key) is distinct from (new.id, new.ref_key))
+  execute function public.artifacts_item_guard();
+create constraint trigger item_guard_delete after delete on public.artifacts
+  deferrable initially deferred for each row
+  execute function public.artifacts_item_guard();
 
 create trigger item_guard_truncate before truncate on public.graph_nodes
   for each statement execute function public.graph_truncate_refused();

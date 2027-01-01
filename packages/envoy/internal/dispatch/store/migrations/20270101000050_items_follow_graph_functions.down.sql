@@ -3,6 +3,7 @@
 drop view if exists public.ask_follows;
 drop view if exists public.ask_answers;
 drop function if exists public.graph_truncate_refused();
+drop function if exists public.artifacts_item_guard();
 drop function if exists public.graph_tuples_item_guard();
 drop function if exists public.graph_nodes_item_guard();
 drop function if exists public.item_guard(text, text);
