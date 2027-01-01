@@ -124,12 +124,12 @@ func TestNoticesFetchNoMoreOftenThanRefresh(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	const refresh = 300 * time.Millisecond
-	began := time.Now()
 	c := start(t, notifiedOptions(t, run, refresh))
 	c.settled(t)
 	from := len(run.transfers())
 
-	end := time.Now().Add(1200 * time.Millisecond)
+	began := time.Now()
+	end := began.Add(1200 * time.Millisecond)
 	for i := 0; time.Now().Before(end); i++ {
 		if i%5 == 0 {
 			advance(t, remote, fmt.Sprintf("push %d", i))
@@ -137,10 +137,11 @@ func TestNoticesFetchNoMoreOftenThanRefresh(t *testing.T) {
 		c.post(t, "/fetch?branch=main")
 		time.Sleep(20 * time.Millisecond)
 	}
+	ran := c.since(from)
 	elapsed := time.Since(began)
 
 	fetches := 0
-	for _, transfer := range c.since(from) {
+	for _, transfer := range ran {
 		if transfer == c.pass()[1] {
 			fetches++
 		}
