@@ -381,7 +381,6 @@
 ["TestTheServersRateReadingCountsEachCallerUnderItsKind"]	120
 ["TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer"]	120
 ["TestTheSharedAzureSignInWithNoReaderRefusesBoot"]	120
-["TestTheSizingCensusCountsADeclaredNewerVersionUnreadable"]	120
 ["TestTheStartCheckDecidesByTheStreamsAnswer"]	120
 ["TestTheStartedServersRepairPassJudgesTheFormOfTheSpec"]	120
 ["TestTheStartedServersRepairPassLeavesASecondDefinitionResolved"]	120

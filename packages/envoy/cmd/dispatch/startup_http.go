@@ -209,6 +209,7 @@ func (state *startupState) prepareServer() {
 					Serving:        serving,
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
+					EndsRest:       boot.TextFillEndsPacing.Pause,
 					StandbyRetry:   boot.SearchFillStandbyRetry,
 					TestHooks:      boot.searchFillTestHooks(),
 					ReleaseTimeout: boot.SearchFillReleaseTimeout,
