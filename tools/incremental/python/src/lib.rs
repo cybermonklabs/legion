@@ -1252,7 +1252,7 @@ fn noted(store: PathBuf, kind: String, units: Vec<String>) -> HashMap<String, St
         .collect()
 }
 
-/// The newest record of a good run of this unit, to be carried to another machine ([`Store::packed`]), or `None`: `name` and
+/// The newest record of a good run of this unit, to be carried to another machine ([`Store::packed_without`]), or `None`: `name` and
 /// `bytes` of its file, the names of the `objects` of its outputs, the name `first` under which it is withdrawn, why it was
 /// `withdrawn` here, and why no record of this store may be used (`off`). The last two are `None` where nothing forbids it.
 /// The keys of the maker's `by` that `without` names do not go along ([`Store::packed_without`]).

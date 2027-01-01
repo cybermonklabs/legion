@@ -189,7 +189,7 @@ fn a_record_that_was_carried_to_another_machine_serves_there() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
     scratch.drive(&mut plugin);
     let carried = scratch.path("carried");
-    let packed = scratch.store().packed("u").unwrap().unwrap();
+    let packed = scratch.store().packed_without("u", &[]).unwrap().unwrap();
     for part in ["records", "objects", "withdrawals"] {
         fs::create_dir_all(carried.join(part)).unwrap();
     }
@@ -210,16 +210,16 @@ fn a_record_that_was_carried_to_another_machine_serves_there() {
     fs::remove_dir_all(scratch.path("other")).unwrap();
     assert_eq!(serves(3), RESTORED);
     assert_eq!(scratch.read("out/a/b"), "made of 1");
-    assert!(scratch.store().packed("nobody").unwrap().is_none());
+    assert!(scratch.store().packed_without("nobody", &[]).unwrap().is_none());
     // It says what is forbidden, since the one who carries it has to carry that too.
     assert_eq!((&packed.withdrawn, &packed.off), (&None, &None));
     let store = scratch.store();
     let why = |text: &str| Some(text.to_owned());
     store.withdraw(&Withdrawal::Record { id: packed.first.clone(), why: "wrong".to_owned() }).unwrap();
-    let packed = scratch.store().packed("u").unwrap().unwrap();
+    let packed = scratch.store().packed_without("u", &[]).unwrap().unwrap();
     assert_eq!((packed.withdrawn, packed.off), (why("wrong"), None));
     store.withdraw(&Withdrawal::Off { why: "a doubt".to_owned() }).unwrap();
-    let packed = scratch.store().packed("u").unwrap().unwrap();
+    let packed = scratch.store().packed_without("u", &[]).unwrap().unwrap();
     assert_eq!((packed.withdrawn, packed.off), (why("wrong"), why("reuse is switched off: a doubt")));
 }
 

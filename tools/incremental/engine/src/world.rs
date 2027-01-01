@@ -3429,12 +3429,7 @@ pub fn copy_into(from: &Path, to: &Path) -> io::Result<io::Result<String>> {
 }
 
 /// The digest of a file, which is also copied to `to`, and whether somebody has it open for writing. `see` sees each part of
-/// its bytes.
-pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<(String, bool)> {
-    take_in_stamped(path, to, false, see).map(|(digest, is_written_to, _)| (digest, is_written_to))
-}
-
-/// [`take_in`], and with `stamp` the stamp of the open file right before the read, where it still has that one right after the
+/// its bytes. With `stamp` also the stamp of the open file right before the read, where it still has that one right after the
 /// read: a look at the open file before and one after. A look that fails gives none.
 pub fn take_in_stamped(
     path: &Path,

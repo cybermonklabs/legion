@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use incremental::message::Answer;
-use incremental::world::{World, digest, take_in};
+use incremental::world::{World, digest, take_in_stamped};
 use std::fs::File;
 use std::time::Duration;
 
@@ -29,7 +29,8 @@ fn files_that_somebody_really_has_open_do_not_hold_up_a_run() {
     assert!(took < Duration::from_millis(255), "an answer waited: {took:?}");
     let began = std::time::Instant::now();
     for name in names.iter().chain(&names).chain(&names) {
-        let (_, is_written_to) = take_in(&scratch.path(name), &scratch.path("copy"), &mut |_| {}).unwrap();
+        let (_, is_written_to, _) =
+            take_in_stamped(&scratch.path(name), &scratch.path("copy"), false, &mut |_| {}).unwrap();
         assert!(is_written_to);
     }
     let took = began.elapsed();

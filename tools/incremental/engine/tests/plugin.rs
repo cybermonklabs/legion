@@ -1380,7 +1380,7 @@ fn a_record_packed_without_the_callers_key_packs_again_to_the_same_file_after_a_
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
     scratch.write("in", "a0");
     drive_by(&scratch, &mut plugin, Some("a"));
-    let with = scratch.store().packed("u").unwrap().unwrap();
+    let with = scratch.store().packed_without("u", &[]).unwrap().unwrap();
     let packed = scratch.store().packed_without("u", &["project"]).unwrap().unwrap();
     // The control: the key is in the bytes where it goes along, so the next line can fail.
     assert!(String::from_utf8_lossy(&with.bytes).contains("project"));

@@ -150,11 +150,6 @@ impl Foreseen {
         self.entries.get(at).map_or("file", Entry::kind)
     }
 
-    /// A unit that puts back an output, where nothing says which one.
-    pub fn any_unit(&self) -> &str {
-        self.roots.values().next().map_or("", String::as_str)
-    }
-
     /// The outputs that are put back below this directory, each with the unit and the first name below it on the way.
     pub fn above<'a, 'b>(&'a self, dir: &'b Path) -> impl Iterator<Item = (&'a Path, &'a str, &'a [u8])> + use<'a, 'b> {
         let below = self.roots.range(dir.to_owned()..).take_while(move |(root, _)| root.starts_with(dir));

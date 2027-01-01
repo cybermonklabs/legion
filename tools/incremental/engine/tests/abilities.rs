@@ -268,7 +268,7 @@ fn whoever_writes_a_record_on_takes_along_with_what_it_was_made() {
                 scratch.store()
             }
             "a copy for another machine" => {
-                let packed = scratch.store().packed("opened").unwrap().unwrap();
+                let packed = scratch.store().packed_without("opened", &[]).unwrap().unwrap();
                 let records = scratch.path("carried/records");
                 for name in ["records", "withdrawals"] {
                     fs::create_dir_all(scratch.path("carried").join(name)).unwrap();

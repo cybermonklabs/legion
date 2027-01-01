@@ -523,7 +523,7 @@ pub struct Store {
     promised: HashSet<String>,
 }
 
-/// A record by itself ([`Store::packed`]).
+/// A record by itself ([`Store::packed_without`]).
 pub struct Packed {
     /// The name of its file, which says what is in it.
     pub name: String,
@@ -733,14 +733,10 @@ impl Store {
         Ok((Self::open_to_run(&apart.0)?, Some(apart)))
     }
 
-    /// The newest record of a good run of this unit, to be carried to another machine. A directory that has this file below
-    /// `records/`, these objects below `objects/`, and what was withdrawn below `withdrawals/`, which can be empty, is a store
-    /// that [`Store::also_from`] reads. It is given also where it may not be used here, and then with the reason.
-    pub fn packed(&self, unit: &str) -> Result<Option<Packed>> {
-        self.packed_without(unit, &[])
-    }
-
-    /// [`Store::packed`], where these keys of [`Maker::by`] do not go along: what the caller says of itself only here.
+    /// The newest record of a good run of this unit, to be carried to another machine, where these keys of [`Maker::by`] do not go
+    /// along: what the caller says of itself only here. A directory that has this file below `records/`, these objects below
+    /// `objects/`, and what was withdrawn below `withdrawals/`, which can be empty, is a store that [`Store::also_from`] reads. It is
+    /// given also where it may not be used here, and then with the reason.
     pub fn packed_without(&self, unit: &str, without: &[&str]) -> Result<Option<Packed>> {
         let Some(record) = self.records(unit).iter().find(|record| record.ended == Ended::Done) else {
             return Ok(None);
@@ -924,11 +920,6 @@ impl Store {
         if self.refused.iter().all(|told| told.to_string() != text) {
             self.refused.push(error);
         }
-    }
-
-    /// Notes that the result of the record with this name was used.
-    pub fn uses_id(&self, id: &str) {
-        self.used.borrow_mut().insert(id.split(':').next().unwrap_or_default().to_owned());
     }
 
     fn add(&mut self, record: Record) {
@@ -2018,12 +2009,8 @@ impl Store {
         Ok(true)
     }
 
-    /// Whether the store has all of this content as it was, as [`Store::restore`] needs it. It changes nothing.
-    pub fn can_restore(&self, content: &str) -> Result<bool> {
-        self.has_whole(content, false).map_err(|refused| refused.error).on(content)
-    }
-
-    /// [`Store::can_restore`], where a promised object ([`Store::promise`]) that no store here holds counts as there and
+    /// Whether the store has all of this content as it was, as [`Store::restore`] needs it, where a promised object
+    /// ([`Store::promise`]) that no store here holds counts as there and
     /// whole. One that a store holds is read as always: a damaged one is not made good by a promise. The list of a
     /// directory is read as always. Only for what a look foresees: nothing is put back from a promise. Where the system
     /// refuses a read of an object, that object and the error, as [`Store::restore`] names them there.

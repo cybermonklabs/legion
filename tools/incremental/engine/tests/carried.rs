@@ -875,7 +875,7 @@ fn a_store_that_looks_again_has_what_is_there() {
         let asks = Cell::new(&["a"][..]);
         scratch.drive(&mut plugin(0, &asks));
         let mut store = scratch.store();
-        let packed = store.packed("u").unwrap().unwrap();
+        let packed = store.packed_without("u", &[]).unwrap().unwrap();
         let [old] = files(&scratch).try_into().unwrap();
         let new = scratch.store_dir().join("records").join(&packed.name);
         assert_ne!(old, new);
