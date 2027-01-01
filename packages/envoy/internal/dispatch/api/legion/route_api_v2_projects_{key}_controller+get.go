@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/controller", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodGet, Pattern: "/projects/{key}/controller", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Read the current Legion controller record for this project. Status_session identifies the registered controller for status writes. " +
 			"Session identifies the controller for P0 writes. Either can be null when no session holds that authority. " +
