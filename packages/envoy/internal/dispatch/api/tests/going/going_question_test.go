@@ -92,9 +92,6 @@ func TestEachReadShowsWhenItStartsInThePresentAndWhenItEndsInThePast(t *testing.
 	shownReads(t, w.Bob, planned, ferry, vault)
 }
 
-// shownReads reads the call frames that run shows person and fails unless each read that
-// started, in the present tense, has a frame of its end after it, in the past tense, and the
-// read of shown is one of them. Hidden is a key that person may not see.
 func shownReads(t *testing.T, person http.Handler, run, shown, hidden string) {
 	t.Helper()
 	type call struct {

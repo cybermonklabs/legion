@@ -521,7 +521,7 @@ func TestCommandBarEndsItsTriesOfAWriteOnTheServersClock(t *testing.T) {
 	served.AwaitArmedAt(t, "the pause after the first refused write", served.Now().Add(500*time.Millisecond))
 	served.Advance(time.Minute)
 	testwait.Receive(t, "the planner to make its final try once the write's minute is over", written)
-	w.RequireClosedOnce(t, path, issue) // a write that never came to its final try ends unwritten with the run's own limit
+	w.RequireClosedOnce(t, path, issue)
 }
 
 func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
