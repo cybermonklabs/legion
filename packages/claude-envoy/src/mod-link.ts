@@ -6,6 +6,8 @@ import { hasErrnoCode, messageFor, reachedNothing } from "@legion/envoy-client/e
 import { z } from "zod"
 import {
   MOD_APPEND_DOORS,
+  MOD_BATCH_HEADER,
+  MOD_EVENT_BUFFER,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_POLL_HOLD_MS,
@@ -52,8 +54,6 @@ export const MOD_APART_READ_MS = 250
 
 const TURN_END_MS = 1_000
 const TURN_END_HOLD_MS = 50
-
-const MOD_EVENT_BUFFER = 4_096
 
 const CLOSED = { error: "the mod link is closed" } as const
 
@@ -314,6 +314,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     for (const listener of givenUpListeners) listener()
   })
   const refusedMods = new Set<string>()
+  const takenBatches = new Map<string, number>()
   let turnEndedAt = Number.NEGATIVE_INFINITY
   let closed = false
 
@@ -499,6 +500,14 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     response.end(text)
   }
 
+  const isNewBatch = (mod: string | undefined, named: string | string[] | undefined): boolean => {
+    const batch = Number(named)
+    if (mod === undefined || !Number.isSafeInteger(batch)) return true
+    if (batch <= (takenBatches.get(mod) ?? 0)) return false
+    takenBatches.set(mod, batch)
+    return true
+  }
+
   const readBody = (incoming: IncomingMessage): Promise<string> => {
     const { promise, resolve, reject } = Promise.withResolvers<string>()
     let body = ""
@@ -589,7 +598,8 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         answerJson(response, 400, { error: "the body carries no events" })
         return
       }
-      for (const event of events) {
+      const isNew = isNewBatch(mod, incoming.headers[MOD_BATCH_HEADER])
+      for (const event of isNew ? events : []) {
         if (event.kind === "session-id" && event.sessionId === seat.holder.session) continue
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
         if (event.kind === "turn-complete") turnEnded()
