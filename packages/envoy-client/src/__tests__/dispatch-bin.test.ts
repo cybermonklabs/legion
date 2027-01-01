@@ -5,6 +5,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import { dispatchEntry } from "../../test/dispatch-entry";
 import { keyedLayer } from "../../test/keyed-layer";
+import { pageOf } from "../../test/page-answer";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const ENTRY = dispatchEntry();
@@ -54,7 +55,7 @@ let title = CREATED.title;
 
 const writes = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(new Request(input, init).url);
-  if (pathname === "/api/v1/issues") return Response.json({ ...CREATED, title }, { status: 201 });
+  if (pathname === "/api/v2/issues") return Response.json({ ...CREATED, title }, { status: 201 });
   if (pathname === "/api/v1/projects/DSP/related") return related();
   return Response.json({ error: `unexpected POST ${pathname}` }, { status: 500 });
 });
@@ -64,18 +65,22 @@ const server = Bun.serve({
   fetch(request) {
     const url = new URL(request.url);
     if (request.method === "POST") return writes(request);
-    if (url.pathname === "/api/v1/projects/DSP/architecture-sources") return Response.json([]);
+    if (url.pathname === "/api/v2/projects/DSP/architecture-sources") {
+      return Response.json(pageOf([], url));
+    }
     if (request.method !== "GET") return Response.json({ error: "unexpected" }, { status: 500 });
     if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
-    if (url.pathname === "/api/v1/projects") {
+    if (url.pathname === "/api/v2/projects") {
       return Response.json(
-        Array.from({ length: PROJECTS }, (_, index) => ({
-          key: `P${index}`,
-          name: `Project number ${index}`,
-          open_asks: 0,
-          gated_steps: [],
-          created_at: "2026-09-01T00:00:00Z",
-        }))
+        pageOf(
+          Array.from({ length: PROJECTS }, (_, index) => ({
+            key: `P${index}`,
+            name: `Project number ${index}`,
+            gated_steps: [],
+            created_at: "2026-09-01T00:00:00Z",
+          })),
+          url
+        )
       );
     }
     const file = FILES[url.pathname];
@@ -102,7 +107,7 @@ function entryEnvironment(host: Readonly<Record<string, string>>): Record<string
   const state = makeDirectory();
   return {
     ...bunCacheOff,
-    PATH: process.env.PATH ?? "",
+    PATH: process.env["PATH"] ?? "",
     HOME: state,
     DISPATCH_STATE_DIR: state,
     ...host,

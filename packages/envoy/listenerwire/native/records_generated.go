@@ -21,7 +21,7 @@ type DeadLetter struct {
 	*DeadLetterHolder
 	MailboxStreamID string                  `json:"mailbox_stream_id"`
 	Reason          DeadLetterReason        `json:"reason"`
-	SenderRouting   DeadLetterSenderRouting `json:"sender_routing"`
+	SenderRouting   DeadLetterSenderRouting `json:"sender_routing,omitzero"`
 }
 
 // DeadLetterHolder is the holder of the role lease at the refusal that a role-form record records,
@@ -45,62 +45,36 @@ type DeadLetterRecipient struct {
 	Role      string `json:"role,omitempty"`
 }
 
+// DeadLetterReason is why a recipient refuses a message for good. Kind, and Case beside
+// AgentInputRefused, can each be a word of a later release (KnownRefusalCase).
 type DeadLetterReason struct {
 	Kind string `json:"kind"`
 	Case string `json:"case,omitempty"`
 }
 
+// DeadLetterSenderRouting is the session that sent the message and the subject on which it is told.
+// It is empty, and no field, where no session has sent the message.
 type DeadLetterSenderRouting struct {
 	SessionID string `json:"session_id"`
 	Subject   string `json:"subject"`
 }
 
-// The protocol version a presence, a position and a role push carry, and the version a transfer
-// record carries in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
-// ENVOY_POSITION_PROTOCOL, ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
+// The protocol version a presence and a role push carry, and the version a transfer record carries in
+// v where no part of it needs TransferBackVersion. Generated from ENVOY_PRESENCE_PROTOCOL,
+// ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = 1
-	PositionProtocol = 1
 	RolePushProtocol = 1
 	TransferVersion  = 2
 )
 
+// TransferBackVersion is the version of a transfer record that holds a part of a way back to the old
+// side; Transfer.Version names those parts. Generated from ENVOY_TRANSFER_BACK_VERSION.
+const TransferBackVersion = 3
+
 // PresenceMissingInstance is the presence key's instance token for a client that sent no instance
-// id, and LegacyPositionToken the position key's token for a session's legacy path. Generated
-// from ENVOY_PRESENCE_MISSING_INSTANCE and ENVOY_LEGACY_POSITION_TOKEN.
-const (
-	PresenceMissingInstance = "_"
-	LegacyPositionToken     = "legacy"
-)
-
-// NativePositionKeyToken opens a native context's position key, n.<pkey>, and
-// PredecessorProgressKeyToken a predecessor-progress key, p.<pred>, each before a digest whose
-// domain tag is PositionKeyTag or PredecessorProgressKeyTag. Generated from
-// ENVOY_NATIVE_POSITION_KEY_TOKEN, ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN, ENVOY_POSITION_KEY_TAG and
-// ENVOY_PREDECESSOR_PROGRESS_KEY_TAG.
-const (
-	NativePositionKeyToken      = "n"
-	PredecessorProgressKeyToken = "p"
-	PositionKeyTag              = "envoy-position-key-v1"
-	PredecessorProgressKeyTag   = "envoy-pred-progress-v1"
-)
-
-// PositionOutcome is why the last write of a native position advanced it. Generated from
-// ENVOY_POSITION_OUTCOMES.
-type PositionOutcome string
-
-const (
-	OutcomeHandled    PositionOutcome = "handled"
-	OutcomeRepeat     PositionOutcome = "repeat"
-	OutcomeRefused    PositionOutcome = "refused"
-	OutcomeGap        PositionOutcome = "gap"
-	OutcomeTransfer   PositionOutcome = "transfer"
-	OutcomeRegistered PositionOutcome = "registered"
-	OutcomeAccounted  PositionOutcome = "accounted"
-)
-
-// positionOutcomes is every outcome, in ENVOY_POSITION_OUTCOMES's order.
-var positionOutcomes = []PositionOutcome{OutcomeHandled, OutcomeRepeat, OutcomeRefused, OutcomeGap, OutcomeTransfer, OutcomeRegistered, OutcomeAccounted}
+// id. Generated from ENVOY_PRESENCE_MISSING_INSTANCE.
+const PresenceMissingInstance = "_"
 
 // TransferState is the state of a session's transfer record. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string
@@ -135,28 +109,31 @@ const (
 	TransferStepRead    TransferStep = "read"
 	TransferStepDelete  TransferStep = "delete"
 	TransferStepOldSide TransferStep = "old_side"
+	TransferStepEnd     TransferStep = "end"
 )
 
 // transferSteps is every step, in ENVOY_TRANSFER_STEPS's order.
-var transferSteps = []TransferStep{TransferStepAsk, TransferStepLogins, TransferStepRead, TransferStepDelete, TransferStepOldSide}
+var transferSteps = []TransferStep{TransferStepAsk, TransferStepLogins, TransferStepRead, TransferStepDelete, TransferStepOldSide, TransferStepEnd}
 
 // StartSource is where a start place was read: the server's consumer, the end of the log since
-// nothing waited, the listener's note of the deleted consumer, or nowhere, so that the place is the
-// number before the first message that the log still keeps. Generated from
+// nothing waited, the listener's note of the deleted consumer, the stores of the new side, the end of a
+// replaced session's list, or nowhere, so that the reason says what the place is. Generated from
 // ENVOY_TRANSFER_START_SOURCES.
 type StartSource string
 
 const (
-	StartSourceServer StartSource = "server"
-	StartSourceLogEnd StartSource = "log_end"
-	StartSourceNote   StartSource = "note"
-	StartSourceNone   StartSource = "none"
+	StartSourceServer  StartSource = "server"
+	StartSourceLogEnd  StartSource = "log_end"
+	StartSourceNote    StartSource = "note"
+	StartSourceNone    StartSource = "none"
+	StartSourceNewSide StartSource = "new_side"
+	StartSourceEnd     StartSource = "end"
 )
 
 // startSources is every source, in ENVOY_TRANSFER_START_SOURCES's order.
-var startSources = []StartSource{StartSourceServer, StartSourceLogEnd, StartSourceNote, StartSourceNone}
+var startSources = []StartSource{StartSourceServer, StartSourceLogEnd, StartSourceNote, StartSourceNone, StartSourceNewSide, StartSourceEnd}
 
-// FloorUnknownReason is why no read gives the legacy consumer's acknowledgement floor, so that a
+// FloorUnknownReason is why no read gives the number that the side which is left had settled, so that a
 // start place comes from StartSourceNone. Generated from ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.
 type FloorUnknownReason string
 
@@ -165,15 +142,15 @@ const (
 	FloorUnknownExpired         FloorUnknownReason = "expired"
 	FloorUnknownStreamReplaced  FloorUnknownReason = "stream_replaced"
 	FloorUnknownUnreadable      FloorUnknownReason = "unreadable"
+	FloorUnknownNoList          FloorUnknownReason = "no_list"
 )
 
 // floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.
-var floorUnknownReasons = []FloorUnknownReason{FloorUnknownConsumerMissing, FloorUnknownExpired, FloorUnknownStreamReplaced, FloorUnknownUnreadable}
+var floorUnknownReasons = []FloorUnknownReason{FloorUnknownConsumerMissing, FloorUnknownExpired, FloorUnknownStreamReplaced, FloorUnknownUnreadable, FloorUnknownNoList}
 
-// capabilityPattern is one capability word a session advertises, and visibleASCII an
-// identity without blanks. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
 var (
 	capabilityPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	mailboxIDPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	visibleASCII      = regexp.MustCompile(`^[\x21-\x7e]+$`)
 )
 
@@ -192,11 +169,28 @@ const (
 	PresenceTmuxNameMaxBytes         = 256
 	PresenceTmuxLayoutMaxBytes       = 2000
 	PresenceTmuxIndexMax             = 2147483647
+	PresenceMailboxesMax             = 64
+	PresenceMailSessionMaxBytes      = 200
+	PresenceMailIdentityMaxBytes     = 97
 )
 
-// The encoded maximum of a transfer record, and the most bytes of the topics it lists, which
-// ListedTopicsSize counts. Generated from ENVOY_TRANSFER_MAX_BYTES and ENVOY_LISTED_TOPICS_MAX_BYTES.
+// PresenceMaxBytes is the encoded maximum of a presence. Generated from ENVOY_PRESENCE_MAX_BYTES.
+const PresenceMaxBytes = 36939
+
+// The encoded maximum of a transfer record, and the most bytes of the JSON text of the topics it lists,
+// which ListedTopicsSize counts. Generated from ENVOY_TRANSFER_MAX_BYTES and ENVOY_LISTED_TOPICS_MAX_BYTES.
 const (
 	TransferMaxBytes     = 98304
 	ListedTopicsMaxBytes = 64000
+)
+
+// The most bytes of the losses of one start, which LostSize counts, and of the mail left behind, with the
+// most names in each of its lists and the most bytes of a name. Generated from
+// ENVOY_TRANSFER_LOST_MAX_BYTES, ENVOY_TRANSFER_LEFT_MAX_BYTES, ENVOY_TRANSFER_LEFT_NAMES and
+// ENVOY_TRANSFER_LEFT_NAME_MAX_BYTES.
+const (
+	LostMaxBytes     = 16384
+	LeftMaxBytes     = 16384
+	LeftNamesMax     = 20
+	LeftNameMaxBytes = 256
 )

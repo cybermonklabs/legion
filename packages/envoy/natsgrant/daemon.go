@@ -14,11 +14,10 @@ import (
 )
 
 const (
-	daemonConsumerPrefix  = "legion-go-"
-	daemonConsumerAPI     = jsAPI + "CONSUMER."
-	daemonStreamInfo      = jsAPI + "STREAM.INFO." + bus.Stream
-	daemonStreamGet       = jsAPI + "STREAM.MSG.GET." + bus.Stream
-	daemonFanoutReadiness = jsAPI + "DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"
+	daemonConsumerPrefix = "legion-go-"
+	daemonConsumerAPI    = jsAPI + "CONSUMER."
+	daemonStreamInfo     = jsAPI + "STREAM.INFO." + bus.Stream
+	daemonStreamGet      = jsAPI + "STREAM.MSG.GET." + bus.Stream
 )
 
 var daemonProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -64,7 +63,6 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		{Name: dispatch, Filter: issues, Intake: true, Dispatch: true, Probe: true},
 		{Name: name(consumernames.DaemonProject), Filter: updated("*"), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonProjectAccess), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
-		{Name: name(consumernames.DaemonGitHub), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
 		{Name: name(consumernames.DaemonWake), Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
 		{Name: name(consumernames.DaemonKept), Filter: bus.KeptDaemonPrefix + project + ".>", Intake: true},
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
@@ -147,9 +145,9 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 	}
 	for _, entry := range grant.Publish {
 		switch entry {
-		case daemonStreamInfo, githubRateLane:
+		case githubRateLane:
 			pub(entry)
-		case daemonStreamGet:
+		case daemonStreamInfo, daemonStreamGet:
 		case daemonConsumerAPI + "CREATE." + bus.Stream + ".>":
 			for _, c := range consumers {
 				pub(calls("CREATE", c.Name) + "." + c.Filter)
@@ -204,7 +202,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		}
 		out.Subscribe = append(out.Subscribe, role.Subscribe...)
 	}
-	pub(daemonFanoutReadiness)
 	out = built(out)
 	if err := keepsSourceDenies(grant, out); err != nil {
 		return Permissions{}, err

@@ -136,7 +136,7 @@ export class CaseService {
 
   push(role: string, project = "ACME", epoch?: bigint): void {
     const { hold, context } = this.role(role, project);
-    if (hold === undefined) return;
+    if (hold === undefined || !this.isLive(hold.session, hold.process)) return;
     for (const listener of this.#listeners) {
       const rights = listener.rights();
       if (

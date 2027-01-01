@@ -197,6 +197,22 @@ func TestTheLoginOfARunCarriesTheKeyOfTheRoleAndThePodsToken(t *testing.T) {
 	}
 }
 
+func TestARunWritesWhereItsLoginIsForBeforeItsKeyIsMade(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t, dispatchURLVariable+"=http://dispatch.test")
+	if err := execfile.Write(r.binary, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().Truncate(time.Millisecond)
+	if _, err := r.login.Open(t.Context(), r.env); err == nil {
+		t.Fatal("the run started without a key")
+	}
+	got, err := r.commands.m.dispatchLogin()
+	if err != nil || got.Dispatch != "http://dispatch.test" || got.AgentSecrets != "http://broker.test" || got.Made.Before(before) || got.Made.After(time.Now()) {
+		t.Errorf("the next launcher reads the login %+v, %v, want the two addresses of the run and the time of its start", got, err)
+	}
+}
+
 func TestTheProgramOfARunWhoseKeygenIsCutShortNeverStarts(t *testing.T) {
 	t.Parallel()
 	r := newLoginRig(t, "LOGIN_TEST_KEYGEN_SLEEP=30")
@@ -292,6 +308,23 @@ func TestARoleEnrolsWhereTheRootOfThePodLiesBehindASymlink(t *testing.T) {
 				t.Fatalf("the enrolment file holds %q, %v, want the id and a newline", body, err)
 			}
 		})
+	}
+}
+
+func TestAnEnrolmentIsRefusedWhereTheKeyDirectoryOfTheRoleIsASymlink(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	r.open(t)
+	moved := r.keyDir + "-moved"
+	if err := errors.Join(os.Rename(r.keyDir, moved), os.Symlink(moved, r.keyDir)); err != nil {
+		t.Fatal(err)
+	}
+	answer := r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+	if answer.OK || !strings.Contains(answer.Error, filepath.Base(r.keyDir)+" is a symlink") {
+		t.Errorf("the enrolment answered %+v, want a refusal that names the symlink", answer)
+	}
+	if _, err := os.Lstat(filepath.Join(moved, agentSecretsEnrollmentFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the enrolment file behind the symlink: %v, want none", err)
 	}
 }
 

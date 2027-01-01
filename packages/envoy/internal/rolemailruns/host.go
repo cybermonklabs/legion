@@ -32,6 +32,11 @@ func (c *hostCall) laterThan(x *hostCall) bool {
 	return c.behind(x) && (c.gap == 0 && x.gap == 0 || c.turn > x.turn)
 }
 
+func (c *hostCall) isLowerAfterLoss(x *hostCall) bool {
+	const seq = 1<<(lossBits+1) - 1
+	return c.place>>(lossBits+1) > x.place>>(lossBits+1) && c.place&seq <= x.place&seq
+}
+
 func placeOf(seq uint64) uint64 { return 2 * seq }
 
 func behind(seq uint64) uint64 { return placeOf(seq) + 1 }
@@ -69,7 +74,7 @@ func (o *Outside) Handle(r Role, c native.RoleMailCopy, number int, answer func(
 	m := w.of[l].mail[i]
 	w.say("host gets %s with %d", m.name, number)
 	w.judgeHandle(l, m, c)
-	return w.host(o, l, &hostCall{what: m.name, message: m.number, place: placeOf(m.copy.Seq), number: number, answer: answer, mood: moods[m.kind], decide: func() Answer {
+	return w.host(o, l, &hostCall{what: m.name, message: m.number, place: placeOf(m.at()), number: number, answer: answer, mood: moods[m.kind], decide: func() Answer {
 		switch {
 		case w.record[m.name] == Handled:
 			return HandledBefore
@@ -364,7 +369,7 @@ func (o *Outside) Tell(r Role, t Told) {
 			w.putOff(o, l, row)
 		})
 	}
-	w.of[l].told = t
+	w.of[l].told, w.of[l].toldAt = t, time.Now()
 }
 
 func (w *world) hostAnswers() map[string]string {

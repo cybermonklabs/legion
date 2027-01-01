@@ -215,7 +215,7 @@ func (f *oneVersionReadFixture) Document(t *testing.T, spec readDocumentSpec) te
 }
 
 func (f *oneVersionReadFixture) Edit(artifactID string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 		strings.NewReader(`{"ops":[{"op":"replace","find":"old line","with":"new line"}]}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "bob")
@@ -522,28 +522,33 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 				}
 				f.requireTheVersionOfItsText(t, read, document.artifactID, answer, readWant{unsettled: true, taken: true})
 			})
-			t.Run("room/held_between_a_writes_commit_and_its_publish", func(t *testing.T) {
-				document := f.Document(t, readDocumentSpec{inItsRoom: true})
-				artifactID := document.artifactID
-				if err := f.documents.ArmLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
-					t.Fatalf("arm the pause after the commit: %v", err)
-				}
-				testcleanup.Add(t, func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
-				edited := make(chan *httptest.ResponseRecorder, 1)
-				go func() { edited <- f.Edit(artifactID) }()
-				if err := f.documents.AwaitLiveWriteParked(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
-					t.Fatalf("bob's edit never parked between its commit and its publish: %v", err)
-				}
-				answer := f.Read(t, read, artifactID)
-				if released, err := f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil || !released {
-					t.Fatalf("release bob's parked edit = %t, %v", released, err)
-				}
-				response := testwait.Receive(t, "bob's edit to finish once released", edited)
-				if response.Code != http.StatusOK {
-					t.Fatalf("bob's edit: status=%d body=%s", response.Code, response.Body.String())
-				}
-				f.requireTheVersionOfItsText(t, read, artifactID, answer, readWant{})
-			})
+			for name, ask := range map[string]bool{"room/held_between_a_writes_commit_and_its_publish": false, "room/an_ask_held_between_a_writes_commit_and_its_publish": true} {
+				t.Run(name, func(t *testing.T) {
+					document := f.Document(t, readDocumentSpec{inItsRoom: true, ask: ask})
+					artifactID := document.artifactID
+					if err := f.documents.ArmLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
+						t.Fatalf("arm the pause after the commit: %v", err)
+					}
+					testcleanup.Add(t, func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
+					edited := make(chan *httptest.ResponseRecorder, 1)
+					go func() { edited <- f.Edit(artifactID) }()
+					if err := f.documents.AwaitLiveWriteParked(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
+						t.Fatalf("bob's edit never parked between its commit and its publish: %v", err)
+					}
+					answer := f.Read(t, read, artifactID)
+					if released, err := f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil || !released {
+						t.Fatalf("release bob's parked edit = %t, %v", released, err)
+					}
+					response := testwait.Receive(t, "bob's edit to finish once released", edited)
+					if response.Code != http.StatusOK {
+						t.Fatalf("bob's edit: status=%d body=%s", response.Code, response.Body.String())
+					}
+					if !strings.Contains(answer.Markdown, "new line") {
+						t.Errorf("the read beside bob's committed edit answered version %d, %q, want the text that holds the edit", *answer.Version, answer.Markdown)
+					}
+					f.requireTheVersionOfItsText(t, read, artifactID, answer, readWant{})
+				})
+			}
 		})
 	}
 }

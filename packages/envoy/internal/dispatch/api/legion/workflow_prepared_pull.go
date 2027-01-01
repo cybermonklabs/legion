@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -208,10 +209,9 @@ func (s *Server) preparedPullBasis(ctx context.Context, writer core.IssueWriter,
 	if err != nil {
 		return basis, "", err
 	}
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var project string
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		stop := core.AuthTimeOf(ctx).Span()
-		err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+		project, err := issues.ProjectOf(ctx, tx, issue)
 		stop()
 		if errors.Is(err, pgx.ErrNoRows) {
 			return core.Errorf(apicode.IssueNotFound, "issue not found")

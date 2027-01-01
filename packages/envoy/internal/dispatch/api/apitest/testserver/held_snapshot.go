@@ -4,10 +4,12 @@ package testserver
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 )
 
@@ -22,7 +24,12 @@ func (*HeldSnapshot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 
 func (*HeldSnapshot) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (*HeldSnapshot) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+type opensSnapshot struct{}
+
+func (*HeldSnapshot) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return query.SQL == apitest.BeginSnapshot }) {
+		return context.WithValue(ctx, opensSnapshot{}, true)
+	}
 	return ctx
 }
 
@@ -34,4 +41,8 @@ func (h *HeldSnapshot) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.
 	}
 }
 
-func (*HeldSnapshot) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (h *HeldSnapshot) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	if ctx.Value(opensSnapshot{}) != nil && h.Armed.CompareAndSwap(true, false) {
+		h.Act()
+	}
+}

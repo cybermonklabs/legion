@@ -3,26 +3,25 @@ package docs
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type indexedBlock struct {
 	id, typ, sum string
 }
 
-func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexedBlock, error) {
-	rows, err := tx.Query(ctx, `
-		select block_id, type, text_sha256 from document_blocks where artifact_id = $1 order by block_id
+func indexedBlocks(ctx context.Context, q store.Queryer, artifactID string) ([]indexedBlock, error) {
+	rows, err := q.Query(ctx, `
+		select block_id, type, text_sha256 from document_blocks where artifact_id = $1
+		order by position, block_id
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the indexed blocks of %s: %w", artifactID, err)
@@ -38,45 +37,30 @@ func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexed
 	return indexed, nil
 }
 
-func heldVersionBlocks(
-	ctx context.Context,
-	logger *slog.Logger,
-	tx pgx.Tx,
-	artifactID, stored, live string,
-	liveBlocks []pmdoc.BlockOffset,
-	warning string,
-) (string, []pmdoc.BlockOffset, error) {
-	indexRows, err := indexedBlocks(ctx, tx, artifactID)
-	if err != nil {
-		return "", nil, err
-	}
-	held, heldBlocks, err := closedVersionBlocks(stored, live, liveBlocks, indexRows)
-	if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
-		return "", nil, newer
-	}
-	if err != nil {
-		logTo(logger).Warn(warning, "artifact", artifactID, "error", LoggedError(err))
-		return stored, nil, nil
-	}
-	return held, heldBlocks, nil
-}
-
-func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (string, []pmdoc.BlockOffset, error) {
+func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (markdown string, blocks []pmdoc.BlockOffset, unnamed int, err error) {
 	tree, err := pmdoc.ParseRendering(stored)
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	markdown, offsets, err := documentMarkdownWithOffsets(tree)
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
-	match := newVersionMatch(markdown, offsets, liveBlocks, indexed)
-	match.readLive(live, match.matchTypedBlocks())
-	anchors := match.alignRows()
-	match.claimRows(indexed)
-	match.alignGaps(anchors)
-	match.pairLeftovers()
-	return markdown, match.blocks(), nil
+	// A row keeps the marker that its list had when its words last changed.
+	firstMarker := refs.FirstMarkerSum(markdown, offsets)
+	for at := range indexed {
+		indexed[at].sum = firstMarker(indexed[at].sum)
+	}
+	match := newVersionMatch(markdown, offsets, liveBlocks, indexed, firstMarker)
+	if !match.takeRowsOfVersion(indexed) {
+		match.readLive(live, match.matchTypedBlocks())
+		anchors := match.alignRows()
+		match.claimRows(indexed)
+		match.alignGaps(anchors)
+		match.pairLeftovers()
+	}
+	blocks = match.blocks()
+	return markdown, blocks, len(offsets) - len(blocks), nil
 }
 
 type versionMatch struct {
@@ -94,7 +78,9 @@ type versionMatch struct {
 	liveKeys       []string
 }
 
-func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) *versionMatch {
+func newVersionMatch(
+	markdown string, offsets []pmdoc.BlockOffset, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock, firstMarker func(sum string) string,
+) *versionMatch {
 	match := &versionMatch{
 		markdown:    markdown,
 		offsets:     offsets,
@@ -115,7 +101,7 @@ func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []
 	}
 	for index, offset := range offsets {
 		body := markdown[offset.From:offset.To]
-		match.sums[index] = offset.Type + "\x00" + refs.BlockTextSum(body)
+		match.sums[index] = offset.Type + "\x00" + firstMarker(refs.BlockTextSum(body))
 		if !pmdoc.IsTypedBlock(offset.Type) {
 			match.versionUntyped = append(match.versionUntyped, index)
 			match.versionKeys = append(match.versionKeys, offset.Type+"\x00"+body)
@@ -129,6 +115,21 @@ func (m *versionMatch) take(index int, id string) bool {
 		return false
 	}
 	m.ids[index], m.used[id] = id, true
+	return true
+}
+
+func (m *versionMatch) takeRowsOfVersion(indexed []indexedBlock) bool {
+	if len(indexed) != len(m.offsets) {
+		return false
+	}
+	for index, row := range indexed {
+		if row.typ+"\x00"+row.sum != m.sums[index] || pmdoc.IsTypedBlock(row.typ) && row.id != m.offsets[index].ID {
+			return false
+		}
+	}
+	for index, row := range indexed {
+		m.take(index, row.id)
+	}
 	return true
 }
 
@@ -169,16 +170,118 @@ func (m *versionMatch) alignRows() [][2]int {
 		}
 	}
 	var anchors [][2]int
-	for _, match := range difflib.NewMatcherWithJunk(versionSums, liveSums, false, nil).GetMatchingBlocks() {
-		for step := range match.Size {
-			anchor := [2]int{match.A + step, liveIndexed[match.B+step]}
-			if !m.take(m.versionUntyped[anchor[0]], m.liveBlocks[m.liveUntyped[anchor[1]]].ID) {
-				continue
-			}
+	for _, pair := range alignInOrder(versionSums, liveSums) {
+		anchor := [2]int{pair[0], liveIndexed[pair[1]]}
+		if m.take(m.versionUntyped[anchor[0]], m.liveBlocks[m.liveUntyped[anchor[1]]].ID) {
 			anchors = append(anchors, anchor)
 		}
 	}
 	return anchors
+}
+
+const alignRounds = 8
+
+// alignInOrder pairs equal keys of a and b, ascending in both, in work that grows with n log n:
+// a match of two whole texts cannot be stopped once it runs, so no text may make it quadratic.
+// Keys that a gap holds more than once on a side cannot anchor it, so it leaves a gap of only
+// those, and what alignRounds rounds do not reach, unpaired.
+func alignInOrder(a, b []string) [][2]int {
+	type gap struct{ fromA, toA, fromB, toB int }
+	var pairs [][2]int
+	gaps := []gap{{0, len(a), 0, len(b)}}
+	for range alignRounds {
+		var inner []gap
+		for _, g := range gaps {
+			for g.fromA < g.toA && g.fromB < g.toB && a[g.fromA] == b[g.fromB] {
+				pairs = append(pairs, [2]int{g.fromA, g.fromB})
+				g.fromA, g.fromB = g.fromA+1, g.fromB+1
+			}
+			for g.fromA < g.toA && g.fromB < g.toB && a[g.toA-1] == b[g.toB-1] {
+				g.toA, g.toB = g.toA-1, g.toB-1
+				pairs = append(pairs, [2]int{g.toA, g.toB})
+			}
+			anchors := longestAscending(onceInBoth(a, g.fromA, g.toA, b, g.fromB, g.toB))
+			if len(anchors) == 0 {
+				continue
+			}
+			for _, anchor := range anchors {
+				if anchor[0] < g.fromA {
+					continue
+				}
+				atA, atB := anchor[0], anchor[1]
+				for atA > g.fromA && atB > g.fromB && a[atA-1] == b[atB-1] {
+					atA, atB = atA-1, atB-1
+				}
+				if atA > g.fromA && atB > g.fromB {
+					inner = append(inner, gap{g.fromA, atA, g.fromB, atB})
+				}
+				for atA < g.toA && atB < g.toB && a[atA] == b[atB] {
+					pairs = append(pairs, [2]int{atA, atB})
+					atA, atB = atA+1, atB+1
+				}
+				g.fromA, g.fromB = atA, atB
+			}
+			if g.fromA < g.toA && g.fromB < g.toB {
+				inner = append(inner, g)
+			}
+		}
+		gaps = inner
+	}
+	slices.SortFunc(pairs, func(one, other [2]int) int { return cmp.Compare(one[0], other[0]) })
+	return pairs
+}
+
+// onceInBoth is where each key stands that a[fromA:toA] and b[fromB:toB] hold once each, in the
+// order of a.
+func onceInBoth(a []string, fromA, toA int, b []string, fromB, toB int) [][2]int {
+	type holders struct{ inA, inB, atB int }
+	held := make(map[string]holders, toA-fromA)
+	for at := fromA; at < toA; at++ {
+		key := held[a[at]]
+		key.inA++
+		held[a[at]] = key
+	}
+	for at := fromB; at < toB; at++ {
+		if key, inA := held[b[at]]; inA {
+			key.inB, key.atB = key.inB+1, at
+			held[b[at]] = key
+		}
+	}
+	var once [][2]int
+	for at := fromA; at < toA; at++ {
+		if key := held[a[at]]; key.inA == 1 && key.inB == 1 {
+			once = append(once, [2]int{at, key.atB})
+		}
+	}
+	return once
+}
+
+// longestAscending is a longest run of pairs, which ascend in their first place, that ascends in
+// the second too.
+func longestAscending(pairs [][2]int) [][2]int {
+	if len(pairs) == 0 {
+		return nil
+	}
+	before := make([]int, len(pairs))
+	var ends []int
+	for at, pair := range pairs {
+		length, _ := slices.BinarySearchFunc(ends, pair[1], func(end, second int) int { return cmp.Compare(pairs[end][1], second) })
+		before[at] = -1
+		if length > 0 {
+			before[at] = ends[length-1]
+		}
+		if length == len(ends) {
+			ends = append(ends, at)
+		} else {
+			ends[length] = at
+		}
+	}
+	run := make([][2]int, len(ends))
+	for length, at := len(ends)-1, ends[len(ends)-1]; length >= 0; length-- {
+		run[length] = pairs[at]
+		at = before[at]
+	}
+	return run
 }
 
 func (m *versionMatch) claimRows(indexed []indexedBlock) {
@@ -198,10 +301,17 @@ func (m *versionMatch) claimRows(indexed []indexedBlock) {
 		if m.ids[index] != "" {
 			continue
 		}
-		for _, id := range holders[m.sums[index]] {
-			if (!pmdoc.IsTypedBlock(offset.Type) || id == offset.ID) && m.take(index, id) {
-				break
+		key := m.sums[index]
+		if pmdoc.IsTypedBlock(offset.Type) {
+			if row, held := m.rows[offset.ID]; held && row.typ+"\x00"+row.sum == key {
+				m.take(index, offset.ID)
 			}
+			continue
+		}
+		for left := holders[key]; len(left) > 0 && m.ids[index] == ""; {
+			m.take(index, left[0])
+			left = left[1:]
+			holders[key] = left
 		}
 	}
 }
@@ -226,10 +336,8 @@ func (m *versionMatch) alignGaps(anchors [][2]int) {
 			}
 		}
 		if len(gapVersion) > 0 && len(gapLive) > 0 {
-			for _, match := range difflib.NewMatcherWithJunk(gapVersion, gapLive, false, nil).GetMatchingBlocks() {
-				for step := range match.Size {
-					m.take(gapVersionAt[match.A+step], m.liveBlocks[gapLiveAt[match.B+step]].ID)
-				}
+			for _, pair := range alignInOrder(gapVersion, gapLive) {
+				m.take(gapVersionAt[pair[0]], m.liveBlocks[gapLiveAt[pair[1]]].ID)
 			}
 		}
 		fromVersion, fromLive = anchor[0]+1, anchor[1]+1

@@ -33,7 +33,7 @@ Before the release, the other cluster and the daemon need these:
   Where a token of the operator's projected volume is for either of them, that service needs a change of its own that makes it accept the other cluster's tokens, and the pods move only after that change.
 
 - **Every address a pod needs, reachable from the other cluster.**
-  The pods reach the daemon's worker stream (`advertise_host`, or `bind` with none set, at `worker_stream_port`) and its API (`daemon_url`), the project's services (`envoy_url`, `dispatch_url`, each `nats_urls` entry and `runtime.kubernetes.agent_secrets.url`), and the outside services the roles use, such as GitHub and the model route.
+  The pods reach the daemon's worker stream (`advertise_host`, or `bind` with none set, at `worker_stream_port`) and its API (`daemon_url`), the project's services (`envoy_url`, `dispatch_url`, each `nats_urls` and `native_nats_urls` entry and `runtime.kubernetes.agent_secrets.url`), and the outside services the roles use, such as GitHub and the model route.
   A Service name of the daemon's cluster (`<service>.<namespace>.svc`) resolves in no other cluster, so `advertise_host` and `daemon_url` name an address the other cluster's pods reach, such as an internal load balancer's.
 
 - **A daemon that reaches the other cluster's pod addresses.**
@@ -59,13 +59,17 @@ Then move the pods in this order:
    Recover a pod it left first ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
    A daemon process that has run no release refuses the release `409 PROJECT_PAUSED` while the project is paused, and moves nothing: resume the project first, as that section says.
 
-2. Run `legion probe-boot --config <the configuration that names the other cluster>` as the daemon's identity ([Probing a configuration before the daemon boots on it](probing-a-configuration-before-the-daemon-boots-on-it.md#probing-a-configuration-before-the-daemon-boots-on-it)).
+2. Stop the daemon at once when the command exits 0.
+   The daemon starts the project's work again in this cluster as soon as the release finishes: the task of each claim the release stopped, each start that came due during the release, and the controller.
+   Then list the project's Sandboxes in this cluster (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`).
+   A Sandbox that stands was started after the release finished: start the daemon again on this cluster's configuration, since a daemon process runs one release, and go back to step 1.
+
+3. Run `legion probe-boot --config <the configuration that names the other cluster>` as the daemon's identity ([Probing a configuration before the daemon boots on it](probing-a-configuration-before-the-daemon-boots-on-it.md#probing-a-configuration-before-the-daemon-boots-on-it)).
    It refuses, as the boot would, a pod the other cluster would not admit, mount or start.
 
-3. Restart the daemon on that configuration.
-   The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
+4. Start the daemon on that configuration.
    Its boot ends the release and starts each claim the release stopped in the other cluster, each on its own session (the controller's in a fresh session where the controller keeper replaces its session), except the claims the boot leaves stopped, as [Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods) says.
    Each claim starts in a new pod, which builds its workspace from the issue's pushed branch and restores no copy of the old pod's workspace.
 
-No role of the project runs between the release and the restart.
-The move back is the same three steps, with the first cluster's configuration in the last two.
+Once step 2 finds no Sandbox of the project, no role of the project runs until the start.
+The move back is the same four steps, with the first cluster's configuration in the last two.

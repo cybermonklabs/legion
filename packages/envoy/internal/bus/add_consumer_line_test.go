@@ -187,10 +187,10 @@ func TestAnAddConsumerOnAContextTheBusCannotCopyEndsWithAnError(t *testing.T) {
 
 	for _, row := range []struct {
 		name string
-		js   nats.JetStreamContext
+		js   servedJetStream
 	}{
 		{"a context opened without its options", namedJetStream(conn, own)},
-		{"a context of nats.go's own", own},
+		{"a context of nats.go's own", plainCalls{own}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, err := readsRefusals(conn, row.js).AddConsumer(Stream, &config, nats.Context(testwait.Context(t)))

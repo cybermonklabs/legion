@@ -154,28 +154,33 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 		}
 	}
 	if held {
-		waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		tick := time.NewTicker(50 * time.Millisecond)
-		defer tick.Stop()
-		var running string
-		for waitCtx.Err() == nil {
-			rows, err := admin.Query(waitCtx, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled' FORMAT TabSeparated")
-			if err != nil {
-				if waitCtx.Err() != nil {
-					break
-				}
-				return err
-			}
-			if running = strings.TrimSpace(rows); running == "" {
-				return nil
-			}
-			select {
-			case <-waitCtx.Done():
-			case <-tick.C:
-			}
-		}
-		return fmt.Errorf("the restored store's refreshable views are not held, so the server does not hold them from its start (stop_refreshable_materialized_views_on_startup): %q: %w", running, waitCtx.Err())
+		return awaitHeldViews(ctx, admin)
 	}
 	return nil
+}
+
+const heldViewsWithin = 10 * time.Second
+
+func awaitHeldViews(ctx context.Context, admin *telemetry.Client) error {
+	within, cancel := context.WithTimeout(ctx, heldViewsWithin)
+	defer cancel()
+	again := time.NewTicker(10 * time.Millisecond)
+	defer again.Stop()
+	last := "none"
+	for {
+		running, err := admin.Query(within, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled' FORMAT TabSeparated")
+		if err == nil {
+			if running = strings.TrimSpace(running); running == "" {
+				return nil
+			}
+			last = running
+			select {
+			case <-again.C:
+				continue
+			case <-within.Done():
+				err = within.Err()
+			}
+		}
+		return fmt.Errorf("wait at most %s after their stop for the restored store's refreshable views to be held, as a server that holds them from its start (stop_refreshable_materialized_views_on_startup) has them: views not held at the last answer: %q: %w", heldViewsWithin, last, err)
+	}
 }

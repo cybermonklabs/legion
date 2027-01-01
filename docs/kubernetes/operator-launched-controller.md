@@ -14,12 +14,13 @@ It is read once at boot, and is never an environment variable or a flag.
 **The operator-side file.**
 `legion controller start` reads a small file of its own, never the daemon's `legion.yaml`, whose loader would run both GitHub Apps' `private_key_command` on your machine and demand keys the controller never uses.
 `deploy/kubernetes/daemon/controller.yaml.example` is the complete shape:
-the same key names as `legion.yaml`, only the fourteen the controller needs (`project`, `daemon_url`, `operator_token_file`, `envoy_url`, `envoy_token_file`, `nats_urls`, `nats_nkey_seed_file`, `dispatch_url`, `dispatch_token_file`, `dispatch_token_broker`, `instructions`, `omp_invocation`, `omp_launch_prefix`, `state_dir`;
+the same key names as `legion.yaml`, only the fifteen the controller needs (`project`, `daemon_url`, `operator_token_file`, `envoy_url`, `envoy_token_file`, `nats_urls`, `native_nats_urls`, `nats_nkey_seed_file`, `dispatch_url`, `dispatch_token_file`, `dispatch_token_broker`, `instructions`, `omp_invocation`, `omp_launch_prefix`, `state_dir`;
 `nats_nkey_seed_file` is the Go CLI's alone, which the TypeScript CLI refuses as unknown).
 Any other key is refused naming it and the example (`unknown key "runtime" in the
 controller configuration; legion controller start reads only … — see
 deploy/kubernetes/daemon/controller.yaml.example`);
 `nats_urls` is required;
+`native_nats_urls` is optional, and the controller receives it as `ENVOY_NATIVE_NATS_URL`;
 `dispatch_url` goes with exactly one Dispatch credential — `dispatch_token_file`, the bearer a file holds, or `dispatch_token_broker: true`, this machine's own identity traded at the secrets broker — and the load refuses the two together and either with no `dispatch_url`, while a `dispatch_url` naming neither is the start's refusal, since the loader reads no environment and only a trade proves the broker route (`dispatch_url is configured with no Dispatch credential: …`);
 and relative paths resolve against the file's own directory, with no `~`.
 The operator token and the NATS nkey seed each sit in a file only you can read (mode 0600):
@@ -47,7 +48,8 @@ In order, and keeping nothing until the daemon has answered, the command:
    It also carries `roleProfile`, `rebuilt`, and, where the project's default repository holds them, that repository's controller role file (`repositoryRole`) and its `.omp/skills` and `.claude/skills` files (`repositorySkills`), read at its default-branch commit:
    the command puts the role file in the controller's prompt and writes the skills under `<state_dir>/controller`.
 
-4. writes the secret 0600 under the local state directory (`state_dir`, by default `$XDG_STATE_HOME/legion/<project>-controller`), beside the `legion` launcher and the deployment instructions;
+4. writes the secret 0600 to `secrets/<controller claim>-<run>` under the local state directory (`state_dir`, by default `$XDG_STATE_HOME/legion/<project>-controller`), beside the `legion` launcher and the deployment instructions: the file is this run's own, and the command removes it when it ends;
+   the controller's own commands (`legion controller state`, `pause`, `resume`, `stop`, `retry`, `cancel-turn`, `compact`, `new-conversation` and `replace-pod`) log in with this secret until a later start replaces it;
 
 5. asks `POST /legion/v1/controller/github-credential` with the capability step 3 minted (`{"secret": <capability>}`).
    The daemon checks the capability and answers the review App's read-only tokens for its installed owners, rendered as a gh bundle under `<state_dir>/gh`.

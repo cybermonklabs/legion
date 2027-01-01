@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,7 +29,7 @@ func coldFeedDisplayCache(filler json.RawMessage, round int) {
 }
 
 func coldFeedAnswers(s *api.ServerForTest) {
-	(*api.ServerListAnswersForTest(s)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
+	(*api.ServerListAnswersForTest(s)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest)
 }
 
 func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {
@@ -171,11 +172,11 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	shaping := texttrees.Built(true)
 	core.AttachEventTreesForTest(withTrees, shaping)
 	shaping.Resolve()
-	plain, err := core.EncodeListAnswerForTest(events)
+	plain, _, err := core.EncodeListAnswerForTest(events, false)
 	if err != nil {
 		b.Fatalf("encode the feed without trees: %v", err)
 	}
-	treed, err := core.EncodeListAnswerForTest(withTrees)
+	treed, _, err := core.EncodeListAnswerForTest(withTrees, false)
 	if err != nil {
 		b.Fatalf("encode the feed with trees: %v", err)
 	}
@@ -191,21 +192,21 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.Run("the JSON encode/"+answer.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := core.EncodeListAnswerForTest(answer.events); err != nil {
+				if _, _, err := core.EncodeListAnswerForTest(answer.events, false); err != nil {
 					b.Fatalf("encode the feed: %v", err)
 				}
 			}
 			b.ReportMetric(float64(len(answer.encoded)), "B/answer")
 		})
-		b.Run("the gzip/"+answer.name, func(b *testing.B) {
+		b.Run("the compressed JSON encode/"+answer.name, func(b *testing.B) {
 			b.ReportAllocs()
-			compressed, err := core.GzipListAnswerForTest(answer.encoded)
+			compressed, _, err := core.EncodeListAnswerForTest(answer.events, true)
 			if err != nil {
-				b.Fatalf("compress the feed: %v", err)
+				b.Fatalf("encode the compressed feed: %v", err)
 			}
 			for b.Loop() {
-				if _, err := core.GzipListAnswerForTest(answer.encoded); err != nil {
-					b.Fatalf("compress the feed: %v", err)
+				if _, _, err := core.EncodeListAnswerForTest(answer.events, true); err != nil {
+					b.Fatalf("encode the compressed feed: %v", err)
 				}
 			}
 			b.ReportMetric(float64(len(compressed)), "B/answer")

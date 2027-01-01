@@ -5,7 +5,7 @@ import { appQueryClient, inABrowser } from "../__tests__/app-query-client";
 import { onFakeClock, settle, tick } from "../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibility";
 import { check } from "../features/issue-page/verification-filter/verification-fixtures";
-import { EVENT_FRESH } from "../features/refs/reference-target";
+import { EVENT_FRESH } from "../features/refs/reference-queries";
 import { ApiError, api } from "./client";
 import { checkHistoryQuery, issueResultsQuery, standingResultsQuery } from "./queries";
 import type { DispatchQueryClient } from "./query-client";
@@ -41,7 +41,7 @@ interface Rig {
 const VIEWS = {
   "the issue page's query": issueResultsQuery(KEY),
   "the Dashboard's query": standingResultsQuery(KEY, false),
-  "the Verification tab's query": standingResultsQuery(KEY, true),
+  "the Verification view's query": standingResultsQuery(KEY, true),
   "the opened list of earlier results": checkHistoryQuery(KEY, "c-ci"),
 };
 

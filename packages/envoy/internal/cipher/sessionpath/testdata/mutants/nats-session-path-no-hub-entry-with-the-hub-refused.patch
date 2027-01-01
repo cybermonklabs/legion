@@ -5,8 +5,8 @@
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells
 --- a/packages/envoy/internal/cipher/config/config.go
 +++ b/packages/envoy/internal/cipher/config/config.go
-@@ -3340,6 +3340,11 @@
- 		}
+@@ -3481,6 +3481,11 @@
+ 	for _, reader := range cfg.NATSHoldReaders {
  		callerKinds[reader.Kind] = true
  	}
 +	for account, readers := range cfg.Introspectors {

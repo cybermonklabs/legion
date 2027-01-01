@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,8 +50,14 @@ func (r Reply) decides() bool {
 	return !r.Silent && r.Code == 0 && r.Answer.Outcome != native.RoleSendOutcomeUnavailable
 }
 
-// Example is the contract's shared example of a send answer with that name.
+// Example is the contract's shared example of a send answer with that name. The first call in a test reads the
+// contract's file and panics, naming the file, where the file is missing or cannot be read. A call before the test
+// flags are parsed, such as one in a package variable, always panics: without that, the test binary would fail only
+// where the file is missing, and there before it lists or runs any test.
 func Example(name string) Reply {
+	if !flag.Parsed() {
+		panic(fmt.Sprintf("the shared example %q is read before any test runs: read it in the test that needs it", name))
+	}
 	for _, example := range examples() {
 		if example.Codec == "send_answer" && example.Name == name {
 			answer, err := native.DecodeRoleSendAnswer(example.Body)
@@ -90,11 +97,11 @@ var examples = sync.OnceValue(func() []example {
 	}
 	raw, err := os.ReadFile(shared)
 	if err != nil {
-		panic(err)
+		panic(fmt.Sprintf("read the contract's shared examples: %v", err))
 	}
 	var contract struct{ Accepted []example }
 	if err := json.Unmarshal(raw, &contract); err != nil {
-		panic(err)
+		panic(fmt.Sprintf("decode the contract's shared examples in %s: %v", shared, err))
 	}
 	return contract.Accepted
 })
@@ -229,7 +236,7 @@ func (s *Service) answerable(msg *nats.Msg) bool {
 
 func (s *Service) knows(msg *nats.Msg, authority native.RoleRequestAuthority) bool {
 	_, caller, _ := native.ParseRoleServiceSubject(msg.Subject)
-	_, err := native.ValidateRoleAuthority(caller, authority, s.trusted)
+	_, _, err := native.ValidateRoleAuthority(caller, authority, s.trusted)
 	return err == nil
 }
 

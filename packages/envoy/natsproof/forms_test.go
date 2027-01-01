@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natsproof"
 )
 
 func goldensWithAccounts(t *testing.T) map[string]string {
@@ -32,8 +31,18 @@ func goldensWithAccounts(t *testing.T) map[string]string {
 func requireCompared(t *testing.T, text string) {
 	t.Helper()
 	hub, _ := answeringHub(t, named(t, configMap, text), nil)
-	_, err := natsproof.Compare(testwait.Context(t), hub)
+	_, err := compare(testwait.Context(t), hub)
 	require.NoError(t, err)
+}
+
+// The hub component gives a hub without accounts a file of this package too once the hub has a login level.
+func TestAccountGateCompareTakesAFileWithALoginLevelAndNoAccounts(t *testing.T) {
+	t.Parallel()
+	for level := range 2 {
+		text := golden(t, fmt.Sprintf("authorization-login-level-%d.golden", level))
+		require.NotContains(t, text, "accounts")
+		requireCompared(t, text)
+	}
 }
 
 func withMachine(t *testing.T, text, machine string) string {

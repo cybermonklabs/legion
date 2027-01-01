@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -585,7 +585,7 @@
+ 			first := &read[len(read)-1]
+ 			first.own = first.Before == r.Before && first.stay() == req.stay() && first.Header.MessageID == req.copy.MessageID
+ 		}
+-		pos.read = append(pos.read, read...)
++		pos.read = append(pos.read, read[:min(1, len(read))]...)
+ 		pos.otherLog = pos.otherLog || slices.ContainsFunc(read, func(e Result) bool { return e.Answer.Seq > r.Before && e.Header.LogID != req.message.LogID })
+ 		if pos.otherLog {
+ 			if err := w.owned(req.copy.Session); err != nil {

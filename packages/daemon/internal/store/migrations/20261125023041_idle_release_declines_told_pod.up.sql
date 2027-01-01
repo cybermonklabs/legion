@@ -17,8 +17,8 @@
 -- before 20261123050533, whose way back drops idle_release_declines, runs this way back first
 -- in the grouped transaction that the header of
 -- 20261123050533_idle_release_keeps_no_workspace.up.sql gives, with its full-crossing and
--- partial-crossing rules, at step 5 of the runbook
--- docs/kubernetes/the-ways-back-a-rollback-runs.md. The steps that header takes before the daemons
+-- partial-crossing rules.
+-- The steps that header takes before the daemons
 -- stop, and with every daemon stopped before the ways back, cover this migration's rows too.
 -- It drops the column and deletes this migration's version row, so a roll forward runs it again.
 -- The inner comment of the way back below says "not to contract 217". Read it as: not in a rollback
