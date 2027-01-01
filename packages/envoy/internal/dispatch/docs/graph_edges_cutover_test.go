@@ -303,9 +303,9 @@ func tupleArm(t *testing.T, read []graphEdgesArm) movedArm {
 func createProjectedGraphEdges(t *testing.T, database *store.Store, read []graphEdgesArm) {
 	t.Helper()
 	arms := []string{
-		`select 'comment'::text, c.id::text, 'anchored_to'::text, 'artifact'::text, a.ref_key, c.created_at, null::bigint
+		`select 'comment'::text, c.id::text, 'anchored_to'::text, 'artifact'::text, a.ref_key, c.created_at, null::bigint, null::text
 			from comments c join artifacts a on a.id = (c.anchor ->> 'artifact_id')::uuid`,
-		`select 'comment'::text, c.id::text, 'owned_by'::text, 'artifact'::text, a.ref_key, c.created_at, null::bigint
+		`select 'comment'::text, c.id::text, 'owned_by'::text, 'artifact'::text, a.ref_key, c.created_at, null::bigint, null::text
 			from comments c join artifacts a on a.id = c.artifact_id`,
 	}
 	for index, arm := range read {
