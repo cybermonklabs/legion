@@ -167,6 +167,9 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 			body: `{"results":[{"index":0,"pad":"` + strings.Repeat("x", azureResponseBodyLimit) + `"}]}`, err: "more than 1048576 bytes"},
 		{name: "malformed JSON", status: http.StatusOK, body: `{"results":[{"index":0,`, err: "decode"},
 		{name: "a body that is not JSON", status: http.StatusOK, body: "<html>" + secret + "</html>", err: "decode"},
+		{name: "a second JSON value after the answer", status: http.StatusOK, body: string(rerankAnswer(2, 0, 3, 1)) + string(rerankAnswer(0, 1, 2, 3)), err: "decode"},
+		{name: "bytes after the answer", status: http.StatusOK, body: string(rerankAnswer(2, 0, 3, 1)) + "\n<html>" + secret + "</html>", err: "decode"},
+		{name: "white space after the answer", status: http.StatusOK, body: string(rerankAnswer(2, 0, 3, 1)) + " \r\n\t ", want: []int{2, 0, 3, 1}},
 		{name: "a 500", status: http.StatusInternalServerError, body: `{"message":"quoting ` + secret + `"}`, err: "HTTP 500"},
 		{name: "a 429", status: http.StatusTooManyRequests, body: `{"message":"quoting ` + secret + `"}`, err: "HTTP 429"},
 	} {
@@ -505,6 +508,7 @@ func TestAFailedCallNamesItsKindAndStatus(t *testing.T) {
 		{name: "a 500", status: http.StatusInternalServerError, body: planted, kind: FailureHTTP, want: http.StatusInternalServerError},
 		{name: "a 429", status: http.StatusTooManyRequests, body: `{"message":"` + planted + `"}`, kind: FailureHTTP, want: http.StatusTooManyRequests},
 		{name: "a body that is not JSON", status: http.StatusOK, body: planted, kind: FailureDecode},
+		{name: "bytes after the answer", status: http.StatusOK, body: `{"results":[{"index":0}]}` + planted, kind: FailureDecode},
 		{name: "an answer past the bound", status: http.StatusOK,
 			body: `{"results":[{"index":0,"pad":"` + strings.Repeat(planted, azureResponseBodyLimit/len(planted)+1) + `"}]}`, kind: FailureTooLarge},
 		{name: "an order of no result", status: http.StatusOK, body: `{"results":[],"note":"` + planted + `"}`, kind: FailureAnswer},

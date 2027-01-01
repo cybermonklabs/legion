@@ -127,7 +127,15 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 	}
 	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
 	var decoded azureRerankResponse
-	err = json.NewDecoder(limited).Decode(&decoded)
+	decoder := json.NewDecoder(limited)
+	err = decoder.Decode(&decoded)
+	if err == nil {
+		// One JSON value is the whole answer: white space may follow it, nothing else. An answer
+		// with a second value or other bytes after its first is refused, not ordered by its first.
+		if _, next := decoder.Token(); next != io.EOF {
+			err = errors.New("bytes after the answer's JSON value")
+		}
+	}
 	if limited.N == 0 {
 		return nil, failure(FailureTooLarge, fmt.Errorf("rerank: azure answered more than %d bytes", azureResponseBodyLimit))
 	}
