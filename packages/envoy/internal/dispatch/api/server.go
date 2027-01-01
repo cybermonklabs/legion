@@ -827,6 +827,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := requestkit.Of(s.Server).RouteOwnHandler(route.Handler)
+	if route.Deadline != 0 {
+		handler = withReadBound(route.Deadline, handler)
+	}
 	if heldToRefusals(route) {
 		handler = withinHandlerScope(handler)
 	}

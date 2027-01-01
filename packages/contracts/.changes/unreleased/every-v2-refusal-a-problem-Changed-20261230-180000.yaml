@@ -12,8 +12,7 @@ body: |-
   `POST /api/v2/projects/{key}/legion-outages` lists `DOCUMENT_UNLOADABLE` and `DOC_SCHEMA`.
   Each operation that reads a stored document lists `INVALID_MARKDOWN` at 400, which it answered
   before without naming it, and `GET /api/v2/reference-rows` lists `DOC_SERVICE_UNAVAILABLE`.
-  `PUT /api/v2/issues/{key}/plans/{id}` and `POST /api/v2/issues/{key}/tasks/{task}/take` list
-  `DOC_SERVICE_UNAVAILABLE` and `DOCUMENT_UNLOADABLE`.
+  `PUT /api/v2/issues/{key}/plans/{id}` lists `DOC_SERVICE_UNAVAILABLE` and `DOCUMENT_UNLOADABLE`.
 time: 2026-12-30T18:00:00Z
 custom:
     Issue: every-v2-refusal-a-problem

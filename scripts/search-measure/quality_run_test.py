@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from measure_test import FakeClock
-from quality_run import PairedHeader, RunRefused, read_saved_run, run_paired_set, run_set
+from quality_run import PairedHeader, RunRefused, parse_time, read_saved_run, run_paired_set, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet
 from quality_set_test import json_lines
@@ -56,6 +56,13 @@ class SearchHandler(QuietHandler):
                                      self.headers.get("User-Agent"), self.headers.get("Authorization")))
         status, body = refusal(self.path) or self.server.answers.pop(0)
         self.respond(status, body, location="/unexpected" if status == 302 else None)
+
+
+def search_server(test, answers):
+    """Serve SearchHandler on 127.0.0.1 with answers until test ends."""
+    server = HTTPServer(("127.0.0.1", 0), SearchHandler)
+    server.requests, server.answers = [], answers
+    return serving(test, server)
 
 
 class HeaderHandler(SearchHandler):
@@ -253,7 +260,7 @@ class RunnerTest(unittest.TestCase):
 
     @staticmethod
     def started(request):
-        return datetime.fromisoformat(request["at"].replace("Z", "+00:00"))
+        return parse_time(request["at"])
 
     def test_a_failed_search_is_tried_again_and_saved_on_its_own_side_alone(self):
         write_rows(self.set_path, self.meta, self.a, self.b)

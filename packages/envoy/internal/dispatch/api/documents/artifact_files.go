@@ -140,6 +140,7 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		core.WriteError(w, r, refusal.Code, refusal.Message)
 		return
 	}
+	httpanswer.DeclareReadBound(w, core.FileOpenReadBound)
 	object, err := s.Deps.Files.Get(r.Context(), *sha)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
