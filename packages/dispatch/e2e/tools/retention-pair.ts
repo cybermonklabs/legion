@@ -19,7 +19,7 @@ const newestPublicRelease = fileURLToPath(
   new URL("../../../envoy/scripts/newest-public-release.sh", import.meta.url)
 );
 
-const floorTag = "legion-envoy-v82.0.0";
+const floorTag = "legion-envoy-v90.0.0";
 
 const lastLineCount = 40;
 
