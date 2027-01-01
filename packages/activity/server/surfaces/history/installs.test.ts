@@ -57,6 +57,24 @@ test("a reply without a list of deploys, or with a deploy that has no commit, is
   );
 });
 
+// Fails if a deploy Dispatch records with no link gets an empty link, which no row may have.
+test("a deploy with no link of its own links to its commit", async () => {
+  const [row] = deploys.deploys;
+  const builds = await readDeploys(
+    async () => ({
+      deploys: [
+        { ...row, program: "legion-ossv", url: null },
+        { ...row, program: "legion-bet", url: "" },
+      ],
+    }),
+    "cybermonklabs/legion"
+  );
+  expect(builds.map((build) => build.href)).toEqual([
+    `${legion}/commit/${row?.commit}`,
+    `${legion}/commit/${row?.commit}`,
+  ]);
+});
+
 test("a done record names a change when it is a pull request or a release on GitHub", () => {
   expect(changeOf(`${legion}/pull/9565`)).toEqual({
     repository: "cybermonklabs/legion",

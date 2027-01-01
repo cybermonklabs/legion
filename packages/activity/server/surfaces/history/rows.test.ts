@@ -733,8 +733,9 @@ describe("issueRows: what the read could not read, and where the records say a s
   });
 
   // Fails if a linked pull request whose check suites GitHub did not return shows no row and no
-  // word: its checks would read as none.
-  test("a linked pull request whose check suites were not read is named in missing", () => {
+  // word: its checks would read as none. Also fails if one whose check runs were read in their
+  // place, and so has its spans, is said to have none.
+  test("a linked pull request whose check suites were not read is named in missing, unless its check runs were read", () => {
     const { pulls } = tree();
     const unread = pull("acme/app#9", {
       commits: {
@@ -742,15 +743,38 @@ describe("issueRows: what the read could not read, and where the records say a s
         nodes: [{ commit: { oid: "c1", committedDate: iso(1), checkSuites: null } }],
       },
     });
-    pulls.set("acme/app#9", { ...unread, suitesErrors: { c1: "Something went wrong." } });
-    const result = build({ pulls });
-    expect(result.rows.some((row) => row.key === "ci:acme/app#9")).toBe(false);
-    expect(result.missing).toContainEqual({
+    const missing = {
       what: "Some checks of 1 linked pull requests",
       reason:
         "GitHub did not return the check suites of some of their pushes, so those pushes have no span: acme/app#9.",
-    });
+    };
+    pulls.set("acme/app#9", { ...unread, suitesErrors: { c1: "Something went wrong." } });
+    const result = build({ pulls });
+    expect(result.rows.some((row) => row.key === "ci:acme/app#9")).toBe(false);
+    expect(result.missing).toContainEqual(missing);
     expect(JSON.stringify(build().missing)).not.toContain("check suites of some");
+    // Its check runs could not be read either: still named.
+    pulls.set("acme/app#9", {
+      ...unread,
+      suitesErrors: { c1: "Something went wrong." },
+      checkRuns: { c1: { readAt: iso(60), error: "HTTP 502" } },
+    });
+    expect(build({ pulls }).missing).toContainEqual(missing);
+    // Its check runs were read in their place: the push has its span, and nothing is missing.
+    const job = {
+      startedAt: iso(1),
+      completedAt: iso(2),
+      status: "completed",
+      conclusion: "success",
+    };
+    pulls.set("acme/app#9", {
+      ...unread,
+      suitesErrors: { c1: "Something went wrong." },
+      checkRuns: { c1: { readAt: iso(60), runs: [job] } },
+    });
+    const read = build({ pulls });
+    expect(read.rows.find((row) => row.key === "ci:acme/app#9")?.spans).toHaveLength(1);
+    expect(JSON.stringify(read.missing)).not.toContain("check suites of some");
   });
 
   // Fails if a suite that ran again, whose attempts were not read, ends its span at its start, so

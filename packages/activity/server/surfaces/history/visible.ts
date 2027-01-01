@@ -1,5 +1,5 @@
 import type { IssueRecord } from "./dispatch";
-import { changeOf } from "./installs";
+import { changeOf, commitHref } from "./installs";
 import type { RowsInput, TranscriptSpan } from "./rows";
 
 /**
@@ -31,19 +31,19 @@ export type ReadRecords = Pick<
 /** The records that name projects and repositories. */
 export type NamingRecords = Pick<
   ReadRecords,
-  "issues" | "pulls" | "texts" | "tasks" | "milestones"
+  "issues" | "pulls" | "texts" | "tasks" | "milestones" | "unknowns"
 >;
 
 /**
  * The projects (in capitals) and repositories (`owner/name`, in lower case) that a read named and
- * the reader may not see. A text names these in any case and in any form; other projects only in
- * capitals.
+ * the reader may not see. A text names these in the forms `textCheck` lists; other projects only
+ * as capital issue keys.
  */
 export type HiddenNames = { projects: ReadonlySet<string>; repositories: ReadonlySet<string> };
 const noHiddenNames: HiddenNames = { projects: new Set(), repositories: new Set() };
 
-/** An issue key in capitals, in any word: `PRIV-2`, `xPRIV-2a`, `PRIV-2_notes`. */
-const issueKey = /(?<![A-Z0-9])([A-Z][A-Z0-9]*)-\d/g;
+/** An issue key in capitals, in any word: `PRIV-2`, `xPRIV-2a`, `v2PRIV-2`, `PRIV-2_notes`. */
+const issueKey = /(?<![A-Z])([A-Z][A-Z0-9]*)-\d/g;
 const pullId = /(?<![\w.-])([\w.-]+\/[\w.-]+)#\d/g;
 /** A repository's address: `github.com/o/n`, `git@github.com:o/n`, `raw.githubusercontent.com/o/n`. */
 const githubPath = /(?:github\.com[/:]|githubusercontent\.com\/)([\w.-]+)\/([\w.-]+)/gi;
@@ -63,7 +63,9 @@ export function pullShown(visibility: Visibility, id: string) {
 /**
  * True when a free text, such as a session's title, names no issue or repository not shown: no
  * issue key in capitals of a project not shown, no `owner/name#n` or GitHub address of a repository
- * not shown, and none of `hidden` in any case: `priv-2`, `secret/repo`, or `repo#2`.
+ * not shown, and none of `hidden`: a key of its projects in any case (`priv-2`), or the project's
+ * key alone as a word in capitals (`PRIV`), or its repositories in any case (`secret/repo`,
+ * `repo#2`).
  */
 export function textShown(visibility: Visibility, text: string, hidden = noHiddenNames) {
   return textCheck(visibility, hidden)(text);
@@ -71,7 +73,11 @@ export function textShown(visibility: Visibility, text: string, hidden = noHidde
 
 /** `textShown` for many texts, with its patterns made once. */
 export function textCheck(visibility: Visibility, hidden = noHiddenNames) {
-  const keys = [...hidden.projects].map((project) => new RegExp(`${escaped(project)}-\\d`, "i"));
+  const keys = [...hidden.projects].flatMap((project) => [
+    new RegExp(`${escaped(project)}-\\d`, "i"),
+    // A project's key alone names it too, as a Legion controller's title does.
+    new RegExp(`(?<![A-Za-z0-9])${escaped(project)}(?![A-Za-z0-9])`),
+  ]);
   const repositories = [...hidden.repositories].flatMap((repository) => {
     const name = repository.slice(repository.indexOf("/") + 1);
     return [
@@ -91,12 +97,55 @@ export function textCheck(visibility: Visibility, hidden = noHiddenNames) {
   };
 }
 
+/** The slug Dispatch makes of a name: in lower case, each run of other characters one dash. */
+export const slugOf = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+/**
+ * `textCheck` for a document's slug, which Dispatch keeps when the document is renamed: it also
+ * finds `hidden` in the slug's form, where `secret/repo` is `secret-repo`, `repo#2` is `repo-2`
+ * and the key `PRIV` is the word `priv`.
+ */
+export function slugCheck(visibility: Visibility, hidden = noHiddenNames) {
+  const says = textCheck(visibility, hidden);
+  const word = (form: string) => `(?<![a-z0-9])${escaped(form)}`;
+  const forms = [
+    ...[...hidden.projects].map((project) => new RegExp(`${word(slugOf(project))}(?![a-z0-9])`)),
+    ...[...hidden.repositories].flatMap((repository) => [
+      new RegExp(`${word(slugOf(repository))}(?![a-z0-9])`),
+      new RegExp(`${word(slugOf(repository.slice(repository.indexOf("/") + 1)))}-\\d`),
+    ]),
+  ];
+  return (slug: string) => says(slug) && !forms.some((pattern) => pattern.test(slug));
+}
+
+/** The words of the records a reader reads: titles, names, session titles and hosts, reasons. */
+function freeTexts(input: NamingRecords): string[] {
+  const texts: string[] = [];
+  for (const record of input.issues.values()) {
+    texts.push(record.title);
+    for (const session of record.sessions) texts.push(session.title ?? "", session.host ?? "");
+    for (const artifact of record.artifacts ?? [])
+      texts.push(artifact.title, artifact.slug, artifact.by?.title ?? "", artifact.by?.host ?? "");
+  }
+  for (const task of input.tasks) texts.push(task.key);
+  for (const item of input.milestones?.items ?? []) texts.push(item.id, item.name);
+  for (const unknown of input.unknowns ?? []) texts.push(unknown.what, unknown.reason);
+  return texts.filter((text) => text !== "");
+}
+
 /**
  * The projects and repositories the records name that the reader may not see: the issues read and
- * those they name, and every repository of a pull request, a milestone's change or an issue.
+ * those they name, every repository of a pull request, a milestone's change or an issue, and the
+ * projects of the capital issue keys and the repositories of the `owner/name#n` and GitHub
+ * addresses in the records' words.
  */
 export function hiddenNames(input: NamingRecords, visibility: Visibility): HiddenNames {
   const keys = new Set<string>();
+  const projects = new Set<string>();
   const ids = new Set<string>();
   for (const [key, record] of input.issues) {
     keys.add(key);
@@ -119,9 +168,18 @@ export function hiddenNames(input: NamingRecords, visibility: Visibility): Hidde
     const change = item.ref && changeOf(item.ref.href);
     if (change) ids.add(`${change.repository}#`);
   }
+  for (const text of freeTexts(input)) {
+    for (const [, project] of text.matchAll(issueKey)) projects.add(project as string);
+    for (const [, id] of text.matchAll(pullId)) ids.add(`${id}#`);
+    for (const [, owner, name] of text.matchAll(githubPath))
+      ids.add(`${owner}/${(name as string).replace(/\.git$/i, "")}#`);
+  }
+  for (const key of keys) projects.add(projectOf(key));
   return {
     projects: new Set(
-      [...keys].filter((key) => !issueShown(visibility, key)).map((key) => projectOf(key))
+      [...projects].filter(
+        (project) => visibility.projects !== null && !visibility.projects.has(project)
+      )
     ),
     repositories: new Set(
       [...ids].filter((id) => !pullShown(visibility, id)).map((id) => repositoryOf(id))
@@ -136,6 +194,9 @@ export function namedRepositories(input: NamingRecords): string[] {
 
 /** A service's id names its project after a colon: `legion-daemon:DEMO`. */
 const serviceProject = /:([A-Za-z][A-Za-z0-9]*)$/;
+/** A program that runs one project's work is named for it: `legion-ossv` runs OSSV's. */
+const programProject = /^legion-([a-z0-9]+)$/i;
+const iso = (ms: number) => new Date(ms).toISOString();
 
 /**
  * The records a reader may see. An issue of a project not shown is left out with everything on
@@ -143,16 +204,20 @@ const serviceProject = /:([A-Za-z][A-Za-z0-9]*)$/;
  * only it names. A shown issue under it hangs from the nearest shown issue above it. A pull request
  * of a repository not shown is left out wherever it is named. A text names something left out when
  * `textShown` says so, with the projects and repositories the records name that are not shown. A
- * session title that does is left out, and so is a service whose id names a project not shown; an
- * issue title, milestone name, plan task id or milestone id that does gives way to the issue key,
- * the milestone id, `task#n` or `milestone#n`. A document whose title or slug does is "A document"
- * under the key `KEY/document#n` (its place among the issue's documents), and links to its issue.
- * A session's transcript span stays only when its records in the span are on shown issues; with
- * none in it, when the last record before it (else the first after it) is. An unknown that names
- * something left out is left out, and its reason gives way to a fixed text when only the reason
- * does. What is left out is gone from the records, so the rows neither show it nor count it. Fixed
- * texts say that an issue left out was not read, and that repositories were left out. The caller
- * checks that the root is shown.
+ * session title or host that does is left out, and so is a service whose id names a project not
+ * shown; an issue title, milestone name, plan task id or milestone id that does gives way to the
+ * issue key, the milestone id, `task#n` or `milestone#n`. A document whose title does, or whose slug
+ * does in the slug's form (`slugCheck`), is "A document" under the key `KEY/document#n` (its place
+ * among the issue's documents), and links to its issue. A deploy of a program named for a project
+ * not shown is left out, and a deploy whose link names something left out links to its commit in
+ * the root's repository instead. A session's transcript span keeps the stretches that go with its
+ * records on shown issues: each stretch goes with the record that starts it (the stretch before its
+ * first record, with that record); a span with no record in it stays when the last record before it
+ * (else the first after it) is on a shown issue. An unknown that names something left out is left
+ * out, and its reason gives way to a fixed text when only the reason does. What is left out is gone
+ * from the records, so the rows neither show it nor count it. Fixed texts say that an issue left out was
+ * not read, and that the records the reader sees named repositories left out. The caller checks
+ * that the root is shown.
  */
 export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visibility): T {
   const { issues } = input;
@@ -160,6 +225,7 @@ export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visib
   const pull = (id: string) => pullShown(visibility, id);
   const hidden = hiddenNames(input, visibility);
   const says = textCheck(visibility, hidden);
+  const saysSlug = slugCheck(visibility, hidden);
   const sessionShown = (id: string) => {
     const project = serviceProject.exec(id)?.[1]?.toUpperCase();
     return (
@@ -200,21 +266,27 @@ export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visib
       pulls: record.pulls.filter((link) => pull(link.id)),
       sessions: record.sessions
         .filter((session) => sessionShown(session.id))
-        .map((session) =>
-          session.title && !says(session.title) ? { ...session, title: null } : session
-        ),
+        .map((session) => ({
+          ...session,
+          ...(session.title && !says(session.title) && { title: null }),
+          ...(session.host && !says(session.host) && { host: null }),
+        })),
       claims: record.claims.filter((claim) => sessionShown(claim.session)),
       ...(record.roleHolders && {
         roleHolders: record.roleHolders.filter((holder) => sessionShown(holder.session)),
       }),
       ...(record.artifacts && {
         artifacts: record.artifacts.map((artifact, index) => {
-          const by =
-            artifact.by?.title && !says(artifact.by.title)
-              ? { by: { ...artifact.by, title: null } }
-              : {};
-          if (says(artifact.title) && says(artifact.slug)) return { ...artifact, ...by };
-          // The slug is made from the name, so it goes with it, and so does the link that holds it.
+          const by = artifact.by && {
+            by: {
+              ...artifact.by,
+              ...(artifact.by.title && !says(artifact.by.title) && { title: null }),
+              ...(artifact.by.host && !says(artifact.by.host) && { host: null }),
+            },
+          };
+          if (says(artifact.title) && saysSlug(artifact.slug)) return { ...artifact, ...by };
+          // The slug is made from the name, and Dispatch keeps it when the document is renamed, so
+          // it goes with the name, and so does the link that holds it.
           return {
             ...artifact,
             ...by,
@@ -247,7 +319,15 @@ export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visib
       what: "Issues under an issue Activity does not show",
       reason: "That issue was not read, so the issues under it are not in the rows.",
     });
-  if (hidden.repositories.size > 0)
+  // Asked of the records the reader sees, so that it says nothing of the issues left out.
+  const seen = {
+    ...input,
+    issues: new Map([...issues].filter(([key]) => shown(key))),
+    pulls: new Map(),
+    texts: input.texts?.filter((text) => shown(text.issue)) ?? null,
+    unknowns: [],
+  };
+  if (hiddenNames(seen, visibility).repositories.size > 0)
     unknowns.push({
       what: "Records of repositories Activity does not show",
       reason:
@@ -291,16 +371,33 @@ export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visib
         return change && !pull(`${change.repository}#`) ? { ...named, ref: null } : named;
       }),
     },
-    deploys: issueRepositoryShown(input, visibility) ? input.deploys : [],
+    deploys: issueRepositoryShown(input, visibility)
+      ? (input.deploys
+          ?.filter((deploy) => {
+            const project = programProject.exec(deploy.program)?.[1]?.toUpperCase();
+            return (
+              project === undefined ||
+              visibility.projects === null ||
+              visibility.projects.has(project)
+            );
+          })
+          // A deploy of the root's repository can link to another repository's run of it.
+          .flatMap((deploy) => {
+            if (says(deploy.href)) return [deploy];
+            const repository = issues.get(input.root)?.repository;
+            return repository ? [{ ...deploy, href: commitHref(repository, deploy.commit) }] : [];
+          }) ?? null)
+      : [],
     ...(input.unknowns && { unknowns }),
     ...(input.sessionSpans && { sessionSpans: shownSpans(input, visibility, sessionShown) }),
   };
 }
 
 /**
- * Each session's transcript spans that hold its work on shown issues: a span stays when a record
- * in it is on a shown issue, or when none is on an issue not shown and the record nearest before
- * it (else after it) is on a shown issue.
+ * Each session's transcript spans, cut to its work on shown issues. Each stretch of a span goes
+ * with the record that starts it, and the stretch before its first record with that record; the
+ * stretches that go with records on issues not shown are cut out. A span with no record in it
+ * stays whole when the record nearest before it (else after it) is on a shown issue.
  */
 function shownSpans(
   input: ReadRecords,
@@ -324,16 +421,30 @@ function shownSpans(
   for (const [id, spans] of input.sessionSpans ?? []) {
     if (!sessionShown(id)) continue;
     const records = (times.get(id) ?? []).sort((a, b) => a.at - b.at);
-    const stays = spans.filter((span) => {
+    const stays = spans.flatMap((span) => {
       const from = Date.parse(span.from);
       const to = span.to === null ? input.now : Date.parse(span.to);
       const inside = records.filter((record) => record.at >= from && record.at <= to);
-      if (inside.some((record) => record.shown)) return true;
-      if (inside.length > 0) return false;
-      const near =
-        records.filter((record) => record.at < from).at(-1) ??
-        records.find((record) => record.at > to);
-      return near?.shown ?? false;
+      if (inside.length === 0) {
+        const near =
+          records.filter((record) => record.at < from).at(-1) ??
+          records.find((record) => record.at > to);
+        return near?.shown ? [span] : [];
+      }
+      const pieces: { start: number; end: number }[] = [];
+      inside.forEach((record, index) => {
+        if (!record.shown) return;
+        const start = index === 0 ? from : record.at;
+        const end = inside[index + 1]?.at ?? to;
+        const last = pieces.at(-1);
+        if (last && last.end === start) last.end = end;
+        else if (end > start) pieces.push({ start, end });
+      });
+      return pieces.map(({ start, end }) => ({
+        ...span,
+        from: start === from ? span.from : iso(start),
+        to: end === to ? span.to : iso(end),
+      }));
     });
     if (stays.length > 0) kept.set(id, stays);
   }

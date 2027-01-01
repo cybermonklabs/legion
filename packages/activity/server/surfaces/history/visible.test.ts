@@ -8,6 +8,7 @@ import {
   hiddenNames,
   namedRepositories,
   type ReadRecords,
+  slugOf,
   textShown,
   type Visibility,
   visibleInputs,
@@ -357,8 +358,18 @@ describe("visibleInputs: names in any form", () => {
     ])
       expect([text, textShown(shown, text, hidden)]).toEqual([text, false]);
     // A key in capitals of a project the records do not name is found in any word too.
-    for (const text of ["Follow-up to OTHER-2_notes", "Fix from xOTHER-2", "OTHER-2a regression"])
+    for (const text of [
+      "Follow-up to OTHER-2_notes",
+      "Fix from xOTHER-2",
+      "OTHER-2a regression",
+      "Fix from v2OTHER-5",
+    ])
       expect([text, textShown(shown, text)]).toEqual([text, false]);
+    // A hidden project's key alone, in capitals, as a Legion controller's title has it.
+    for (const text of ["Legion controller · PRIV", "PRIV board", "(PRIV)"])
+      expect([text, textShown(shown, text, hidden)]).toEqual([text, false]);
+    for (const text of ["PRIVATE notes", "a priv word", "Legion controller · PUB"])
+      expect([text, textShown(shown, text, hidden)]).toEqual([text, true]);
     for (const text of [
       "Follow-up to PUB-2_notes",
       "pub-2 cleanup",
@@ -379,6 +390,40 @@ describe("visibleInputs: names in any form", () => {
       repositories: new Set(["secret/repo"]),
     });
     expect(namedRepositories(records())).toEqual(["acme/app", "secret/repo"]);
+  });
+
+  // Fails if a project or repository that only the records' words name is not a hidden name, so
+  // that its other forms show elsewhere, or if such a repository is not asked about.
+  test("the projects and repositories the records' words name are hidden names too", () => {
+    const input = records();
+    const root = input.issues.get("PUB-1") as IssueRecord;
+    const issues = new Map(input.issues);
+    issues.set("PUB-1", {
+      ...root,
+      title: "Move github.com/acme/other after ZED-9",
+      sessions: [{ id: s(1), times: [h(1), h(2)], title: "Port acme/third#3" }],
+      artifacts: [
+        { slug: "zed-9-review-md", title: "zed-9 review.md", at: h(2), ref: ref("z"), by: null },
+        { slug: "other-5-notes", title: "other#5 notes", at: h(2), ref: ref("o"), by: null },
+      ],
+    });
+    const changed = { ...input, issues };
+    expect(hiddenNames(changed, shown)).toEqual({
+      projects: new Set(["PRIV", "ZED"]),
+      repositories: new Set(["secret/repo", "acme/other", "acme/third"]),
+    });
+    expect(namedRepositories(changed)).toEqual([
+      "acme/app",
+      "acme/other",
+      "acme/third",
+      "secret/repo",
+    ]);
+    const documents = visibleInputs(changed, shown).issues.get("PUB-1")?.artifacts ?? [];
+    expect(documents.map((artifact) => artifact.title)).toEqual(["A document", "A document"]);
+    // The control: with the title naming neither, both documents show as they are.
+    issues.set("PUB-1", { ...(issues.get("PUB-1") as IssueRecord), title: "Title of PUB-1" });
+    const plain = visibleInputs({ ...input, issues }, shown).issues.get("PUB-1")?.artifacts ?? [];
+    expect(plain.map((artifact) => artifact.title)).toEqual(["zed-9 review.md", "other#5 notes"]);
   });
 
   // Fails if a document whose title or slug names something hidden keeps its slug in the key or
@@ -420,6 +465,124 @@ describe("visibleInputs: names in any form", () => {
     // The control: unfiltered, the slugs are in the rows.
     const all = JSON.stringify(rowsOf(changed));
     for (const word of ["notes-on-secret-repo-2", "priv-2-notes-md"]) expect(all).toContain(word);
+  });
+
+  // Fails if a renamed document's slug, which Dispatch keeps, names a hidden repository or project
+  // in the slug's form and reaches the key or link. The controls: shown names in the same form stay.
+  test("a renamed document keeps its slug, so a slug that names something hidden in its own form is hidden", () => {
+    const input = records();
+    const root = input.issues.get("PUB-1") as IssueRecord;
+    const issues = new Map(input.issues);
+    const document = (slug: string, title: string) => ({
+      slug,
+      title,
+      at: h(2),
+      ref: ref(`PUB-1/artifacts/${slug}`),
+      by: null,
+    });
+    issues.set("PUB-1", {
+      ...root,
+      artifacts: [
+        document(slugOf("Notes on secret/repo#2"), "Port notes.md"),
+        document(slugOf("repo#2 notes"), "Notes.md"),
+        document(slugOf("PRIV board"), "Board.md"),
+        // The repository with no number: only the `owner-name` form finds it.
+        document(slugOf("Move secret/repo"), "Move.md"),
+        document(slugOf("Notes on acme/app#2"), "App notes.md"),
+        document(slugOf("private notes"), "Private notes.md"),
+        document(slugOf("Move acme/app"), "Move app.md"),
+      ],
+    });
+    expect(slugOf("Notes on secret/repo#2")).toBe("notes-on-secret-repo-2");
+    const changed = { ...input, issues };
+    const rows = rowsOf(visibleInputs(changed, shown)).rows.filter(
+      (row) => row.kind === "document" && row.key.startsWith("PUB-1/")
+    );
+    expect(rows.map((row) => row.key)).toEqual([
+      "PUB-1/document#1",
+      "PUB-1/document#2",
+      "PUB-1/document#3",
+      "PUB-1/document#4",
+      "PUB-1/notes-on-acme-app-2",
+      "PUB-1/private-notes",
+      "PUB-1/move-acme-app",
+    ]);
+    const text = JSON.stringify(rows);
+    for (const word of ["secret", "repo-2", "priv-board"]) expect(text).not.toContain(word);
+  });
+
+  // Fails if a session's host, or a document author's host, that names something hidden reaches
+  // the rows.
+  test("a session's host that names something hidden is left out", () => {
+    const input = records();
+    const root = input.issues.get("PUB-1") as IssueRecord;
+    const issues = new Map(input.issues);
+    issues.set("PUB-1", {
+      ...root,
+      sessions: [
+        { id: s(1), times: [h(1), h(2)], host: "PRIV-2-box", title: "Legion tester · PUB-1" },
+      ],
+      artifacts: [
+        {
+          slug: "plan-md",
+          title: "plan.md",
+          at: h(2),
+          ref: ref("plan"),
+          by: { session: s(1), host: "PRIV-2-box", title: "Legion tester · PUB-1" },
+        },
+      ],
+    });
+    const changed = { ...input, issues };
+    const author = (records: ReadRecords) => records.issues.get("PUB-1")?.artifacts?.[0]?.by;
+    expect(author(visibleInputs(changed, shown))).toEqual({
+      session: s(1),
+      host: null,
+      title: "Legion tester · PUB-1",
+    });
+    expect(author(changed)?.host).toBe("PRIV-2-box");
+    const link = (records: ReadRecords) =>
+      issueRowsSchema
+        .parse(
+          issueRows({
+            ...records,
+            sessionLink: ({ id, host }) => `/timeline?session=${id}&host=${host ?? ""}`,
+          })
+        )
+        .rows.find((row) => row.key === s(1))?.link;
+    expect(link(visibleInputs(changed, shown))).toBe(`/timeline?session=${s(1)}&host=`);
+    expect(link(changed)).toBe(`/timeline?session=${s(1)}&host=PRIV-2-box`);
+  });
+
+  // Fails if a deploy of a program that runs a hidden project's work is shown, or a deploy's link
+  // to a hidden repository's run reaches the rows.
+  test("a deploy of a program named for a hidden project is left out, and a link to a hidden repository gives way to the commit's", () => {
+    const deploy = (program: string, href = "https://deploys/1") => ({
+      program,
+      commit: "a".repeat(40),
+      at: h(8),
+      href,
+    });
+    const input = {
+      ...records(),
+      deploys: [
+        deploy("legion-priv"),
+        deploy("legion-pub"),
+        deploy("app"),
+        deploy("app", "https://github.com/secret/repo/actions/runs/1"),
+        deploy("app", "https://github.com/acme/app/actions/runs/2"),
+      ],
+    };
+    const visible = visibleInputs(input, shown);
+    expect(visible.deploys?.map((item) => [item.program, item.href])).toEqual([
+      ["legion-pub", "https://deploys/1"],
+      ["app", "https://deploys/1"],
+      ["app", `https://github.com/acme/app/commit/${"a".repeat(40)}`],
+      ["app", "https://github.com/acme/app/actions/runs/2"],
+    ]);
+    expect(JSON.stringify(rowsOf(visible))).not.toContain("secret");
+    // The controls: with every project shown, each deploy shows; with everything shown, each link.
+    expect(visibleInputs(input, { ...shown, projects: null }).deploys).toHaveLength(5);
+    expect(JSON.stringify(rowsOf(input))).toContain("github.com/secret/repo/actions/runs/1");
   });
 
   // Fails if a plan task id or milestone id that names something hidden is sent as a parent or a
@@ -490,6 +653,30 @@ describe("visibleInputs: names in any form", () => {
     );
   });
 
+  // Fails if the fixed words about repositories left out say that only an issue left out named
+  // one: that tells the reader something of the issues left out.
+  test("the words about repositories left out come from the records the reader sees", () => {
+    const only = (rootPulls: string[]): ReadRecords => ({
+      ...records(),
+      issues: new Map([
+        ["PUB-1", issue("PUB-1", { children: ["PRIV-2"], pulls: rootPulls.map(link) })],
+        ["PRIV-2", issue("PRIV-2", { parent: "PUB-1", pulls: [link("secret/repo#7")] })],
+      ]),
+      pulls: new Map([["secret/repo#7", pull("secret/repo#7")]]),
+      texts: [],
+      tasks: [],
+      milestones: null,
+      unknowns: [],
+    });
+    const words = (input: ReadRecords) =>
+      (visibleInputs(input, shown).unknowns ?? []).map((item) => item.what);
+    expect(words(only([]))).not.toContain("Records of repositories Activity does not show");
+    // The control: the shown root names it too.
+    expect(words(only(["secret/repo#7"]))).toContain(
+      "Records of repositories Activity does not show"
+    );
+  });
+
   // Fails if a session's title from its events that names something hidden reaches the rows, or a
   // service whose id names a hidden project is listed.
   test("session titles from events and service ids that name something hidden are left out", () => {
@@ -546,5 +733,48 @@ describe("visibleInputs: names in any form", () => {
     // PRIV-2 record, and the third holds none, after it.
     expect(rowsOf(visibleInputs(input, shown)).attribution.active_hours).toBe(1);
     expect(rowsOf(input).attribution.active_hours).toBe(2.3);
+  });
+
+  // Fails if a transcript span that holds work on a shown issue and then on a hidden one counts
+  // the hidden hours, or if the words about sessions with no spans of their own say that their
+  // messages were not read when they were.
+  test("a transcript span is cut where its work turns to a hidden issue", () => {
+    const spans = (to: string | null) =>
+      new Map([[s(1), [{ from: new Date(h(1)).toISOString(), to, state: "active" as const }]]]);
+    // Session 1 wrote on PUB-1 at h1 and h2, and on PRIV-2 at h3.
+    const closed = { ...records(), sessionSpans: spans(new Date(h(6)).toISOString()) };
+    const kept = visibleInputs(closed, shown).sessionSpans?.get(s(1));
+    expect(kept).toEqual([
+      { from: new Date(h(1)).toISOString(), to: new Date(h(3)).toISOString(), state: "active" },
+    ]);
+    expect(rowsOf(visibleInputs(closed, shown)).attribution.active_hours).toBe(2);
+    expect(rowsOf(closed).attribution.active_hours).toBe(5);
+    // A span still open ends where the hidden work starts, too.
+    const open = { ...records(), sessionSpans: spans(null) };
+    expect(visibleInputs(open, shown).sessionSpans?.get(s(1))).toEqual(kept);
+    // A session whose spans were all on hidden work has its records' spans, and the words allow
+    // that its messages were read.
+    const hiddenOnly = {
+      ...records(),
+      sessionSpans: new Map([
+        [
+          s(1),
+          [
+            {
+              from: new Date(h(2.5)).toISOString(),
+              to: new Date(h(3.5)).toISOString(),
+              state: "active" as const,
+            },
+          ],
+        ],
+      ]),
+    };
+    expect(visibleInputs(hiddenOnly, shown).sessionSpans?.has(s(1))).toBe(false);
+    const words = rowsOf(visibleInputs(hiddenOnly, shown)).missing.find((item) =>
+      item.what.includes("were active or idle")
+    )?.reason;
+    expect(words).toStartWith("No span of their own messages falls on the issues shown:");
+    // The words say that the session's messages were not read only as one of two cases.
+    expect(words).not.toContain("Their own messages were not read");
   });
 });

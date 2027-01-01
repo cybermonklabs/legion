@@ -360,7 +360,13 @@ export function issueRows(input: RowsInput): IssueRows {
       unread.push(id);
       continue;
     }
-    if (Object.keys(record.suitesErrors ?? {}).length > 0) suitesUnread.push(id);
+    // A push whose check suites GitHub did not return has its check runs read in their place; it
+    // has no span only when those were not read either.
+    const runsUnread = Object.keys(record.suitesErrors ?? {}).some((oid) => {
+      const runs = record.checkRuns?.[oid];
+      return runs === undefined || !("runs" in runs);
+    });
+    if (runsUnread) suitesUnread.push(id);
     const spans = checkSpans(record);
     if (spans.length === 0) continue;
     reran += spans.filter((span) => span.reran).length;
@@ -467,7 +473,7 @@ export function issueRows(input: RowsInput): IssueRows {
           {
             what: `When ${unspanned} agent sessions were active or idle, and their hours`,
             reason:
-              "Their own messages were not read. Their spans come from their Dispatch records (basis record): each shows that the session was there, from its first to its last record that names the same parent, not how long it worked.",
+              "No span of their own messages falls on the issues shown: either those messages were not read, or none of them was on these issues. Their spans come from their Dispatch records (basis record): each shows that the session was there, from its first to its last record that names the same parent, not how long it worked.",
           },
         ]
       : []),

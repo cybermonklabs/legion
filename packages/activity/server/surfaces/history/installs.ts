@@ -46,6 +46,10 @@ const deployAnswer = z.object({
   ),
 });
 
+/** A commit's page on GitHub: the link of a deploy that has no link of its own to show. */
+export const commitHref = (repository: string, commit: string) =>
+  `https://github.com/${repository}/commit/${commit}`;
+
 /** The deployed builds of a repository's production programs, from Dispatch. */
 export async function readDeploys(
   dispatch: DispatchGet,
@@ -62,6 +66,7 @@ export async function readDeploys(
       program: row.program,
       commit: row.commit,
       at: Date.parse(row.deployed_at),
-      href: row.url ?? "",
+      // Each row needs a link: a deploy Dispatch records with none links to its commit.
+      href: row.url || commitHref(repository, row.commit),
     }));
 }
