@@ -16,14 +16,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"message targeted at the session or one of whose attempts was delivered to it, issue messages, role messages " +
 			"it held and broadcast copies among them. Issue messages are listed only when the caller may read the issue's " +
 			"project. While a project is private, a session whose conversation the caller may not read answers an empty page. " +
-			core.MessageThreadText + " unread is whether the thread holds a reply the caller has not read, " +
+			MessageThreadText + " unread is whether the thread holds a reply the caller has not read, " +
 			"and unread=true keeps only those. limit 1 to 200 (default 50) and offset. " +
 			"A session with no readable conversation answers an empty page.",
 		Handler:  (&Server{Server: s}).listAgentMessagesV2,
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       agentMessagesV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[agentMessageV2]{}},
-		Refusals:    core.ListRefusals(apicode.Refusal{Condition: apicode.SessionIDBlank, Code: apicode.MessageInput}),
-		RefusalForm: core.RefusalProblem,
+		Query:    agentMessagesV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[agentMessageV2]{}},
+		Refusals: core.ListRefusals(apicode.Refusal{Condition: apicode.SessionIDBlank, Code: apicode.MessageInput}),
 	}
 })

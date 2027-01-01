@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,7 +60,6 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 		case err != nil:
 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
 		case oldest > 0 && seq < oldest-1:
-		case answeredByAReadAlone(spec.kind, frame.MissesProject):
 		default:
 			held = &frame.Resume.Revs
 		}
@@ -88,39 +86,27 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 		g.leaveLocked(replaced)
 	}
 	view := g.viewLocked(spec)
-	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, caller: frame.Caller, epoch: frame.ReaderEpoch, missesProject: frame.MissesProject, needsSnapshot: held == nil, needsVerdict: true}
+	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, caller: frame.Caller, missesProject: frame.MissesProject, needsSnapshot: held == nil}
 	if held != nil {
 		sub.revs = *held
 	}
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
-	if sub.checksSight() && sub.epoch != h.Server.SocketAccess.Epoch() {
-		h.awaitReadLocked(g, sub, now)
-		return true
-	}
-	h.answerJoinedLocked(g, sub, now)
+	h.answerJoinedLocked(g, sub, frame.ReaderEpoch, now)
 	return true
 }
 
-func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
+func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, epoch <-chan struct{}, now time.Time) {
 	switch view := sub.view; {
-	case answeredByAReadAlone(view.spec.kind, sub.missesProject):
-		h.awaitReadLocked(g, sub, now)
+	case epoch != h.Server.SocketAccess.Epoch():
+		sub.awaitsRead = true
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	case view.computing || view.immediate:
 	case view.body != nil && !view.dirty:
-		h.answerLocked(g, sub)
+		h.answerLocked(sub)
 	default:
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}
-}
-
-func answeredByAReadAlone(kind string, missesProject bool) bool {
-	return missesProject && !LegionLiveView(kind)
-}
-
-func (h *DeliveryHub) awaitReadLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
-	sub.awaitsRead = true
-	h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)
 }
 
 func (h *DeliveryHub) Unsubscribe(conn deliveryLiveConn, sub string) {
@@ -169,16 +155,14 @@ func (g *hubGeneration) leaveLocked(sub *deliverySub) {
 	}
 }
 
-const deliveryFreshnessChannel = "delivery_freshness"
-
 type DeliveryHub struct {
 	Server   *Server         `json:"-" dispatch:"private"`
 	Clock    HubClock        `json:"-" dispatch:"private"`
 	Lifetime context.Context `json:"-" dispatch:"private"`
 
-	hubTestHooks
+	hooks hubTestHooks
 
-	running duty.Work
+	Running duty.Work `json:"-" dispatch:"private"`
 	inbox   atomic.Pointer[hubInbox]
 
 	mu         sync.Mutex
@@ -197,17 +181,11 @@ type hubGeneration struct {
 	conns map[deliveryLiveConn]map[string]*deliverySub
 	reads int
 
-	change               delivery.ChangeCursor
-	waiting              map[int64]struct{}
-	epoch                int64
-	p0                   map[string]struct{}
-	p0Reads, p0Installed int64
-	fresh                deliveryFreshnessHeard
-	sent                 deliveryFreshnessVerdict
-	known                bool
-	heard                int64
+	change  delivery.ChangeCursor
+	waiting map[int64]struct{}
+	epoch   int64
 
-	generationTestHooks
+	hooks generationTestHooks
 }
 
 type HubClock interface {
@@ -227,21 +205,12 @@ type deliveryView struct {
 	computing             bool
 	marks                 map[string]int
 	reading               bool
-	heardIssues           map[string]bool
-	heardSessions         map[string]string
-	p0Heard               map[string]bool
-	settings              delivery.DeliverySettings
-	pop                   deliveryPopulation
-	pipe                  pipelinePopulation
-	readFrom              time.Time
+	heardIssues           map[string]struct{}
 	body                  *deliveryLiveEncoded
 	seq                   int64
 	readingSeq            int64
 	changedAt             *time.Time
-	from, at              time.Time
-	expiry                time.Time
 	issues, ancestors     map[string]struct{}
-	sessions              map[string]string
 }
 
 type deliverySub struct {
@@ -249,26 +218,20 @@ type deliverySub struct {
 	conn          deliveryLiveConn
 	view          *deliveryView
 	caller        model.Actor
-	epoch         <-chan struct{}
 	missesProject bool
 	awaitsRead    bool
 	revs          DeliveryLiveRevs
 	needsSnapshot bool
-	needsVerdict  bool
 	told          apicode.Code
 }
 
 type deliveryLiveSpec struct {
-	kind     string
-	preset   int
-	from, to time.Time
-	query    url.Values
-	at       *time.Time
-	project  string
-	visible  []string
-	issue    string
-	key      string
-	reader   *model.Actor
+	kind    string
+	project string
+	visible []string
+	issue   string
+	key     string
+	reader  *model.Actor
 }
 
 func (spec *deliveryLiveSpec) seenBy(visible []string) *dispatchwire.LiveError {
@@ -285,11 +248,6 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
 	spec.reader = nil
 	if reader.Viewer == nil || access.SeesEveryRow(*reader.Viewer) {
 		return
-	}
-	if !LegionLiveView(spec.kind) {
-		viewer := *reader.Viewer
-		viewer.Person = ""
-		reader = model.Actor{Viewer: &viewer}
 	}
 	key, _ := json.Marshal(reader.Viewer)
 	spec.key += "\x00" + string(key) + access.CallerKey(reader)
@@ -325,40 +283,27 @@ type checkedSubs struct {
 	readers map[*deliverySub]subReader
 }
 
-func (sub *deliverySub) checksSight() bool {
-	return LegionLiveView(sub.view.spec.kind) || sub.caller.Viewer != nil
-}
-
-func (checked checkedSubs) has(sub *deliverySub) bool {
-	if _, read := checked.readers[sub]; read || !sub.checksSight() {
-		return true
-	}
-	return !LegionLiveView(sub.view.spec.kind) && sub.epoch == checked.epoch
-}
-
 func (h *DeliveryHub) subViewers(g *hubGeneration, views ...*deliveryView) (checkedSubs, error) {
 	for try := 1; ; try++ {
 		epoch := h.Server.SocketAccess.Epoch()
-		checked, err := h.readSubViewers(g, epoch, views...)
+		readers, err := h.readSubReaders(g, views...)
 		if err != nil || try == subViewerReads || epoch == h.Server.SocketAccess.Epoch() {
-			return checked, err
+			return checkedSubs{epoch: epoch, readers: readers}, err
 		}
 	}
 }
 
-func (h *DeliveryHub) readSubViewers(g *hubGeneration, epoch <-chan struct{}, views ...*deliveryView) (checkedSubs, error) {
-	checked := checkedSubs{epoch: epoch, readers: map[*deliverySub]subReader{}}
+func (h *DeliveryHub) readSubReaders(g *hubGeneration, views ...*deliveryView) (map[*deliverySub]subReader, error) {
 	listed := map[string][]*deliverySub{}
 	h.mu.Lock()
 	for _, view := range views {
 		for sub := range view.subs {
-			if !checked.has(sub) {
-				key := access.CallerKey(sub.caller)
-				listed[key] = append(listed[key], sub)
-			}
+			key := access.CallerKey(sub.caller)
+			listed[key] = append(listed[key], sub)
 		}
 	}
 	h.mu.Unlock()
+	readers := map[*deliverySub]subReader{}
 	for _, subs := range listed {
 		var reader subReader
 		var err error
@@ -366,13 +311,13 @@ func (h *DeliveryHub) readSubViewers(g *hubGeneration, epoch <-chan struct{}, vi
 			reader.missesProject, err = MissesProject(g.readContext(), h.Server.Deps.Store.Pool, reader.viewer)
 		}
 		if err != nil {
-			return checkedSubs{}, fmt.Errorf("read the projects a live view's subscriber sees: %w", err)
+			return nil, fmt.Errorf("read the projects a live view's subscriber sees: %w", err)
 		}
 		for _, sub := range subs {
-			checked.readers[sub] = reader
+			readers[sub] = reader
 		}
 	}
-	return checked, nil
+	return readers, nil
 }
 
 func (h *DeliveryHub) holdSubs(g *hubGeneration, views ...*deliveryView) error {
@@ -380,6 +325,7 @@ func (h *DeliveryHub) holdSubs(g *hubGeneration, views ...*deliveryView) error {
 	if err != nil {
 		return err
 	}
+	h.hooks.note(deliveryHubNote{what: "readers read"})
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -397,7 +343,7 @@ func (h *DeliveryHub) holdSubsLocked(g *hubGeneration, view *deliveryView, check
 		reader, read := checked.readers[sub]
 		switch {
 		case !read:
-		case LegionLiveView(view.spec.kind) && !slices.Contains(reader.viewer.Sees, view.spec.project):
+		case !slices.Contains(reader.viewer.Sees, view.spec.project):
 			code, message := apicode.ProjectNotFound, "project not found"
 			if view.spec.kind == legionIssueView {
 				code, message = apicode.NotFound, "not found"
@@ -409,7 +355,7 @@ func (h *DeliveryHub) holdSubsLocked(g *hubGeneration, view *deliveryView, check
 		case view.spec.readAs(sub.caller, reader.viewer).key != view.spec.key:
 			checked.readers[h.moveSubLocked(g, sub, reader, checked.epoch, now)] = reader
 		default:
-			sub.epoch, sub.missesProject = checked.epoch, reader.missesProject
+			sub.missesProject = reader.missesProject
 		}
 	}
 }
@@ -418,12 +364,12 @@ func (h *DeliveryHub) moveSubLocked(g *hubGeneration, sub *deliverySub, reader s
 	view := g.viewLocked(sub.view.spec.readAs(sub.caller, reader.viewer))
 	g.leaveLocked(sub)
 	moved := &deliverySub{
-		id: sub.id, conn: sub.conn, view: view, caller: sub.caller, epoch: epoch, missesProject: reader.missesProject,
-		needsSnapshot: true, needsVerdict: true, told: sub.told,
+		id: sub.id, conn: sub.conn, view: view, caller: sub.caller, missesProject: reader.missesProject,
+		needsSnapshot: true, told: sub.told,
 	}
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
-	h.answerJoinedLocked(g, moved, now)
+	h.answerJoinedLocked(g, moved, epoch, now)
 	return moved
 }
 
@@ -434,18 +380,6 @@ func (g *hubGeneration) viewLocked(spec deliveryLiveSpec) *deliveryView {
 		g.views[spec.key] = view
 	}
 	return view
-}
-
-type deliveryFreshnessHeard struct {
-	lastEventAt, lastReconcileAt *time.Time
-	lastError                    *string
-	unfetchable                  unfetchableCount
-}
-
-type deliveryFreshnessVerdict struct {
-	lastError   *string
-	stale       []string
-	unfetchable int
 }
 
 type deliveryHubNote struct {
@@ -459,16 +393,14 @@ type deliveryHubNote struct {
 }
 
 const (
-	viewQuiet          = 250 * time.Millisecond
-	viewMaxWait        = 2 * time.Second
-	deliveryLiveRetry  = 5 * time.Second
-	deliveryLivePage   = 1000
-	viewReadsAtOnce    = 3
-	deliveryStaleAfter = 3 * delivery.ReconcileInterval
+	viewQuiet         = 250 * time.Millisecond
+	viewMaxWait       = 2 * time.Second
+	deliveryLiveRetry = 5 * time.Second
+	deliveryLivePage  = 1000
+	viewReadsAtOnce   = 3
 
 	deliveryCauseSubscribe = "subscribe"
 	deliveryCauseChange    = "change"
-	deliveryCauseExpiry    = "expiry"
 )
 
 const (
@@ -481,14 +413,7 @@ const (
 	deliveryMarkRetry       = "retry"
 )
 
-var deliveryLivePresets = []int{7, 14, 28, 84}
-
-var deliveryReconciledSources = []string{"prs", "runs", "ci"}
-
 func (h *DeliveryHub) startLocked() *hubGeneration {
-	if !h.running.Begin(2) {
-		return nil
-	}
 	ctx, stop := context.WithCancel(h.Lifetime)
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
@@ -497,21 +422,15 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 		inbox:    &hubInbox{filled: make(chan struct{}, 1)},
 		views:    map[string]*deliveryView{},
 		conns:    map[deliveryLiveConn]map[string]*deliverySub{},
-		p0:       map[string]struct{}{},
 	}
 	h.inbox.Store(g.inbox)
-	go func() { defer h.running.Done(); h.intake(g) }()
-	go func() { defer h.running.Done(); h.work(g) }()
+	if !h.Running.Go(func() { h.intake(g) }, func() { h.work(g) }, func() { h.followAccess(ctx) }) {
+		h.inbox.Store(nil)
+		stop()
+		return nil
+	}
 	h.generation = g
-	h.running.Go(func() { h.followAccess(ctx) })
 	return g
-}
-
-func (h *DeliveryHub) Wait() {
-	h.mu.Lock()
-	h.running.Stop()
-	h.mu.Unlock()
-	h.running.Wait()
 }
 
 func Signal(wake chan struct{}) {
@@ -525,52 +444,23 @@ func (g *hubGeneration) readContext() context.Context {
 	return poolguard.WithTransactionTracking(g.ctx)
 }
 
-func (h *DeliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.dirtyLegionProjectLocked(g, project, now, deliveryMarkLegionState)
-}
-
 func (h *DeliveryHub) dirtyLegionProjectLocked(g *hubGeneration, project string, now time.Time, mark string) {
 	for _, view := range g.views {
-		if LegionLiveView(view.spec.kind) && view.spec.project == project {
+		if view.spec.project == project {
 			h.markDirtyLocked(g, view, now, mark)
 		}
 	}
 }
 
-func (h *DeliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
+func (h *DeliveryHub) dirtyAll(g *hubGeneration, mark string) {
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, view := range g.views {
-		if view.spec.issue != "" && view.spec.issue == issue {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
-		}
-	}
-}
-
-func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, view := range g.views {
-		if view.spec.classes().reads == viewReadsLegion {
-			h.markDirtyLocked(g, view, now, deliveryMarkConnected)
-		}
-	}
+	h.dirtyAllLocked(g, now, mark)
 }
 
 func LiveRefusal(sub string, code apicode.Code, message string) dispatchwire.LiveError {
 	return apirefusal.LiveError(sub, code, message)
-}
-
-func timeOrZero(t *time.Time) time.Time {
-	if t == nil {
-		return time.Time{}
-	}
-	return *t
 }
 
 func EqualStringPointers(a, b *string) bool {

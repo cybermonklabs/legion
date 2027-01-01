@@ -122,6 +122,13 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
 	}
+	switch envelope.GithubEvent {
+	case "issues", "issue_comment", "pull_request_review_comment", "sub_issues":
+		// The window reads no issue, comment or sub-issue change, so the body or marker the listener
+		// adds to one for ctx-memory is not decoded: the envelope is taken as one with no body, and a
+		// body the window could not decode records no gap, which would owe a read from GitHub.
+		return windowPayloadSource(repos, payload, fields), nil
+	}
 	malformed := func(err error) (windowSource, error) {
 		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
 		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
@@ -510,16 +517,7 @@ func lockChecksFacts(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, er
 	if e.p["kind"] != "checks" || err != nil || number <= 0 || e.p["sha"] == "" {
 		return false, nil
 	}
-	err = tx.QueryRow(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
-		values ($1, $2, $3, $4, clock_timestamp())
-		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false
-		returning true`,
-		e.repo, number, e.p["sha"], windowNames(mergewindow.UnreadState)).Scan(new(bool))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+	return holdWindowFacts(ctx, tx, e.repo, number, e.p["sha"], false)
 }
 
 func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {

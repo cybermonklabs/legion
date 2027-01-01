@@ -155,12 +155,15 @@ async function instruct(page: Page, hand: Hand, instructions: string): Promise<v
 interface HeldAnswer {
   readonly out: () => boolean;
   readonly release: () => Promise<void>;
+  readonly sent: () => number;
 }
 
 async function holdTheAnswer(page: Page, askId: string): Promise<HeldAnswer> {
   const path = `**/api/v1/asks/${askId}/answer`;
   let held: Route | undefined;
+  let sent = 0;
   await page.route(path, (route) => {
+    sent += 1;
     held = route;
   });
   return {
@@ -169,6 +172,7 @@ async function holdTheAnswer(page: Page, askId: string): Promise<HeldAnswer> {
       await page.unroute(path);
       await held?.abort().catch(() => undefined);
     },
+    sent: () => sent,
   };
 }
 
@@ -221,9 +225,29 @@ for (const width of WIDTHS) {
     try {
       await hand.card.locator("[data-ask-option]").first().click();
       const send = hand.card.getByRole("button", { exact: true, name: "Answer" });
-      if (await send.isVisible()) await send.click();
-      await expect.poll(answer.out, { message: "the answer is out" }).toBe(true);
+      const heldLine = page.locator("[data-held-press]");
+      await send.click();
+      await expect
+        .poll(async () => answer.out() || (await heldLine.isVisible()), {
+          message: "the first press on Answer is sent, or says why it is not",
+        })
+        .toBe(true);
+      if (!answer.out()) {
+        await expect(heldLine).toHaveText(
+          "Not sent: the question was edited just as you pressed. Press again to send."
+        );
+        await expect
+          .poll(
+            async () => {
+              if (!answer.out()) await send.click();
+              return answer.out();
+            },
+            { message: "the answer is out", timeout: 3_000 }
+          )
+          .toBe(true);
+      }
       drawn.push(await draw(page, hand, "write out", width));
+      expect(answer.sent(), "the answer went out once").toBe(1);
     } finally {
       await answer.release();
     }

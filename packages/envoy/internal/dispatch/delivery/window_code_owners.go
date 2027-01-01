@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -30,7 +31,7 @@ const (
 
 var errWindowFileBootstrapBudgetSpent = errors.New("merge window file-list catch-up request allowance spent")
 
-func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error {
+func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context, _ githubapp.RequestAttempt, held func() error) (func(bool), *githubrate.Ticket, error) {
 	tag, err := duty.ExecFenced(ctx, r.pool, `
 		insert into merge_window_file_bootstrap_budget as budget (singleton, used, last_admitted_at)
 		values (true, 1, clock_timestamp())
@@ -41,9 +42,12 @@ func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error 
 		where budget.used < $1 or budget.last_admitted_at <= clock_timestamp() - interval '1 hour'`,
 		windowFileBootstrapRequests)
 	if err == nil && tag.RowsAffected() == 0 {
-		return errWindowFileBootstrapBudgetSpent
+		return nil, nil, errWindowFileBootstrapBudgetSpent
 	}
-	return err
+	if err != nil {
+		return nil, nil, err
+	}
+	return func(bool) {}, nil, held()
 }
 
 // WindowCodeOwners is the reconcile's last read of a repository's code owners
@@ -498,7 +502,7 @@ func storeWindowFileRecovery(ctx context.Context, tx pgx.Tx, repo string, batch 
 		)
 		select (select count(*) from recovered),
 			(select count(*) from pending) - (select count(*) from recovered),
-			case when exists (select from recovered) then pg_notify($5, $1) end,
+			case when exists (select from recovered) then pg_notify($5, '') end,
 			exists (select from policy)`,
 		repo, batch.branch, batch.base, lists, mergewindow.MergeWindowChannel).Scan(&recovered, &remaining, nil, &current)
 	return
@@ -707,7 +711,7 @@ func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, h
 	if recorded {
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		if _, err := r.pool.Exec(writeCtx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, repo.full); err != nil {
+		if _, err := r.pool.Exec(writeCtx, `select pg_notify($1, '')`, mergewindow.MergeWindowChannel); err != nil {
 			r.logger.Warn("dispatch: merge window: wake the evaluator after the file reads", "repo", repo.full, "error", err)
 			stop = errors.Join(stop, err)
 		}

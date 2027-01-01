@@ -131,13 +131,30 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // (RestoreStatementTimeout) after sql runs. A lock keeps the function names that earlier builds
 // write, such as hashtext with no schema: search_path resolves them, so the same call pinned to
 // pg_catalog can take another key while two builds run. The lock's holder may
-// rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
-// document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
+// rightly hold it past the role's default (RoleStatementTimeout) - a statement that writes a whole
+// document version has a longer bound of its own - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
 // transaction that set a bound of its own keeps it for the wait, which that bound ends with
 // SQLSTATE 57014 as it ends any of the transaction's statements. The wait still ends with ctx,
 // whose end cancels the statement, and under any lock_timeout in force. The statements after it in
 // tx run under the statement_timeout in force before it.
+//
+// In a transaction, send a statement whose only work is to take a lock through a lock-wait helper
+// such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
+// An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
+// instead, on a transaction and on a session alike, except the callers that still take through
+// store's helpers until they move to the registry: the take lifts the default by itself.
+// Send any other lock of a session, on a connection that holds no transaction, through
+// `ExecSessionLockWait`.
+// The move of the delivery changes (`DrainPending` in `internal/dispatch/delivery`) queues its lock
+// wait itself, in a pipeline that runs outside a transaction block and whose lock ends with it:
+// `SaveStatementTimeout`, `LiftDefaultStatementTimeout`, the statement of the registry's take
+// (`Take.SQL`) and `RestoreStatementTimeout`, and then the move, which so runs under the bound that
+// was in force before the wait.
+// Queue a lock wait that way only where no statement of the pipeline names a table, because pgx
+// prepares them all before the lift runs, and the prepare of a statement that names a table can
+// wait for that table's lock.
+// No lint finds a new lock wait that misses this rule, so a review has to.
 func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, tx, sql, args...)
 	return err
@@ -200,9 +217,7 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 // statement_timeout, so after an error the caller rolls back tx or its savepoint.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	queued := b.batch.QueuedQueries
-	for _, query := range queued {
-		watchWait(tx, query.SQL)
-	}
+	watchWaits(tx, queued)
 	measured, bytes := -1, 0
 	size := func(index int) (int, error) {
 		if index != measured {

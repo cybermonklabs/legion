@@ -34,7 +34,7 @@ func deployedDaemonUser(t *testing.T) gcp.NATSUserArgs {
 	deny = slices.DeleteFunc(deny, func(entry string) bool {
 		return strings.Contains(entry, ".listener-ci-repairs") || strings.Contains(entry, ".catchup-retirements")
 	})
-	require.Less(t, len(deny), whole, "the deployed user's list leaves two readers' denies out")
+	require.Less(t, len(deny), whole, "the list leaves two readers' denies out")
 	return gcp.NATSUserArgs{Name: "example-daemons", NKey: keyA, Permissions: &gcp.PermissionsArgs{
 		Publish: nats.RulesArgs{
 			Allow: publish,

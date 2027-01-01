@@ -6,7 +6,6 @@ import type {
   InboundStatus,
   InboundSubscription,
 } from "@legion/envoy-client/inbound-connection"
-import { expandSubscriptionTopics } from "@legion/envoy-client/transport"
 import { z } from "zod"
 
 export type ChannelBrokerMessage = InboundMessage
@@ -15,11 +14,13 @@ export type ChannelTopicSubscription = InboundSubscription
 
 export type ChannelConnectionStatus = InboundStatus
 
-export type ChannelConnection = InboundConnection
+export interface ChannelConnection extends InboundConnection {
+  readonly carriesUnanswered?: true
+}
 
 export interface ChannelTopics {
   follow(topic: string): void
-  unfollow(topics: readonly string[], named?: "widened" | "exact"): void
+  unfollow(topics: readonly string[]): void
   topics(): readonly string[]
   isClosed(): boolean
   close(): Promise<void>
@@ -73,15 +74,14 @@ export function createChannelTopics(
 
   return {
     follow(topic) {
-      for (const subject of expandSubscriptionTopics([topic])) following.add(subject)
+      following.add(topic)
     },
-    unfollow(topics, named = "widened") {
+    unfollow(topics) {
       if (topics.length === 0) {
         following.clear()
         return
       }
-      const subjects = named === "exact" ? topics : expandSubscriptionTopics(topics)
-      for (const subject of subjects) following.delete(subject)
+      for (const topic of topics) following.delete(topic)
     },
     topics() {
       return [...following]

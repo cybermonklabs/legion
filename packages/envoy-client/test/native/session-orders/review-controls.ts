@@ -23,13 +23,8 @@ export const REVIEW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "follows.ts",
-        '  state.hostQuestion !== undefined ||\n  state.news.some(({ holds }) => holds === "list") ||\n  [',
-        '  state.hostQuestion !== undefined ||\n  state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined) ||\n  [',
-      ],
-      [
-        "follows.ts",
-        '    state.hostQuestion !== undefined ||\n    state.news.some(({ holds }) => holds === "list") ||\n',
-        '    state.hostQuestion !== undefined ||\n    state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined) ||\n',
+        '  state.hostQuestion !== undefined || state.news.some(({ holds }) => holds === "list");',
+        '  state.hostQuestion !== undefined ||\n  state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined);',
       ],
     ],
     expects: /^follows: an owed sign-in waits for an unrelated save/,
@@ -55,7 +50,8 @@ export const REVIEW_CONTROLS: readonly Control[] = [
         "firstList === undefined || !isStored ? {} : { firstList }",
       ],
     ],
-    expects: /^1: a message that the session may see never comes to its end/,
+    expects:
+      /^(?:1: a message that the session may see never comes to its end|calls: no read of another mailbox goes at once)/,
   },
   {
     name: "65 a receipt's answer ends each copy up to its place, handled or not",
@@ -70,7 +66,7 @@ export const REVIEW_CONTROLS: readonly Control[] = [
   },
   {
     name: "66 a new connection forgets the copies that it drops",
-    edits: [["mailbox.ts", "    reach: higher(state.reach, lastCopy(state)),\n", ""]],
+    edits: [["mailbox.ts", "    reach: higher(reachOf(state), lastCopy(state)),\n", ""]],
     expects: /^calls: a new reading omits the highest dropped copy from reach/,
   },
   {
@@ -78,8 +74,8 @@ export const REVIEW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "const observed = isGap ? state : drop(state, store, [copy]);",
-        'const observed =\n    isGap || ("message_id" in copy && isComplete(state, copy.message_id))\n      ? state\n      : drop(state, store, [copy]);',
+        "const observed = drop(state, store, [copy]);",
+        'const observed =\n    "message_id" in copy && isComplete(state, copy.message_id)\n      ? state\n      : drop(state, store, [copy]);',
       ],
     ],
     expects: /^3: a handled copy above the place is given again/,

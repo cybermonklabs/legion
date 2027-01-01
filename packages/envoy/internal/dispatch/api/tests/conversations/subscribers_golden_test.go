@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -280,10 +281,10 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 			if target != crowded {
 				contract.Hold(t, issueList, response)
 			}
-			var answered []core.SubscriberForTest
+			var answered []conversationkit.SubscriberForTest
 			if target == crowded {
-				answered = apitest.DecodeBody[[]core.SubscriberForTest](t, response)
-			} else if onePage := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response); onePage.Total != crowd {
+				answered = apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response)
+			} else if onePage := apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response); onePage.Total != crowd {
 				t.Errorf("GET %s answers a total of %d, want %d", target, onePage.Total, crowd)
 			} else {
 				answered = onePage.Items
@@ -308,12 +309,12 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		case response.Code != http.StatusOK:
 			t.Errorf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 		case version == "v1":
-			if rows := apitest.DecodeBody[[]core.SubscriberForTest](t, response); len(rows) != 0 || response.Body.String() != "[]\n" {
+			if rows := apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response); len(rows) != 0 || response.Body.String() != "[]\n" {
 				t.Errorf("GET %s answers %q, want []", target, response.Body.String())
 			}
 		default:
 			contract.Hold(t, issueList, response)
-			if onePage := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response); len(onePage.Items) != 0 || onePage.Total != 0 {
+			if onePage := apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response); len(onePage.Items) != 0 || onePage.Total != 0 {
 				t.Errorf("GET %s answers %+v, want no item", target, onePage)
 			}
 		}

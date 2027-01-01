@@ -5,9 +5,7 @@ import (
 )
 
 const (
-	ProjectPrivacyStatePattern = "/projects/{key}/privacy-state"
-	ProjectPrivacyStorePath    = "store"
-	ProjectPrivacyAckPattern   = ProjectPrivacyStatePattern + "/acks/{" + ProjectPrivacyStorePath + "}"
+	ProjectPrivacyStorePath = "store"
 )
 
 // PrivacyStores assigns each verified issuer and subject pair to the store it represents.

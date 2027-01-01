@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -56,11 +57,11 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 		t.Helper()
 		before, after := requirementsVersion(blocks, word, word), requirementsVersion(blocks, word, reworded)
 		var total int64
-		changes, err := documents.CompareVersionsForTest(versions.Stored{Text: before}, versions.Stored{Text: after}, func(bytes int) { total += int64(bytes) })
+		changes, err := documents.CompareVersionsForTest(t.Context(), versions.Stored{Text: before}, versions.Stored{Text: after}, func(bytes int) { total += int64(bytes) })
 		if err != nil {
 			t.Fatalf("compare two versions of %d requirements: %v", blocks, err)
 		}
-		want := []documents.ArtifactBlockChangeForTest{{ID: requirementID(blocks - 1), Type: "requirement", Change: documents.ChangeChangedForTest}}
+		want := []documentswire.ArtifactBlockChange{{ID: requirementID(blocks - 1), Type: "requirement", Change: documentswire.ChangeChanged}}
 		if !reflect.DeepEqual(changes.Blocks, want) {
 			t.Fatalf("the change set of %d requirements names the blocks %+v, want %+v", blocks, changes.Blocks, want)
 		}

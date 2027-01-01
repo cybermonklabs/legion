@@ -157,7 +157,7 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 						t.Errorf("before the retention-failure hand-back: %d owed writes, %v; want one refused write", inserts, err)
 					}
 					if err := m.held.Rollback(m.ctx); err != nil {
-						t.Errorf("release the merged head's CI write for redelivery: %v", err)
+						t.Errorf("release the head write for redelivery: %v", err)
 					}
 					close(retentionHandedBack)
 				}
@@ -442,7 +442,7 @@ func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParke
 		if _, err := pool.Exec(ctx, `
 			create function refuse_window_gap() returns trigger language plpgsql as $$
 			begin
-				raise exception 'the values of the gap are refused' using errcode = '22021';
+				raise exception 'the values of the gap are refused' using errcode = 'character_not_in_repertoire';
 			end;
 			$$;
 			create trigger refuse_window_gap before insert on merge_window_event_gaps
