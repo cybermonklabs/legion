@@ -189,5 +189,24 @@ where not (select seeded from event_delivery_rollout where one)
   and e.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
   and e.published_at is not null and not exists (select from event_delivery_state s where s.id = e.id);
 
+create function public.dispatch_person_words_form_event_keys(forms text[], since timestamptz, through timestamptz) returns table (id bigint)
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan
+as $$
+  select found.id
+    from (
+      select t.id, t.created_at
+        from public.events t
+       where t.actor->>'kind' = 'user' and t.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
+         and t.published_destinations && forms
+         and (not (select public.dispatch_request_role()) or ((("t"."subject_project" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."subject_project" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."subject_project" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("t"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[] or ('*' = any("t"."target_project_keys") and ((select public.dispatch_viewer_open())) and (select public.dispatch_projects_cover_all(((select public.dispatch_viewer_projects()))::text[])))) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
+       offset 0
+    ) found
+   where found.created_at >= since and found.created_at <= through
+$$;
+revoke all on function public.dispatch_person_words_form_event_keys(text[], timestamptz, timestamptz) from public;
+grant execute on function public.dispatch_person_words_form_event_keys(text[], timestamptz, timestamptz) to dispatch_app;
+
 update event_delivery_rollout set legacy_writes = true where one;
 delete from schema_migrations where version = 20270101103000;

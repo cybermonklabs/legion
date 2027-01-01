@@ -2247,7 +2247,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below the recipient catch-up cursor.
   The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
   That write names the session among the event's destinations under the locks of a settlement, in the same order, and schedules nothing again.
-  `events` still has the eight old delivery columns, which nothing in this release reads or writes, and the bridge refuses a change of one.
+  `events` still has the eight old delivery columns, which nothing in this release writes, and the bridge refuses a change of one.
+  Beside the bridge, only the SQL function `dispatch_person_words_event_keys` reads one of them, `published_destinations`.
   The release before this one runs beside it and can be gone back to without a step, since it asks `event_delivery_rollout.legacy_writes` before it writes an old column.
   A return to a build from before the state tables needs the old columns filled first ("Event delivery state" in `internal/dispatch/store/README.md`).
   A later release drops the columns, their indexes, the bridge and `event_delivery_rollout`.

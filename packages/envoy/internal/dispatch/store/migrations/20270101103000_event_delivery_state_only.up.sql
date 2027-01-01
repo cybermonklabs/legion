@@ -2,10 +2,14 @@
 --
 -- It turns event_delivery_rollout.legacy_writes off, and takes the eight delivery columns of events out of the views
 -- event_delivery, event_delivery_outstanding and event_delivery_published and out of the functions
--- event_delivery_record, event_delivery_lock and event_delivery_schedule. Only the bridge (event_delivery_from_legacy
--- and its triggers) still names the columns. The columns, their indexes and the bridge stay, so the release before this
--- one runs beside this one and can be gone back to: it reads the same views, calls the same functions and asks
--- legacy_writes before each write of an old column.
+-- event_delivery_record, event_delivery_lock and event_delivery_schedule. The columns, their indexes and the bridge
+-- (event_delivery_from_legacy and its triggers) stay, so the release before this one runs beside this one and can be
+-- gone back to: it reads the same views, calls the same functions and asks legacy_writes before each write of an old
+-- column.
+--
+-- Beside the bridge only dispatch_person_words_event_keys still names one of the columns. It searches
+-- events.published_destinations, so it finds no event that is sent from here on. dispatch_person_words_form_event_keys
+-- searches the same column, and no release calls it, so this file drops it.
 --
 -- It refuses a database where an event has no row of event_delivery_state, because nothing would copy that event's old
 -- values any more. An empty database, or one whose events all have their row, is marked as seeded here.
@@ -153,6 +157,9 @@ select q.id, q.owner, q.feed, q.created_at, q.next_attempt_at from event_deliver
 
 create or replace view event_delivery_published with (security_invoker = true) as
 select p.id, p.published_at, p.created_at from event_delivery_publications p;
+
+-- squawk-ignore ban-drop-function
+drop function public.dispatch_person_words_form_event_keys(text[], timestamptz, timestamptz);
 
 lock table event_delivery_rollout in access exclusive mode nowait;
 update event_delivery_rollout set seeded = true, legacy_writes = false where one;
