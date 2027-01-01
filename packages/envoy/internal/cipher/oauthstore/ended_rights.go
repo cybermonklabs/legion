@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -23,10 +24,11 @@ func writeEndedRight(ctx context.Context, db Querier, kind, record, cause string
 }
 
 func writeEndedCredential(ctx context.Context, tx pgx.Tx, credentialID, cause string) error {
-	if _, err := tx.Exec(ctx, `insert into ended_rights (kind, record, cause) values ('credential', $1::uuid::text, $2)`, credentialID, cause); err != nil {
-		return fmt.Errorf("write the ended credential: %w", err)
+	id, err := uuid.Parse(credentialID)
+	if err != nil {
+		return fmt.Errorf("read the ended credential's id: %w", err)
 	}
-	return nil
+	return writeEndedRight(ctx, tx, "credential", id.String(), cause)
 }
 
 // EndedRights answers each revoked right whose connections no copy of the broker has asked yet to be cut

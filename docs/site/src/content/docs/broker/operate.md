@@ -477,7 +477,7 @@ the routes of the operator answer 503 `DATABASE_UNAVAILABLE`, and those of the m
 and the one that replaces it has another uid.
 
 **What stays, and what a restore must keep.** The ends of pods, accounts, credentials and
-bindings stay for ever, in the login's own tables. The end of a path is deleted a day after its connections were cut. A restore of the
+bindings stay for ever, in the login's own tables. The end of a path or a token is deleted a day after its connections were cut. A restore of the
 broker's database must not take the login's tables back, or an ended pod is let in again. Where
 `BROKER_NATS_LOGIN_DATABASE_URL` names a database of its own, a restore of the broker's leaves them
 alone. While they stand in the broker's database, restore the backup beside it and copy the broker's

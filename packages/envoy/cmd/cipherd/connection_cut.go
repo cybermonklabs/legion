@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -164,10 +165,7 @@ func (l *cutLooks) writeEnded(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := l.rights.EndsWritten(ctx, losses); err != nil {
-		return err
-	}
-	return l.rights.EndedRightsWritten(ctx, numbers)
+	return errors.Join(l.rights.EndsWritten(ctx, losses), l.rights.EndedRightsWritten(ctx, numbers))
 }
 
 func (l *cutLooks) logEnded(err error) {

@@ -3566,7 +3566,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
-- These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, and a token, a credential, a person's sign-in or an agent's binding that is revoked.
+- These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, and a token, a credential, a person's sign-in or an agent's binding that is revoked, a machine login that a new one replaces included.
   A registration that is released leaves its connections until their logins end.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
   A token, a credential and a binding get their row from the next look, since they stand in the broker's own database and the rows in the login's.

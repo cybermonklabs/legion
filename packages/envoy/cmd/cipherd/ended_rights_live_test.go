@@ -316,6 +316,8 @@ func (s *rightsStand) requireCut(t *testing.T, kind, cause string, end func(), g
 	end()
 	for _, session := range gone {
 		requireCutInTime(t, session.conn, ended, session.name)
+	}
+	for _, session := range gone {
 		s.requireLogged(t, "session/"+session.name, cause, session.server)
 		conn, err := session.signInAt(session.url, session.token)
 		session.requireRefused(t, signedIn{conn: conn, err: err}, "by the token that ended")
