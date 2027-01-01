@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -398,6 +399,49 @@ func (s *Store) ExpectPlanAgents(issue string, agents map[claim.Agent]claim.Role
 		return
 	}
 	s.plannedAgents.Store(issue, maps.Clone(agents))
+}
+
+// PlannedRole is a role that a plan defines, for the agents of one issue.
+type PlannedRole struct {
+	Issue               string
+	Role                claim.Role
+	Type, Model, Prompt string
+}
+
+// ExpectPlanRoles records the roles that the plan of an issue defines, as the issue's Dispatch snapshot names them,
+// in place of the ones that an earlier snapshot of it named. Like the slots of ExpectPlanAgents, they are kept in
+// memory only.
+func (s *Store) ExpectPlanRoles(source string, roles []PlannedRole) {
+	if len(roles) == 0 {
+		s.plannedRoles.Delete(source)
+		return
+	}
+	s.plannedRoles.Store(source, slices.Clone(roles))
+}
+
+// PlannedRoleOf is the role of an agent of the issue that the issue's own plan defines, or else the plan of another
+// issue whose task the agent does.
+func (s *Store) PlannedRoleOf(issue string, role claim.Role) (PlannedRole, bool) {
+	named := func(roles any) (PlannedRole, bool) {
+		for _, planned := range roles.([]PlannedRole) {
+			if planned.Issue == issue && planned.Role == role {
+				return planned, true
+			}
+		}
+		return PlannedRole{}, false
+	}
+	if own, known := s.plannedRoles.Load(issue); known {
+		if planned, found := named(own); found {
+			return planned, true
+		}
+	}
+	var planned PlannedRole
+	found := false
+	s.plannedRoles.Range(func(_, roles any) bool {
+		planned, found = named(roles)
+		return !found
+	})
+	return planned, found
 }
 
 func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {

@@ -66,7 +66,13 @@ func planRoleOf(st *store.Store) planRoleReader {
 	if st == nil {
 		return nil
 	}
-	return planRoleOnPool(st.Pool())
+	stored := planRoleOnPool(st.Pool())
+	return func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+		if planned, found := st.PlannedRoleOf(issue, role); found {
+			return record.PlanRole{Issue: issue, Role: string(role), Type: stepplan.Type(planned.Type), Model: planned.Model, Prompt: planned.Prompt}, true, nil
+		}
+		return stored(ctx, issue, role)
+	}
 }
 
 func planRoleOnPool(pool *store.Pool) planRoleReader {
