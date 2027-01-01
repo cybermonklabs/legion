@@ -56,6 +56,10 @@ func TestWhatTheAgentHasNotHeardGoesAlong(t *testing.T) {
 			start.Lost = []native.TransferLoss{{Since: lostAt}}
 			start.Back = &native.TransferBack{WentTo: &native.TransferWentTo{SessionID: "ses_other", Since: wentAt}}
 		}},
+		{name: "it has heard of a comparison that then found nothing", told: sessionmove.Told{Stay: 2, LostSince: lostAt}, set: func(*native.TransferStart) {}},
+		{name: "it has heard of the time of a comparison that is still owed", told: sessionmove.Told{Stay: 2, LostSince: lostAt}, set: func(start *native.TransferStart) {
+			start.Back = &native.TransferBack{Places: &native.TransferPlaces{Since: lostAt, Until: back}}
+		}},
 		{name: "it has not heard of the last loss", told: sessionmove.Told{Stay: 2, WentToSince: wentAt}, set: func(start *native.TransferStart) {
 			start.Lost = []native.TransferLoss{{Since: lostAt, OpenStart: true}}
 			start.Back = &native.TransferBack{WentTo: &native.TransferWentTo{SessionID: "ses_other", Since: wentAt}}

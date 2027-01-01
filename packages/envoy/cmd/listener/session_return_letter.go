@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// leftNamesShown keeps the letter with the longest names below deadLetterLimit.
 const leftNamesShown = 8
 
 func joinLines(first string, lines []string, last string) string {
@@ -20,14 +19,8 @@ func shownTime(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 
 func linesOfLoss(change native.TransferChange) (lines []string) {
 	start := change.Start
-	var since time.Time
-	open := false
-	if len(start.Lost) > 0 {
-		since, open = start.Lost[0].Since, start.Lost[0].OpenStart
-	}
-	if back := start.Back; back != nil && back.Places != nil && (since.IsZero() || back.Places.Since.Before(since)) {
-		since = back.Places.Since
-	}
+	since, _ := start.MissingSince()
+	open := len(start.Lost) > 0 && start.Lost[0].OpenStart
 	switch {
 	case !since.IsZero() && open:
 		lines = append(lines, "Messages from "+shownTime(since)+" on can be missing, and older ones too.")

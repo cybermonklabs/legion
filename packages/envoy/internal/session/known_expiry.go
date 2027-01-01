@@ -218,8 +218,7 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 // answered no message since, and Stopped that it has stopped since its last notice and its last answer. Judged is the
 // last sequence that had left the stream when a loss was last recorded: each loss through it is on the record, so a
 // message of it that a server hands out all the same is not lost again. Confirming and Returning are only for a
-// registration's request: the notice that it confirms, and that the session is back after a stop. Returned is what the
-// listener has done since the session came back from the new path.
+// registration's request: the notice that it confirms, and that the session is back after a stop.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
@@ -235,7 +234,6 @@ type KnownExpiry struct {
 	ToldUnder       time.Time         `json:"told_under,omitzero"`
 	Stopped         bool              `json:"stopped,omitempty"`
 	Judged          ExpiryKey         `json:"judged,omitzero"`
-	Returned        *KnownReturn      `json:"returned,omitempty"`
 	Confirming      *ExpiryKey        `json:"-"`
 	Returning       bool              `json:"-"`
 }
@@ -244,7 +242,8 @@ type KnownExpiry struct {
 // back to from the new path. Ready says that the session's project was told that its deliveries reach it again. Letter
 // names the one letter to the session about what may be missing, with LostSince and WentToSince, the two times by which
 // a later letter is another one, and Told says that it was sent or that there is nothing to tell. A letter's identity
-// stands here before it is first sent, so that each listener which sends it sends the same one.
+// stands here before it is first sent, so that each listener which sends it sends the same one. It is no part of
+// KnownExpiry, since an earlier build drops what it does not know there and keeps what it does not know beside it.
 type KnownReturn struct {
 	Stay        uint64              `json:"stay"`
 	Ready       bool                `json:"ready,omitempty"`
@@ -283,7 +282,7 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 
 func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
 	requested := k.Expiry
-	k.Expiry = held.Expiry
+	k.Expiry, k.Returned = held.Expiry, held.Returned
 	if registration && requested != nil {
 		next := KnownExpiry{StreamID: requested.StreamID, RegisteredAfter: requested.RegisteredAfter}
 		known := held.SessionID != ""
@@ -346,8 +345,10 @@ func sameKnownSource(before, after []byte) bool {
 		return false
 	}
 	delete(read, "expiry")
+	delete(read, "returned")
 	delete(read, knownExpiryWriteKey)
 	delete(written, "expiry")
+	delete(written, "returned")
 	delete(written, knownExpiryWriteKey)
 	return maps.EqualFunc(read, written, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }

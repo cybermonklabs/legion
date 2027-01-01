@@ -462,11 +462,15 @@ func (e *KnownExpiry) open(owed ExpiryCandidate) *ExpiryOpenSet {
 // Return begins the account of the stay with the number stay, in which a session that has come back from the new path
 // follows topics from start on, and does so once. The walk has recorded nothing for the session while the other path
 // served it, so an open set from start on stands for that mail. What lies through start is settled there.
-func (e *KnownExpiry) Return(stay uint64, streamID string, start uint64, topics []string) {
-	if e.Returned != nil && e.Returned.Stay == stay {
+func (k *KnownSession) Return(stay uint64, streamID string, start uint64, topics []string) {
+	if k.Returned != nil && k.Returned.Stay == stay {
 		return
 	}
-	e.Returned = &KnownReturn{Stay: stay}
+	k.Returned = &KnownReturn{Stay: stay}
+	if k.Expiry == nil {
+		k.Expiry = &KnownExpiry{}
+	}
+	e := k.Expiry
 	if e.StreamID == "" {
 		e.StreamID = streamID
 	}

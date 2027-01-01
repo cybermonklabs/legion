@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionpath"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -51,29 +52,34 @@ func (m *sessionDelivery) readReturn(ctx context.Context, sessionID string, stay
 	return change, err
 }
 
-func (m *sessionDelivery) takeReturn(ctx context.Context, registry *store.Registry, sessionID string, stay uint64) error {
-	if stay == 0 {
-		return nil
+func accountedFor(known *session.KnownSessions, sessionID string, stay uint64) bool {
+	if known == nil {
+		return false
 	}
-	if row, held := registry.Cached(sessionID); held && row.Stay == stay {
+	record, held := known.Get(sessionID)
+	return held && record.Returned != nil && record.Returned.Stay == stay
+}
+
+func (m *sessionDelivery) takeReturn(ctx context.Context, d *listenerDeps, sessionID string, stay uint64) error {
+	if tookReturn(d, sessionID, stay) {
 		return nil
 	}
 	change, err := m.readReturn(ctx, sessionID, stay)
 	if err != nil {
 		return err
 	}
-	_, err = registry.TakeReturn(ctx, sessionID, stay, change.Start.Topics, nil)
+	_, err = d.registry.TakeReturn(ctx, sessionID, stay, change.Start.Topics, accountedFor(d.known, sessionID, stay), nil)
 	return err
 }
 
-func (m *sessionDelivery) takeReturnAtRegistration(ctx context.Context, registry *store.Registry, sessionID string, asked sessionAsked) error {
+func (m *sessionDelivery) takeReturnAtRegistration(ctx context.Context, d *listenerDeps, sessionID string, asked sessionAsked) error {
 	if m == nil || m.paths == nil {
 		return nil
 	}
 	if moved := asked.told.Moved; moved != nil && *moved > 0 || m.lastSide(sessionID, nil).Side == sessionpath.NotOld {
 		m.askSide(ctx, sessionID, &asked.told)
 	}
-	return m.takeReturn(ctx, registry, sessionID, m.returnOf(sessionID).Stay)
+	return m.takeReturn(ctx, d, sessionID, m.returnOf(sessionID).Stay)
 }
 
 func (m *sessionDelivery) settleReturn(sessionID string) {
@@ -82,15 +88,13 @@ func (m *sessionDelivery) settleReturn(sessionID string) {
 	}
 }
 
-// cameBack starts what is still to do for a session that has come back. Where its record has not changed, that is
-// nothing once this listener's copy of the session's note says that all is done.
 func (m *sessionRelays) cameBack(sessionID string, changed bool) {
 	stay := m.delivery.returnOf(sessionID).Stay
 	if stay == 0 || m.delivery.configuredNoGrant() {
 		return
 	}
-	if known, held := m.cfg.known.Get(sessionID); !changed && held && known.Expiry != nil {
-		if done := known.Expiry.Returned; done != nil && done.Stay == stay && done.Ready && done.Told {
+	if known, held := m.cfg.known.Get(sessionID); !changed && held {
+		if done := known.Returned; done != nil && done.Stay == stay && done.Ready && done.Told {
 			return
 		}
 	}
@@ -109,9 +113,6 @@ func (m *sessionRelays) finishReturn(ctx context.Context, sessionID string) (aga
 	return m.delivery.waitToRetry(ctx)
 }
 
-// finishReturnOnce does what the return of a session leaves, each part once for the stay: it takes the record's
-// topics and place over into the listener's stores, and once a consumer serves the session it tells the session's
-// project and the session. Without a consumer the rest waits for the session's next registration.
 func (m *sessionRelays) finishReturnOnce(ctx context.Context, sessionID string) (waits bool, err error) {
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, handedOverCallBudget)
 	defer cancel()
@@ -124,7 +125,7 @@ func (m *sessionRelays) finishReturnOnce(ctx context.Context, sessionID string) 
 	if err != nil {
 		return false, err
 	}
-	if _, err := m.cfg.registry.TakeReturn(ctx, sessionID, back.Stay, change.Start.Topics, nil); err != nil {
+	if _, err := m.cfg.registry.TakeReturn(ctx, sessionID, back.Stay, change.Start.Topics, accountedFor(m.cfg.known, sessionID, back.Stay), nil); err != nil {
 		return false, err
 	}
 	done, err := m.accountForReturn(ctx, sessionID, back, change)
@@ -142,21 +143,18 @@ func (m *sessionRelays) finishReturnOnce(ctx context.Context, sessionID string) 
 	case done == nil || bus.ConsumerStay(info) != back.Stay:
 		return registered, nil
 	}
+	var untold error
 	if !done.Ready {
-		if err := m.tellProjectOfReturn(ctx, sessionID, back.Stay, change); err != nil {
-			return false, err
-		}
+		untold = m.tellProjectOfReturn(ctx, sessionID, back.Stay, change)
 	}
-	return m.tellSessionOfReturn(ctx, sessionID, change, *done)
+	waits, err = m.tellSessionOfReturn(ctx, sessionID, change, *done)
+	return waits, errors.Join(untold, err)
 }
 
 func (m *sessionRelays) accountForReturn(ctx context.Context, sessionID string, back bus.SessionReturn, change native.TransferChange) (done *session.KnownReturn, err error) {
 	err = m.cfg.known.UpdateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		if record.Expiry == nil {
-			record.Expiry = &session.KnownExpiry{}
-		}
-		record.Expiry.Return(back.Stay, back.Log, back.Start, change.Start.Topics)
-		done = record.Expiry.Returned
+		record.Return(back.Stay, back.Log, back.Start, change.Start.Topics)
+		done = record.Returned
 		return nil
 	})
 	return done, err
@@ -164,12 +162,10 @@ func (m *sessionRelays) accountForReturn(ctx context.Context, sessionID string, 
 
 func (m *sessionRelays) noteReturn(ctx context.Context, sessionID string, stay uint64, change func(*session.KnownReturn)) error {
 	return m.cfg.known.UpdateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		if record.Expiry == nil || record.Expiry.Returned == nil || record.Expiry.Returned.Stay != stay {
+		if record.Returned == nil || record.Returned.Stay != stay {
 			return errReturnChanged
 		}
-		next := *record.Expiry.Returned
-		change(&next)
-		record.Expiry.Returned = &next
+		change(record.Returned)
 		return nil
 	})
 }
@@ -185,7 +181,7 @@ func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID strin
 	case errors.Is(entry.err, errLegionRegistryNotOpen):
 		return nil
 	case project.cause == wakeCauseUnread:
-		return fmt.Errorf("read the session's entry in the legion agent registry: %w", entry.err)
+		return fmt.Errorf("read the session's entry in the legion agent registry: %w", cmp.Or(entry.err, legionagents.ErrMalformedRecord))
 	}
 	if subject := m.cfg.wakeStore.projectSubject(project); subject != "" {
 		report := listenerwire.DeliveryReady{Kind: listenerwire.DeliveryReadyKind, At: m.cfg.now().UnixMilli(), Path: listenerwire.DeliveryReadyPathOld, Session: sessionID}
@@ -211,9 +207,7 @@ func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID strin
 }
 
 func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID string, change native.TransferChange, done session.KnownReturn) (waits bool, err error) {
-	lost, wentTo := timesOfLetter(change)
-	newer := func(now, told time.Time) bool { return !now.IsZero() && !now.Equal(told) }
-	if done.Told && !newer(lost, done.LostSince) && !newer(wentTo, done.WentToSince) {
+	if done.Told && !change.Start.TellsMore(done.LostSince, done.WentToSince) {
 		return false, nil
 	}
 	if back := change.Start.Back; back != nil && back.Places != nil && m.cfg.now().Before(back.Places.Until) {
@@ -225,13 +219,18 @@ func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID strin
 		return false, m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) { done.Told = true })
 	}
 	var identity bus.NoticeIdentity
+	told := false
 	if err := m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) {
+		if told = done.Told && !change.Start.TellsMore(done.LostSince, done.WentToSince); told {
+			return
+		}
+		lost, wentTo := change.Start.MissingSince()
 		if done.Letter == nil || !done.LostSince.Equal(lost) || !done.WentToSince.Equal(wentTo) {
 			minted := newNoticeIdentity()
 			done.Told, done.LostSince, done.WentToSince, done.Letter = false, lost, wentTo, &minted
 		}
 		identity = *done.Letter
-	}); err != nil {
+	}); err != nil || told {
 		return false, err
 	}
 	letter.EventID, letter.DedupeKey = identity.EventID, identity.DedupeKey
@@ -254,16 +253,6 @@ func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID strin
 	}
 	m.logger.Info("the listener told a session that came back what may be missing", slog.String("session_id", sessionID), slog.String("event_id", letter.EventID))
 	return false, m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) { done.Told = done.Letter != nil && *done.Letter == identity })
-}
-
-func timesOfLetter(change native.TransferChange) (lost, wentTo time.Time) {
-	if len(change.Start.Lost) > 0 {
-		lost = change.Start.Lost[0].Since
-	}
-	if back := change.Start.Back; back != nil && back.WentTo != nil {
-		wentTo = back.WentTo.Since
-	}
-	return lost, wentTo
 }
 
 func letterOfReturn(sessionID string, change native.TransferChange, at time.Time) (letter contracts.Envelope, tells bool) {

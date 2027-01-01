@@ -13,8 +13,9 @@ import (
 
 // TakeReturn puts the topics of a session that has come back from the new path into its row, in place of those
 // that the row holds from before, and does so once for the stay with the number stay. A session that has no row
-// gets a stopped one, which its next registration merges into.
-func (r *Registry) TakeReturn(ctx context.Context, sessionID string, stay uint64, topics []string, sent kvchunk.Sent) (Interest, error) {
+// gets a stopped one, which its next registration merges into. before says that the session's row has had them
+// already: a row that is gone since had nothing to keep, so the session follows none of them any more.
+func (r *Registry) TakeReturn(ctx context.Context, sessionID string, stay uint64, topics []string, before bool, sent kvchunk.Sent) (Interest, error) {
 	for range interestWriteAttempts {
 		cur, revision, err := r.getLatest(ctx, sessionID, readLeader)
 		none := errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, ErrMalformedInterest)
@@ -23,6 +24,9 @@ func (r *Registry) TakeReturn(ctx context.Context, sessionID string, stay uint64
 			return cur.Interest, nil
 		case err != nil && !none:
 			return Interest{}, err
+		}
+		if before && errors.Is(err, nats.ErrKeyNotFound) {
+			topics = nil
 		}
 		row := cur.Interest
 		if none {

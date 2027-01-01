@@ -430,10 +430,10 @@ func (o oldSide) seenLately(ctx context.Context, sessionID string) bool {
 
 func (o oldSide) told(ctx context.Context, sessionID string) sessionmove.Told {
 	known, err := o.known(ctx, sessionID)
-	if err != nil || known.Expiry == nil || known.Expiry.Returned == nil || !known.Expiry.Returned.Told {
+	if err != nil || known.Returned == nil || !known.Returned.Told {
 		return sessionmove.Told{}
 	}
-	done := known.Expiry.Returned
+	done := known.Returned
 	return sessionmove.Told{Stay: done.Stay, LostSince: done.LostSince, WentToSince: done.WentToSince}
 }
 

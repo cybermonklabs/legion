@@ -133,6 +133,11 @@ func (m *sessionDelivery) startFollowingPaths(ctx context.Context) <-chan struct
 
 func (m *sessionDelivery) pathMoved(sessionID string) {
 	m.registrations.mark(sessionID)
+	if m.sessions != nil {
+		if entry, _ := m.sessions.Lookup(sessionID); entry.ServedElsewhere() {
+			m.paths.Hear(sessionID, true)
+		}
+	}
 	answer := m.lastSide(sessionID, nil)
 	if m.relay != nil {
 		m.relay.cameBack(sessionID, true)

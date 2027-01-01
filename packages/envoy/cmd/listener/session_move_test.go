@@ -388,6 +388,14 @@ func TestAListenerWhoseLookFailedStopsForAPathThatAnotherHeardOnceItsLooksAreGoo
 	waitFor(t, "the relay to stop", func() bool {
 		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelPathElsewhere.String()})) > 0
 	})
+
+	records.put(t, session, func(r *native.Transfer) {
+		r.State, r.Step, r.StepSince, r.PathLink = native.TransferClosed, "", time.Time{}, ""
+	})
+	look("a look at a record that names no change", false)
+	if side := records.delivery.lastSide(session, nil).Side; side != sessionpath.NotOld {
+		t.Errorf("after a move that changed nothing the side is %d, want %d: the mark of the other listener still stands", side, sessionpath.NotOld)
+	}
 }
 
 func TestNoSocketServesASessionThatMoves(t *testing.T) {

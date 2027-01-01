@@ -3984,6 +3984,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What is kept, until the record changes and for at most 24 hours, is that a token named another path, since a repair and a relay have no token to ask by.
   The listener that hears this word need not be the one that delivers, so it marks the session's registration entry (`session.SessionEntry.ElsewhereAdmission`), which every listener watches, and each of them then stops serving the session.
   A listener whose last look at the records failed cannot tell whether a record says otherwise, so it stops at its next complete look.
+  The mark also outlasts a record that the listener reads and that names no change, since such a record says nothing of the path.
   The mark names the registration that it follows and counts for that one alone, so the next registration that a listener accepts ends it everywhere, also where an older build copies the field into the new entry.
   Without an answer the listener keeps what stands for the session, makes nothing new, and tells the program to try again: an outage of the records stops no delivery that runs.
   A side that is not the old one stays so until another answer is known, since the outage would else start what the listener has stopped.
@@ -3996,6 +3997,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
   One with another number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
   The listener takes the record's topics over before it plans the first registration of the stay, and once, since the agent follows and leaves topics from then on.
+  A row that had nothing to keep and was deleted since gets none of them again: the known-session record still tells that they were taken over.
   Once a consumer of the stay stands, the listener tells the session's project that its deliveries reach it again (`listenerwire.DeliveryReady`), and it tells the session in one letter what may be missing.
   It holds the letter back while the command can still find another loss, and sends a second one only where the end of the session's list on the native path, which can come late, names a new loss.
   The letter's identity is written down before the letter is first sent, so two listeners, or one that was cut, send the same letter, and a host shows it once.

@@ -216,8 +216,8 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 		row := list(topic)
 		row.Stay = 8
 		s.Put(t, bus.InterestBucket, row)
-		s.Put(t, bus.KnownSessionBucket, session.KnownSession{SessionID: moved, LastSeen: 1, Expiry: &session.KnownExpiry{
-			Returned: &session.KnownReturn{Stay: 8, Told: told, LostSince: morning, WentToSince: morning.Add(time.Hour)},
+		s.Put(t, bus.KnownSessionBucket, session.KnownSession{SessionID: moved, LastSeen: 1, Returned: &session.KnownReturn{
+			Stay: 8, Told: told, LostSince: morning, WentToSince: morning.Add(time.Hour),
 		}})
 	}
 	ofStay := func(state sessionmove.OldState, told sessionmove.Told) sessionmove.OldState {

@@ -276,13 +276,10 @@ func untold(from *native.TransferChange, told Told) []native.TransferLoss {
 	if start.Back != nil {
 		back = *start.Back
 	}
-	var wentTo time.Time
-	if back.WentTo != nil {
-		wentTo = back.WentTo.Since
-	}
-	if told.Stay == from.Stay() && told.LostSince.Equal(lost.Since) && told.WentToSince.Equal(wentTo) {
+	if told.Stay == from.Stay() && !start.TellsMore(told.LostSince, told.WentToSince) {
 		return nil
 	}
+	_, wentTo := start.MissingSince()
 	if start.Reason != "" || back.Left != nil && !back.Left.Known {
 		since.Since = start.At.Add(-logKeeps)
 	}

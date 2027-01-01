@@ -3158,7 +3158,7 @@ func (d *listenerDeps) registerSession(
 		defer cancel()
 		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
-	if err := d.consumers.takeReturnAtRegistration(ctx, d.registry, body.SessionID, asked); err != nil {
+	if err := d.consumers.takeReturnAtRegistration(ctx, d, body.SessionID, asked); err != nil {
 		return registeredSession{}, nil, err
 	}
 	replanned := false

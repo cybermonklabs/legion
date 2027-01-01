@@ -634,7 +634,7 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 	case entry.Delivery != session.DeliveryConsumer:
 		return registeredConsumer{}, registeredNoConsumerDelivery, nil
 	}
-	if err := m.takeReturn(ctx, d.registry, sessionID, side.Back.Stay); err != nil {
+	if err := m.takeReturn(ctx, d, sessionID, side.Back.Stay); err != nil {
 		m.logger.Warn("listener could not take the topics of a session that came back from the record of its moves",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return registeredConsumer{}, registeredReadFailed, lostConnection(err)

@@ -40,7 +40,7 @@ func TestARowTakesTheTopicsOfAReturnOverOnce(t *testing.T) {
 				t.Fatalf("%s: the row is %+v, %v; want stay %d, stopped %t, topics %v", sessionID, row, err, stay, stopped, want)
 			}
 		}
-		if _, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, nil); err != nil {
+		if _, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		requireRow(8, !live, want)
@@ -48,14 +48,22 @@ func TestARowTakesTheTopicsOfAReturnOverOnce(t *testing.T) {
 		if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: "m1"}, []string{own, since}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, nil); err != nil {
+		if _, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		requireRow(8, false, []string{own, back, since})
 
-		if _, err := reg.TakeReturn(t.Context(), sessionID, 12, []string{before}, nil); err != nil {
+		if _, err := reg.TakeReturn(t.Context(), sessionID, 12, []string{before}, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		requireRow(12, false, []string{own, before})
+
+		if err := kv.Delete(sessionID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reg.TakeReturn(t.Context(), sessionID, 12, []string{before}, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		requireRow(12, true, nil)
 	}
 }

@@ -166,10 +166,49 @@ func TestTheLetterAboutAReturnWaitsForTheComparisonAndComesOnce(t *testing.T) {
 	}
 }
 
+func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {
+	t.Parallel()
+	const session = "ses_project_unread"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	agents, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := agents.Get(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agents.Put(session, []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(s *native.TransferStart) {
+		s.Lost = []native.TransferLoss{{Since: time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)}}
+	})
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err == nil {
+		t.Fatal("the listener finished with a session whose project it could not read, want an error so that it tries again")
+	}
+	if letters, reports := len(rig.storedLetters(t)), len(rig.storedReady(t, "infra")); letters != 1 || reports != 0 {
+		t.Fatalf("with an unreadable entry %d letters and %d reports are stored, want 1 and 0", letters, reports)
+	}
+	if _, err := agents.Put(session, whole.Value()); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); waits || err != nil {
+		t.Fatalf("with the entry back the listener waits %t, %v; want it done", waits, err)
+	}
+	if letters, reports := len(rig.storedLetters(t)), len(rig.storedReady(t, "infra")); letters != 1 || reports != 1 {
+		t.Fatalf("with the entry back %d letters and %d reports are stored, want one of each", letters, reports)
+	}
+}
+
 func TestMailThatTheWalkPassedBeforeAReturnIsTold(t *testing.T) {
 	t.Parallel()
 	rig := newExpiryRig(t)
 	records := followMoves(t, rig.sessionConsumerRig)
+	rig.elsewhere.delivery = records.delivery
 	records.delivery.returned.ctx = nil
 	records.leave(t, rig.relayRig, expirySession)
 	start := rig.storeBeside(t)
