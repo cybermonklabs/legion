@@ -455,8 +455,11 @@ def render(**v):
         line(leave, "WARNING", STANDSTILL, repo=REPO, staging=s3["id"], group=s3["group_id"],
              reason="#301 leaves: no merge for 10 minutes: GitHub does not answer the merge bot's read of #301",
              member=301, since=at(since), waited=waited)
+    # The bot logs a departure's line for the member that leaves; a layer above it leaves with it, in
+    # the same write, and gets no line of its own.
     for d in left3:
-        line(leave, "WARNING", LEAVES, repo=REPO, staging=s3["id"], number=d["number"], head=d["head"], departure=d["reason"], reason=d["test"])
+        if d["reason"] != "layer_below_left":
+            line(leave, "WARNING", LEAVES, repo=REPO, staging=s3["id"], number=d["number"], head=d["head"], departure=d["reason"], reason=d["test"])
     if v.get("silent_others_unanswered"):
         line("11:24:10", "WARNING", STANDSTILL, repo=REPO, staging=s3["id"], group=s3["group_id"],
              reason="GitHub does not answer the merge bot's read of #303", member=303, since=at("11:14:10"), waited="10m0s")

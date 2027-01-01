@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -148,6 +149,13 @@ type rehearsalBase struct {
 	Ref string `json:"ref"`
 }
 
+// A pull request's files, with the head GitHub listed them at.
+type rehearsalPullFiles struct {
+	openObject
+	HeadSHA string    `json:"head_sha"`
+	Files   listPages `json:"files"`
+}
+
 type rehearsalFileChange struct {
 	openObject
 	Filename string `json:"filename"`
@@ -202,11 +210,13 @@ type rehearsalRun struct {
 
 type rehearsalJob struct {
 	openObject
-	ID         int64   `json:"id"`
-	Name       string  `json:"name"`
-	RunAttempt int     `json:"run_attempt"`
-	Status     string  `json:"status"`
-	Conclusion *string `json:"conclusion"`
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	RunAttempt  int        `json:"run_attempt"`
+	Status      string     `json:"status"`
+	Conclusion  *string    `json:"conclusion"`
+	StartedAt   *time.Time `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at"`
 }
 
 type rehearsalLog struct {
@@ -262,6 +272,38 @@ type rehearsalChannel struct {
 	openObject
 	Name    string `json:"name"`
 	Enabled *bool  `json:"enabled,omitempty"`
+}
+
+// The alerts Cloud Monitoring opened, as alerts.list gives them: the policy that opened each, the
+// resource of the log line that opened it, and the labels the policy extracted from that line.
+type rehearsalAlerts struct {
+	openObject
+	Alerts []rehearsalAlert `json:"alerts"`
+}
+
+type rehearsalAlert struct {
+	openObject
+	Name     string                 `json:"name"`
+	OpenTime time.Time              `json:"openTime"`
+	Resource rehearsalAlertResource `json:"resource"`
+	Log      *rehearsalAlertLog     `json:"log,omitempty"`
+	Policy   rehearsalAlertPolicy   `json:"policy"`
+}
+
+type rehearsalAlertResource struct {
+	openObject
+	Type   string            `json:"type"`
+	Labels map[string]string `json:"labels"`
+}
+
+type rehearsalAlertLog struct {
+	openObject
+	ExtractedLabels map[string]string `json:"extractedLabels,omitempty"`
+}
+
+type rehearsalAlertPolicy struct {
+	openObject
+	Name string `json:"name"`
 }
 
 // rehearsalLine is one line of the bot's log, from its JSON form or slog's text form, with the
@@ -468,10 +510,28 @@ func (v *rehearsalView) groups() (map[string]rehearsalGroup, error) {
 	return out, err
 }
 
-// receipt reports whether a journal row is a receipt of a merge in the window: a merge the bot
-// confirmed by the window's end.
-func (v *rehearsalView) receipt(e rehearsalEntry) bool {
-	return e.ConfirmedAt != nil && !e.ConfirmedAt.After(v.until) && (e.Action == "success_posted" || e.Action == "found_done")
+// landed lists the layers a journal row records GitHub merged in the window: each layer with its
+// merge commit and GitHub's merge time (landed_at) in the window, in a receipt the bot confirmed, or
+// in a failure row of a stack GitHub merged in part. When the bot confirmed the receipt does not
+// bound the merge. A confirmed receipt whose layer names no commit or merge time is unknown.
+func (v *rehearsalView) landed(e rehearsalEntry) ([]rehearsalLayer, error) {
+	confirmed := e.ConfirmedAt != nil && (e.Action == "success_posted" || e.Action == "found_done")
+	if !confirmed && e.Action != "failure_posted" {
+		return nil, nil
+	}
+	var out []rehearsalLayer
+	for _, layer := range e.Layers {
+		if layer.Commit == "" || layer.LandedAt == nil {
+			if confirmed {
+				return nil, fmt.Errorf("journal row %d's receipt of #%d names no merge commit or no merge time", e.ID, layer.Number)
+			}
+			continue
+		}
+		if v.inWindow(*layer.LandedAt) {
+			out = append(out, layer)
+		}
+	}
+	return out, nil
 }
 
 func (v *rehearsalView) pull(n int) (rehearsalPull, error) {
@@ -481,12 +541,24 @@ func (v *rehearsalView) pull(n int) (rehearsalPull, error) {
 // githubPullFilesLimit is the number of files GitHub lists for a pull request at most.
 const githubPullFilesLimit = 3000
 
-func (v *rehearsalView) files(n int) ([]rehearsalFileChange, error) {
-	files, err := readList[rehearsalFileChange](v.reads, rehearsalFilesKey(n))
-	if err == nil && len(files) >= githubPullFilesLimit {
-		err = fmt.Errorf("%s: lists %d files, GitHub's limit, so the list may be partial", rehearsalFilesKey(n), len(files))
+// files lists a pull request's files, and the head GitHub listed them at.
+func (v *rehearsalView) files(n int) ([]rehearsalFileChange, string, error) {
+	key := rehearsalFilesKey(n)
+	read, err := readAs[rehearsalPullFiles](v.reads, key)
+	if err != nil {
+		return nil, "", err
 	}
-	return files, err
+	if read.HeadSHA == "" {
+		return nil, "", fmt.Errorf("%s: names no head the files were listed at", key)
+	}
+	files, g := listRows[rehearsalFileChange](read.Files, false)
+	switch {
+	case len(g) > 0:
+		return nil, "", gapError(g.from(key))
+	case len(files) >= githubPullFilesLimit:
+		return nil, "", fmt.Errorf("%s: lists %d files, GitHub's limit, so the list may be partial", key, len(files))
+	}
+	return files, read.HeadSHA, nil
 }
 
 var dispatchCommentLink = regexp.MustCompile(`^dispatch://([A-Za-z][A-Za-z0-9]*-\d+)/comment/([^/\s]+)$`)
@@ -523,9 +595,30 @@ func (v *rehearsalView) departureComment(l rehearsalLeft) (rehearsalDispatchComm
 	return comments[i], m[1], true, nil
 }
 
-// departedAt is when a member left a staging: the time of the comment that tells it, exact, or
-// where the departure tells no comment, the staging's end, which only bounds it.
+// departedAt is when a member left a staging: the time of the bot's line that says it leaves,
+// exact, or where the log holds no such line, the time of the comment that tells it or the staging's
+// end, each written after the departure, so each only bounds it. A stack layer leaves with the layer
+// below it, in the same write, and the bot logs the line for the lowest layer that left.
 func (v *rehearsalView) departedAt(st rehearsalStaging, l rehearsalLeft) (time.Time, bool, error) {
+	lowest := l
+	for range st.Left {
+		below, err := strconv.Atoi(strings.TrimPrefix(lowest.Test, "#"))
+		if lowest.Reason != "layer_below_left" || !strings.HasPrefix(lowest.Test, "#") || err != nil {
+			break
+		}
+		lower, ok := departure(st, below)
+		if !ok {
+			break
+		}
+		lowest = lower
+	}
+	if lines, err := v.lines(); err == nil {
+		for _, line := range lines {
+			if line.message == rehearsalLeaves && v.botLine(line) && line.fields["staging"] == st.ID && line.fields["number"] == strconv.Itoa(lowest.Number) {
+				return line.at, true, nil
+			}
+		}
+	}
 	if l.Comment != "" {
 		c, issue, found, err := v.departureComment(l)
 		switch {
@@ -534,7 +627,7 @@ func (v *rehearsalView) departedAt(st rehearsalStaging, l rehearsalLeft) (time.T
 		case !found:
 			return time.Time{}, false, fmt.Errorf("#%d's departure from staging %s names comment %s, which Dispatch's issue %s does not hold, so its time is unknown", l.Number, st.ID, l.Comment, issue)
 		}
-		return c.CreatedAt, true, nil
+		return c.CreatedAt, false, nil
 	}
 	if st.EndedAt != nil {
 		return *st.EndedAt, false, nil
@@ -647,56 +740,109 @@ func (v *rehearsalView) botLine(l rehearsalLine) bool {
 	return l.labels["cluster_name"] == v.log.Cluster && l.labels["namespace_name"] == v.log.Namespace && l.labels["container_name"] == v.log.Container
 }
 
-var filterRepo = regexp.MustCompile(`jsonPayload\.repo\s*=\s*"([^"]*)"`)
+// rehearsalPage is what Cloud Monitoring did with a line that pages: the alert that paged, or why
+// the line has no page.
+type rehearsalPage struct {
+	alert  string
+	opened time.Time
+	none   string
+}
 
-// pages reports whether a log line of this level and message pages: an enabled alert policy
-// matches it, does not keep to another repository, and names notification channels that each
-// exist and are enabled.
-func (v *rehearsalView) pages(level, message string) (bool, error) {
+// page finds the page of a log line of this level and message: an alert that an enabled policy
+// matching the line opened from the bot's container, with the labels the policy extracts from the
+// line naming this line's value, at a time from..to, whose notification Cloud Monitoring did not log
+// as failed. The policy needs an enabled notification channel. Cloud Monitoring logs a delivery
+// only when it fails, so an alert with no such entry counts as delivered.
+func (v *rehearsalView) page(level, message string, labels []string, value string, from, to time.Time) (rehearsalPage, error) {
 	policies, err := readAs[rehearsalPolicies](v.reads, rehearsalPoliciesKey)
 	if err != nil {
-		return false, err
+		return rehearsalPage{}, err
 	}
+	matched := map[string]bool{}
+	var unknown error
+	for _, policy := range policies.AlertPolicies {
+		if !policy.matches(level, message) {
+			continue
+		}
+		switch {
+		case policy.Enabled == nil:
+			unknown = fmt.Errorf("%s: %s does not say whether it is enabled", rehearsalPoliciesKey, policy.Name)
+			continue
+		case !*policy.Enabled:
+			continue
+		}
+		delivers, err := v.channelsDeliver(policy.NotificationChannels)
+		switch {
+		case err != nil:
+			unknown = err
+		case delivers:
+			matched[policy.Name] = true
+		}
+	}
+	if len(matched) == 0 {
+		if unknown != nil {
+			return rehearsalPage{}, unknown
+		}
+		return rehearsalPage{none: fmt.Sprintf("no enabled alert policy with an enabled notification channel matches %q", message)}, nil
+	}
+	alerts, alertsErr := readAs[rehearsalAlerts](v.reads, rehearsalAlertsKey)
+	deliveries, deliveriesErr := readAs[rehearsalLog](v.reads, rehearsalDeliveriesKey)
+	if err := cmp.Or(alertsErr, deliveriesErr); err != nil {
+		return rehearsalPage{}, err
+	}
+	failed := map[string]string{}
+	for _, e := range deliveries.Entries {
+		var incident, summary string
+		if !slices.Contains([]string{"WARNING", "ERROR", "CRITICAL", "ALERT", "EMERGENCY"}, e.Severity) || json.Unmarshal(e.JSONPayload["incident_id"], &incident) != nil {
+			continue
+		}
+		_ = json.Unmarshal(e.JSONPayload["summary"], &summary)
+		failed[incident] = cmp.Or(summary, e.Severity)
+	}
+	var undelivered []string
+	for _, a := range alerts.Alerts {
+		if !matched[a.Policy.Name] || a.Resource.Type != "k8s_container" || a.Resource.Labels["project_id"] != v.log.Project ||
+			a.Resource.Labels["cluster_name"] != v.log.Cluster || a.Resource.Labels["namespace_name"] != v.log.Namespace ||
+			a.Resource.Labels["container_name"] != v.log.Container || a.OpenTime.Before(from) || a.OpenTime.After(to) || a.Log == nil ||
+			!slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] == value }) {
+			continue
+		}
+		id := a.Name[strings.LastIndex(a.Name, "/")+1:]
+		if why, ok := failed[id]; ok {
+			undelivered = append(undelivered, fmt.Sprintf("alert %s opened at %s, and Cloud Monitoring logged that its notification failed: %s", id, utcText(a.OpenTime), why))
+			continue
+		}
+		return rehearsalPage{alert: id, opened: a.OpenTime}, nil
+	}
+	if len(undelivered) > 0 {
+		return rehearsalPage{none: strings.Join(undelivered, "; ")}, nil
+	}
+	return rehearsalPage{none: fmt.Sprintf("Cloud Monitoring opened no alert of %s from the bot's container for it from %s to %s",
+		strings.Join(slices.Sorted(maps.Keys(matched)), ", "), utcText(from), utcText(to))}, nil
+}
+
+// matches reports whether a policy's log condition names a line of this level and message, in the
+// bot's JSON form or slog's text form.
+func (p rehearsalPolicy) matches(level, message string) bool {
 	text := map[string]string{"WARNING": "WARN"}[level]
 	if text == "" {
 		text = level
 	}
-	var unknown error
-	for _, policy := range policies.AlertPolicies {
-		for _, condition := range policy.Conditions {
-			if condition.MatchedLog == nil {
-				continue
-			}
-			filter := condition.MatchedLog.Filter
-			jsonForm := strings.Contains(filter, fmt.Sprintf("jsonPayload.message=%q", message)) && strings.Contains(filter, fmt.Sprintf("severity=%q", level))
-			textForm := strings.Contains(filter, fmt.Sprintf(`level=%s msg=\"%s\"`, text, message))
-			if !jsonForm && !textForm {
-				continue
-			}
-			if m := filterRepo.FindStringSubmatch(filter); m != nil && m[1] != v.repo {
-				continue
-			}
-			switch {
-			case policy.Enabled == nil:
-				unknown = fmt.Errorf("%s: %s does not say whether it is enabled", rehearsalPoliciesKey, policy.Name)
-				continue
-			case !*policy.Enabled:
-				continue
-			}
-			delivered, err := v.channelsDeliver(policy.NotificationChannels)
-			switch {
-			case err != nil:
-				unknown = err
-			case delivered:
-				return true, nil
-			}
+	for _, condition := range p.Conditions {
+		if condition.MatchedLog == nil {
+			continue
+		}
+		filter := condition.MatchedLog.Filter
+		if strings.Contains(filter, fmt.Sprintf("jsonPayload.message=%q", message)) && strings.Contains(filter, fmt.Sprintf("severity=%q", level)) ||
+			strings.Contains(filter, fmt.Sprintf(`level=%s msg=\"%s\"`, text, message)) {
+			return true
 		}
 	}
-	return false, unknown
+	return false
 }
 
-// channelsDeliver reports whether a policy's notification channels can page: it names one or more,
-// and each exists and is enabled.
+// channelsDeliver reports whether a policy's notification channels can page: one of them exists
+// and is enabled.
 func (v *rehearsalView) channelsDeliver(names []string) (bool, error) {
 	if len(names) == 0 {
 		return false, nil
@@ -705,11 +851,7 @@ func (v *rehearsalView) channelsDeliver(names []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	for _, name := range names {
-		i := slices.IndexFunc(channels.NotificationChannels, func(c rehearsalChannel) bool { return c.Name == name })
-		if i < 0 || channels.NotificationChannels[i].Enabled != nil && !*channels.NotificationChannels[i].Enabled {
-			return false, nil
-		}
-	}
-	return true, nil
+	return slices.ContainsFunc(channels.NotificationChannels, func(c rehearsalChannel) bool {
+		return slices.Contains(names, c.Name) && (c.Enabled == nil || *c.Enabled)
+	}), nil
 }

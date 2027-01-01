@@ -16,8 +16,10 @@ go build -o "$TMPDIR/merge-bot-check" ./cmd/merge-bot-check && "$TMPDIR/merge-bo
 
 These commands only read. `required-set` and `rehearsal` require `--repo owner/name` for a live read.
 The other commands default to `cybermonklabs/legion` and accept `--repo` to select another repository.
-`rehearsal` also reads the bot's log from Cloud Logging, and the alert policies and their notification channels from Cloud Monitoring,
+`rehearsal` also reads the bot's log from Cloud Logging, and its pages: the alert policies, their notification channels and the alerts from Cloud Monitoring,
+and Cloud Monitoring's log of failed notification deliveries (`notification_channel_events`, which logs no delivery that succeeds),
 with the token that `--google-token-command` prints (default `gcloud auth print-access-token`).
+It reads each pull request's files with the pull request's head before and after the list, and stops if the head moved.
 `--log-project`, `--log-cluster`, `--log-namespace` and `--log-container` name the bot's log (defaults `theorem-agent-infra`, `dispatch`, `dispatch`, `envoy-dispatch`).
 Run `rehearsal` as a built binary: `go run` exits 1 where the binary exits 3, so it cannot tell UNKNOWN from FAIL.
 GitHub reads use `GH_TOKEN` when set.

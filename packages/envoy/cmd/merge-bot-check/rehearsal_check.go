@@ -28,6 +28,11 @@ const (
 	landingWaitSlack = 2 * time.Minute
 	// mergeCallWait is the least time between a merge call GitHub refused with 405 and the next.
 	mergeCallWait = time.Minute
+	// pageWait is the longest time from a line that pages to the alert Cloud Monitoring opens for it.
+	pageWait = 5 * time.Minute
+	// warnSkew bounds the difference between a WARN line's time and the bot's clock reading, which
+	// the line's waited field rounds to the second.
+	warnSkew = 2 * time.Second
 	// unansweredRead opens the reason of a member whose facts GitHub does not answer.
 	unansweredRead = "GitHub does not answer the merge bot's read of "
 	// mergeBot is the actor of the bot's comments in Dispatch.
@@ -99,38 +104,61 @@ func (s rehearsalStep) failed() int {
 	return len(s.out.failures)
 }
 
-// receiptOf finds the journal's receipt of a member's merge from one staging: a merge confirmed in
-// the window whose layer is the member at its head.
-func (v *rehearsalView) receiptOf(journal []rehearsalEntry, staging string, m rehearsalMember) (rehearsalEntry, rehearsalLayer, bool) {
+// receiptOf finds the journal's record of a member's merge from one staging: a layer GitHub merged
+// in the window that is the member at its head. A row of the staging that names the member and
+// whose merge is unknown makes the answer unknown where no other row records the merge.
+func (v *rehearsalView) receiptOf(journal []rehearsalEntry, staging string, m rehearsalMember) (rehearsalEntry, rehearsalLayer, bool, error) {
+	var unknown error
 	for _, e := range journal {
-		if e.Staging != staging || !v.receipt(e) {
+		if e.Staging != staging {
 			continue
 		}
-		for _, layer := range e.Layers {
+		layers, err := v.landed(e)
+		if err != nil {
+			if slices.ContainsFunc(e.Layers, func(l rehearsalLayer) bool { return l.Number == m.Number }) {
+				unknown = cmp.Or(unknown, err)
+			}
+			continue
+		}
+		for _, layer := range layers {
 			if layer.Number == m.Number && layer.Head == m.Head {
-				return e, layer, true
+				return e, layer, true, nil
 			}
 		}
 	}
-	return rehearsalEntry{}, rehearsalLayer{}, false
+	return rehearsalEntry{}, rehearsalLayer{}, false, unknown
 }
 
-// receiptsOf lists every receipt in the window, from any staging, that merges the pull request.
-func (v *rehearsalView) receiptsOf(journal []rehearsalEntry, number int) ([]rehearsalEntry, []rehearsalLayer) {
-	var rows []rehearsalEntry
-	var layers []rehearsalLayer
+// journalMerge is one merge the journal records: the first row that records it, and its layer.
+type journalMerge struct {
+	row   rehearsalEntry
+	layer rehearsalLayer
+}
+
+// mergesFrom lists, for each pull request, the distinct merge commits the journal records GitHub
+// made of it from one staging in the window. A row that confirms a merge another row recorded is the
+// same merge. A row whose merge is unknown makes its pull requests unknown.
+func (v *rehearsalView) mergesFrom(journal []rehearsalEntry, staging string) (map[int][]journalMerge, map[int]error) {
+	merges := map[int][]journalMerge{}
+	unknown := map[int]error{}
 	for _, e := range journal {
-		if !v.receipt(e) {
+		if e.Staging != staging {
 			continue
 		}
-		for _, layer := range e.Layers {
-			if layer.Number == number {
-				rows = append(rows, e)
-				layers = append(layers, layer)
+		layers, err := v.landed(e)
+		if err != nil {
+			for _, layer := range e.Layers {
+				unknown[layer.Number] = cmp.Or(unknown[layer.Number], err)
+			}
+			continue
+		}
+		for _, layer := range layers {
+			if !slices.ContainsFunc(merges[layer.Number], func(x journalMerge) bool { return x.layer.Commit == layer.Commit }) {
+				merges[layer.Number] = append(merges[layer.Number], journalMerge{row: e, layer: layer})
 			}
 		}
 	}
-	return rows, layers
+	return merges, unknown
 }
 
 func departure(s rehearsalStaging, number int) (rehearsalLeft, bool) {
@@ -211,8 +239,8 @@ func (v *rehearsalView) passedAt(s rehearsalStaging) (time.Time, bool, string, e
 	return run.UpdatedAt, true, "", nil
 }
 
-// merged checks a receipt against GitHub: the pull request merged by the window's end, with the
-// receipt's commit. It gives the merge time GitHub records.
+// merged checks a receipt against GitHub: the pull request merged in the window, with the receipt's
+// commit. It gives the merge time GitHub records.
 func (v *rehearsalView) merged(number int, commit string) (time.Time, bool, string, error) {
 	if commit == "" {
 		return time.Time{}, false, "", fmt.Errorf("the journal's receipt of #%d names no merge commit", number)
@@ -231,8 +259,8 @@ func (v *rehearsalView) merged(number int, commit string) (time.Time, bool, stri
 	if p.MergedAt == nil {
 		return time.Time{}, false, "", fmt.Errorf("GitHub's pull request #%d is merged and names no merge time", number)
 	}
-	if p.MergedAt.After(v.until) {
-		return *p.MergedAt, false, fmt.Sprintf("GitHub merged #%d at %s, after the window", number, utcText(*p.MergedAt)), nil
+	if !v.inWindow(*p.MergedAt) {
+		return *p.MergedAt, false, fmt.Sprintf("GitHub merged #%d at %s, outside the window", number, utcText(*p.MergedAt)), nil
 	}
 	return *p.MergedAt, true, "", nil
 }
@@ -259,12 +287,18 @@ func (v *rehearsalView) land(s rehearsalStep) {
 			continue
 		}
 		var layers []rehearsalLayer
+		var receiptErr error
 		for _, m := range st.Members {
-			if _, layer, ok := v.receiptOf(journal, st.ID, m); ok {
+			_, layer, ok, err := v.receiptOf(journal, st.ID, m)
+			switch {
+			case err != nil:
+				receiptErr = cmp.Or(receiptErr, err)
+			case ok:
 				layers = append(layers, layer)
 			}
 		}
 		if len(layers) < len(st.Members) {
+			unknown = cmp.Or(receiptErr, unknown)
 			continue
 		}
 		if groupsErr != nil {
@@ -361,6 +395,9 @@ func (v *rehearsalView) chain(st rehearsalStaging) (map[int]chainLink, error) {
 // and the merge is on the default branch. Where main moved under the staging, the merge's tree is
 // main's tree as it stood, with the change the staging commit tested applied.
 func (v *rehearsalView) tree(s rehearsalStep) {
+	// An UNKNOWN line this step adds, before or after the merges are listed, is a merge it could not
+	// judge: the step lacks a merge only where it adds none.
+	judged, unread := 0, len(s.out.unknown)
 	stagings, err := v.stagings()
 	if err != nil {
 		s.unread(err)
@@ -382,25 +419,25 @@ func (v *rehearsalView) tree(s rehearsalStep) {
 	var merges []merge
 	seen := map[string]bool{}
 	for _, e := range journal {
-		if !v.receipt(e) {
+		layers, err := v.landed(e)
+		if err != nil {
+			s.unread(err)
+			continue
+		}
+		if len(layers) == 0 {
 			continue
 		}
 		if _, ok := byID[e.Staging]; !ok {
-			s.unread(fmt.Errorf("journal row %d is a receipt from staging %s, which Dispatch's staging route does not list in the window", e.ID, e.Staging))
+			s.unread(fmt.Errorf("journal row %d records a merge from staging %s, which Dispatch's staging route does not list in the window", e.ID, e.Staging))
 			continue
 		}
-		if i := slices.IndexFunc(e.Layers, func(l rehearsalLayer) bool { return l.Commit == "" }); i >= 0 {
-			s.unread(fmt.Errorf("journal row %d's receipt of #%d names no merge commit", e.ID, e.Layers[i].Number))
-			continue
-		}
-		for _, unit := range sameCommit(e.Layers) {
+		for _, unit := range sameCommit(layers) {
 			if !seen[unit[0].Commit] {
 				seen[unit[0].Commit] = true
 				merges = append(merges, merge{staging: e.Staging, unit: unit})
 			}
 		}
 	}
-	judged, unread := 0, len(s.out.unknown)
 	links := map[string]map[int]chainLink{}
 	broken := map[string]bool{}
 	for _, m := range merges {
@@ -506,8 +543,10 @@ func (v *rehearsalView) mergeTree(s rehearsalStep, st rehearsalStaging, links ma
 }
 
 // treeDifference lists the paths where a merge's tree differs from the tree the staging tested,
-// moved onto the merge's parent: the parent's files, with each file the staging commit changed
-// from the commit below it set as the staging commit holds it, mode and type included.
+// moved onto the merge's parent, as git merge-tree --merge-base=<below> gives it: the parent's
+// files, with each file the staging commit changed from the commit below it set as the staging
+// commit holds it, mode and type included. A file both main and the staging changed, each its own
+// way, needs a three-way merge of its text, which the check does not make: that is unknown.
 func (v *rehearsalView) treeDifference(parent, below, tested, merge rehearsalCommit) ([]string, error) {
 	var first error
 	read := func(c rehearsalCommit) map[string]treeEntry {
@@ -520,15 +559,26 @@ func (v *rehearsalView) treeDifference(parent, below, tested, merge rehearsalCom
 		return nil, first
 	}
 	want := maps.Clone(p)
-	for path, entry := range t {
-		if before, ok := b[path]; !ok || before != entry {
-			want[path] = entry
+	var both []string
+	for _, path := range slices.Sorted(maps.Keys(mapUnion(b, t))) {
+		be, inB := b[path]
+		te, inT := t[path]
+		if inB == inT && be == te {
+			continue
 		}
-	}
-	for path := range b {
-		if _, ok := t[path]; !ok {
+		pe, inP := p[path]
+		if (inB != inP || be != pe) && (inP != inT || pe != te) {
+			both = append(both, path)
+			continue
+		}
+		if inT {
+			want[path] = te
+		} else {
 			delete(want, path)
 		}
+	}
+	if len(both) > 0 {
+		return nil, fmt.Errorf("main and the staging each changed %s since commit %s, so the merge's text needs a three-way merge, which the check does not make", strings.Join(both, ", "), below.SHA)
 	}
 	var out []string
 	for path, entry := range want {
@@ -545,27 +595,41 @@ func (v *rehearsalView) treeDifference(parent, below, tested, merge rehearsalCom
 	return out, nil
 }
 
-// untestedLogged says whether the bot logged ERROR for a merge with an untested tree, and paged.
+// mapUnion holds the keys of both maps.
+func mapUnion[V any](a, b map[string]V) map[string]bool {
+	out := map[string]bool{}
+	for key := range a {
+		out[key] = true
+	}
+	for key := range b {
+		out[key] = true
+	}
+	return out
+}
+
+// untestedLogged says whether the bot logged ERROR for a merge with an untested tree, and whether
+// Cloud Monitoring paged it.
 func (v *rehearsalView) untestedLogged(st rehearsalStaging, number int, commit string) string {
 	lines, err := v.lines()
 	if err != nil {
 		return fmt.Sprintf("the bot's log is unread (%v)", err)
 	}
-	logged := slices.ContainsFunc(lines, func(l rehearsalLine) bool {
+	i := slices.IndexFunc(lines, func(l rehearsalLine) bool {
 		return l.message == rehearsalUntested && l.level == "ERROR" && l.fields["staging"] == st.ID &&
 			l.fields["member"] == strconv.Itoa(number) && l.fields["commit"] == commit
 	})
-	if !logged {
+	if i < 0 {
 		return "the bot's log holds no ERROR line for it"
 	}
-	paged, err := v.pages("ERROR", rehearsalUntested)
+	logged := lines[i]
+	p, err := v.page("ERROR", rehearsalUntested, []string{"commit_json", "commit_text"}, commit, logged.at, logged.at.Add(pageWait))
 	switch {
 	case err != nil:
-		return fmt.Sprintf("the bot logged ERROR for it, and whether a policy pages it is unread (%v)", err)
-	case paged:
-		return "the bot logged ERROR for it, and an enabled alert policy with an enabled channel pages it"
+		return fmt.Sprintf("the bot logged ERROR for it at %s, and whether it paged is unread (%v)", utcText(logged.at), err)
+	case p.alert != "":
+		return fmt.Sprintf("the bot logged ERROR for it at %s, and Cloud Monitoring opened alert %s at %s", utcText(logged.at), p.alert, utcText(p.opened))
 	}
-	return "the bot logged ERROR for it, and no enabled alert policy with an enabled notification channel pages it"
+	return fmt.Sprintf("the bot logged ERROR for it at %s, and it has no page: %s", utcText(logged.at), p.none)
 }
 
 // plantedMember is a member whose pull request adds the planted file, and the first staging that
@@ -576,38 +640,53 @@ type plantedMember struct {
 }
 
 // findPlanted finds the members whose staged head adds the planted file at the repository's root.
-// GitHub lists a pull request's files at its current head, so a member whose head moved since its
-// staging, or whose file list is unread or may be partial, is UNKNOWN.
+// GitHub lists a pull request's files at its current head, so the list counts only where it was
+// listed at the staged head. A member staged at an older head first counts at the staging of its
+// current head; one whose head moved since its last staging, or whose file list is unread or may
+// be partial, is UNKNOWN.
 func (v *rehearsalView) findPlanted() ([]plantedMember, error) {
 	stagings, err := v.stagings()
 	if err != nil {
 		return nil, err
 	}
 	var out []plantedMember
-	var unknown error
 	seen := map[int]bool{}
+	unknown := map[int]error{}
+	var order []int
 	for _, st := range stagings {
 		for _, m := range st.Members {
 			if seen[m.Number] {
 				continue
 			}
-			seen[m.Number] = true
+			if _, named := unknown[m.Number]; !named {
+				order = append(order, m.Number)
+			}
 			pull, pullErr := v.pull(m.Number)
-			files, filesErr := v.files(m.Number)
-			if err := cmp.Or(pullErr, filesErr); err != nil {
-				unknown = err
+			files, listedAt, filesErr := v.files(m.Number)
+			switch {
+			case pullErr != nil || filesErr != nil:
+				unknown[m.Number] = cmp.Or(pullErr, filesErr)
+				continue
+			case pull.Head.SHA != m.Head:
+				unknown[m.Number] = fmt.Errorf("#%d's pull request is at %s, and staging %s staged %s, so its file list is not the staged head's", m.Number, pull.Head.SHA, st.ID, m.Head)
+				continue
+			case listedAt != m.Head:
+				unknown[m.Number] = fmt.Errorf("#%d: GitHub listed its files at %s, and staging %s staged %s, so the list is not the staged head's", m.Number, listedAt, st.ID, m.Head)
 				continue
 			}
-			if pull.Head.SHA != m.Head {
-				unknown = fmt.Errorf("#%d's pull request is at %s, and staging %s staged %s, so its file list is not the staged head's", m.Number, pull.Head.SHA, st.ID, m.Head)
-				continue
-			}
+			seen[m.Number] = true
+			delete(unknown, m.Number)
 			if slices.ContainsFunc(files, func(f rehearsalFileChange) bool { return f.Filename == plantedFile && f.Status != "removed" }) {
 				out = append(out, plantedMember{member: m, first: st})
 			}
 		}
 	}
-	return out, unknown
+	for _, n := range order {
+		if err := unknown[n]; err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 // planted: the planted member left with its reason, in one comment on its Dispatch issue, and did
@@ -640,8 +719,15 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		return
 	}
 	if pull.Merged {
-		s.fail("#%d merged, and it holds %s", n, plantedFile)
-		return
+		// A merge after the window is no merge of the rehearsal.
+		switch {
+		case pull.MergedAt == nil:
+			s.unread(fmt.Errorf("GitHub's pull request #%d is merged and names no merge time", n))
+			return
+		case !pull.MergedAt.After(v.until):
+			s.fail("#%d merged, and it holds %s", n, plantedFile)
+			return
+		}
 	}
 	var from rehearsalStaging
 	var l rehearsalLeft
@@ -653,6 +739,10 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 	}
 	if !found {
 		s.fail("#%d stayed in its group: it neither left nor merged", n)
+		return
+	}
+	if l.Head != p.member.Head {
+		s.fail("#%d left staging %s at %s, which is not its staged head %s", n, from.ID, l.Head, p.member.Head)
 		return
 	}
 	if !l.Told || l.Comment == "" {
@@ -668,7 +758,8 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		s.fail("#%d left with no reason: its departure names comment %s, which Dispatch's issue %s does not hold", n, l.Comment, issue)
 		return
 	}
-	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: ", n, l.Head, from.ID, v.repo)
+	header := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\n", n, l.Head, from.ID, v.repo)
+	reason, _, _ := strings.Cut(strings.TrimPrefix(c.Body, header+"Reason: "), "\n")
 	switch {
 	case c.Author.Kind != mergeBotKind || c.Author.ID != mergeBotID:
 		s.fail("#%d's departure names comment %s, which %s/%s wrote, not the merge bot", n, l.Comment, c.Author.Kind, c.Author.ID)
@@ -679,8 +770,11 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 	case !v.inWindow(c.CreatedAt):
 		s.fail("#%d's departure comment %s was written at %s, outside the window", n, l.Comment, utcText(c.CreatedAt))
 		return
-	case !strings.HasPrefix(c.Body, body):
+	case !strings.HasPrefix(c.Body, header+"Reason: "):
 		s.fail("#%d's departure comment %s does not tell its departure from staging %s at %.12s with a reason", n, l.Comment, from.ID, l.Head)
+		return
+	case strings.TrimSpace(reason) == "":
+		s.fail("#%d left with no reason: in its departure comment %s, the Reason line holds no words", n, l.Comment)
 		return
 	}
 	comments, err := v.dispatchComments(issue)
@@ -688,10 +782,10 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		s.unread(err)
 		return
 	}
+	// The comments that tell this departure: the bot's, in the window, for this head and staging.
 	told := 0
 	for _, other := range comments {
-		if other.Author.Kind == mergeBotKind && other.Author.ID == mergeBotID && other.DeletedAt == nil && v.inWindow(other.CreatedAt) &&
-			strings.HasPrefix(other.Body, fmt.Sprintf("#%d at ", n)) && (strings.Contains(other.Body, " left merge bot staging ") || strings.Contains(other.Body, " was left out of merge bot group ")) {
+		if other.Author.Kind == mergeBotKind && other.Author.ID == mergeBotID && other.DeletedAt == nil && v.inWindow(other.CreatedAt) && strings.HasPrefix(other.Body, header) {
 			told++
 		}
 	}
@@ -702,30 +796,47 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 	s.note("#%d left staging %s (%s) with its reason in %s", n, from.ID, l.Reason, l.Comment)
 }
 
+// othersRanAgain judges the others of the planted member's first staging: each ran again at its
+// head, in a staging of its group or of the split that started after the first staging ended, and
+// merged from it.
 func (v *rehearsalView) othersRanAgain(s rehearsalStep, p plantedMember, stagings []rehearsalStaging) {
+	if p.first.EndedAt == nil {
+		s.unread(fmt.Errorf("staging %s, the first of #%d's group, has not ended, so when the group failed is unknown", p.first.ID, p.member.Number))
+		return
+	}
+	failedAt := *p.first.EndedAt
+	split := map[string]bool{p.first.ID: true}
+	for _, st := range stagings {
+		if st.HalfOf != nil && split[*st.HalfOf] {
+			split[st.ID] = true
+		}
+	}
 	journal, journalErr := v.journal()
 	for _, o := range p.first.Members {
 		if o.Number == p.member.Number {
 			continue
 		}
 		var again []rehearsalStaging
-		moved := false
+		judged := false
 		for _, st := range stagings {
-			if !st.StartedAt.After(p.first.StartedAt) || st.SHA == p.first.SHA {
+			if st.ID == p.first.ID || st.SHA == p.first.SHA || !st.StartedAt.After(p.first.StartedAt) || st.GroupID != p.first.GroupID && !split[st.ID] {
 				continue
 			}
 			m, ok := holds(st, o.Number)
 			switch {
 			case !ok:
+			case st.StartedAt.Before(failedAt):
+				judged = true
+				s.fail("#%d ran again in staging %s from %s, before #%d's group failed at %s, when staging %s ended", o.Number, st.ID, utcText(st.StartedAt), p.member.Number, utcText(failedAt), p.first.ID)
 			case m.Head != o.Head:
-				moved = true
+				judged = true
 				s.fail("#%d ran again at another head, %s in staging %s, not %s, its head in the failed staging %s", o.Number, m.Head, st.ID, o.Head, p.first.ID)
 			default:
 				again = append(again, st)
 			}
 		}
 		if len(again) == 0 {
-			if !moved {
+			if !judged {
 				s.fail("#%d did not run again after #%d's group failed: no later staging holds it", o.Number, p.member.Number)
 			}
 			continue
@@ -735,8 +846,13 @@ func (v *rehearsalView) othersRanAgain(s rehearsalStep, p plantedMember, staging
 			continue
 		}
 		merged := false
+		var unknown error
 		for _, st := range again {
-			_, layer, ok := v.receiptOf(journal, st.ID, o)
+			_, layer, ok, err := v.receiptOf(journal, st.ID, o)
+			if err != nil {
+				unknown = cmp.Or(unknown, err)
+				continue
+			}
 			if !ok {
 				continue
 			}
@@ -744,14 +860,18 @@ func (v *rehearsalView) othersRanAgain(s rehearsalStep, p plantedMember, staging
 			v.mergedAfterPass(s, o, st, layer)
 			break
 		}
-		if !merged {
+		switch {
+		case merged:
+		case unknown != nil:
+			s.unread(unknown)
+		default:
 			s.fail("#%d did not merge after it ran again", o.Number)
 		}
 	}
 }
 
 // mergedAfterPass judges a member that ran again: its staging's run passed at the staging's commit,
-// and GitHub merged the receipt's commit after that.
+// and GitHub merged the receipt's commit at the staged head after that.
 func (v *rehearsalView) mergedAfterPass(s rehearsalStep, o rehearsalMember, st rehearsalStaging, layer rehearsalLayer) {
 	passed, ok, why, err := v.passedAt(st)
 	switch {
@@ -766,8 +886,17 @@ func (v *rehearsalView) mergedAfterPass(s rehearsalStep, o rehearsalMember, st r
 	switch {
 	case err != nil:
 		s.unread(err)
+		return
 	case !ok:
 		s.fail("#%d merged from staging %s, and %s", o.Number, st.ID, why)
+		return
+	}
+	pull, err := v.pull(o.Number)
+	switch {
+	case err != nil:
+		s.unread(err)
+	case pull.Head.SHA != o.Head:
+		s.fail("#%d merged from staging %s, and GitHub merged it at head %s, not its staged head %s", o.Number, st.ID, pull.Head.SHA, o.Head)
 	case mergedAt.Before(passed):
 		s.fail("#%d merged at %s, before its run passed at %s", o.Number, utcText(mergedAt), utcText(passed))
 	default:
@@ -823,8 +952,9 @@ func (v *rehearsalView) secondRunOf(s rehearsalStep, first rehearsalStaging, sta
 		return
 	}
 	runID := first.Pushes[0].Run
-	// The split: the first half of this staging, or of a staging that ran the same members again, or
-	// the first later staging of the group that holds fewer of them.
+	// The split: the end of this staging, where the bot split it, or the start of its first half, or
+	// of the first half of a staging that ran the same members again, or of the first later staging
+	// of the group that holds fewer of them, where that is earlier.
 	ids := []string{first.ID}
 	var split time.Time
 	for _, st := range stagings {
@@ -846,12 +976,16 @@ func (v *rehearsalView) secondRunOf(s rehearsalStep, first rehearsalStaging, sta
 		s.fail("the planted group did not split: no later staging of group %s holds part of staging %s", first.GroupID, first.ID)
 		return
 	}
+	if first.EndedAt != nil && first.EndedAt.Before(split) {
+		split = *first.EndedAt
+	}
 	v.retried(s, first, runID, split)
 	s.unread(fmt.Errorf(secondRunRecord, runID, first.SHA))
 }
 
 // retried judges GitHub's record of the failed run: two attempts, both at the staging commit; the
-// first failed, the second ran each failed job of the first again and ended before the split.
+// first failed, and the second ran each failed job of the first again, each rerun completing before
+// the split. A run's update time is no end: GitHub updates a run after its jobs end.
 func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID int64, split time.Time) {
 	run, err := v.run(runID)
 	if err != nil {
@@ -890,33 +1024,52 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 		s.fail("attempt 2 of run %d ran at another staging commit, %s, not %s", runID, two.HeadSHA, first.SHA)
 	case !two.RunStartedAt.Before(split):
 		s.fail("attempt 2 of run %d started at %s, after the group split at %s", runID, utcText(two.RunStartedAt), utcText(split))
-	case two.Status != "completed":
-		s.fail("attempt 2 of run %d is %s, not completed, and the group split at %s", runID, two.Status, utcText(split))
-	case !two.UpdatedAt.Before(split):
-		s.fail("attempt 2 of run %d ended at %s, after the group split at %s", runID, utcText(two.UpdatedAt), utcText(split))
 	}
 	failedJobs := 0
+	var ended time.Time
 	for _, job := range oneJobs {
 		if job.RunAttempt != 1 || job.Conclusion == nil || *job.Conclusion != "failure" {
 			continue
 		}
 		failedJobs++
-		if !slices.ContainsFunc(twoJobs, func(j rehearsalJob) bool { return j.Name == job.Name && j.RunAttempt == 2 }) {
+		i := slices.IndexFunc(twoJobs, func(j rehearsalJob) bool { return j.Name == job.Name && j.RunAttempt == 2 })
+		if i < 0 {
 			s.fail("attempt 2 of run %d did not run job %s again, which failed in attempt 1", runID, job.Name)
+			continue
+		}
+		rerun := twoJobs[i]
+		rerunConclusion := "none"
+		if rerun.Conclusion != nil {
+			rerunConclusion = *rerun.Conclusion
+		}
+		switch {
+		case rerun.Status != "completed":
+			s.fail("attempt 2 of run %d lists job %s as %s, not completed, and the group split at %s", runID, job.Name, rerun.Status, utcText(split))
+		case rerunConclusion == "skipped" || rerunConclusion == "cancelled":
+			s.fail("attempt 2 of run %d lists job %s, which GitHub %s: it did not run again", runID, job.Name, rerunConclusion)
+		case rerun.CompletedAt == nil:
+			s.unread(fmt.Errorf("attempt 2 of run %d lists job %s as completed with no completion time", runID, job.Name))
+		case !rerun.CompletedAt.Before(split):
+			s.fail("attempt 2 of run %d ended job %s at %s, after the group split at %s", runID, job.Name, utcText(*rerun.CompletedAt), utcText(split))
+		case rerun.CompletedAt.After(ended):
+			ended = *rerun.CompletedAt
 		}
 	}
 	if failedJobs == 0 && conclusion == "failure" {
 		s.unread(fmt.Errorf("attempt 1 of run %d failed, and its jobs list no failed job", runID))
 		return
 	}
-	if s.failed() == before {
-		s.note("run %d ran its failed jobs again at staging commit %s, attempt 2 from %s to %s, before the split at %s", runID, first.SHA, utcText(two.RunStartedAt), utcText(two.UpdatedAt), utcText(split))
+	if s.failed() == before && !ended.IsZero() {
+		s.note("run %d ran its failed jobs again at staging commit %s, attempt 2 from %s, the last of them ending at %s, before the split at %s", runID, first.SHA, utcText(two.RunStartedAt), utcText(ended), utcText(split))
 	}
 }
 
 // merge405: a merge call GitHub refused with 405 was made once more, 1 minute or more after the
-// refusal, and that call merged; there was no third call. A call is a journal row GitHub answered:
-// a refusal, or a merge the bot confirmed after its status post. A status post alone is no call.
+// refusal, and that call merged; there was no third call. After the 405, a call is a journal row
+// GitHub answered with a refusal, or a merge the bot confirmed after its status post. A row that
+// found the merge done, a post the bot revoked with no answer, and a post not yet confirmed may or
+// may not be a call, so the count is unknown where one comes before the second call or after it.
+// A merge GitHub made outside the landing is no call.
 func (v *rehearsalView) merge405(s rehearsalStep) {
 	stagings, err := v.stagings()
 	if err != nil {
@@ -945,12 +1098,14 @@ func (v *rehearsalView) merge405(s rehearsalStep) {
 		return unit{staging: e.Staging, number: top.Number, head: top.Head}, true
 	}
 	judged := map[unit]bool{}
+	untimed := false
 	for _, first := range journal {
 		u, ok := unitOf(first)
 		if !ok || !inWindow[first.Staging] || judged[u] || first.RefusedKind != "github_refused" || !strings.HasPrefix(first.RefusedReason, "status 405") {
 			continue
 		}
 		if first.RefusedAt == nil {
+			untimed = true
 			s.unread(fmt.Errorf("journal row %d was refused with 405 and names no refusal time", first.ID))
 			continue
 		}
@@ -958,31 +1113,55 @@ func (v *rehearsalView) merge405(s rehearsalStep) {
 			continue
 		}
 		judged[u] = true
-		refused := *first.RefusedAt
-		var calls []rehearsalEntry
+		var calls, unsure []rehearsalEntry
+		unsureFirst := false
 		for _, e := range journal {
 			other, ok := unitOf(e)
 			if !ok || other != u || e.ID <= first.ID {
 				continue
 			}
-			if e.RefusedAt != nil && !e.RefusedAt.After(v.until) || e.Action == "success_posted" && v.receipt(e) {
+			switch {
+			case e.RefusedKind == "github_refused" || e.RefusedKind == "stack_merge_failed":
 				calls = append(calls, e)
+			case e.RefusedKind == "merged_outside_landing":
+			case e.Action == "success_posted" && e.ConfirmedAt != nil:
+				calls = append(calls, e)
+			default:
+				unsureFirst = unsureFirst || len(calls) == 0
+				unsure = append(unsure, e)
 			}
 		}
-		if len(calls) == 0 {
+		switch {
+		case len(calls) > 1:
+			s.fail("#%d had a third merge call (journal row %d) after the 405 and the second call", u.number, calls[1].ID)
+		case len(calls) == 0 && len(unsure) == 0:
 			s.fail("#%d's merge call was refused with 405, and the bot made no second call", u.number)
 			continue
 		}
-		if len(calls) > 1 {
-			s.fail("#%d had a third merge call (journal row %d) after the 405 and the second call", u.number, calls[1].ID)
+		if len(unsure) > 0 {
+			s.unread(unsureCall(u.number, unsure[0]))
 		}
-		v.secondCall(s, u.number, refused, calls[0])
+		if len(calls) > 0 && !unsureFirst {
+			v.secondCall(s, u.number, *first.RefusedAt, calls[0])
+		}
 	}
-	if len(judged) == 0 {
+	switch {
+	case len(judged) > 0:
+		s.unread(errors.New(faultProxyUnknownAnswer))
+	case !untimed:
 		s.fail("the rehearsal lacks a merge call that GitHub refused with 405")
-		return
 	}
-	s.unread(errors.New(faultProxyUnknownAnswer))
+}
+
+// unsureCall says why a journal row after a 405 may or may not be a merge call.
+func unsureCall(number int, e rehearsalEntry) error {
+	switch e.Action {
+	case "found_done":
+		return fmt.Errorf("#%d's journal row %d after the 405 found the merge done: whether the bot's own call made it or GitHub merged it otherwise is unknown, so the count of calls is unknown", number, e.ID)
+	case "failure_posted":
+		return fmt.Errorf("#%d's journal row %d after the 405 is a post the bot revoked with no answer: the journal cannot tell whether it sent a merge call, so the count of calls is unknown", number, e.ID)
+	}
+	return fmt.Errorf("#%d's journal row %d after the 405 is %s with no answer: the journal cannot tell whether it sent a merge call, so the count of calls is unknown", number, e.ID, e.Action)
 }
 
 // secondCall judges the call after the 405. The call lies between its status post (or its intent)
@@ -994,7 +1173,11 @@ func (v *rehearsalView) secondCall(s rehearsalStep, number int, refused time.Tim
 		lower = *second.PostedAt
 	}
 	earliest := refused.Add(mergeCallWait)
-	if !v.receipt(second) {
+	if second.RefusedKind != "" {
+		if second.RefusedAt == nil {
+			s.unread(fmt.Errorf("#%d's second merge call (journal row %d) was refused and names no refusal time", number, second.ID))
+			return
+		}
 		if second.RefusedAt.Before(earliest) {
 			s.fail("#%d's second merge call came %s after the 405 at the latest, less than 1 minute", number, second.RefusedAt.Sub(refused))
 		}
@@ -1046,6 +1229,7 @@ func (v *rehearsalView) silent(s rehearsalStep) {
 func (v *rehearsalView) silentMember(s rehearsalStep, st rehearsalStaging, l rehearsalLeft) {
 	n := l.Number
 	journal, journalErr := v.journal()
+	v.silentNotMerged(s, st, l, journal, journalErr)
 	// The layers above: members of the staging whose base branch is the member's head branch, and
 	// so on up. Dispatch's staging route serves no lower layer of a member (MergeBotMemberV2's rank
 	// holds none), so the stack is read from the pull requests' branches.
@@ -1056,25 +1240,7 @@ func (v *rehearsalView) silentMember(s rehearsalStep, st rehearsalStaging, l reh
 		s.fail("#%d has no stack layer above it in staging %s, so the rehearsal lacks a stack whose lower layer GitHub leaves unanswered", n, st.ID)
 	}
 	for _, upper := range above {
-		ul, ok := departure(st, upper.Number)
-		if !ok {
-			s.fail("#%d left without the stack layer above it, #%d, which stayed in staging %s", n, upper.Number, st.ID)
-			continue
-		}
-		at, _, err := v.departedAt(st, ul)
-		switch {
-		case err != nil:
-			s.unread(err)
-		case at.After(v.until):
-			s.fail("#%d left without the stack layer above it, #%d, which left staging %s only at %s, after the window", n, upper.Number, st.ID, utcText(at))
-		}
-		if journalErr != nil {
-			s.unread(journalErr)
-			continue
-		}
-		if _, _, merged := v.receiptOf(journal, st.ID, upper); merged {
-			s.fail("#%d left without the stack layer above it, #%d, which merged from staging %s", n, upper.Number, st.ID)
-		}
+		v.upperLeft(s, st, n, upper, journal, journalErr)
 	}
 	for _, other := range st.Left {
 		if m := unansweredMember.FindStringSubmatch(other.Test); m != nil && m[1] != strconv.Itoa(n) {
@@ -1111,22 +1277,132 @@ func (v *rehearsalView) silentMember(s rehearsalStep, st rehearsalStaging, l reh
 		s.fail("#%d left with no WARN line %q in the bot's log", n, rehearsalStandstill)
 		return
 	}
-	paged, err := v.pages("WARNING", rehearsalStandstill)
+	since, waited, warnErr := warnWait(*leave)
+	from := leave.at
+	if warnErr == nil {
+		from = since
+	}
+	p, err := v.page("WARNING", rehearsalStandstill, []string{"repo_json", "repo_text"}, v.repo, from, leave.at.Add(pageWait))
 	switch {
 	case err != nil:
 		s.unread(err)
-	case !paged:
-		s.fail("#%d's WARN line at %s has no page: no enabled alert policy with an enabled notification channel matches %q", n, utcText(leave.at), rehearsalStandstill)
+	case p.alert == "":
+		s.fail("#%d's WARN line at %s has no page: %s", n, utcText(leave.at), p.none)
+	default:
+		s.note("#%d's WARN line at %s paged: Cloud Monitoring opened alert %s at %s", n, utcText(leave.at), p.alert, utcText(p.opened))
 	}
-	v.waited(s, st, n, leave.at, journal, journalErr)
+	if warnErr != nil {
+		s.unread(warnErr)
+		return
+	}
+	v.waited(s, st, n, leave.at, since, waited)
+}
+
+// silentNotMerged: the member GitHub left unanswered did not merge from its staging, and GitHub did
+// not merge it before it left.
+func (v *rehearsalView) silentNotMerged(s rehearsalStep, st rehearsalStaging, l rehearsalLeft, journal []rehearsalEntry, journalErr error) {
+	n := l.Number
+	if journalErr != nil {
+		s.unread(journalErr)
+		return
+	}
+	m, held := holds(st, n)
+	if !held {
+		m = rehearsalMember{Number: n, Head: l.Head}
+	}
+	e, _, merged, err := v.receiptOf(journal, st.ID, m)
+	switch {
+	case err != nil:
+		s.unread(err)
+		return
+	case merged:
+		s.fail("#%d merged from staging %s (journal row %d), and it also left it because GitHub did not answer the merge bot's read of it", n, st.ID, e.ID)
+		return
+	}
+	pull, err := v.pull(n)
+	switch {
+	case err != nil:
+		s.unread(err)
+		return
+	case !pull.Merged:
+		return
+	case pull.MergedAt == nil:
+		s.unread(fmt.Errorf("GitHub's pull request #%d is merged and names no merge time", n))
+		return
+	}
+	at, exact, err := v.departedAt(st, l)
+	switch {
+	case err != nil:
+		s.unread(err)
+	case !pull.MergedAt.Before(at):
+	case exact:
+		s.fail("#%d merged at %s on GitHub, before it left staging %s at %s", n, utcText(*pull.MergedAt), st.ID, utcText(at))
+	default:
+		s.unread(fmt.Errorf("GitHub merged #%d at %s, and it left staging %s by %s: whether it merged before it left is unknown", n, utcText(*pull.MergedAt), st.ID, utcText(at)))
+	}
+}
+
+// upperLeft judges a stack layer above the member: it left the staging with the member, as the
+// layer whose lower layer left, in the window, and did not merge from it.
+func (v *rehearsalView) upperLeft(s rehearsalStep, st rehearsalStaging, n int, upper stackLayer, journal []rehearsalEntry, journalErr error) {
+	u := upper.member.Number
+	ul, ok := departure(st, u)
+	if !ok {
+		s.fail("#%d left without the stack layer above it, #%d, which stayed in staging %s", n, u, st.ID)
+		return
+	}
+	if ul.Reason != "layer_below_left" || ul.Test != "#"+strconv.Itoa(upper.below) {
+		s.fail("#%d, the stack layer above #%d, left staging %s with reason %s (%s), not with #%d, the layer below it", u, n, st.ID, ul.Reason, ul.Test, upper.below)
+	}
+	at, exact, err := v.departedAt(st, ul)
+	switch {
+	case err != nil:
+		s.unread(err)
+	case !at.After(v.until):
+	case exact:
+		s.fail("#%d left without the stack layer above it, #%d, which left staging %s only at %s, after the window", n, u, st.ID, utcText(at))
+	default:
+		s.unread(fmt.Errorf("#%d, the stack layer above #%d, left staging %s by %s, after the window, and the bot's log holds no line that says when", u, n, st.ID, utcText(at)))
+	}
+	if journalErr != nil {
+		s.unread(journalErr)
+		return
+	}
+	_, _, merged, err := v.receiptOf(journal, st.ID, upper.member)
+	switch {
+	case err != nil:
+		s.unread(err)
+	case merged:
+		s.fail("#%d left without the stack layer above it, #%d, which merged from staging %s", n, u, st.ID)
+	}
+}
+
+// warnWait reads the wait a WARN departure line names: since, when its landing began to wait, and
+// waited, which the bot logs as Go's text of a duration rounded to the second (JSON's nanoseconds
+// are read too).
+func warnWait(line rehearsalLine) (time.Time, time.Duration, error) {
+	since, err := time.Parse(time.RFC3339Nano, line.fields["since"])
+	if err != nil {
+		return time.Time{}, 0, fmt.Errorf("the WARN line at %s names no since time it waited from (%q)", utcText(line.at), line.fields["since"])
+	}
+	text := line.fields["waited"]
+	waited, err := time.ParseDuration(text)
+	if err != nil {
+		ns, nsErr := strconv.ParseInt(text, 10, 64)
+		if nsErr != nil {
+			return time.Time{}, 0, fmt.Errorf("the WARN line at %s names no time it waited (%q)", utcText(line.at), text)
+		}
+		waited = time.Duration(ns)
+	}
+	return since, waited, nil
 }
 
 // othersMerged judges the members outside the silent member's stack: each merged from the same
 // staging, and GitHub merged it after the member left.
-func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, n int, above []rehearsalMember, leave *rehearsalLine, journal []rehearsalEntry, journalErr error) {
+func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, n int, above []stackLayer, leave *rehearsalLine, journal []rehearsalEntry, journalErr error) {
 	stack := map[int]bool{n: true}
 	for _, upper := range above {
-		stack[upper.Number] = true
+		stack[upper.member.Number] = true
 	}
 	var others []rehearsalMember
 	for _, m := range st.Members {
@@ -1144,7 +1420,12 @@ func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, n int
 	}
 	stagings, _ := v.stagings()
 	for _, o := range others {
-		if _, layer, ok := v.receiptOf(journal, st.ID, o); ok {
+		_, layer, ok, err := v.receiptOf(journal, st.ID, o)
+		if err != nil {
+			s.unread(err)
+			continue
+		}
+		if ok {
 			mergedAt, ok, why, err := v.merged(o.Number, layer.Commit)
 			switch {
 			case err != nil:
@@ -1162,7 +1443,7 @@ func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, n int
 				continue
 			}
 			if m, ok := holds(later, o.Number); ok {
-				if _, _, ok := v.receiptOf(journal, later.ID, m); ok {
+				if _, _, ok, _ := v.receiptOf(journal, later.ID, m); ok {
 					elsewhere = later.ID
 				}
 			}
@@ -1175,10 +1456,11 @@ func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, n int
 	}
 }
 
-// waited judges the time the member's landing waited for it: from the later of its run's pass and
-// the last merge from the staging before the departure, to the WARN line.
-func (v *rehearsalView) waited(s rehearsalStep, st rehearsalStaging, n int, leave time.Time, journal []rehearsalEntry, journalErr error) {
-	passed, ok, why, err := v.passedAt(st)
+// waited judges the time the member's landing waited for it, as the bot's WARN line names it: from
+// since, when the landing began to wait, to the line. The staging's run passed, the line's time less
+// since is the time it names, and that time is the 10-minute limit, or no more than the slack past it.
+func (v *rehearsalView) waited(s rehearsalStep, st rehearsalStaging, n int, leave, since time.Time, waited time.Duration) {
+	_, ok, why, err := v.passedAt(st)
 	switch {
 	case err != nil:
 		s.unread(err)
@@ -1186,36 +1468,40 @@ func (v *rehearsalView) waited(s rehearsalStep, st rehearsalStaging, n int, leav
 	case !ok:
 		s.fail("staging %s's run did not pass (%s), so its landing never waited for #%d", st.ID, why, n)
 		return
-	case journalErr != nil:
-		s.unread(journalErr)
-		return
 	}
-	start := passed
-	for _, e := range journal {
-		if e.Staging == st.ID && v.receipt(e) && e.ConfirmedAt.Before(leave) && e.ConfirmedAt.After(start) {
-			start = *e.ConfirmedAt
-		}
+	if d := leave.Sub(since) - waited; d > warnSkew || d < -warnSkew {
+		s.fail("#%d's WARN line at %s says its landing waited %s from %s, and the time between them is %s", n, utcText(leave), waited, utcText(since), leave.Sub(since))
 	}
-	waited := leave.Sub(start)
 	switch {
 	case waited < landingWaitLimit:
-		s.fail("#%d left after %s, before the 10-minute limit (from %s to %s)", n, waited, utcText(start), utcText(leave))
+		s.fail("#%d left after %s, before the 10-minute limit (the WARN line at %s counts from %s)", n, waited, utcText(leave), utcText(since))
 	case waited > landingWaitLimit+landingWaitSlack:
-		s.fail("#%d stayed in its group past 10 minutes: it left at %s, %s after %s", n, utcText(leave), waited, utcText(start))
+		s.fail("#%d left after %s, past the 10-minute limit and the %s the bot's cadence allows (the WARN line at %s counts from %s)", n, waited, landingWaitSlack, utcText(leave), utcText(since))
 	default:
-		s.note("#%d left at %s, %s after its landing could first merge it, with the WARN line and its page", n, utcText(leave), waited)
+		s.note("#%d left at %s, %s after its landing began to wait for it at %s", n, utcText(leave), waited, utcText(since))
 	}
 }
 
+// stackLayer is a member stacked on another member of the staging, the layer below it.
+type stackLayer struct {
+	member rehearsalMember
+	below  int
+}
+
 // layersAbove lists the members of the staging stacked on the member: a pull request whose base
-// branch is the head branch of the member or of a layer above it.
-func (v *rehearsalView) layersAbove(st rehearsalStaging, number int) ([]rehearsalMember, error) {
+// branch is the head branch of the member or of a layer above it. A pull request's branches are
+// the staged stack's only at the staged head, so a member GitHub has at another head is unknown.
+func (v *rehearsalView) layersAbove(st rehearsalStaging, number int) ([]stackLayer, error) {
 	pulls := map[int]rehearsalPull{}
 	var unknown error
 	for _, m := range st.Members {
 		p, err := v.pull(m.Number)
-		if err != nil {
+		switch {
+		case err != nil:
 			unknown = cmp.Or(unknown, err)
+			continue
+		case p.Head.SHA != m.Head:
+			unknown = cmp.Or(unknown, fmt.Errorf("#%d's pull request is at head %s, not its staged head %s in staging %s, so its branches are not the staged stack's", m.Number, p.Head.SHA, m.Head, st.ID))
 			continue
 		}
 		pulls[m.Number] = p
@@ -1223,17 +1509,18 @@ func (v *rehearsalView) layersAbove(st rehearsalStaging, number int) ([]rehearsa
 	if unknown != nil {
 		return nil, unknown
 	}
-	branches := map[string]bool{pulls[number].Head.Ref: true}
-	var out []rehearsalMember
+	layerOf := map[string]int{pulls[number].Head.Ref: number}
+	var out []stackLayer
 	for grew := true; grew; {
 		grew = false
 		for _, m := range st.Members {
 			p := pulls[m.Number]
-			if m.Number == number || slices.ContainsFunc(out, func(x rehearsalMember) bool { return x.Number == m.Number }) || !branches[p.Base.Ref] {
+			below, on := layerOf[p.Base.Ref]
+			if m.Number == number || !on || slices.ContainsFunc(out, func(x stackLayer) bool { return x.member.Number == m.Number }) {
 				continue
 			}
-			out = append(out, m)
-			branches[p.Head.Ref] = true
+			out = append(out, stackLayer{member: m, below: below})
+			layerOf[p.Head.Ref] = m.Number
 			grew = true
 		}
 	}
@@ -1241,8 +1528,10 @@ func (v *rehearsalView) layersAbove(st rehearsalStaging, number int) ([]rehearsa
 }
 
 // restart: the bot restarted during a landing, and then merged each remaining member once, at its
-// tested head. A restart is a "dispatch: starting" line from the bot's own Dispatch container; a
-// landing is a staging with a merge intended before it and a member neither merged nor gone by then.
+// tested head. A restart is a "dispatch: starting" line from the bot's own Dispatch container that a
+// later line of the same pod says completed ("dispatch: listening", or the merge bot's start
+// probe); a landing is a staging active at the restart, with a merge intended before it and a member
+// neither merged nor gone by then.
 func (v *rehearsalView) restart(s rehearsalStep) {
 	lines, err := v.lines()
 	if err != nil {
@@ -1250,13 +1539,20 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		return
 	}
 	var starts []time.Time
-	for _, line := range lines {
-		if line.message == rehearsalStarting && v.botLine(line) {
+	for i, line := range lines {
+		pod := line.labels["pod_name"]
+		if line.message != rehearsalStarting || !v.botLine(line) || pod == "" {
+			continue
+		}
+		if slices.ContainsFunc(lines[i+1:], func(l rehearsalLine) bool {
+			return (l.message == rehearsalListening || l.message == rehearsalProfileServed) && v.botLine(l) && l.labels["pod_name"] == pod
+		}) {
 			starts = append(starts, line.at)
 		}
 	}
 	if len(starts) == 0 {
-		s.fail("the rehearsal lacks a restart: the bot's log holds no %q line from container %s in the window", rehearsalStarting, v.log.Container)
+		s.fail("the rehearsal lacks a restart: the bot's log holds no %q line from container %s in the window whose start a later line of the same pod says completed (%q or %q)",
+			rehearsalStarting, v.log.Container, rehearsalListening, rehearsalProfileServed)
 		return
 	}
 	stagings, err := v.stagings()
@@ -1272,7 +1568,8 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 	judged := false
 	for _, restart := range starts {
 		for _, st := range stagings {
-			if !slices.ContainsFunc(journal, func(e rehearsalEntry) bool { return e.Staging == st.ID && e.IntendedAt.Before(restart) }) {
+			active := st.StartedAt.Before(restart) && (st.EndedAt == nil || st.EndedAt.After(restart))
+			if !active || !slices.ContainsFunc(journal, func(e rehearsalEntry) bool { return e.Staging == st.ID && e.IntendedAt.Before(restart) }) {
 				continue
 			}
 			remaining, err := v.remainingAt(st, restart)
@@ -1289,7 +1586,7 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		}
 	}
 	if !judged {
-		s.fail("the rehearsal lacks a restart during a landing: no staging had a merge intended before a restart and a member still to merge")
+		s.fail("the rehearsal lacks a restart during a landing: no staging active at a restart had a merge intended before it and a member still to merge")
 	}
 }
 
@@ -1321,38 +1618,54 @@ func (v *rehearsalView) remainingAt(st rehearsalStaging, restart time.Time) ([]r
 	return out, nil
 }
 
+// restartedLanding judges a landing the bot restarted in, from the journal rows of its staging: no
+// member had a merge call after it merged, and each member that remained at the restart merged
+// once, at its tested head. A row that confirms a merge another row recorded is the same merge.
 func (v *rehearsalView) restartedLanding(s rehearsalStep, st rehearsalStaging, restart time.Time, journal []rehearsalEntry, remaining []rehearsalMember) {
-	twice := map[int]bool{}
+	merges, unknown := v.mergesFrom(journal, st.ID)
 	for _, m := range st.Members {
-		if rows, _ := v.receiptsOf(journal, m.Number); len(rows) > 1 {
-			twice[m.Number] = true
-			s.fail("#%d merged twice: journal rows %d and %d are both receipts of its merge", m.Number, rows[0].ID, rows[1].ID)
+		if len(merges[m.Number]) == 0 {
+			continue
+		}
+		landed := *merges[m.Number][0].layer.LandedAt
+		for _, e := range journal {
+			if e.Staging != st.ID || e.RefusedKind != "github_refused" && e.RefusedKind != "stack_merge_failed" || !e.IntendedAt.After(landed) ||
+				!slices.ContainsFunc(e.Layers, func(l rehearsalLayer) bool { return l.Number == m.Number }) {
+				continue
+			}
+			s.fail("#%d had a merge call after it merged at %s: journal row %d, intended at %s, which GitHub refused (%s)", m.Number, utcText(landed), e.ID, utcText(e.IntendedAt), e.RefusedKind)
 		}
 	}
 	for _, m := range remaining {
-		if twice[m.Number] {
-			continue
-		}
 		if _, left := departure(st, m.Number); left {
 			s.fail("#%d left staging %s after the restart at %s, and did not merge", m.Number, st.ID, utcText(restart))
 			continue
 		}
-		rows, layers := v.receiptsOf(journal, m.Number)
-		if len(rows) == 0 {
+		if err := unknown[m.Number]; err != nil {
+			s.unread(err)
+			continue
+		}
+		found := merges[m.Number]
+		switch {
+		case len(found) == 0:
 			s.fail("#%d did not merge after the restart at %s", m.Number, utcText(restart))
 			continue
-		}
-		if layers[0].Head != m.Head {
-			s.fail("#%d merged at another head after the restart: the journal's merge is of %s, and staging %s tested %s", m.Number, layers[0].Head, st.ID, m.Head)
+		case len(found) > 1:
+			s.fail("#%d merged twice: journal rows %d and %d name merge commits %s and %s", m.Number, found[0].row.ID, found[1].row.ID, found[0].layer.Commit, found[1].layer.Commit)
 			continue
 		}
-		mergedAt, ok, why, err := v.merged(m.Number, layers[0].Commit)
+		layer := found[0].layer
+		if layer.Head != m.Head {
+			s.fail("#%d merged at another head after the restart: the journal's merge is of %s, and staging %s tested %s", m.Number, layer.Head, st.ID, m.Head)
+			continue
+		}
+		mergedAt, ok, why, err := v.merged(m.Number, layer.Commit)
 		switch {
 		case err != nil:
 			s.unread(err)
 			continue
 		case !ok:
-			s.fail("#%d's merge after the restart at %s names merge commit %s, and %s", m.Number, utcText(restart), layers[0].Commit, why)
+			s.fail("#%d's merge after the restart at %s names merge commit %s, and %s", m.Number, utcText(restart), layer.Commit, why)
 			continue
 		}
 		pull, err := v.pull(m.Number)

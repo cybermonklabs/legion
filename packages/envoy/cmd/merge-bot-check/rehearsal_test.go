@@ -53,7 +53,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"tree-empty-commit", 3, []string{"UNKNOWN: tree:", "names no merge commit"}},
 		{"tree-no-commit-named", 3, []string{"UNKNOWN: tree:", "names no merge commit"}},
 		{"tree-both-changed", 3, []string{"UNKNOWN: tree:", "#303", "README.md", "three-way"}},
-		{"tree-failure-row-merged-layer", 1, []string{"FAIL: tree:", "#202", "stray.txt"}},
+		{"tree-failure-row-merged-layer", 1, []string{"FAIL: tree:", "#202's merge", "tested tree"}},
 		{"tree-merge-confirmed-after-window", 1, []string{"FAIL: tree:", "#303", "change/303.txt"}},
 		{"planted-stayed", 1, []string{"FAIL: planted:", "#201 stayed"}},
 		{"planted-merged", 1, []string{"FAIL: planted:", "#201 merged"}},

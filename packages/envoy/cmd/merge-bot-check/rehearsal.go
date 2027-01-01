@@ -20,24 +20,28 @@ import (
 
 const rehearsalDescription = `Checks rehearsal (1) of R17 in a proof repository (c-rehearsal-proof) from the bot's journal, GitHub and the bot's log.
 Evidence: Dispatch's merge-bot staging, journal and groups routes and the comments on the members'
-issues, GitHub's pull requests, commits, trees, comparisons and Actions runs and jobs, and the bot's
-log (Cloud Logging) with its alert policies and notification channels (Cloud Monitoring).
+issues, GitHub's pull requests, their files, commits, trees, comparisons and Actions runs and jobs,
+the bot's log (Cloud Logging), and the pages: Cloud Monitoring's alert policies, notification
+channels and alerts, and its log of failed notification deliveries.
 Each step prints FAIL or UNKNOWN lines that start with its name:
   land        one group merged whole in land mode, each member of the group from its staging
-  tree        after each merge, main's tree is the tree of the member's staging commit, and the merge is on main
+  tree        after each merge in the window, main's tree is the tree of the member's staging commit, and
+              the merge is on main; a file main and the staging both changed reads UNKNOWN
   planted     the member with fail-on-test-branch left with its reason in one Dispatch comment, and the
               others ran again at their heads and merged after their run passed at its staging commit
-  second-run  the failed job ran once more at the same staging commit and ended before the split;
+  second-run  the failed job ran once more at the same staging commit and its rerun ended before the split;
               the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
-              with a WARN line and a page, and the others merged after it from the same staging
-  restart     the bot restarted during a landing, and each remaining member then merged once, at its tested head
+              with a WARN line and an alert whose delivery did not fail, and the others merged after it
+              from the same staging
+  restart     the bot restarted (a start that its pod says completed) during a landing, no member had a
+              merge call after it merged, and each remaining member then merged once, at its tested head
 What only the fault proxy's log holds (GitHub's unknown answer before the 405, and its answers to
 the other members during the silent wait) reads UNKNOWN: the check text does not name that log.
 A live run reads what the steps ask for until they ask for nothing new: --record writes each read,
 answer or error, and --from-file judges that record again. A live run needs DISPATCH_URL and
-DISPATCH_TOKEN, GH_TOKEN, and a Google token for the log, the alert policies and their channels.
+DISPATCH_TOKEN, GH_TOKEN, and a Google token for the logs, the alert policies, channels and alerts.
 Build the command and run the binary: "go run" does not pass on its exit status 3.`
 
 // rehearsalRounds bounds the live reads: each round reads the keys the steps asked for and did not
@@ -211,6 +215,7 @@ var (
 	rehearsalDispatchKeys = regexp.MustCompile(`^dispatch (groups|staging|journal) (\d{4}-\d{2}-\d{2})$`)
 	rehearsalCommentsKeys = regexp.MustCompile(`^dispatch comments ([A-Za-z][A-Za-z0-9]*-\d+)$`)
 	rehearsalPullKeys     = regexp.MustCompile(`^github pull (\d+)$`)
+	rehearsalFilesKeys    = regexp.MustCompile(`^github pull (\d+) files$`)
 )
 
 // A GitHub route: the read a key names. A list route walks GitHub's pages; a trimmed route keeps
@@ -226,7 +231,6 @@ type rehearsalGitHubRoute struct {
 var rehearsalGitHubRoutes = []rehearsalGitHubRoute{
 	{key: regexp.MustCompile(`^github repo$`), path: "/repos/%s"},
 	{key: regexp.MustCompile(`^github pull (\d+)$`), path: "/repos/%s/pulls/%s"},
-	{key: regexp.MustCompile(`^github pull (\d+) files$`), path: "/repos/%s/pulls/%s/files", list: true},
 	{key: regexp.MustCompile(`^github commit ([0-9a-f]{40,64})$`), path: "/repos/%s/git/commits/%s"},
 	{key: regexp.MustCompile(`^github tree ([0-9a-f]{40,64})$`), path: "/repos/%s/git/trees/%s?recursive=1", trim: treeEntries},
 	{key: regexp.MustCompile(`^github compare ([0-9a-f]{40,64})\.\.\.([A-Za-z0-9._/-]+)$`), path: "/repos/%s/compare/%s...%s", trim: compareStatus},
@@ -243,12 +247,19 @@ func readRehearsalKey(ctx context.Context, c *apiClient, g *googleClient, r *reh
 		return g.alertPolicies(ctx)
 	case rehearsalChannelsKey:
 		return g.notificationChannels(ctx)
+	case rehearsalAlertsKey:
+		return g.alerts(ctx, r.Since.Add(-(landingWaitLimit + landingWaitSlack)), r.Until.Add(pageWait))
+	case rehearsalDeliveriesKey:
+		return g.logEntries(ctx, rehearsalDeliveriesFilter(r.Log.Project, r.Since.Add(-(landingWaitLimit+landingWaitSlack)), r.Until.Add(deliveryLogWait)))
 	}
 	if m := rehearsalDispatchKeys.FindStringSubmatch(key); m != nil {
 		return c.dispatchRaw(ctx, "merge-bot/"+m[1], url.Values{"repo": {r.Repo}, "day": {m[2]}})
 	}
 	if m := rehearsalCommentsKeys.FindStringSubmatch(key); m != nil {
 		return readDispatchComments(ctx, c, m[1])
+	}
+	if m := rehearsalFilesKeys.FindStringSubmatch(key); m != nil {
+		return readPullFiles(ctx, c, r.Repo, m[1])
 	}
 	for _, route := range rehearsalGitHubRoutes {
 		m := route.key.FindStringSubmatch(key)
@@ -336,31 +347,93 @@ func treeEntries(path string, b []byte) (json.RawMessage, error) {
 	return json.Marshal(out)
 }
 
+// readPullFiles lists a pull request's files, with the head GitHub listed them at. GitHub lists the
+// files of the head the pull request has when it answers, so the read takes the head before and
+// after the list: a head that moved between them is no head of the list.
+func readPullFiles(ctx context.Context, c *apiClient, repo, number string) (json.RawMessage, error) {
+	pullPath := fmt.Sprintf("/repos/%s/pulls/%s", repo, number)
+	headOf := func() (string, error) {
+		b, _, err := c.request(ctx, http.MethodGet, pullPath, nil)
+		if err != nil {
+			return "", err
+		}
+		var pull struct {
+			Head struct {
+				SHA string `json:"sha"`
+			} `json:"head"`
+		}
+		if err := json.Unmarshal(b, &pull); err != nil || pull.Head.SHA == "" {
+			return "", fmt.Errorf("GitHub %s: names no head", pullPath)
+		}
+		return pull.Head.SHA, nil
+	}
+	before, err := headOf()
+	if err != nil {
+		return nil, err
+	}
+	path := pullPath + "/files"
+	files, err := c.readListPages(ctx, listRead{source: path}, path)
+	if err != nil {
+		return nil, err
+	}
+	after, err := headOf()
+	if err != nil {
+		return nil, err
+	}
+	if after != before {
+		return nil, fmt.Errorf("GitHub %s: the head moved from %s to %s while its files were listed", pullPath, before, after)
+	}
+	return json.Marshal(map[string]any{"head_sha": before, "files": files})
+}
+
 // readDispatchComments reads all of an issue's comments, 200 to a page, and keeps them as one page:
-// every item, and the total Dispatch gave.
+// every item, and the total Dispatch gave. Each page must answer for the offset asked, and no
+// comment may come on two pages, so the pages are one list.
 func readDispatchComments(ctx context.Context, c *apiClient, issue string) (json.RawMessage, error) {
 	source := "Dispatch issues/" + issue + "/comments"
 	items := []json.RawMessage{}
+	ids := map[string]bool{}
 	total := -1
 	for page := 0; ; page++ {
 		if page == dispatchCommentPages {
 			return nil, fmt.Errorf("%s: more than %d pages", source, dispatchCommentPages)
 		}
-		raw, err := c.dispatchRaw(ctx, "issues/"+url.PathEscape(issue)+"/comments", url.Values{"limit": {"200"}, "offset": {strconv.Itoa(len(items))}})
+		offset := len(items)
+		raw, err := c.dispatchRaw(ctx, "issues/"+url.PathEscape(issue)+"/comments", url.Values{"limit": {"200"}, "offset": {strconv.Itoa(offset)}})
 		if err != nil {
 			return nil, err
 		}
 		var answer struct {
-			Items []json.RawMessage `json:"items"`
-			Total *int              `json:"total"`
+			Items  []json.RawMessage `json:"items"`
+			Total  *int              `json:"total"`
+			Offset *int              `json:"offset"`
 		}
 		if err := json.Unmarshal(raw, &answer); err != nil || answer.Total == nil {
 			return nil, fmt.Errorf("%s: the page holds no total", source)
+		}
+		if answer.Offset == nil || *answer.Offset != offset {
+			answered := "none"
+			if answer.Offset != nil {
+				answered = strconv.Itoa(*answer.Offset)
+			}
+			return nil, fmt.Errorf("%s: the page asked at offset %d answers for offset %s", source, offset, answered)
 		}
 		if total >= 0 && *answer.Total != total {
 			return nil, fmt.Errorf("%s: the total changed from %d to %d while the list was read", source, total, *answer.Total)
 		}
 		total = *answer.Total
+		for i, item := range answer.Items {
+			var comment struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(item, &comment) != nil || comment.ID == "" {
+				return nil, fmt.Errorf("%s: the comment at offset %d names no id", source, offset+i)
+			}
+			if ids[comment.ID] {
+				return nil, fmt.Errorf("%s: the pages hold comment %s twice", source, comment.ID)
+			}
+			ids[comment.ID] = true
+		}
 		items = append(items, answer.Items...)
 		if len(items) >= total {
 			break
@@ -372,18 +445,26 @@ func readDispatchComments(ctx context.Context, c *apiClient, issue string) (json
 	return json.Marshal(map[string]any{"items": items, "total": total, "limit": 200, "offset": 0})
 }
 
-// The bot's log lines the steps read: the start of a Dispatch process and the two lines that page.
+// The bot's log lines the steps read: the start of a Dispatch process and the lines that say it
+// completed, the two lines that page, and a member's departure from its landing.
 const (
-	rehearsalStarting   = "dispatch: starting"
-	rehearsalStandstill = "dispatch: merge bot: landing stands still"
-	rehearsalUntested   = "dispatch: merge bot: a merge gave an untested tree"
+	rehearsalStarting      = "dispatch: starting"
+	rehearsalListening     = "dispatch: listening"
+	rehearsalProfileServed = "dispatch: merge bot profile served"
+	rehearsalStandstill    = "dispatch: merge bot: landing stands still"
+	rehearsalUntested      = "dispatch: merge bot: a merge gave an untested tree"
+	rehearsalLeaves        = "dispatch: merge bot: a member leaves its landing"
 )
+
+// deliveryLogWait is how long after the window the read of Cloud Monitoring's failed deliveries
+// reaches: a notification that fails is logged after its alert opens, and its retries later.
+const deliveryLogWait = time.Hour
 
 // rehearsalLogFilter selects the bot's lines in the window from its Dispatch container, in its JSON
 // form and in slog's text form.
 func rehearsalLogFilter(source rehearsalLogSource, since, until time.Time) string {
 	var messages []string
-	for _, message := range []string{rehearsalStarting, rehearsalStandstill, rehearsalUntested} {
+	for _, message := range []string{rehearsalStarting, rehearsalListening, rehearsalProfileServed, rehearsalStandstill, rehearsalUntested, rehearsalLeaves} {
 		messages = append(messages, fmt.Sprintf("jsonPayload.message=%q", message), fmt.Sprintf("textPayload:%q", `msg="`+message+`"`))
 	}
 	return fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.cluster_name=%q AND `+
@@ -506,9 +587,19 @@ func (g *googleClient) logEntries(ctx context.Context, filter string) (json.RawM
 	})
 }
 
-func (g *googleClient) monitoringList(ctx context.Context, name, resource, key string) (json.RawMessage, error) {
+// rehearsalDeliveriesFilter selects Cloud Monitoring's log of notification deliveries in a project,
+// which holds a line for each delivery that failed and none for one that succeeded.
+func rehearsalDeliveriesFilter(project string, since, until time.Time) string {
+	return fmt.Sprintf(`logName=%q AND timestamp>=%q AND timestamp<=%q`, "projects/"+project+"/logs/monitoring.googleapis.com%2Fnotification_channel_events",
+		since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
+}
+
+func (g *googleClient) monitoringList(ctx context.Context, name, resource, key, filter string) (json.RawMessage, error) {
 	return googlePages(name, key, func(token string) ([]byte, error) {
 		query := url.Values{"pageSize": {"1000"}}
+		if filter != "" {
+			query.Set("filter", filter)
+		}
 		if token != "" {
 			query.Set("pageToken", token)
 		}
@@ -517,11 +608,18 @@ func (g *googleClient) monitoringList(ctx context.Context, name, resource, key s
 }
 
 func (g *googleClient) alertPolicies(ctx context.Context) (json.RawMessage, error) {
-	return g.monitoringList(ctx, "Cloud Monitoring alertPolicies.list", "alertPolicies", "alertPolicies")
+	return g.monitoringList(ctx, "Cloud Monitoring alertPolicies.list", "alertPolicies", "alertPolicies", "")
 }
 
 func (g *googleClient) notificationChannels(ctx context.Context) (json.RawMessage, error) {
-	return g.monitoringList(ctx, "Cloud Monitoring notificationChannels.list", "notificationChannels", "notificationChannels")
+	return g.monitoringList(ctx, "Cloud Monitoring notificationChannels.list", "notificationChannels", "notificationChannels", "")
+}
+
+// alerts lists the alerts Cloud Monitoring opened from since to until: each with its policy, the
+// resource of the line that opened it, and the labels its policy extracted from that line.
+func (g *googleClient) alerts(ctx context.Context, since, until time.Time) (json.RawMessage, error) {
+	filter := fmt.Sprintf(`open_time >= %q AND open_time <= %q`, since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
+	return g.monitoringList(ctx, "Cloud Monitoring alerts.list", "alerts", "alerts", filter)
 }
 
 // gapError names the first gap of a strict decode, and how many more there are.
