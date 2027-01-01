@@ -130,7 +130,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			natsAccess{name: sessionEndpointReplies, right: sessions},
 			natsAccess{name: sessionPresence, right: presenceRight{sessions}, check: sessions.CheckPresence})
 		state.envoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
-			return dispatchenvoy.NewDirect(client, sessions, sends)
+			return dispatchenvoy.NewDirect(client, sessions, sends, dispatchenvoy.WithNativeFollowers(boot.NativeFollowers))
 		}
 		state.privateCopyRefusal = func(ctx context.Context, session, project string) (string, error) {
 			return dispatchenvoy.PrivateCopyRefusal(ctx, sessions, session, project)

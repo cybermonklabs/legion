@@ -94,6 +94,10 @@ const (
 	// RouteReasonUnreachable is a listener that is not configured, did not answer in time, or
 	// failed in any other way.
 	RouteReasonUnreachable = "unreachable"
+	// RouteReasonAbsenceUnknown is a list that Dispatch has, while nothing says that a session stopped:
+	// Envoy's read service, which writes the presence of native sessions, is away or not back for long
+	// enough. A route to a session that is live keeps RouteLive.
+	RouteReasonAbsenceUnknown = "absence_unknown"
 )
 
 // IssueRouteReach is whether an issue's route reaches anyone: resolved on read from the one stored
@@ -102,7 +106,8 @@ const (
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
-// To a reader who may not see that session, RouteStatus is RouteNoHolder.
+// To a reader who may not see that session, RouteStatus is RouteNoHolder, or RouteUnknown for
+// RouteReasonAbsenceUnknown, as where nobody holds the route.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`

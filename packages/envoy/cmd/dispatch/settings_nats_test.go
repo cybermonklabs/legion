@@ -285,6 +285,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{sessionDeliverySetting: "envoy", "DISPATCH_NATS_DISABLED": "1", machineIDSetting: "dispatch"}, sessionDeliverySetting+"=envoy requires NATS")
 	},
+	nativeFollowersSetting: func(t *testing.T) {
+		for value, want := range map[string]bool{"": false, "off": false, "on": true} {
+			if boot := resolveWith(t, map[string]string{nativeFollowersSetting: value, sessionDeliverySetting: "envoy", machineIDSetting: "dispatch"}); boot.NativeFollowers != want {
+				t.Errorf("%s=%q: NativeFollowers = %t, want %t", nativeFollowersSetting, value, boot.NativeFollowers, want)
+			}
+		}
+		for _, delivery := range []string{"", "listener"} {
+			_, err := resolveBootConfig(bootEnvironment(map[string]string{nativeFollowersSetting: "on", sessionDeliverySetting: delivery, machineIDSetting: "dispatch"}))
+			if err == nil || !strings.Contains(err.Error(), nativeFollowersSetting) || !strings.Contains(err.Error(), sessionDeliverySetting) {
+				t.Errorf("%s=on beside %s=%q: err = %v, want a refusal naming both", nativeFollowersSetting, sessionDeliverySetting, delivery, err)
+			}
+		}
+		refusedWith(t, map[string]string{nativeFollowersSetting: "true", sessionDeliverySetting: "envoy", machineIDSetting: "dispatch"}, nativeFollowersSetting+`="true"`)
+	},
 })
 
 func connectSettingsBus(t *testing.T, url string) *envoybustest.Client {

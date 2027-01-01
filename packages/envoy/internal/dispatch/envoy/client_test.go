@@ -205,7 +205,7 @@ func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.
 		go func() { ended <- send(context.Background()) }()
 		testwait.Receive(t, "the send to reach the listener", reached)
 		go func() {
-			_, err := client.Sessions(context.Background())
+			_, _, err := client.Sessions(context.Background())
 			ended <- err
 		}()
 		testwait.Receive(t, "the read to reach the listener", reached)
@@ -232,7 +232,7 @@ func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.
 			cancel()
 			t.Fatalf("%s, a send its caller's own deadline ended = %v, want context.DeadlineExceeded and not ErrCallWindow", form.name, err)
 		}
-		_, err = client.Sessions(caller)
+		_, _, err = client.Sessions(caller)
 		cancel()
 		printsNoToken("a read its caller's own deadline ended", err)
 		if err == nil || strings.Contains(err.Error(), ErrCallWindow.Error()) {
@@ -349,7 +349,7 @@ func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
 		t.Fatalf("a send through the client withHTTPClient names = %v, want the answer its transport gave", err)
 	}
-	if _, err := client.Sessions(ctx); err != nil {
+	if _, _, err := client.Sessions(ctx); err != nil {
 		t.Fatalf("a sessions read through the client withHTTPClient names = %v, want the answer its transport gave", err)
 	}
 	want := []string{"POST /v1/messages/send: the caller's mark", "GET /v1/sessions: the caller's mark"}
@@ -384,7 +384,7 @@ func TestSessionsMapsListenerRowsAndDefaultsMissingSlices(t *testing.T) {
 	}))
 	defer listener.Close()
 
-	sessions, err := New(listener.URL + "/").Sessions(context.Background())
+	sessions, _, err := New(listener.URL + "/").Sessions(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestSessionsSendsEnvoyToken(t *testing.T) {
 	}))
 	defer listener.Close()
 
-	sessions, err := New(listener.URL, WithToken("listener-token")).Sessions(context.Background())
+	sessions, _, err := New(listener.URL, WithToken("listener-token")).Sessions(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,12 +437,12 @@ func TestSessionsReportsUnavailableListener(t *testing.T) {
 	}))
 	defer failing.Close()
 
-	if _, err := New(failing.URL).Sessions(context.Background()); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := New(failing.URL).Sessions(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("500: err = %v, want ErrUnavailable", err)
 	}
 
 	closed := "http://" + testport.Refused(t)
-	if _, err := New(closed).Sessions(context.Background()); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := New(closed).Sessions(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("refused: err = %v, want ErrUnavailable", err)
 	}
 }
@@ -491,7 +491,7 @@ func TestListInterestsReportsUnavailableListener(t *testing.T) {
 func TestListReadsTellARefillingListenerFromAnUnavailableOne(t *testing.T) {
 	reads := map[string]func(*Client) error{
 		"sessions": func(c *Client) error {
-			_, err := c.Sessions(context.Background())
+			_, _, err := c.Sessions(context.Background())
 			return err
 		},
 		"interests": func(c *Client) error {
@@ -1195,7 +1195,7 @@ func TestEverySessionReadAsksForTheUnresponsiveSessionsToo(t *testing.T) {
 	defer listener.Close()
 	client := New(listener.URL)
 
-	sessions, err := client.Sessions(context.Background())
+	sessions, _, err := client.Sessions(context.Background())
 	if err != nil {
 		t.Fatalf("list sessions: %v", err)
 	}
@@ -1242,7 +1242,7 @@ func TestOnlyTheDeliveryReadAsksForStoppedSessions(t *testing.T) {
 	client := New(listener.URL)
 	ctx := context.Background()
 
-	if sessions, err := client.Sessions(ctx); err != nil || len(sessions) != 0 {
+	if sessions, _, err := client.Sessions(ctx); err != nil || len(sessions) != 0 {
 		t.Fatalf("Sessions = %#v, %v; want none", sessions, err)
 	}
 	if _, err := client.Session(ctx, "s1"); !errors.Is(err, ErrNotFound) {
@@ -1638,7 +1638,7 @@ func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 	refused := testport.Refused(t)
 	calls := map[string]func(*Client) error{
 		"sessions": func(client *Client) error {
-			_, err := client.Sessions(context.Background())
+			_, _, err := client.Sessions(context.Background())
 			return err
 		},
 		"session": func(client *Client) error {

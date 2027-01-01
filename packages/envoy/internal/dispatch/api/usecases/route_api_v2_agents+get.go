@@ -47,17 +47,18 @@ var agentsV2Description = fmt.Sprintf("The agent sessions that the caller may re
 	"with no item is 200 and not 404. "+core.AgentRosterScope+" Each item has the session as the listener describes it, with open_asks, the "+
 	"open asks it asked on open issues and on documents that the caller can open, and last_activity, the time of its "+
 	"newest event other than a check-in reminder (check_in.reminded, which Dispatch records under the session that it "+
-	"reminds), null for none. "+core.AgentFromRecordText+" "+core.SessionHeldText+" "+
+	"reminds), null for none. "+core.AgentFromRecordText+" "+core.SessionHeldText+" "+core.AbsenceUnknownText+" "+
 	"state is live or unresponsive for a session that runs, as the listener judges its last registration; gone for one "+
-	"that has ended, which the copy no longer holds; and unknown where the listener has not answered, so Dispatch cannot "+
-	"tell. A session that is gone or unknown has its last title, last_seen 0, and no dir, machine, host, role or "+
+	"that has ended, which the copy no longer holds; and unknown for one that the copy does not hold while the listener "+
+	"has not answered or absence_unknown stands, so Dispatch cannot tell. "+
+	"A session that is gone or unknown has its last title, last_seen 0, and no dir, machine, host, role or "+
 	"capability. include=pod, only with ids and not for a read-only or a delegated token, gives each item whose session "+
 	"runs in a pod its pod, with the fields of GET /api/v2/agents/pods. include=asks, only with the person scope, gives "+
 	"each item asks: waiting_on_you, waiting_on_agent and issue_keys, as GET /api/v2/me/asks/by-session counts them for "+
 	"the caller. Where one source fails, the list still answers and unread names the part that it lacks: state, role, pod "+
 	"or asks. Where it names state, the listener has not answered, and a named session of which Dispatch holds no record "+
 	"has no item, though it may run. Where it names role, the listener has not answered, and the sessions that hold the "+
-	"named roles are missing. "+
+	"named roles are missing. Where it names pod, the pods were not read, or an item's state is unknown. "+
 	"sort=session_id (the default) lists by session_id in byte order; sort=-last_seen lists the newest heartbeat first, "+
 	"then by session_id; sort=-session_id and sort=last_seen reverse every term of those. A heartbeat moves a session in "+
 	"the order of last_seen, and with offset a session that leaves moves those behind it, so a reader of several pages in "+

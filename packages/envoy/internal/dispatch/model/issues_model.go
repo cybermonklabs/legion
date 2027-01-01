@@ -77,13 +77,14 @@ const (
 	// registry holds no live or unresponsive record of. A read also answers it to a reader who may
 	// not see the session that the route reaches.
 	RouteNoHolder = "no_holder"
-	// RouteUnknown is a route read while the listener gave no list to judge it by; it is never
-	// read as live, nor as no_holder.
+	// RouteUnknown is a route that Dispatch cannot judge: the listener gave no list, or the list shows
+	// no live holder while no absence can be known. It is never read as live, nor as no_holder.
 	RouteUnknown = "unknown"
 )
 
 // ClaimHolderUnknown is what an issue read says about the session holding its claim when it
-// cannot judge: the listener gave it no list. A reader who may not see that session gets it too,
+// cannot judge: the listener gave it no list, or the session is not live while no absence can be
+// known (RouteReasonAbsenceUnknown). A reader who may not see that session gets it too,
 // while the claim cannot be taken. It is this read's own answer and never a state the registry
 // reports - those are the registry's own three, which a reader names through the listener client
 // (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
@@ -100,7 +101,8 @@ const ClaimHolderUnknown = "unknown"
 //
 // Every field is null when nobody holds the issue, and when a person does: a human holder has no
 // session state to read, and only a person releases their claim. TakeableAt is null for a live
-// holder, which no waiting frees, and for an unknown one, which the read cannot judge.
+// holder, which no waiting frees, and for an unknown one, which the read cannot judge. An unknown
+// one keeps its LastSeen where the list holds the session.
 //
 // To a reader who may not see the session that holds the claim, HolderState is gone and TakeableAt the
 // time of the read where the claim can be taken, and else HolderState is unknown. LastSeen is null.

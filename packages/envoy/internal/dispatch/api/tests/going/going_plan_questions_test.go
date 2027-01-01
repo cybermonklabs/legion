@@ -335,7 +335,7 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 				listener.watch(t, w.Db, plan.Run, "", nil)
 				review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true})
 				apitest.RequireCommandStatus(t, "answer the first row's unavailable listener", review, http.StatusServiceUnavailable)
-				if code, text := testserver.RefusalOf(t, review); code != "ENVOY_UNAVAILABLE" || text != "the Envoy listener did not say whether session s-failing is still working" {
+				if code, text := testserver.RefusalOf(t, review); code != "ENVOY_UNAVAILABLE" || text != "Envoy did not say whether session s-failing is still working" {
 					t.Errorf("refusal = %s, want ENVOY_UNAVAILABLE in Dispatch's own words", review.Body)
 				}
 				if stored := w.ReadPlan(t, path); stored.Version != plan.Version {

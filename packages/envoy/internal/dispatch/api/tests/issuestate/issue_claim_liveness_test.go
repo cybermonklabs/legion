@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -340,6 +341,11 @@ type issueClaimLiveness struct {
 	TakeableAt  *string `json:"takeable_at"`
 }
 
+func (l issueClaimLiveness) String() string {
+	read, _ := json.Marshal(l)
+	return string(read)
+}
+
 func readIssueClaimLiveness(t *testing.T, handler http.Handler, key string) issueClaimLiveness {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
@@ -533,40 +539,111 @@ func TestIssueListingCarriesAuthoritativeClaimLiveness(t *testing.T) {
 	}
 	for _, state := range []string{envoy.StateUnresponsive, envoy.StateGone} {
 		stalled.Set(state, seen)
-		for _, prefix := range []string{"/api/v1", "/api/v2"} {
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/issues?limit=100", nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("list issue %s: status=%d body=%s", key, response.Code, response.Body.String())
-			}
-			var row struct {
-				Key           string              `json:"key"`
-				ClaimLiveness *issueClaimLiveness `json:"claim_liveness"`
-			}
-			list := apitest.DecodeBody[struct {
-				Issues json.RawMessage `json:"issues"`
-				Items  json.RawMessage `json:"items"`
-			}](t, response)
-			raw := list.Issues
-			if len(raw) == 0 {
-				raw = list.Items
-			}
-			var rows []json.RawMessage
-			if err := json.Unmarshal(raw, &rows); err != nil {
+		requireListedHolderState(t, handler, key, state)
+	}
+}
+
+func requireListedHolderState(t *testing.T, handler http.Handler, key, state string) {
+	t.Helper()
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/issues?limit=100", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("list issue %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+		var row struct {
+			Key           string              `json:"key"`
+			ClaimLiveness *issueClaimLiveness `json:"claim_liveness"`
+		}
+		list := apitest.DecodeBody[struct {
+			Issues json.RawMessage `json:"issues"`
+			Items  json.RawMessage `json:"items"`
+		}](t, response)
+		raw := list.Issues
+		if len(raw) == 0 {
+			raw = list.Items
+		}
+		var rows []json.RawMessage
+		if err := json.Unmarshal(raw, &rows); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, encoded := range rows {
+			if err := json.Unmarshal(encoded, &row); err != nil {
 				t.Fatal(err)
 			}
-			found := false
-			for _, encoded := range rows {
-				if err := json.Unmarshal(encoded, &row); err != nil {
-					t.Fatal(err)
-				}
-				if row.Key == key {
-					found = true
-					break
-				}
-			}
-			if !found || row.ClaimLiveness == nil || row.ClaimLiveness.HolderState == nil || *row.ClaimLiveness.HolderState != state {
-				t.Errorf("GET %s: claim liveness for %s = %+v, want %q", prefix, key, row.ClaimLiveness, state)
+			if row.Key == key {
+				found = true
+				break
 			}
 		}
+		if !found || row.ClaimLiveness == nil || row.ClaimLiveness.HolderState == nil || *row.ClaimLiveness.HolderState != state {
+			t.Errorf("GET %s: claim liveness for %s = %+v, want %q", prefix, key, row.ClaimLiveness, state)
+		}
+	}
+}
+
+func TestNoClaimGetsFreeWhileTheReadServiceIsAway(t *testing.T) {
+	t.Parallel()
+	for _, holder := range []struct {
+		name   string
+		stored map[string]time.Time
+		back   string
+	}{
+		{"an old presence", map[string]time.Time{"session-one": time.Now().Add(-30 * time.Minute)}, envoy.StateUnresponsive},
+		{"no presence", nil, envoy.StateGone},
+	} {
+		t.Run(holder.name, func(t *testing.T) {
+			t.Parallel()
+			sessions := &apitest.NativeSessions{}
+			sessions.Stand(apitest.ReadServiceAway(), map[string]time.Time{"session-one": time.Now()})
+			handler := testserver.NativeServer(t, sessions)
+			key := testserver.ClaimIssueKey(t, handler, "todo")
+			unclaimed := apitest.CreateIssue(t, handler, map[string]any{"project": "TEST", "title": "Nobody holds this one"}, "alice").Key
+			claim := func(session string) *httptest.ResponseRecorder {
+				return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+					"actor": apitest.ClaimActorBody(session, "Implementer"),
+				})
+			}
+			requireClaims := func(when, state string, takeable bool) {
+				t.Helper()
+				read := readIssueClaimLiveness(t, handler, key)
+				if read.HolderState == nil || *read.HolderState != state || (read.TakeableAt != nil) != takeable {
+					t.Errorf("%s, the issue reads %+v, want the holder %s and its claim takeable: %t", when, read, state, takeable)
+				}
+				requireListedHolderState(t, handler, key, state)
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?claim=takeable&limit=100", nil, "alice")
+				var free []string
+				for _, row := range apitest.DecodeBody[core.PageForTest[struct {
+					Key string `json:"key"`
+				}]](t, response).Items {
+					free = append(free, row.Key)
+				}
+				if slices.Contains(free, key) != takeable || !slices.Contains(free, unclaimed) {
+					t.Errorf("%s, the free issues are %v, want %s among them, and %s: %t", when, free, unclaimed, key, takeable)
+				}
+			}
+			if response := claim("session-one"); response.Code != http.StatusOK {
+				t.Fatalf("the holder's claim: status=%d body=%s", response.Code, response.Body.String())
+			}
+			requireClaims("while the holder is live", envoy.StateLive, false)
+
+			sessions.Stand(apitest.ReadServiceAway(), holder.stored)
+			requireClaims("while the read service is away", model.ClaimHolderUnknown, false)
+			refused := claim("session-two")
+			if code := apitest.DecodeBody[struct {
+				Code string `json:"code"`
+			}](t, refused).Code; refused.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
+				t.Errorf("another agent's claim: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", refused.Code, refused.Body.String())
+			}
+			if now := currentHolder(t, handler, key); now != "session-one" {
+				t.Fatalf("holder = %q, want the claim left alone", now)
+			}
+
+			sessions.Stand(apitest.ReadServiceBack(), holder.stored)
+			requireClaims("once the read service has been back for five minutes", holder.back, true)
+			if taken := claim("session-two"); taken.Code != http.StatusOK {
+				t.Errorf("another agent's claim of the free issue: status=%d body=%s, want 200", taken.Code, taken.Body.String())
+			}
+		})
 	}
 }

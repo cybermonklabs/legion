@@ -257,7 +257,17 @@ func (s *DispatchSessions) Roles(ctx context.Context) (listenerwire.SessionsRole
 	})
 }
 
-func readPresences[T any](ctx context.Context, s *DispatchSessions, reopenRefused bool, read func(context.Context, bus.PresenceReader) (T, error)) (result T, err error) {
+func readPresences[T any](ctx context.Context, s *DispatchSessions, reopenRefused bool, read func(context.Context, bus.PresenceReader) (T, error)) (T, error) {
+	return onPresenceConnection(ctx, s, read, func(ctx context.Context, conn bus.EndpointConnection, err error) {
+		s.setPresenceState(err)
+		var refused *presence.Refused
+		if reopenRefused && errors.As(err, &refused) {
+			_ = conn.Reopen(ctx)
+		}
+	})
+}
+
+func onPresenceConnection[T any](ctx context.Context, s *DispatchSessions, read func(context.Context, bus.PresenceReader) (T, error), heard func(context.Context, bus.EndpointConnection, error)) (result T, err error) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchCallWindow)
 	defer cancel()
 	conn, streams, life, stop, err := s.requester.PresenceConnection(ctx)
@@ -272,11 +282,7 @@ func readPresences[T any](ctx context.Context, s *DispatchSessions, reopenRefuse
 	defer cancelRead()
 	result, answered, err := bus.Bounded(life, conn.Conn(), func() (T, error) { return read(reading, streams) })
 	if answered {
-		s.setPresenceState(err)
-		var refused *presence.Refused
-		if reopenRefused && errors.As(err, &refused) {
-			_ = conn.Reopen(ctx)
-		}
+		heard(ctx, conn, err)
 	}
 	if err != nil {
 		if !answered && ctx.Err() == nil && context.Cause(life) != nil {
@@ -334,4 +340,13 @@ func (s *DispatchSessions) everySession(ctx context.Context, reopenRefused bool)
 func (s *DispatchSessions) CheckPresence(ctx context.Context) error {
 	_, err := s.everySession(ctx, true)
 	return err
+}
+
+// ReadServiceRecord is the record that the read service, which writes the presence of native sessions,
+// keeps of itself. It leaves PresenceState as it is: a record that does not decode is a *presence.Refused
+// too, and says nothing of Dispatch's right to read the presence.
+func (s *DispatchSessions) ReadServiceRecord(ctx context.Context) (presence.ServiceRecord, error) {
+	return onPresenceConnection(ctx, s, func(ctx context.Context, streams bus.PresenceReader) (presence.ServiceRecord, error) {
+		return presence.ReadServiceRecord(ctx, streams, native.ReadServiceKey)
+	}, func(context.Context, bus.EndpointConnection, error) {})
 }
