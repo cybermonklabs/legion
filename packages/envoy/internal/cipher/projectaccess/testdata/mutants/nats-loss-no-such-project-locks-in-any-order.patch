@@ -11,4 +11,4 @@
 +		where project = $1 and person <> '' and asked_at < $2 order by person desc for update)
  	delete from project_standing kept using older where kept.project = $1 and kept.person = older.person`
  
- // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their
+ const endMissingProjectSQL = `delete from project_standing
