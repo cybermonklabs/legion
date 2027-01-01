@@ -143,7 +143,8 @@ A copy-first listener stores its receipt only once the stream accepts the copy, 
 Such a receipt leaves that read as it is: need 12 leaves out only a context whose uncovered receipt has an exact copy sequence, and the reads after a gap wait only for the copy of such a receipt.
 An answer of that read that holds the status version the receipt names, or a newer one, settles the receipt, as no boundary can reach a copy that never entered the stream.
 An answer of the receipt's own second names no status ID, so, as for every status receipt, it does not settle the receipt: the context reads `ci_copy_not_applied` until a redelivery or an operator's `ci-backfill --statuses-only` run settles it.
-When the stream later accepts a copy of the receipt's delivery, as after a redelivery, the receipt owes that copy with no answer, as the receipt of a copy-first listener does, so need 12 leaves its context out again until the copy is applied or the loss pass answers it.
+That answer is kept apart from the receipt's copy boundary (`answered_without_copy`), and it counts only while no copy is accepted.
+When the stream later accepts a copy of the receipt's delivery, as after a redelivery, the receipt takes that copy's sequence as its own, as the receipt of a copy-first listener names it, and owes the copy: a claim or an answer that reached only the receipt's lower bound does not reach the copy, so need 12 leaves its context out again until the copy is applied or the loss pass answers it.
 The loss pass reads a receipt-first row as soon as its range is ready, as it reads every other row.
 It does not wait for the copy intake to apply a copy that the stream still holds: such an early read costs at most one more request.
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.

@@ -184,18 +184,18 @@ const receiptReleasesClaim = `(` + receiptReopens + ` and d.answered_through >= 
 const receiptOpensToTheScan = `(` + receiptLearnsVersion + ` and d.claimed_through < d.raw_seq and d.answered_through < d.raw_seq)`
 
 // receiptCopyAccepted is true where a receipt names the accepted copy of a row that named none
-// (copy_seq 0). The row then stands with no answer, as the receipt of a copy-first listener stands
-// when the stream accepts the copy: an answer that settled the row before (a need-12 read, in
-// finishReceipt) answered for no copy, and the loss repair owes the copy as it owes every other.
+// (copy_seq 0). The row then takes that copy's sequence as its own (raw_seq), as the receipt of a
+// copy-first listener names it: the lower bound it held was no copy's, so a claim or an answer that
+// reached only the bound does not reach the copy, and a need-12 answer kept apart
+// (answered_without_copy) no longer counts.
 const receiptCopyAccepted = `(coalesce(d.copy_seq, -1) = 0 and ci_receipt_exact_copy_seq($14::bigint, $9) is not null)`
 
 // learnReceipt applies a second receipt of a copy-stream delivery whose row applyReceipt's insert did
 // not store, under the object's lock, as the claims of the loss pass take it: the copy's lower bound
-// moves down (raw_seq), the copy's own sequence fills in (copy_seq), the status version is learned,
-// a row whose answer does not prove the learned version is owed again (receiptReopens), giving
-// back its claim only where a later read could prove more (receiptReleasesClaim), and a row whose
-// copy is first accepted is owed again with no answer (receiptCopyAccepted). The guards are
-// applyReceipt's.
+// moves down (raw_seq), the copy's own sequence fills in (copy_seq) and becomes the row's sequence
+// where the row named no copy (receiptCopyAccepted), the status version is learned, and a row whose
+// answer does not prove the learned version is owed again (receiptReopens), giving back its claim
+// only where a later read could prove more (receiptReleasesClaim). The guards are applyReceipt's.
 func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64, object lanerepair.Object, r *contracts.GitHubCIReceipt,
 	statusCreated *time.Time, statusID, copySeq *int64, receiptSeq uint64) (Applied, error) {
 	if err := lockReceiptObject(ctx, tx, receiptLockKey(rawStream, epoch, object)); err != nil {
@@ -205,14 +205,12 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 		return Applied{}, err
 	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d
-		set raw_seq = least(d.raw_seq, $9),
-			receipt_seq = case when $9 < d.raw_seq then $10 else d.receipt_seq end,
+		set raw_seq = case when `+receiptCopyAccepted+` then ci_receipt_exact_copy_seq($14::bigint, $9) else least(d.raw_seq, $9) end,
+			receipt_seq = case when `+receiptCopyAccepted+` or $9 < d.raw_seq then $10 else d.receipt_seq end,
 			copy_seq = coalesce(least(ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq), ci_receipt_exact_copy_seq($14::bigint, $9)), 0),
 			status_created_at = coalesce(d.status_created_at, $12::timestamptz),
 			status_id = coalesce(d.status_id, $13::bigint),
-			answered_through = case when `+receiptReopens+` or `+receiptCopyAccepted+` then 0 else d.answered_through end,
-			answered_status_created_at = case when `+receiptCopyAccepted+` then null else d.answered_status_created_at end,
-			answered_status_id = case when `+receiptCopyAccepted+` then null else d.answered_status_id end,
+			answered_through = case when `+receiptReopens+` then 0 else d.answered_through end,
 			claimed_through = case when `+receiptReleasesClaim+` then 0 else d.claimed_through end,
 			claimed_at = case when `+receiptReleasesClaim+` then null else d.claimed_at end,
 			lease_through = case when `+receiptReleasesClaim+` then null else d.lease_through end,
@@ -296,8 +294,9 @@ func applyReceiptGaps(records []headRecord, sameContext func(string, string) boo
 }
 
 // finishReceipt settles the receipt rows that a read's answer proves. A status read of need 12 settles
-// only a row whose copy the stream never accepted (copy_seq 0): need 12 reads the status for such a row,
-// as no loss range holds it (ci_repair_needs), and the rows with an exact copy sequence are need 11's.
+// only a row whose copy the stream never accepted (copy_seq 0), and only while no copy is accepted
+// (answered_without_copy): need 12 reads the status for such a row, as no loss range holds it
+// (ci_repair_needs), and the rows with an exact copy sequence are need 11's.
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {
 	r := msg.Repair
 	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||
@@ -347,17 +346,13 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	}
 	if gapStatus {
 		// The copy never entered the stream, so no boundary reaches it: the status version the receipt
-		// names, which the answer holds or passes, is its whole proof, and the answer covers the receipt
-		// through its own bound.
-		tag, err := tx.Exec(ctx, `update ci_receipt_debts
-			set answered_through = greatest(answered_through, raw_seq),
-				answered_status_created_at = greatest(answered_status_created_at, $8::timestamptz),
-				answered_status_id = case
-					when answered_status_created_at is null or answered_status_created_at < $8 then $9::bigint
-					when answered_status_created_at = $8 then greatest(answered_status_id, $9)
-					else answered_status_id end
+		// names, which the answer holds or passes, is its whole proof. The answer is kept apart from the
+		// row's answered_through, which a copy accepted later must find as the receipt of a copy-first
+		// listener would: answered only by what answered the object through that copy.
+		tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_without_copy = true
 			where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-				and stream_epoch = $7 and raw_stream = $10 and copy_seq = 0 and answered_through < raw_seq
+				and stream_epoch = $7 and raw_stream = $10 and copy_seq = 0 and not answered_without_copy
+				and answered_through < raw_seq
 				and status_created_at is not null and $8::timestamptz is not null and (status_created_at < $8 or
 					(status_created_at = $8 and $9::bigint is not null and coalesce(status_id, 0) <= $9))
 				and exists (select 1 from ci_event_positions where durable = $11 and worker = 0 and stream_epoch = $7)`,

@@ -848,12 +848,15 @@ func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 // During a roll a listener of an earlier release can store a copy of a delivery for which a listener
 // of this release stored a receipt before its copy and saw no copy accepted. The earlier listener's
 // receipt, with no receipt_first mark, names the copy's own sequence, so the delivery's debt takes
-// that copy as its exact copy and opens again to the loss scan where the scan passed it over, and a
-// ready loss range that holds the copy lists and claims it. Before that receipt the range lists
-// nothing of the delivery.
+// that copy as its exact copy and its sequence as the debt's own, as a copy-first listener's receipt
+// names it, and opens again to the loss scan where the scan passed it over. A claim and an answer
+// that reached only the debt's lower bound (here through 4, as a debt inherits them from a repair of
+// another copy of the object) do not reach the copy, so a ready loss range that holds the copy lists
+// and claims it. Before that receipt the range lists nothing of the delivery.
 // Mutants: the unmarked receipt refused on a debt with no accepted copy (the debt keeps no copy and
 // the range lists nothing; fails); the copy taken and the scan's mark kept (the range lists nothing;
-// fails).
+// fails); the debt keeps its lower bound 4 (the claim and the answer through 4 cover it, and the
+// range lists nothing; fails).
 func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -887,7 +890,7 @@ func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing
 	if listed := page(); len(listed) != 0 {
 		t.Fatalf("control: the range 5-7 lists %+v of a delivery with no accepted copy, want nothing", listed)
 	}
-	exec(`update ci_receipt_debts set recovery_checked = true where delivery_guid = 'rolled'`)
+	exec(`update ci_receipt_debts set recovery_checked = true, claimed_through = 4, answered_through = 4 where delivery_guid = 'rolled'`)
 	apply(splitReceipt(t, 91, "rolled", 700, 6, 2, 900))
 	var rawSeq, copySeq int64
 	var checked bool
@@ -895,8 +898,8 @@ func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing
 		Scan(&rawSeq, &copySeq, &checked); err != nil {
 		t.Fatal(err)
 	}
-	if rawSeq != 4 || copySeq != 6 || checked {
-		t.Fatalf("after the earlier listener's receipt of copy 6 the debt holds bound %d, copy %d (-1 for none named), scanned %t; want bound 4, copy 6, open to the scan",
+	if rawSeq != 6 || copySeq != 6 || checked {
+		t.Fatalf("after the earlier listener's receipt of copy 6 the debt holds bound %d, copy %d (-1 for none named), scanned %t; want bound 6, copy 6, open to the scan",
 			rawSeq, copySeq, checked)
 	}
 	listed := page()

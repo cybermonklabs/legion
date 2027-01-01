@@ -4,10 +4,14 @@ alter table ci_receipt_debts
     add column copy_seq bigint,
     add column answered_status_created_at timestamptz,
     add column answered_status_id bigint,
-    add column copy_wait_through bigint not null default 0;
+    add column copy_wait_through bigint not null default 0,
+    add column answered_without_copy boolean not null default false;
 
 -- copy_wait_through is kept for the release before; the pass reads a row as soon as its range is
--- ready. A constant default adds the column without a rewrite.
+-- ready. answered_without_copy says that a need-12 read answered the row's status version while the
+-- stream had accepted no copy of it (copy_seq 0); it counts only while copy_seq is 0, so a copy
+-- accepted later leaves the row owed as a copy-first listener's receipt of that copy is. Constant
+-- defaults add the columns without a rewrite.
 
 -- ci_receipt_exact_copy_seq is the sequence of a ci_receipt_debts row's copy in its stream, or null
 -- where the row holds only a lower bound of it: raw_seq where copy_seq is null (a receipt that names
@@ -20,15 +24,16 @@ $$;
 
 -- ci_receipt_uncovered names its columns and adds copy_seq as its last, so the repair can place an
 -- uncovered receipt in a loss range by its exact copy sequence (ci_receipt_exact_copy_seq). The rows
--- it holds are as 20261224000932_ci_receipt_copy_stream made them. A star would also take the
--- columns that ci_receipt_debts got since, and then none of those could be dropped while the view
--- stands.
+-- it holds are as 20261224000932_ci_receipt_copy_stream made them, less a row that a need-12 read
+-- answered while no copy was accepted (answered_without_copy). A star would also take the columns
+-- that ci_receipt_debts got since, and then none of those could be dropped while the view stands.
 create or replace view ci_receipt_uncovered with (security_invoker = on) as
 select d.repo, d.repository_id, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid,
     d.stream_epoch, d.raw_seq, d.received_at, d.claimed_through, d.answered_through, d.receipt_seq,
     d.recovery_checked, d.raw_stream, d.copy_seq
 from ci_receipt_debts d
 where d.raw_seq > d.answered_through
+    and not (d.copy_seq = 0 and d.answered_without_copy)
     and not exists (
         select 1 from applied_deliveries a
         where a.delivery_id = d.delivery_guid and a.effect = 'ci_' || d.kind
@@ -47,7 +52,8 @@ begin
     if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
         return;
     end if;
-    grant select (answered_status_created_at, answered_status_id, copy_seq, copy_wait_through) on public.ci_receipt_debts to dispatch_reader;
+    grant select (answered_status_created_at, answered_status_id, answered_without_copy, copy_seq, copy_wait_through)
+        on public.ci_receipt_debts to dispatch_reader;
     grant select (copy_seq) on public.ci_receipt_uncovered to dispatch_reader;
 end
 $$;
