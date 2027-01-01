@@ -31,6 +31,10 @@
     "gone": {
       "type": "boolean"
     },
+    "index_owed": {
+      "description": "the block index does not hold the newest version of the block's document yet: the name can be of an earlier text, and an empty one says that the index holds no such block",
+      "type": "boolean"
+    },
     "kind": {
       "type": "string"
     },
