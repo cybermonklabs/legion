@@ -188,6 +188,10 @@ func (v *readsOneIssue) storesEveryIssue() {
 	if stale := staleIssues(t, store); stale != 0 {
 		t.Fatalf("%d issues still stale after 50 refreshes", stale)
 	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.issue_timeline_rows SELECT * FROM events.issue_timeline_rows "+
+		"WHERE (SELECT length(arrayResize(CAST([1] AS Array(UInt8)), 400000000))) = 0 SETTINGS max_memory_usage = 1000000000"); err != nil {
+		t.Fatalf("plant: the timeline insert of no row that peaks at about 805 MB: %v", err)
+	}
 	v.fill = checkTimelineVolumeFill(t, store, v.refreshes, v.refreshed)
 }
 
