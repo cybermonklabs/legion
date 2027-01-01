@@ -548,6 +548,7 @@ type keptRun struct {
 	steps int
 	step  int
 	trace []string
+	probe keptStepClocks
 
 	pool      *store.Pool
 	records   *keptForgetStore
@@ -600,6 +601,12 @@ type keptRun struct {
 	seekToldAgainAfterAFailedWrite   bool
 	seekDropBesideADeliveringTelling bool
 	seekPlan                         keptSeekPlan
+}
+
+type keptStepClocks struct {
+	rounds                                   int
+	clone, lapse, rows, before, menu, action time.Duration
+	moves, observe, prune, lease             time.Duration
 }
 
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
@@ -696,7 +703,9 @@ func keptPropertyEnv(t *testing.T, name string, fallback int) int {
 func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	t.Helper()
 	ctx := context.Background()
+	cloneStart := time.Now()
 	pool := isolatedOutboxPool(t)
+	clone := time.Since(cloneStart)
 	base := record.NewStore()
 	records := &keptForgetStore{Store: base}
 	closeLog := &keptLog{}
@@ -705,7 +714,8 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	trees := outboxTreeStore(t, pool, keptRoot)
 	run := &keptRun{
 		t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
-		pool: pool, records: records,
+		probe: keptStepClocks{clone: clone},
+		pool:  pool, records: records,
 		engine:     engine,
 		admission:  admit.New(records, engine, 5, "LEGION", quietLogger()),
 		trees:      trees,
@@ -851,8 +861,10 @@ func (r *keptRun) storedClaims() []supervise.Claim {
 func (r *keptRun) drive() {
 	for r.step++; r.step <= r.steps; r.step++ {
 		r.takeStep(func() {
+			start := time.Now()
 			r.seekPlan = r.faultSeekPlan()
 			enabled := r.enabled()
+			r.probe.menu += time.Since(start)
 			enabled[r.rng.IntN(len(enabled))]()
 			r.seekPlan = keptSeekPlan{}
 		})
@@ -860,14 +872,31 @@ func (r *keptRun) drive() {
 }
 
 func (r *keptRun) takeStep(op func()) {
+	r.probe.rounds++
+	start := time.Now()
 	r.lapseCrashes(false)
+	r.probe.lapse += time.Since(start)
+	start = time.Now()
 	r.snapshotRows()
+	r.probe.rows += time.Since(start)
+	start = time.Now()
 	r.noteBefore()
+	r.probe.before += time.Since(start)
+	start = time.Now()
 	op()
+	r.probe.action += time.Since(start)
+	start = time.Now()
 	r.noteMoves()
+	r.probe.moves += time.Since(start)
+	start = time.Now()
 	r.observe()
+	r.probe.observe += time.Since(start)
+	start = time.Now()
 	r.deliverRowsTheRunDoesNotDrive()
+	r.probe.prune += time.Since(start)
+	start = time.Now()
 	r.heldNoStaleLease()
+	r.probe.lease += time.Since(start)
 }
 
 func (r *keptRun) enabled() []func() {
