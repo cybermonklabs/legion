@@ -21,10 +21,10 @@ type tradeID string
 func TestARefusalPrintsItsSentenceAndNoneOfACallersWrapper(t *testing.T) {
 	t.Parallel()
 	const (
-		base = "http://127.0.0.1:1"
-		id   = tradeID("trade-5d1e8b-demo-not-a-secret")
+		base     = "http://127.0.0.1:1"
+		id       = tradeID("trade-5d1e8b-demo-not-a-secret")
+		identity = "the fixture identity 7f3a"
 	)
-	identity := refusedIdentity(projectedStub())
 	refused := newRefusedError(identity, 400, "invalid_request", refusalBody)
 	sentence := refused.Error()
 	if refused.PrintableText() != sentence || !strings.Contains(sentence, identity) || !strings.Contains(sentence, "400 invalid_request") || !strings.HasSuffix(sentence, ": "+refusalBody) || strings.ContainsAny(sentence, "\r\n") {
@@ -67,24 +67,29 @@ func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
 		"no entry lists this account\r\nagent-secrets: FORGED",
 		"no entry lists this account\x1b[2Kagent-secrets: FORGED",
 	} {
-		refused := newRefusedError(refusedIdentity(projectedStub()), 400, "invalid_grant", description)
+		const identity = "the fixture identity 7f3a"
+		refused := newRefusedError(identity, 400, "invalid_grant", description)
+		unknown := newRefusedError(identity, 400, "invalid_grant", "a description no broker sends")
 		withheld := redact.Description(description)
 		if withheld == description || strings.Contains(withheld, "FORGED") {
 			t.Fatalf("redact.Description(%q) = %q; want the description withheld", description, withheld)
 		}
-		want := newRefusedError(refusedIdentity(projectedStub()), 400, "invalid_grant", "").Error() + ": " + withheld
-		inCall := &url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: refused}
-		for what, got := range map[string]string{
-			"redact.Error":           redact.Error(refused, base).Error(),
-			"redact.Cause":           redact.Cause(refused, base).Error(),
-			"redact.Error in a call": redact.Error(inCall, base).Error(),
-			"redact.Cause of a call": redact.Cause(inCall, base).Error(),
+		for what, render := range map[string]func(*RefusedError) string{
+			"redact.Error": func(e *RefusedError) string { return redact.Error(e, base).Error() },
+			"redact.Cause": func(e *RefusedError) string { return redact.Cause(e, base).Error() },
+			"redact.Error in a call": func(e *RefusedError) string {
+				return redact.Error(&url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: e}, base).Error()
+			},
+			"redact.Cause of a call": func(e *RefusedError) string {
+				return redact.Cause(&url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: e}, base).Error()
+			},
 		} {
-			if strings.ContainsAny(got, "\r\n\x1b") {
-				t.Errorf("%s of a description %q = %q, which holds a control character", what, description, got)
+			got, plain := render(refused), render(unknown)
+			if strings.ContainsAny(got, "\r\n\x1b") || strings.Contains(got, "FORGED") {
+				t.Errorf("%s of a description %q = %q, which holds a control character or the description's words", what, description, got)
 			}
-			if !strings.HasSuffix(got, want) {
-				t.Errorf("%s of a description %q = %q, want it to end with %q", what, description, got, want)
+			if got != plain || !strings.Contains(got, identity) || !strings.Contains(got, "400 invalid_grant") {
+				t.Errorf("%s of a description %q = %q; want it printed as a description no broker sends is, %q, naming the identity, status and code", what, description, got, plain)
 			}
 		}
 	}

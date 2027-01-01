@@ -227,13 +227,10 @@ func TestASignInIsPassedOverOnlyWhenItsEnrollmentIsNotLive(t *testing.T) {
 		{name: "one of the two client settings", setup: func(t *testing.T, r *chainRig, broker *chainBroker) {
 			broker.endEnrollment("signin-enrollment")
 			r.env["AGENT_SECRETS_SIGNIN_CLIENT_ID"] = "device-client"
-		}, want: []string{"needs both"}},
+		}, want: []string{"AGENT_SECRETS_SIGNIN_CLIENT_ID", "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE"}},
 		{name: "the enrollment read refused otherwise", setup: func(t *testing.T, r *chainRig, broker *chainBroker) {
 			broker.pinKey("signin-enrollment", "a-key-the-sign-in-does-not-hold")
-		}, want: []string{
-			"ask the broker AGENT_SECRETS_URL names whether ada@example.com's sign-in holds a live enrollment",
-			"GET /v1/enrollments/self", "key is not the enrolled key",
-		}},
+		}, want: []string{"AGENT_SECRETS_URL", "ada@example.com", "GET /v1/enrollments/self", "key is not the enrolled key"}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

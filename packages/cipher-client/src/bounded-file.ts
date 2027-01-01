@@ -8,7 +8,11 @@ const SYSTEM_FILE_MOST_BYTES = 1024 * 1024;
 
 export const BOUNDED_READ = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY;
 
+export type FileReadKind = "not-a-regular-file" | "too-large";
+
 export class NotARegularFileError extends Error {
+  readonly kind: FileReadKind = "not-a-regular-file";
+
   constructor() {
     super("not a regular file");
     this.name = "NotARegularFileError";
@@ -16,7 +20,9 @@ export class NotARegularFileError extends Error {
 }
 
 export class FileTooLargeError extends Error {
-  constructor(most: number) {
+  readonly kind: FileReadKind = "too-large";
+
+  constructor(readonly most: number) {
     super(`over ${most} bytes`);
     this.name = "FileTooLargeError";
   }
@@ -26,6 +32,12 @@ export function fileReadReason(error: unknown): string {
   return error instanceof NotARegularFileError || error instanceof FileTooLargeError
     ? error.message
     : readErrorCode(error);
+}
+
+export function fileReadCause(error: unknown): ErrorOptions | undefined {
+  return error instanceof NotARegularFileError || error instanceof FileTooLargeError
+    ? { cause: error }
+    : undefined;
 }
 
 function checkRegular(info: Stats): void {

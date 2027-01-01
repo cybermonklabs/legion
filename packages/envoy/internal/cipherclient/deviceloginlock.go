@@ -183,8 +183,14 @@ func takeStaleDeviceLoginLock(lock, mine string, stale time.Duration) (taken boo
 	return removeDeviceLoginLockIf(lock, "the stale lock beside "+deviceLoginFileNamed, again.sameFile)
 }
 
+var errDeviceLoginLockLost = errors.New("another process took it")
+
+func deviceLoginLockHeartbeat(stale time.Duration) time.Duration {
+	return max(time.Millisecond, (stale / 3).Truncate(time.Millisecond))
+}
+
 func deviceLoginLockLost(stale time.Duration) error {
-	return fmt.Errorf("%s is no longer this process's: it stopped for over %g s while it held it (a laptop asleep, a process stopped), and another process took it; this trade refreshes and keeps nothing, and the next one reads the login again", deviceLoginLockNamed, stale.Seconds())
+	return fmt.Errorf("%s is no longer this process's: it stopped for over %g s while it held it (a laptop asleep, a process stopped), and %w; this trade refreshes and keeps nothing, and the next one reads the login again", deviceLoginLockNamed, stale.Seconds(), errDeviceLoginLockLost)
 }
 
 func withDeviceLoginLock(ctx context.Context, path string, stale time.Duration, work func(held func() (bool, error)) error) error {
@@ -235,7 +241,7 @@ func useDeviceLoginLock(file *os.File, mine string, stale time.Duration, work fu
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		beat := time.NewTicker(max(time.Millisecond, (stale / 3).Truncate(time.Millisecond)))
+		beat := time.NewTicker(deviceLoginLockHeartbeat(stale))
 		defer beat.Stop()
 		for {
 			select {
