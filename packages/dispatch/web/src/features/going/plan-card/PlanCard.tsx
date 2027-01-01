@@ -59,7 +59,7 @@ import { laneLabel, statusText } from "../../project/board-model";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
 import { PlainText } from "../../refs/plain-text";
-import { issueSummaryQuery } from "../../refs/reference-target";
+import { issueSummaryQuery } from "../../refs/reference-queries";
 import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlocks } from "../blocks/AnswerBlock";

@@ -340,7 +340,6 @@ function HitOption({
   result: SearchResult;
 }): ReactNode {
   const prose = searchResultProse(result);
-  const kind = searchResultKind(result.kind);
   const deleted = postDeletion(result);
   const cut = snippetCut(result.snippet_tree);
   const said = plainWords(prose.markdown);
@@ -369,9 +368,7 @@ function HitOption({
               }`
         }
       >
-        <span className="shrink-0 font-medium">
-          {kindLabel(result.kind)}
-        </span>
+        <span className="shrink-0 font-medium">{kindLabel(result.kind)}</span>
         {result.artifact === undefined ? null : (
           <span className="max-w-40 shrink-0 truncate">{result.artifact.name}</span>
         )}

@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const wouldDeliverRoutingSQL = `
-	select coalesce(i.route, ai.route), ` + threadreach.IssueSessionClaimantSQL + `,
+	select coalesce(i.route, ai.route), ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(ar.slug, ''), coalesce(i.project_key, ar.project_key, '')
 	from (select $1::text as issue_key, $2::uuid as artifact_id) e
 	left join issues i on i.key = e.issue_key

@@ -175,12 +175,12 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import { InboxPlansSection } from "./InboxPlansSection";
 import {
   type InboxAgentNarrowing,
   inboxFilterCount,
   inboxFilterFields,
 } from "./inbox-filter-fields";
-import { InboxPlansSection } from "./InboxPlansSection";
 import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
