@@ -807,8 +807,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Only a comment's own write moves it along: one that sets or takes a comment's mark, or that only records a comment's change beside the text.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
   An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, so that a refusal names the operation.
-  That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with the next block that is written on both sides; the check of the whole edit takes what the last operation has read.
+  That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with the next block that is written on both sides.
+  An edit keeps what it has read until that is longer than the document, so the check of the whole edit, or an operation that brings a text back, does not read it again.
   Both read the whole text where those blocks read back otherwise, where all that the edit has changed so far holds half of the document or more, and where the marker of a list that the edit left alone turns with the list before it.
+  Once a whole text does not read back as its document, the rest of the edit reads whole texts alone.
   Most edits then read less than one whose operations each read the whole document.
   One whose checks need the whole text all the same reads those blocks beside it.
   The answers are in every case those of an edit whose operations each read the whole document.
@@ -819,6 +821,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes can share each block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
   `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
   A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
+  The last steps of a `replace` by blocks (`settleBlockReplacement` in `docs/edits.go`) alone are given a tree that shares blocks with the one before it.
+  They write only into blocks that the replacement made anew, and into copies of the blocks that hold an id which they look up, since a document can hold an id twice.
 
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
@@ -1112,6 +1116,21 @@ The six share one module, which pins their dependency versions, and one image; t
   For a block with no such rows of its own, the document's `project` and `visibility` rows are the only record of what the block held in the past, so no change may delete or rewrite them.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
+- A new row of `graph_tuples` leaves out its writer, `who`, where the event that caused it is stored and has the same actor, and that event, the row's node and a node that the row points to are all of one project (`store.TupleWriterLeftOutSQL`).
+  Any other row keeps its writer, because a reader can be allowed to see the row and not the event.
+  So read a row's writer through `store.TupleWriterSQL`, never from `who` alone.
+  The event is then the only record of that writer, so no change may delete or rewrite an event that such a row names.
+  An operator's reset of the event log (`truncate events restart identity`) takes those writers away, because `graph_tuples` outlives it.
+  The numbers of the events then start again, so once a new event has the number that such a row names, the row names that event's actor as its writer.
+  The first write of a block leaves out its first `live` state where it also writes the block's first `part_of` and its `in_document` row under one event.
+  It leaves out that `in_document` row too where it has the time and the writer of the `part_of`.
+  The `part_of` row then gives both.
+  `dispatch_block_live_placement` answers which row gives the state.
+  That row gives the join too where no `in_document` row of the block is stored before it, and the first one after it, if there is one, comes after a `gone`.
+  A later row is left out only where it repeats such a row under the event of that `part_of`, which the table refuses for a stored row as well.
+  Each other `gone`, `live` and `in_document` row is stored.
+  For a block with no such rows of its own, its first `part_of` is the only record of them, so no change may delete or rewrite it.
+
 - A link of the reference graph that has two names (`blockwire.RenamedEdges`) is one link, and `graph_edges` may hold it under either, because builds that state the view either way run on one database.
   `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and gives every caller the older name.
   `/api/v1` answers that name, and `/api/v2` answers the newer one to a request that names it and not the older one.
@@ -1163,9 +1182,9 @@ The six share one module, which pins their dependency versions, and one image; t
   An index that no release reads, such as `<partition>_hnsw`, the one graph of every kind on a partition of `meaning_vectors`, can go in the release that stops building it.
 
 - The release path runs no marked build on a table larger than the store's bound, 64 MiB: the store's migration runner records every such build as owed, unless the release retires its index, and a background job of the processes whose roles include `worker`, one at a time under an advisory key, builds it (`internal/dispatch/store/background-index-builds.md`).
-  The runner cancels a background build or drop only where it blocks a relation lock that a migration waits for or is refused, or that the vacuum after a baseline needs, so a long build goes on across a release that does not need its table.
+  The runner cancels a background build or drop, or a `VACUUM` of the HNSW freeze pass, only where it blocks a relation lock that a migration waits for or is refused, or that the vacuum after a baseline needs, so a long build goes on across a release that does not need its table.
   Boot and migrate leave an INVALID search index to the background task, since dropping it can wait behind the transaction whose snapshot held its cancelled build.
-  Cancellation requires the job's `application_name` and any key of its give-way list, the owed, search, meaning-vector, graph-build or retirement key, because a role or database default can give any session that name.
+  Cancellation requires the job's `application_name` and any key of its give-way list, the owed, search, meaning-vector, graph-build or retirement key or the freeze pass's work guard, because a role or database default can give any session that name.
   Within the run's retry budget, it tries again every attempt that lost a deadlock, whatever the other session, since a retry cancels nothing; only a build within the step's budget is recorded as owed instead.
   Each `bm25` build sets its own name before reading the migration run's shared session key, so no watch cancels it and no second build starts while a run tries.
   The run holds that key outside its pool through retry pauses, renews the session every 20 seconds and sets a 60-second idle timeout.
@@ -1221,6 +1240,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - Under the lock, an edit takes only what changed since its load or its copy.
   Of its tree it then reads again only the top-level blocks that the change touched (`pmdoc.ReadUnsharedAfter`).
   It reads the whole tree again only after an install of another block schema, and where it takes a new copy.
+  After its write it reads only what the write made or changed (`pmdoc.UpdateEditedDocument`).
+  It reads the whole tree there where that read is in doubt: the block schema changed since the tree was read, the tree was not read from this copy, what the write left breaks a rule, or another change came with the write.
   A guarded `delete_row` or `delete_column` is checked in the tree of the copy that the edit then changes.
   By the end of that check, the edit takes a new copy if the open document that it copied has changed or closed.
   A copy that came from the store also gives way to an open document that now holds all that the store holds, because a page can have typed there since.
@@ -1688,9 +1709,9 @@ The six share one module, which pins their dependency versions, and one image; t
   To a retry, a message that was withdrawn at or after the press is done, so it withdraws no other attempt of it.
   A first press withdraws the latest attempt that existed at the press, also while another Stop withdraws an earlier one.
 
-- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `Undecoded` marks and on the test hooks.
+- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row of `/api/v2`, and as `{code, error}` on `/api/v1` and on the test hooks (`ApiRoute.RefusalFormForAPI`).
   The router's refusals that write through `apirefusal` follow the version of the path.
-  Two checks hold every row of `/api/v2`, in either form: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
+  Two checks hold every row of `/api/v2`: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
   The second check reads an answer with a status of 400 or more, and a problem at any status.
   A test hook declares no codes, so the policy reads none of its answers, and its bodies are held to the hooks' own document.
   It lists a route that no document has, such as one that a test makes up, and does not hold its refusals.
@@ -2306,8 +2327,16 @@ The six share one module, which pins their dependency versions, and one image; t
   A row's inherited priority is the exception: `resolved_priority` and `priority=` read its whole parent chain for every reader, as the issue read does, and `priority_from` is null where the reader may not read the project of the issue it names.
   A continued list (`continuation=true`) holds the rule at its first page, which keeps the keys it read under it, and every project its reader saw, for 15 minutes; a later page reads only those keys, and is refused where its reader does not see one of those projects: with `410 PAGE_TOKEN_EXPIRED`, judged before the token's place and filters, so that no answer tells of the list, or with the `404 PROJECT_NOT_FOUND` of a project route whose own project it is.
   The filters are judged before the place, so that a credential that may not send `pinned=true` or `unread=true` cannot find the length of its person's list by changing the place.
+  A list without `continuation=true` keeps nothing between two pages: the `page_token` in its `next` holds the values of the last row in the list's order, and each page applies the rule anew to the rows behind them.
+  That token is not signed, so an order holds only values that each reader of the list may see.
   These `/api/v1` reads hold it too: the issue list, `issues/resolve`, the issue map, and an issue's own read with its parent, its children and its blockers.
   They leave out a blocker that their reader may not read, and `eligible` of `/api/v2` still counts it.
+
+- A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).
+  An address with cases states none: each case is paged in the orders of its own entry.
+  The decoder opens the page that the query names in such an order, and refuses a `page_token` of another list or other filters before the handler runs (`openPage` in `internal/dispatch/api/usecases`).
+  The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
+  `OwnPage` on the row names the queries whose page the list reads itself: an issue list's `changed_after`, and the token of a continued list.
 
 - A strategic priority belongs to no project, so every full member reads each one, and a limited member, who reads only what their projects hold, reads none.
   An issue goes to a limited member with `advances` empty and `advances_revision` 0, since a revision would tell that the issue has had a priority (`core.WithholdPriorities`).
@@ -4083,6 +4112,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What a limited member writes is stored whether or not an agent gets it, and the answer of the write counts no agent that cannot get it.
   Dispatch judges by the projects that any login of the agent ever named (`agent_sessions.target_project_keys`, `access.CopiesOutOfSight`).
   Where none of the entry's projects is among them, no copy goes to the agent: a mention of it and a message to it fail with a reason, and the recipients of the write leave it out.
+  Such a mention ends before Dispatch asks the listener anything, and its attempt names no session, so the writer reads the same of an agent of another project as of an id that no agent has (`endUnnamed`).
   Where one is, the copy goes out, and the listener judges it by the login that the agent has then.
   A copy of an event for a role is judged when it is handed over to the role's holder, so the answer says that the copy is kept and gives no session.
   A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/resolved_delivery.go`).
@@ -5330,7 +5360,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Each session of a Dispatch server process ends its `application_name` with the process's identity, a random UUID (`store.WithIdentity`), and the events outbox's hold names its holder by it.
   A take-over cannot find a session that hides the identity (a name set by hand, a connection opened outside `store.Pool`), so name one through `Pool.SessionName`.
-  Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, the write-out of a keyword index, an index build's session and the meaning vector prewarm pass's reading transactions (in `internal/dispatch/store`: `search_index_compaction.go`, `index_builds.go`, `background_give_way.go` and `maintenance_identity.go`).
+  Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, the write-out of a keyword index, an index build's session, the HNSW freeze's session during each `VACUUM` and the meaning vector prewarm pass's reading transactions (in `internal/dispatch/store`: `search_index_compaction.go`, `index_builds.go`, `background_give_way.go` and `maintenance_identity.go`).
   If such a process freezes inside a transaction, only the session's idle limit of 15 seconds ends it.
   None of them locks a row that the outbox needs, so the first batch does not wait for them.
 

@@ -837,7 +837,7 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for part in range(1, 13)
+    for part in range(1, 25)
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves
