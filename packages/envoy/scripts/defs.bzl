@@ -23,10 +23,6 @@ dispatch_release_build: builds the pinned source archive and frozen Bun install 
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
-dispatch_release_listener_build: the listener and COMMIT from the same pinned source, built offline
-by build-dispatch-build.sh --listener --archive. Each kind has its own action command, so changing one
-leaves the other build cached.
-
 dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256. Its
 output stays packed, and an action that reads it unpacks it in its own work directory
 (UNPACK_RELEASE).
@@ -60,7 +56,6 @@ load(
     ":release_builds.bzl",
     _dispatch_release_build = "dispatch_release_build",
     _dispatch_release_fetch = "dispatch_release_fetch",
-    _dispatch_release_listener_build = "dispatch_release_listener_build",
     _dispatch_release_member = "dispatch_release_member",
     _dispatch_release_source = "dispatch_release_source",
     _dispatch_tree_build = "dispatch_tree_build",
@@ -111,7 +106,6 @@ def dispatch_build_test(
         base = None,
         tag = None,
         test = None,
-        skip = [],
         deadline = None,
         data = [],
         declare = {},
@@ -135,14 +129,12 @@ def dispatch_build_test(
         `//go:build <tag> && testhooks`, the names //tools/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
-      skip: tests of the tag the scenario leaves out, also on a shard of the remaining tests when
-        DISPATCH_TWOBUILD_DEDICATED_TESTS splits the target; only with tag, and none of them dedicated.
       deadline: seconds for service startup and the test run.
       data: files the tests read beyond the inner test's own data.
       case_caps: the Go case cap fragment for this scenario, if any.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
-        its absolute path in the runfiles, except a caller-set release-1 base or listener build.
+        its absolute path in the runfiles.
       args: the inner's arguments after the filter.
       services: the servers the target starts before the tests (bazel/go/services.bzl); [] for a
         scenario that runs against no server, such as one that runs a listener build alone.
@@ -152,8 +144,6 @@ def dispatch_build_test(
     """
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
-    if skip and not tag:
-        fail("%s: skip leaves tests of the tag out, so it goes with tag, not test" % name)
     if not builds and not base:
         fail("%s: a two-build scenario runs at least one earlier build (builds, base)" % name)
     if base != None and not _is_label(base):
@@ -183,8 +173,6 @@ def dispatch_build_test(
     inner_args = []
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
-        for skipped in skip:
-            runner_args += ["--skip", skipped]
         runner_tools.append(_TAGGED_TESTS)
         files += native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True)
     else:
@@ -241,7 +229,5 @@ dispatch_release_fetch = _dispatch_release_fetch
 dispatch_release_member = _dispatch_release_member
 
 dispatch_release_build = _dispatch_release_build
-
-dispatch_release_listener_build = _dispatch_release_listener_build
 
 dispatch_tree_build = _dispatch_tree_build
