@@ -183,7 +183,7 @@ func (s *SessionClient) bindPrincipal(ctx context.Context) error {
 	}
 	*source = resolved
 	parts = append(parts, key)
-	s.cachePrincipal = sessionPrincipalDigest(append(parts, identity...)...)
+	s.cachePrincipal = strings.Join(append(parts, identity...), "\n")
 	return nil
 }
 
@@ -231,7 +231,7 @@ func resolveSessionSource(ctx context.Context, source Source) (Source, []string,
 	case *PaneIdentity:
 		return resolveSessionAssertion(ctx, current, IdentityPane)
 	case *GitHubActionsIdentity:
-		return current, []string{IdentityGitHubActions, current.RequestURL, current.Audience, sessionDigest(current.RequestToken)}, nil
+		return current, []string{IdentityGitHubActions, current.RequestURL, current.Audience, current.RequestToken}, nil
 	case *MetadataIdentity:
 		getenv := current.environment()
 		account, err := googleidentity.ProbeWithEnv(ctx, getenv)
