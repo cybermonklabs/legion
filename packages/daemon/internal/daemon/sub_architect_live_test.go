@@ -1044,10 +1044,14 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 		var binding report.Binding
 		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || unnumbered != nil || number == 0 || binding.TeamRun == "" ||
 			binding.TeamRun != d.plannerTake.TeamRun || binding.BindingID == "" || binding.Repository != liveRepo ||
-			binding.ReadinessRevision != b.lastSeq(issue) || binding.Revision != "" && binding.Revision != subArchitectHead ||
+			binding.Revision != "" && binding.Revision != subArchitectHead ||
 			req.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
 			b.t.Errorf("confirm the planning launch %s of %s: %+v, decode error %v", requestPath, issue, binding, errors.Join(err, unnumbered))
 			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if binding.ReadinessRevision != b.lastSeq(issue) {
+			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the planning task changed")
 			return true
 		}
 		latest := uint64(len(d.plannerLaunches))
