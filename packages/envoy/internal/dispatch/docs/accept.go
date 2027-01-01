@@ -290,6 +290,15 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 	return max(m.first, m.last+len(after.Children)-m.blocks)
 }
 
+func (m matchBlocks) ownBlocks(after *pmdoc.Node) *pmdoc.Node {
+	own := *after
+	own.Children = slices.Clone(after.Children)
+	for index := m.first; index <= m.lastAfter(after); index++ {
+		own.Children[index] = after.Children[index].Clone()
+	}
+	return &own
+}
+
 type blockReadBacks map[readBackKey]pmdoc.BlockReadBack
 
 type readBackKey struct{ block, beside *pmdoc.Node }
