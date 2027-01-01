@@ -290,19 +290,6 @@ func callerWrites() map[string]callerRequest {
 	add("PUT /api/v1/projects/{key}/gated-steps", project("/gated-steps", func(*testing.T, *testserver.RouteTour, string) any {
 		return map[string]any{"steps": []string{"spec"}}
 	}))
-	add("POST /api/v1/projects/{key}/architecture-source/sync", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		key, _ := tour.ArchitectureSource(t)
-		return callerSend{target: "/api/v1/projects/" + key + "/architecture-source/sync"}
-	})
-	add("POST /api/v1/projects/{key}/architecture-sources/sync", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		key, _ := tour.ArchitectureSource(t)
-		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/sync"}
-	})
-	add("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		key := tour.Project(t)
-		testserver.PutSource(t, tour.Handler, key, callerArchRepo, "main")
-		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/" + callerArchRepo + "/sync"}
-	})
 	add("PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		key := tour.ProjectOf(t, tour.Issue(t))
 		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + tour.ArchitectureRepo(t), body: map[string]any{"branch": "main"}}

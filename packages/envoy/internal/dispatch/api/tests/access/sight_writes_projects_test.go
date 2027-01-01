@@ -56,28 +56,21 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 		first := v == "/api/v1"
 		at := v + "/projects/" + apitest.SightSeen
 		if first {
-			ask("the default assignee", put, v+key+"/default-assignee", at+"/default-assignee", map[string]any{"assignee": "alice"})
-			ask("the default repository", put, v+key+"/default-repository", at+"/default-repository", map[string]any{"repo": "acme/visible"})
 			ask("the gated steps", put, v+key+"/gated-steps", at+"/gated-steps", map[string]any{"steps": []string{"spec"}})
-			ask("proven sessions on", put, v+key+"/proven-sessions", at+"/proven-sessions", map[string]any{})
-			ask("proven sessions off", remove, v+key+"/proven-sessions", at+"/proven-sessions", map[string]any{})
 		} else {
-			ask("the project's settings", patch, v+key, at, map[string]any{"default_assignee": "alice", "gated_steps": []string{"spec"}})
-			ask("the project's settings back", patch, v+key, at, map[string]any{"gated_steps": []string{}})
+			ask("the project's settings", patch, v+key, at, map[string]any{
+				"default_assignee": "alice", "default_repository": "acme/visible", "gated_steps": []string{"spec"}, "proven_sessions": true})
+			ask("the project's settings back", patch, v+key, at, map[string]any{"gated_steps": []string{}, "proven_sessions": false})
 		}
 		ask("a source of specs", put, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{"branch": "main"})
 		ask("the source of specs removed", remove, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{})
 		w.send(sightCaller{login: "alice"}, sightWrite{step: "the controller", method: put, path: at + "/controller", body: map[string]any{"session": nil}})
 		ask("the controller cleared", put, v+key+"/controller", at+"/controller", map[string]any{"session": nil})
-		ask("a source of the architecture", put, v+key+"/architecture-sources/{owner}/{repo}", at+"/architecture-sources/"+repo, map[string]any{"branch": "main"})
-		if first {
-			ask("the one source read again", post, v+key+"/architecture-source/sync", at+"/architecture-source/sync", map[string]any{})
-			ask("every source read again", post, v+key+"/architecture-sources/sync", at+"/architecture-sources/sync", map[string]any{})
-			ask("a source read again", post, v+key+"/architecture-sources/{owner}/{repo}/sync", at+"/architecture-sources/"+repo+"/sync", map[string]any{})
-		} else {
+		if !first {
+			ask("a source of the architecture", put, v+key+"/architecture-sources/{owner}/{repo}", at+"/architecture-sources/"+repo, map[string]any{"branch": "main"})
 			ask("every source read again", post, v+key+"/architecture-syncs", at+"/architecture-syncs", map[string]any{})
+			ask("the source removed", remove, v+key+"/architecture-sources/{owner}/{repo}", at+"/architecture-sources/"+repo, map[string]any{})
 		}
-		ask("the source removed", remove, v+key+"/architecture-sources/{owner}/{repo}", at+"/architecture-sources/"+repo, map[string]any{})
 		ask("the address of the daemon", put, v+key+"/legion/daemon", at+"/legion/daemon", map[string]any{"state_url": sightHiddenDaemon(w.t)})
 		ask("the daemon removed", remove, v+key+"/legion/daemon", at+"/legion/daemon", nil)
 

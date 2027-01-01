@@ -333,8 +333,12 @@ func SourcePath(project, repo string) string {
 	return "/api/v2/projects/" + project + "/architecture-sources/" + repo
 }
 
-func SourceSyncPath(project, repo string) string {
-	return "/api/v1/projects/" + project + "/architecture-sources/" + repo + "/sync"
+func SourcesSyncPath(project string) string {
+	return "/api/v2/projects/" + project + "/architecture-syncs"
+}
+
+func SyncOf(repos ...string) map[string]any {
+	return map[string]any{"repos": repos}
 }
 
 func ListSources(t *testing.T, handler http.Handler, project string) []ArchitectureSourceResponse {

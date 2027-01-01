@@ -1202,7 +1202,7 @@ func TestSyncUpstreamFailureAndMissingSource(t *testing.T) {
 	importer, database := newImporterFixture(t, fake)
 
 	source, err := importer.Sync(ctx, "CORE", archRepo)
-	if err == nil || IsAccessFailure(err) {
+	if err == nil || AccessWords(err) != "" {
 		t.Fatalf("upstream 500: err=%v, want a non-access failure", err)
 	}
 	if source.LastError == nil || !strings.Contains(*source.LastError, "status 500") {
@@ -1220,7 +1220,7 @@ func TestSyncMissingBranchIsAnAccessFailure(t *testing.T) {
 	fake := &fakeSource{t: t, branchMissing: true, files: validFiles()}
 	importer, _ := newImporterFixture(t, fake)
 
-	if _, err := importer.Sync(context.Background(), "CORE", archRepo); !IsAccessFailure(err) {
+	if _, err := importer.Sync(context.Background(), "CORE", archRepo); AccessWords(err) == "" {
 		t.Fatalf("missing branch: err=%v, want an access failure", err)
 	}
 }

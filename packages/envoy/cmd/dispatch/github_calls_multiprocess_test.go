@@ -370,7 +370,7 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	`, project); err != nil {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
-	path := "/api/v1/projects/" + project + "/architecture-sources/acme/arch/sync"
+	path, body := "/api/v2/projects/"+project+"/architecture-syncs", `{"repos":["acme/arch"]}`
 
 	type answer struct {
 		status int
@@ -379,7 +379,7 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	}
 	held := make(chan answer, 1)
 	go func() {
-		answered, err := pair.a.trySend(http.MethodPost, path, "", asUser(dispatchTestLogin))
+		answered, err := pair.a.trySend(http.MethodPost, path, body, asUser(dispatchTestLogin))
 		if err != nil {
 			held <- answer{err: err}
 			return
@@ -392,7 +392,7 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 		t.Fatalf("A's sync never fetched the files of %s:\n%s", older, pair.a.Output.String())
 	}
 	github.moveHead(newer)
-	pair.b.call(t, http.MethodPost, path, "", http.StatusOK)
+	pair.b.call(t, http.MethodPost, path, body, http.StatusOK)
 	github.releaseHeld()
 
 	var fromA answer
@@ -404,14 +404,16 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	if fromA.err != nil || fromA.status != http.StatusOK {
 		t.Fatalf("A's sync: status %d, err %v: %s", fromA.status, fromA.err, fromA.body)
 	}
-	var row struct {
-		LastCommit *string `json:"last_commit"`
-		LastError  *string `json:"last_error"`
+	var answered struct {
+		Items []struct {
+			LastCommit *string `json:"last_commit"`
+			LastError  *string `json:"last_error"`
+		} `json:"items"`
 	}
-	if err := json.Unmarshal(fromA.body, &row); err != nil {
+	if err := json.Unmarshal(fromA.body, &answered); err != nil {
 		t.Fatalf("decode A's answer: %v: %s", err, fromA.body)
 	}
-	if row.LastCommit == nil || *row.LastCommit != newer || row.LastError != nil {
+	if len(answered.Items) != 1 || answered.Items[0].LastCommit == nil || *answered.Items[0].LastCommit != newer || answered.Items[0].LastError != nil {
 		t.Errorf("A answered %s, want the row at %s with no error", fromA.body, newer)
 	}
 
