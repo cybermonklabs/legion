@@ -54,6 +54,24 @@ func snippetsTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Name: apitest.TourSealedStep + " refuses it",
 			Status: http.StatusOK, Setup: readSealed(apitest.TourGitHubRefused),
 		},
+		{
+			Method: http.MethodGet, Pattern: "/snippets", Name: "a repository no project names",
+			Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"repo": {"tour/named-by-no-project"}, "blob": {"main/main.go"}, "from": {"1"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/snippets", Name: "a project's default repository",
+			Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				owner, repo := tour.snippetRepository(t, "package main\n\nfunc main() {}\n")
+				return TourRequest{
+					Query: url.Values{"repo": {owner + "/" + repo}, "blob": {apitest.ShaOne + "/main.go"}, "from": {"1"}, "to": {"3"}},
+					As:    alice,
+				}
+			},
+		},
 	}
 }
 

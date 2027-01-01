@@ -1312,9 +1312,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const held = await heldBy(identity);
     const { handOvers, native } = held.current;
     const isNamed =
-      mail.givenAt === undefined &&
-      native.messageIds.has(mail.id) &&
-      (held.by === undefined || held.isUnfinished === true);
+      mail.givenAt === undefined
+        ? native.messageIds.has(mail.id) && (held.by === undefined || held.isUnfinished === true)
+        : native.messageIds.has(`${mail.id} ${mail.givenAt}`);
     const asksEarlier = !isNamed && (held.by === undefined || mail.givenAt !== undefined);
     const fate = asksEarlier ? await mailBefore(entry) : "not-shown";
     if (isNamed || fate === "shown")

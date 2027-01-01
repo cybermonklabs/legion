@@ -64,6 +64,7 @@ type bootTestSettings struct {
 	ListenerRosterUncached    bool
 	IndexBuildJobOff          bool
 	RoomOutageRenewalOff      bool
+	RoomOutageRenewalPeriod   time.Duration
 	LargeTableBytes           int64
 	SmallIndexBuildBudget     time.Duration
 	ExtraMigrations           string
@@ -96,6 +97,8 @@ var testSettingRows = []setting{
 		Description: "`off` stops a test process's periodic check of its live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the check repairs. `on` or `off`; any other value refuses startup."},
 	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", Default: "`on`", Required: "no",
 		Description: "`off` stops periodic awareness outage marks in a test process. Initial disconnect announcements, direct awareness queries and reconnect announcements stay active. `on` or `off`; any other value refuses startup."},
+	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD", Default: "`15s`", Required: "no",
+		Description: "Time between two awareness outage marks of a test process whose room bus is down. How long the process answers the mark of another one changes in the same proportion, 25s at the default. A positive Go duration."},
 	{Name: "DISPATCH_TEST_ROOM_DROP_LEGACY", Required: "no",
 		Description: "Set to `dispatch_doc_awareness`, the one PostgreSQL channel of the document rooms, so a test process ignores its notifications from its start and a test can show what the room bus carries. It serves a process without the `api` role, which has no route to set this. Any other name refuses startup."},
 	{Name: "DISPATCH_TEST_STORE_DELIVERY_LIMIT", Default: "`10s`", Required: "no",
@@ -160,6 +163,8 @@ var testSettingRows = []setting{
 		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_CI_OVERDUE_AFTER", Default: "`10m` for the quiet wait, `2m` for each grace", Required: "no",
 		Description: "Shortens each wait of a test process's CI repair to this: the quiet a head keeps before its quiet-head read, the least wait between two reads of one object, and the grace after a proof and after a completed job before the owed object is read; a positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_CI_REPAIR_PASS_LIMIT", Default: "the delivery reconcile interval", Required: "no",
+		Description: "How long one CI repair pass of a test process may take; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_LEASE_INTERVAL", Required: "no",
 		Description: "Paces leased background loops in a test process, including their first tick and lease retries, except loops with their own interval setting. A positive Go duration."},
 	{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
@@ -286,6 +291,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_STORE_DELIVERY_LIMIT", &boot.StoreDeliveryLimit},
+		{"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD", &boot.RoomOutageRenewalPeriod},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
 		{"DISPATCH_TEST_CREDENTIAL_CHECK", &boot.CredentialCheck},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
@@ -302,6 +308,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
 		{"DISPATCH_TEST_CI_OVERDUE_AFTER", &boot.CIOverdueAfter},
+		{"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT", &boot.CIRepairPassLimit},
 		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
 		{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", &boot.ParentPullRequestReadEvery},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},

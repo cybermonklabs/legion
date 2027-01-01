@@ -167,6 +167,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 	},
+	"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_REPAIR_PASS_LIMIT"
+		if boot := resolveWith(t, nil); boot.CIRepairPassLimit != 0 {
+			t.Errorf("%s unset: CIRepairPassLimit = %v, want 0 (a pass ends with its interval)", name, boot.CIRepairPassLimit)
+		}
+		if boot := resolveWith(t, map[string]string{name: "1m"}); boot.CIRepairPassLimit != time.Minute {
+			t.Errorf("%s=1m: CIRepairPassLimit = %v, want 1m", name, boot.CIRepairPassLimit)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); !boot.CIReconcilePassDeadline.IsZero() {
 			t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE unset: CIReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", boot.CIReconcilePassDeadline)
@@ -296,6 +309,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, invalid := range []string{"1", "false", "Off"} {
 			refusedWith(t, map[string]string{name: invalid},
 				fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD"
+		for raw, want := range map[string]time.Duration{"": 0, "1s": time.Second} {
+			if got := resolveWith(t, map[string]string{name: raw}).RoomOutageRenewalPeriod; got != want {
+				t.Errorf("%s=%q: RoomOutageRenewalPeriod = %s, want %s", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"0", "-1s", "soon"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 	},
 	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
