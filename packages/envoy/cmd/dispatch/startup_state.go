@@ -89,8 +89,7 @@ type startupState struct {
 	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
 	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	roleSender         rolesend.Sender
-	// roleHolders asks the role service who holds a role, and is nil where the listener says it.
-	roleHolders *dispatchenvoy.RoleReader
+	roleHolders        *dispatchenvoy.RoleReader
 
 	database                  *store.Store
 	mergeWindow               []string

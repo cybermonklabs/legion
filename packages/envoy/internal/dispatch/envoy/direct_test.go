@@ -217,7 +217,7 @@ func TestAListThatAsksAboutSeveralSessionsFailsOnce(t *testing.T) {
 			var logs logtest.Buffer
 			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), refusedReads{
 				standInSessions: &standInSessions{roles: listenerwire.SessionsRolesAnswer{Registered: registered}}, err: row.err,
-			}, nil)
+			}, nil, nil)
 			_, err := direct.Sessions(t.Context())
 			var refilling *RefillingError
 			if errors.As(err, &refilling) != row.refilling || errors.Is(err, ErrUnavailable) == row.refilling {

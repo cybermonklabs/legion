@@ -121,8 +121,6 @@ func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	return deps
 }
 
-// roleClaims is where this process reads who holds a role: the role service where a directory of it asks
-// there too, so that the two name one holder under one epoch, and else bucket.
 func (startup *startupState) roleClaims(bucket roleresolution.ClaimStore) roleresolution.ClaimStore {
 	if startup.roleHolders == nil {
 		return bucket
