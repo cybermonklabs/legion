@@ -558,7 +558,7 @@ func TestMergeBotWaitsForAStagedMembersUnreadDraftState(t *testing.T) {
 				h.PinChecks(mergewindow.MergeBotApp, checknames.MergeBotCheck)
 				h.RequireChecks("ci-ok", checknames.MergeBotCheck)
 				h.Reconcile()
-				g = wireLandingGitHub(&stagingRig{b: bot, p: h.Store.Pool, g: reads, group: mergebot.Group{Members: members}})
+				g = wireLandingGitHub(&stagingRig{b: bot, p: h.Store.Pool, g: reads, builder: builder, group: mergebot.Group{Members: members}})
 				g.commits[base] = g.commits[g.main]
 				g.main = base
 				bot.BuildTester, finish = mergebot.NewBuildLandingRigForTest(t, w.store, nil, "//pkg:core_test")
