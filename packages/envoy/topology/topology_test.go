@@ -271,7 +271,7 @@ func TestEveryBucketRowNamesItsWriterRuleTTLsAndLimit(t *testing.T) {
 		topology.PrivateProjectsBucket:   {0, 64 * mib, false},
 		topology.PrivacyAnswerBucket:     {0, 64 * mib, false},
 		topology.WebhookHandledBucket:    {72 * time.Hour, 25_600 * mib, false},
-		topology.FanoutStateBucket:       {0, 16_558 * mib, true},
+		topology.FanoutStateBucket:       {0, 16_563 * mib, true},
 		topology.FanoutLivenessBucket:    {7 * time.Second, 64 * mib, false},
 	}
 	seen := map[string]bool{}

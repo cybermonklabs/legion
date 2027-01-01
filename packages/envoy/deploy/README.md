@@ -178,7 +178,7 @@ A run with `--stores` makes a stream's readers where it names the stream.
 `envoy-infra topology list --json`, which takes `--set` too, names the readers of each store in its entry of `stores`, under `consumers`.
 No program of this release uses the two stores or the readers, so making them changes no delivery.
 
-`envoy_fanout` has a limit of 16,558 MiB on each of three servers.
+`envoy_fanout` has a limit of 16,563 MiB on each of three servers.
 At the limit it refuses new writes and drops nothing.
 Update the hub configuration and the NATS auth service first, since the hub refuses the new stores and readers without their grants.
 Then make room on three servers: `fileStore` in the output of `envoy-infra topology list --json --set one` is what the declared stores need on each.
